@@ -700,7 +700,8 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ForecastNative(Tensor<T> input)
     {
-        SetTrainingMode(false);
+        // No training-mode switch here: Forecast and PredictCore run this in inference mode, and the training
+        // forward reaches it too, where dropout and batch normalization keep their training behaviour.
         return Forward(input);
     }
 

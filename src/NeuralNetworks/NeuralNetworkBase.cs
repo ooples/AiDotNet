@@ -8503,7 +8503,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             return (FusedReadoutObjective(fusedReadout, readoutIn, mbTarget, loss, mbInput), mbTarget);
         }
 
-        var prediction = ForwardForTraining(mbInput);
+        var prediction = GuardedTrainingForward(mbInput);
         var alignedTarget = AlignTargetToOutputShape(prediction, mbTarget);
         var lossTensor = ApplyCompositeObjective(loss.ComputeTapeLoss(prediction, alignedTarget), mbInput);
         return (lossTensor, alignedTarget);
@@ -9097,7 +9097,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     lossValue,
                     input,
                     expected,
-                    (inp, _) => ForwardForTraining(inp),
+                    (inp, _) => GuardedTrainingForward(inp),
                     (pred, tgt) => ApplyCompositeObjective(loss.ComputeTapeLoss(pred, AlignTargetToOutputShape(pred, tgt)), pred),
                     parameterBuffer: null);
                 ExecuteDistributedOptimizerContextStep(fullCtx, opt, selectedParameters);
@@ -9209,7 +9209,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
             else
             {
-                var output = ForwardForTraining(input);
+                var output = GuardedTrainingForward(input);
                 expected = AlignTargetToOutputShape(output, expected);
                 lossTensor = ApplyCompositeObjective(loss.ComputeTapeLoss(output, expected), input);
             }
@@ -9341,7 +9341,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
             else
             {
-                var output = ForwardForTraining(input);
+                var output = GuardedTrainingForward(input);
                 expected = AlignTargetToOutputShape(output, expected);
                 lossTensor = ApplyCompositeObjective(loss.ComputeTapeLoss(output, expected), input);
             }
@@ -9681,7 +9681,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 }
                 else
                 {
-                    var prediction = ForwardForTraining(xChunk);
+                    var prediction = GuardedTrainingForward(xChunk);
 
                     // Align target to prediction shape — same policy as TrainWithTape.
                     var alignedTarget = AlignTargetToOutputShape(prediction, yChunk);
@@ -9791,7 +9791,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 input, target,
                 // The composite objective re-runs the heads on the step's INPUT; passing the prediction ran the model
                 // on its own output.
-                (inp, tgt) => ForwardForTraining(contextInput = inp),
+                (inp, tgt) => GuardedTrainingForward(contextInput = inp),
                 (pred, tgt) => ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), contextInput),
                 parameterBuffer: null);
             // Past the point of no return: weights are about to be written in place (#1624 OOM-retry gate).
@@ -10554,6 +10554,32 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return loss is LossFunctions.LossFunctionBase<T>
             ? ApplyCompositeObjective(baseLoss, compositeInput)
             : baseLoss;
+    }
+
+    /// <summary>
+    /// The training step's forward: <see cref="ForwardForTraining"/>, refusing a model that leaves it in evaluation mode.
+    /// </summary>
+    /// <remarks>
+    /// A training forward that goes through an inference path (a <c>Predict</c> or <c>Forecast</c> that calls
+    /// <c>SetTrainingMode(false)</c>) turns dropout and every other training-only behaviour off for the rest of training,
+    /// silently. A forward that switches to evaluation mode for a moment and switches back is allowed.
+    /// </remarks>
+    private Tensor<T> GuardedTrainingForward(Tensor<T> input)
+    {
+        bool training = IsTrainingMode;
+        var output = ForwardForTraining(input);
+        if (training && !IsTrainingMode)
+        {
+            // Put the mode back before refusing. The fused compiled step catches every exception and retries the step
+            // on the eager tape; left in evaluation mode, that retry would start out of training mode, pass this check
+            // and train with dropout off after all.
+            SetTrainingMode(true);
+            throw new InvalidOperationException(
+                $"{GetType().Name}.ForwardForTraining switched the model to evaluation mode, which turns dropout and every "
+                + "other training-only behaviour off for the rest of training. Run the training forward without the "
+                + "inference path's SetTrainingMode(false), or restore the mode before returning.");
+        }
+        return output;
     }
 
     public virtual Tensor<T> ForwardForTraining(Tensor<T> input)
@@ -15308,7 +15334,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         else
         {
-            var output = ForwardForTraining(input);
+            var output = GuardedTrainingForward(input);
 
             // Align target rank to the tape-tracked output (reshape the leaf target,
             // never the tape output) — same policy as the eager TrainWithTape path.
@@ -16587,7 +16613,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     var flat = CreditAssignment.CreditAssignmentGradientComputer<T>.ComputeGradients(
                         this, input, expected, activeCreditRule, _creditRuleRandom, loss);
                     creditGrads = UnflattenParameterChunkGradients(flat);
-                    output = ForwardForTraining(input);
+                    output = GuardedTrainingForward(input);
                     expected = AlignTargetToOutputShape(output, expected);
                     lossTensor = loss.ComputeTapeLoss(output, expected);
                 }
@@ -16604,7 +16630,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
             else
             {
-            output = ForwardForTraining(input);
+            output = GuardedTrainingForward(input);
 
             // Align output shape to target: when ranks mismatch, ALWAYS reshape the
             // target (a leaf tensor not on the tape) rather than the network output
@@ -16715,7 +16741,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // (we reshape the leaf target, never the tape-tracked prediction).
             // The composite objective re-runs the heads on the forward's INPUT, not on its prediction.
             var forwardInput = input;
-            Tensor<T> ComputeForward(Tensor<T> inp, Tensor<T> tgt) => ForwardForTraining(forwardInput = inp);
+            Tensor<T> ComputeForward(Tensor<T> inp, Tensor<T> tgt) => GuardedTrainingForward(forwardInput = inp);
 
             Tensor<T> ComputeLossAligned(Tensor<T> pred, Tensor<T> tgt)
             {
@@ -18024,7 +18050,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // The composite objective re-runs the heads on the traced INPUT; passing the prediction ran the model on
             // its own output (ABCNet's 17 detection channels into its 3-channel trunk).
             Forward = ReleasingEagerIntermediates(fusedReadoutHead is null
-                ? (Func<Tensor<T>, Tensor<T>>)(x => ForwardForTraining(fusedForwardInput = x))
+                ? (Func<Tensor<T>, Tensor<T>>)(x => GuardedTrainingForward(fusedForwardInput = x))
                 : x => ForwardForTrainingToReadout(fusedForwardInput = x)),
             ComputeLoss = fusedReadoutHead is null
                 ? (pred, tgt) =>
@@ -18251,7 +18277,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             // The forward returns the loss itself, so the objective sees the rebound input; the target is unused.
             return TrainCustomTapeStep(input, input,
-                stepInput => computeLoss(stepInput, ForwardForTraining(stepInput)),
+                stepInput => computeLoss(stepInput, GuardedTrainingForward(stepInput)),
                 (loss, _) => loss,
                 optimizer);
         }
@@ -18295,7 +18321,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (computeLoss is null) throw new ArgumentNullException(nameof(computeLoss));
 
         if (CustomObjectiveCanTryFused(optimizer))
-            return TrainCustomObjectiveFused(input, input, (stepInput, _) => computeLoss(ForwardForTraining(stepInput)), optimizer,
+            return TrainCustomObjectiveFused(input, input, (stepInput, _) => computeLoss(GuardedTrainingForward(stepInput)), optimizer,
                 computeLoss.Method, () => TrainWithCustomLossEager(input, computeLoss, optimizer), clipCustomObjective: false);
         return TrainWithCustomLossEager(input, computeLoss, optimizer);
     }
@@ -18311,11 +18337,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             // A declined compiled attempt runs the original eager step without trying the session again.
             return StepOnSharedTape(
-                () => computeLoss(ForwardForTraining(input)),
+                () => computeLoss(GuardedTrainingForward(input)),
                 optimizer ?? GetOrCreateBaseOptimizer(),
                 input,
                 input,
-                (inp, _) => ForwardForTraining(inp),
+                (inp, _) => GuardedTrainingForward(inp),
                 (pred, _) => computeLoss(pred));
         }
         finally
@@ -24480,7 +24506,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
             ? input
             : PrepareInputForTraining(input);
-        return ForwardForTraining(trainingInput);
+        return GuardedTrainingForward(trainingInput);
     }
 
     /// <summary>
