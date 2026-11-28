@@ -1751,7 +1751,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Neural.LSTNet`1::UseEarlyStopping", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.LSTNet`1::UseIntercept", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.MQCNN`1::AutocorrelationCorrection", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Neural.MQCNN`1::DropoutRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.MQCNN`1::EarlyStoppingMinDelta", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.MQCNN`1::EarlyStoppingPatience", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.MQCNN`1::IncludeTrend", OptionSensitivityOutcome.Insensitive },

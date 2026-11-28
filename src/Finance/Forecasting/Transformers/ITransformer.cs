@@ -899,7 +899,8 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastNative(Tensor<T> input, double[]? quantiles)
     {
-        SetTrainingMode(false);
+        // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
+        // and a training forward that reaches it must keep dropout and batch normalization in training mode.
         return Forward(input);
     }
 

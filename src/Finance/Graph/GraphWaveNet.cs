@@ -470,7 +470,7 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        return _useNativeMode ? ForecastNative(input) : ForecastOnnx(input);
+        return _useNativeMode ? InInferenceMode(() => ForecastNative(input)) : ForecastOnnx(input);
     }
 
     /// <summary>
@@ -772,7 +772,8 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ForecastNative(Tensor<T> context)
     {
-        SetTrainingMode(false);
+        // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
+        // and a training forward that reaches it must keep dropout and batch normalization in training mode.
         return Forward(context);
     }
 
@@ -821,7 +822,7 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
         for (int i = 0; i < numSamples; i++)
         {
             var perturbedInput = AddSmallPerturbation(context);
-            samples.Add(ForecastNative(perturbedInput));
+            samples.Add(InInferenceMode(() => ForecastNative(perturbedInput)));
         }
         return samples;
     }

@@ -15914,6 +15914,39 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         string? eagerReason = null,
         System.Runtime.CompilerServices.StrongBox<Tensor<T>?>? deferredLoss = null)
     {
+        // A custom objective (a declared training objective, a model's own step) calls ForwardForTraining itself, so the
+        // check GuardedTrainingForward makes on the standard step is made here around the whole step instead. Not by
+        // wrapping the forward: the fused session keys its plans on forward.Method, and one wrapper would key them all.
+        bool training = IsTrainingMode;
+        var result = TrainCustomTapeStepCore(input, target, forward, loss, optimizer, parameterProvider, sessionPerOptimizer,
+            closureObjective, verifyReplayAgreement, warmupKey, eagerFallback, clipCustomObjective, eagerReason, deferredLoss);
+        if (training && !IsTrainingMode)
+        {
+            SetTrainingMode(true);
+            throw new InvalidOperationException(
+                $"{GetType().Name}'s training objective switched the model to evaluation mode, which turns dropout and every "
+                + "other training-only behaviour off for the rest of training. Run the objective's forward without the "
+                + "inference path's SetTrainingMode(false), or restore the mode before returning.");
+        }
+        return result;
+    }
+
+    private T TrainCustomTapeStepCore(
+        Tensor<T> input,
+        Tensor<T> target,
+        Func<Tensor<T>, Tensor<T>> forward,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>> loss,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        Func<IReadOnlyList<Tensor<T>>>? parameterProvider,
+        bool sessionPerOptimizer,
+        Func<Tensor<T>>? closureObjective,
+        bool verifyReplayAgreement,
+        System.Reflection.MethodInfo? warmupKey,
+        Func<T>? eagerFallback,
+        bool clipCustomObjective,
+        string? eagerReason,
+        System.Runtime.CompilerServices.StrongBox<Tensor<T>?>? deferredLoss)
+    {
         Guard.NotNull(input);
         Guard.NotNull(target);
         Guard.NotNull(forward);
@@ -18332,6 +18365,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
     {
         using var stepArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
+        // Restore the caller's mode rather than forcing evaluation: these steps also run nested (the eager
+        // fallback inside a custom tape step), where forcing it left the outer step in evaluation mode.
+        bool wasTraining = IsTrainingMode;
         SetTrainingMode(true);
         try
         {
@@ -18346,7 +18382,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         finally
         {
-            SetTrainingMode(false);
+            if (!wasTraining) SetTrainingMode(false);
         }
     }
 
@@ -18604,6 +18640,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 throw new InvalidOperationException("A custom training objective must return exactly one scalar loss.");
             return result;
         }
+        // Restore the caller's mode rather than forcing evaluation: these steps also run nested (the eager
+        // fallback inside a custom tape step), where forcing it left the outer step in evaluation mode.
+        bool wasTraining = IsTrainingMode;
         SetTrainingMode(true);
         T lossValue;
         try
@@ -18616,7 +18655,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         finally
         {
-            SetTrainingMode(false);
+            if (!wasTraining) SetTrainingMode(false);
         }
         double value = NumOps.ToDouble(lossValue);
         if (double.IsNaN(value) || double.IsInfinity(value))
@@ -18660,6 +18699,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         Func<Tensor<T>, Tensor<T>, Tensor<T>> computeObjective,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
     {
+        // Restore the caller's mode rather than forcing evaluation: these steps also run nested (the eager
+        // fallback inside a custom tape step), where forcing it left the outer step in evaluation mode.
+        bool wasTraining = IsTrainingMode;
         SetTrainingMode(true);
         try
         {
@@ -18692,7 +18734,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         finally
         {
-            SetTrainingMode(false);
+            if (!wasTraining) SetTrainingMode(false);
         }
     }
 
