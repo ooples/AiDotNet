@@ -101,6 +101,7 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
     {
         public CompactWyMaskEntry(
             Tensor<T> strictUpperTwo,
+            Tensor<T> strictLowerTwo,
             Tensor<T> identity,
             Tensor<T>[] basisRows,
             Tensor<T>[] basisColumns,
@@ -109,6 +110,7 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
             Tensor<T>? twoIdentity2)
         {
             StrictUpperTwo = strictUpperTwo;
+            StrictLowerTwo = strictLowerTwo;
             Identity = identity;
             BasisRows = basisRows;
             BasisColumns = basisColumns;
@@ -118,6 +120,7 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
         }
 
         public Tensor<T> StrictUpperTwo { get; }
+        public Tensor<T> StrictLowerTwo { get; }
         public Tensor<T> Identity { get; }
         public Tensor<T>[] BasisRows { get; }
         public Tensor<T>[] BasisColumns { get; }
@@ -144,6 +147,7 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
             T one = ops.One;
             T twoVal = ops.FromDouble(2.0);
             var upperData = new T[k * k];
+            var lowerData = new T[k * k];
             var idData = new T[k * k];
             for (int r = 0; r < k; r++)
             {
@@ -151,6 +155,7 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
                 {
                     int idx = r * k + c;
                     upperData[idx] = r < c ? twoVal : zero;
+                    lowerData[idx] = r > c ? twoVal : zero;
                     idData[idx] = r == c ? one : zero;
                 }
             }
@@ -183,6 +188,7 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
 
             entry = new CompactWyMaskEntry(
                 AiDotNet.Tensors.Engines.TensorScope.Detach(new Tensor<T>([k, k], new Vector<T>(upperData))),
+                AiDotNet.Tensors.Engines.TensorScope.Detach(new Tensor<T>([k, k], new Vector<T>(lowerData))),
                 AiDotNet.Tensors.Engines.TensorScope.Detach(new Tensor<T>([k, k], new Vector<T>(idData))),
                 basisRows,
                 basisColumns,
@@ -195,6 +201,7 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
         if (!ReferenceEquals(entry.RegisteredEngine, engine))
         {
             engine.RegisterPersistentTensor(entry.StrictUpperTwo, PersistentTensorRole.Constant);
+            engine.RegisterPersistentTensor(entry.StrictLowerTwo, PersistentTensorRole.Constant);
             engine.RegisterPersistentTensor(entry.Identity, PersistentTensorRole.Constant);
             for (int r = 0; r < entry.BasisRows.Length; r++)
             {
@@ -280,6 +287,19 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
             {
                 Tensor<T> offMask = transpose ? masks.WyOffTrans2 : masks.WyOffFwd2;
                 tMat = engine.TensorAdd(engine.TensorMultiply(gram, offMask), masks.TwoIdentity2);
+            }
+            else if (k == 3 || k == 4)
+            {
+                Tensor<T> nilpotent = engine.TensorMultiply(gram, masks.StrictUpperTwo);
+                Tensor<T> nSq = engine.TensorMatMul(nilpotent, nilpotent);
+                Tensor<T> oneMinusN = engine.TensorSubtract(masks.Identity, nilpotent);
+                Tensor<T> onePlusNSq = engine.TensorAdd(masks.Identity, nSq);
+                Tensor<T> series = engine.TensorMatMul(oneMinusN, onePlusNSq);
+                tMat = engine.TensorMultiplyScalar(series, two);
+                if (transpose)
+                {
+                    tMat = engine.TensorTranspose(tMat);
+                }
             }
             else
             {
@@ -422,6 +442,20 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
                 Tensor<T> offMask = transpose ? masks.WyOffTrans2 : masks.WyOffFwd2;
                 tMat = engine.TensorAdd(engine.TensorMultiply(gram, offMask), masks.TwoIdentity2);
             }
+            else if (k == 3 || k == 4)
+            {
+                // Exact factored 3x3 / 4x4 nilpotent inverse: N^4 == 0 identically, so (I + N)^-1 = (I - N)(I + N^2)
+                // with zero coefficient growth (entries bounded by O(1), safe in Half/FP32) and only 2 tiny GEMMs vs 6-9.
+                // Because (I - N) and (I + N^2) commute identically, T^T = 2 * (I - N^T)(I + (N^T)^2) where N^T uses the
+                // symmetric lower triangle of gram = UHat * UHat^T without launching an explicit TensorTranspose.
+                Tensor<T> triMask = transpose ? masks.StrictLowerTwo : masks.StrictUpperTwo;
+                Tensor<T> nilpotent = engine.TensorMultiply(gram, triMask);
+                Tensor<T> nSq = engine.TensorMatMul(nilpotent, nilpotent);
+                Tensor<T> oneMinusN = engine.TensorSubtract(masks.Identity, nilpotent);
+                Tensor<T> onePlusNSq = engine.TensorAdd(masks.Identity, nSq);
+                Tensor<T> series = engine.TensorMatMul(oneMinusN, onePlusNSq);
+                tMat = engine.TensorMultiplyScalar(series, two);
+            }
             else
             {
                 Tensor<T> nilpotent = engine.TensorMultiply(gram, masks.StrictUpperTwo);
@@ -449,9 +483,9 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
                 }
             }
 
+            Tensor<T> bFactor = engine.TensorMatMul(tMat, uHat);
             Tensor<T> proj = engine.TensorMatMul(current, uHatCol);
-            Tensor<T> mixed = engine.TensorMatMul(proj, tMat);
-            Tensor<T> outer = engine.TensorMatMul(mixed, uHat);
+            Tensor<T> outer = engine.TensorMatMul(proj, bFactor);
             current = engine.TensorSubtract(current, outer);
         }
 
@@ -461,13 +495,9 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
     }
 
     /// <summary>
-    /// Returns <c>u_j / sqrt(max(||u_j||^2, floor))</c> for each reflector row without forming <c>||u_j||^2</c> in T.
-    /// Squaring in T overflows Half once a row norm passes 256 (256^2 = 65536 &gt; 65504), which made the
-    /// denominator infinite and the reflector the identity. Each row is first divided by its largest magnitude
-    /// <c>c_j</c>, so every square is at most 1 and the row sum is at most D. Because
-    /// <c>(u / c) / sqrt(max(||u / c||^2, floor / c^2)) = u / sqrt(max(||u||^2, floor))</c> for any c &gt; 0, the
-    /// values are those of the unscaled formula, and with c detached so are the gradients. c is held at least
-    /// <c>sqrt(floor) / 16</c>, which keeps <c>floor / c^2</c> at most 256 and maps a zero row to 0 (identity).
+    /// Returns <c>u_j / sqrt(max(||u_j||^2, floor))</c> for each reflector row without forming <c>||u_j||^2</c> in narrow
+    /// floating-point types. Squaring in Half overflows once a row norm passes 256 (256^2 = 65536 &gt; 65504); float and
+    /// double have wide exponent ranges (3.4e38 / 1.8e308) and execute the direct 5-op squared-norm reduction.
     /// </summary>
     private static double ReflectorNormFloor()
     {
@@ -482,8 +512,19 @@ public sealed partial class HouseholderSubspaceLayer<T> : LayerBase<T>, IShapeCo
     private static Tensor<T> NormalizeReflectorRows(IEngine engine, Tensor<T> reflectors, double floorValue)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
+        if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+        {
+            Tensor<T> sq = engine.ReduceSum(engine.TensorMultiply(reflectors, reflectors), [1], keepDims: true);
+            Tensor<T> safeDenom = engine.TensorMax(sq, numOps.FromDouble(floorValue));
+            return engine.TensorMultiply(reflectors, engine.TensorRsqrt(safeDenom));
+        }
+
         double sqrtFloor = Math.Sqrt(floorValue);
-        Tensor<T> rowMaxAbs = engine.StopGradient(engine.ReduceMax(engine.TensorAbs(reflectors), [1], keepDims: true));
+        Tensor<T> rawRowMaxAbs = engine.ReduceMax(engine.TensorAbs(reflectors), [1], keepDims: true);
+        bool needsDetach = !AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>.IsSuppressed
+            && (AiDotNet.Tensors.Engines.Autodiff.DifferentiableOps.IsRecording<T>()
+                || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive);
+        Tensor<T> rowMaxAbs = needsDetach ? engine.StopGradient(rawRowMaxAbs) : rawRowMaxAbs;
         Tensor<T> rowScale = engine.TensorMax(rowMaxAbs, numOps.FromDouble(sqrtFloor / 16.0));
         Tensor<T> scaled = engine.TensorDivide(reflectors, rowScale);
         Tensor<T> scaledSq = engine.ReduceSum(engine.TensorMultiply(scaled, scaled), [1], keepDims: true);

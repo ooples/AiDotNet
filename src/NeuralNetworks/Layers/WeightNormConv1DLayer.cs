@@ -137,6 +137,22 @@ public partial class WeightNormConv1DLayer<T> : LayerBase<T>, IShapeContract
         Engine.InvalidatePersistentTensor(_bias);
     }
 
+    private static readonly Func<AiDotNet.Tensors.Engines.IEngine, Tensor<T>, Tensor<T>, double, Tensor<T>>? s_fusedWeightNorm =
+        BindWeightNorm();
+
+    private static Func<AiDotNet.Tensors.Engines.IEngine, Tensor<T>, Tensor<T>, double, Tensor<T>>? BindWeightNorm()
+    {
+        var operation = typeof(AiDotNet.Tensors.Engines.IEngine).GetMethod("TensorWeightNorm");
+        if (operation is null) return null;
+        try
+        {
+            return OptionalEngineOperation.Bind<Func<AiDotNet.Tensors.Engines.IEngine, Tensor<T>, Tensor<T>, double, Tensor<T>>>(
+                operation.MakeGenericMethod(typeof(T)));
+        }
+        catch (NotSupportedException) { return null; }
+        catch (ArgumentException) { return null; }
+    }
+
     private static Tensor<T> ComputeWeightNormalizedKernel(
         AiDotNet.Tensors.Engines.IEngine engine,
         Tensor<T> direction,
@@ -145,10 +161,24 @@ public partial class WeightNormConv1DLayer<T> : LayerBase<T>, IShapeContract
         int inChannels,
         int kernelSize)
     {
-        var squared = engine.TensorMultiply(direction, direction);
-        var norm = engine.TensorSqrt(engine.ReduceSum(squared, new[] { 1, 2, 3 }, keepDims: true));
-        var scale = engine.TensorDivide(engine.Reshape(length, new[] { outChannels, 1, 1, 1 }), norm);
-        return engine.TensorMultiply(direction, engine.TensorTile(scale, new[] { 1, inChannels, 1, kernelSize }));
+        const double epsilon = 1e-24;
+        Tensor<T> kernel;
+        if (s_fusedWeightNorm is { } normalize)
+        {
+            kernel = normalize(engine, direction, length, epsilon);
+        }
+        else
+        {
+            int per = inChannels * kernelSize;
+            var matrix = engine.Reshape(direction, new[] { outChannels, per });
+            var squared = engine.TensorMultiply(matrix, matrix);
+            var norm = engine.TensorSqrt(engine.ReduceSum(squared, new[] { 1 }, keepDims: true));
+            var scale = engine.TensorDivide(engine.Reshape(length, new[] { outChannels, 1 }), norm);
+            kernel = engine.Reshape(engine.TensorMultiply(matrix, scale), new[] { outChannels, inChannels, 1, kernelSize });
+        }
+
+        engine.InvalidatePersistentTensor(kernel);
+        return kernel;
     }
 
     /// <inheritdoc />
@@ -170,11 +200,16 @@ public partial class WeightNormConv1DLayer<T> : LayerBase<T>, IShapeContract
             : ComputeWeightNormalizedKernel(Engine, _direction, _length, outCh, inCh, kSize);
 
         var input4D = Engine.Reshape(input, new[] { input.Shape[0], _inChannels, 1, input.Shape[2] });
-        var conv = Engine.Conv2D(input4D, kernel, new[] { 1, 1 }, new[] { 0, _padding }, new[] { 1, _dilation });
-        int batch = conv.Shape[0], time = conv.Shape[3];
-        var bias = Engine.TensorTile(Engine.Reshape(_bias, new[] { 1, _outChannels, 1, 1 }), new[] { batch, 1, 1, time });
-        var output = Engine.TensorAdd(conv, bias);
-        return Engine.Reshape(output, new[] { batch, _outChannels, time });
+        var biased = Engine.FusedConv2D(
+            input4D,
+            kernel,
+            _bias,
+            1, 1,
+            0, _padding,
+            1, _dilation,
+            AiDotNet.Tensors.Engines.FusedActivationType.None);
+        int batch = biased.Shape[0], time = biased.Shape[3];
+        return Engine.Reshape(biased, new[] { batch, _outChannels, time });
     }
 
     /// <inheritdoc />

@@ -343,28 +343,77 @@ public partial class FlashAttentionLayer<T> : LayerBase<T>, IShapeContract
         _originalInputShape = input._shape;
         var input3D = NormalizeTo3D(input, out int batchSize, out int sequenceLength, out int embeddingDimension);
 
-        // Every shape + projection op goes through Engine so the gradient tape
-        // records the forward chain. The previous implementation used direct
-        // Tensor<T>.Multiply / .Reshape / .Transpose / .Add, which bypassed the
-        // tape and left the attention block's weights with zero gradient on
-        // every diffusion training step.
+        // Compute scale factor for attention (null lets IEngine use 1/sqrt(headDim))
+        double? scale = _config.ScaleFactor.HasValue
+            ? (double)_config.ScaleFactor.Value
+            : null;
 
-        // Project input to Q, K, V via tape-tracked matmul.
-        // input3D is [batch, seq, embed]; weights are [embed, embed].
-        // Engine.TensorMatMul handles the any-rank generalization.
-        var queries = Engine.TensorMatMul(input3D, _queryWeights);
-        var keys = Engine.TensorMatMul(input3D, _keyWeights);
-        var values = Engine.TensorMatMul(input3D, _valueWeights);
+        // Stateless unmasked self-attention inference fast path: single fused MultiHeadAttentionForward op
+        // matching MultiHeadAttentionLayer.TryFusedAttentionInference (packed QKV + Flash/ShortAttention + Wo).
+        if (!IsTrainingMode
+            && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
+            && _ropeLayer == null
+            && _alibiLayer == null
+            && !_config.UseCausalMask
+            && !scale.HasValue
+            && embeddingDimension == _embeddingDimension
+            && _headCount > 0
+            && embeddingDimension % _headCount == 0
+            && _queryWeights.Rank == 2
+            && _queryWeights.Shape[0] > 0)
+        {
+            var fused = Engine.MultiHeadAttentionForward(
+                input3D, _queryWeights, _keyWeights, _valueWeights, _outputWeights, _headCount, mask: null);
+            Tensor<T> biased;
+            if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+                && (Engine is CpuEngine || Engine is DirectGpuTensorEngine))
+            {
+                Engine.TensorBroadcastAddInPlace(fused, _outputBias);
+                biased = fused;
+            }
+            else
+            {
+                biased = Engine.TensorAdd(fused, _outputBias);
+            }
+            var fusedActivated = ApplyActivation(biased);
+            return RestoreOriginalRank(fusedActivated, embeddingDimension);
+        }
+
+        // Flatten leading [batch, seq] to 2D [batch*seq, embed] before linear projections so compiled
+        // inference and training plans dispatch standard rank-2 GEMM specialization cleanly.
+        int flatRows = batchSize * sequenceLength;
+        var input2D = Engine.Reshape(input3D, new[] { flatRows, embeddingDimension });
+        var qFlat = Engine.TensorMatMul(input2D, _queryWeights);
+        var kFlat = Engine.TensorMatMul(input2D, _keyWeights);
+        var vFlat = Engine.TensorMatMul(input2D, _valueWeights);
+
+        // Head-interleaved fused attention (covers both causal and non-causal without head-split permutes
+        // or [B*H, S, S] score matrix materialization on float CPU/GPU engines).
+        if (typeof(T) == typeof(float) && _ropeLayer == null && _alibiLayer == null)
+        {
+            double coreScale = scale ?? (1.0 / Math.Sqrt(_headDimension));
+            var fusedContext = Engine.MultiHeadAttentionCore(
+                Engine.Reshape(qFlat, new[] { batchSize, sequenceLength, embeddingDimension }),
+                Engine.Reshape(kFlat, new[] { batchSize, sequenceLength, embeddingDimension }),
+                Engine.Reshape(vFlat, new[] { batchSize, sequenceLength, embeddingDimension }),
+                _headCount,
+                coreScale,
+                _config.UseCausalMask);
+            var context2D = Engine.Reshape(fusedContext, new[] { flatRows, embeddingDimension });
+            var projected2D = Engine.FusedLinear(context2D, _outputWeights, _outputBias, AiDotNet.Tensors.Engines.FusedActivationType.None);
+            var projected3D = Engine.Reshape(projected2D, new[] { batchSize, sequenceLength, embeddingDimension });
+            return RestoreOriginalRank(ApplyActivation(projected3D), embeddingDimension);
+        }
 
         // Reshape to [batch, heads, seq, headDim] via tape-tracked shape ops.
-        queries = Engine.TensorPermute(
-            Engine.Reshape(queries, new[] { batchSize, sequenceLength, _headCount, _headDimension }),
+        var queries = Engine.TensorPermute(
+            Engine.Reshape(qFlat, new[] { batchSize, sequenceLength, _headCount, _headDimension }),
             new[] { 0, 2, 1, 3 });
-        keys = Engine.TensorPermute(
-            Engine.Reshape(keys, new[] { batchSize, sequenceLength, _headCount, _headDimension }),
+        var keys = Engine.TensorPermute(
+            Engine.Reshape(kFlat, new[] { batchSize, sequenceLength, _headCount, _headDimension }),
             new[] { 0, 2, 1, 3 });
-        values = Engine.TensorPermute(
-            Engine.Reshape(values, new[] { batchSize, sequenceLength, _headCount, _headDimension }),
+        var values = Engine.TensorPermute(
+            Engine.Reshape(vFlat, new[] { batchSize, sequenceLength, _headCount, _headDimension }),
             new[] { 0, 2, 1, 3 });
 
         // Apply RoPE to Q and K if configured
@@ -372,11 +421,6 @@ public partial class FlashAttentionLayer<T> : LayerBase<T>, IShapeContract
         {
             (queries, keys) = _ropeLayer.ApplyRoPE(queries, keys, startPosition: 0);
         }
-
-        // Compute scale factor for attention (null lets IEngine use 1/sqrt(headDim))
-        double? scale = _config.ScaleFactor.HasValue
-            ? (double)_config.ScaleFactor.Value
-            : null;
 
         // Compute ALiBi bias if configured, passing it directly to the engine.
         // The engine natively supports additive attention bias.
@@ -391,10 +435,10 @@ public partial class FlashAttentionLayer<T> : LayerBase<T>, IShapeContract
         if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
         {
             double resolvedScale = scale ?? (1.0 / Math.Sqrt(_headDimension));
-            if (!_config.UseCausalMask && aliBiBias == null)
+            if (aliBiBias == null)
             {
                 attentionOutput = Engine.ScaledDotProductAttention(
-                    queries, keys, values, mask: null, scale: resolvedScale, out _);
+                    queries, keys, values, mask: null, scale: resolvedScale, isCausal: _config.UseCausalMask);
             }
             else
             {
@@ -410,16 +454,13 @@ public partial class FlashAttentionLayer<T> : LayerBase<T>, IShapeContract
                     Engine.BatchMatMul(q3, kT3),
                     NumOps.FromDouble(resolvedScale));
 
-                if (aliBiBias != null)
-                {
-                    var bias4 = aliBiBias.Rank == 3
-                        ? Engine.TensorBroadcastTo(
-                            Engine.Reshape(aliBiBias, new[] { 1, _headCount, seqQ, seqK }),
-                            new[] { batchSize, _headCount, seqQ, seqK })
-                        : aliBiBias;
-                    scores = Engine.TensorAdd(scores, Engine.Reshape(bias4, new[] { bh, seqQ, seqK }));
-                }
-                else if (_config.UseCausalMask)
+                var bias4 = aliBiBias.Rank == 3
+                    ? Engine.TensorBroadcastTo(
+                        Engine.Reshape(aliBiBias, new[] { 1, _headCount, seqQ, seqK }),
+                        new[] { batchSize, _headCount, seqQ, seqK })
+                    : aliBiBias;
+                scores = Engine.TensorAdd(scores, Engine.Reshape(bias4, new[] { bh, seqQ, seqK }));
+                if (_config.UseCausalMask)
                 {
                     Tensor<T> causalPlane;
                     using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
@@ -466,13 +507,18 @@ public partial class FlashAttentionLayer<T> : LayerBase<T>, IShapeContract
 
         // Reshape back to [batch, seq, embedding] via tape-tracked shape ops.
         var permutedOut = Engine.TensorPermute(attentionOutput, new[] { 0, 2, 1, 3 });
-        attentionOutput = Engine.Reshape(permutedOut, new[] { batchSize, sequenceLength, embeddingDimension });
+        var outFlat = Engine.Reshape(permutedOut, new[] { flatRows, embeddingDimension });
 
-        // Output projection with broadcast bias add — all tape-tracked.
-        var projected = Engine.TensorMatMul(attentionOutput, _outputWeights);
-        var output = Engine.TensorAdd(projected, _outputBias);
+        // Output projection with broadcast bias add — all tape-tracked via 2D GEMM.
+        var projectedFlat = Engine.TensorMatMul(outFlat, _outputWeights);
+        var biasedFlat = Engine.TensorAdd(projectedFlat, _outputBias);
+        var output = Engine.Reshape(biasedFlat, new[] { batchSize, sequenceLength, embeddingDimension });
         var activated = ApplyActivation(output);
+        return RestoreOriginalRank(activated, embeddingDimension);
+    }
 
+    private Tensor<T> RestoreOriginalRank(Tensor<T> activated, int embeddingDimension)
+    {
         if (_originalInputShape == null || _originalInputShape.Length == 3)
         {
             return activated;

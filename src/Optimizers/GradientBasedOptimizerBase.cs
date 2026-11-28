@@ -3596,12 +3596,17 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                     float clipScalar = TapeStepGradientClipNorm > 0.0
                         ? (float)TapeStepGradientClipNorm
                         : 0f;
-                    float wdScalar = this is Fused.IFusedOptimizerSpec fusedSpec && fusedSpec.TryGetFusedOptimizerConfig(out var fCfg)
-                        ? (float)fCfg.WeightDecay
-                        : 0f;
-                    float b1Scalar = this is Fused.IFusedOptimizerSpec fs1 && fs1.TryGetFusedOptimizerConfig(out var fc1) ? (float)fc1.Beta1 : 0f;
-                    float b2Scalar = this is Fused.IFusedOptimizerSpec fs2 && fs2.TryGetFusedOptimizerConfig(out var fc2) ? (float)fc2.Beta2 : 0f;
-                    float epsScalar = this is Fused.IFusedOptimizerSpec fs3 && fs3.TryGetFusedOptimizerConfig(out var fc3) ? (float)fc3.Epsilon : 1e-8f;
+                    float wdScalar = 0f;
+                    float b1Scalar = 0f;
+                    float b2Scalar = 0f;
+                    float epsScalar = 1e-8f;
+                    if (this is Fused.IFusedOptimizerSpec fusedSpec && fusedSpec.TryGetFusedOptimizerConfig(out var fCfg))
+                    {
+                        wdScalar = (float)fCfg.WeightDecay;
+                        b1Scalar = (float)fCfg.Beta1;
+                        b2Scalar = (float)fCfg.Beta2;
+                        epsScalar = (float)fCfg.Epsilon;
+                    }
                     _gpuScalarBuffer.EnsureUpdated(
                         scalarBackend,
                         (float)GetCurrentLearningRate(),

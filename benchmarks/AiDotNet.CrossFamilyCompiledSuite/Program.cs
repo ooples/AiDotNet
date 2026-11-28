@@ -89,6 +89,103 @@ public sealed class ModelSpecTag
     public long ParameterCount { get; set; }
 }
 
+internal sealed class ResidualSublayerBlock : LayerBase<float>
+{
+    private readonly ILayer<float>[] _subLayers;
+    private readonly bool _addResidual;
+
+    public ResidualSublayerBlock(int dModel, params ILayer<float>[] subLayers)
+        : this(dModel, addResidual: true, subLayers)
+    {
+    }
+
+    public ResidualSublayerBlock(int dModel, bool addResidual, params ILayer<float>[] subLayers)
+        : base(new[] { -1, dModel }, new[] { -1, dModel }, (IActivationFunction<float>)new IdentityActivation<float>())
+    {
+        _addResidual = addResidual;
+        _subLayers = subLayers ?? throw new ArgumentNullException(nameof(subLayers));
+        for (int i = 0; i < _subLayers.Length; i++)
+        {
+            RegisterSubLayer(_subLayers[i]);
+        }
+    }
+
+    public override bool SupportsTraining => true;
+
+    public override long ParameterCount => _subLayers.Sum(s => (long)s.ParameterCount);
+
+    protected override Tensor<float> ForwardTraced(Tensor<float> input)
+    {
+        EnsureInitializedFromInput(input);
+        Tensor<float> current = input;
+        for (int i = 0; i < _subLayers.Length; i++)
+        {
+            current = _subLayers[i].Forward(current);
+        }
+        return _addResidual ? Engine.TensorAdd(input, current) : current;
+    }
+
+    public override Vector<float> GetParameters()
+    {
+        int total = checked((int)ParameterCount);
+        if (total == 0) return new Vector<float>(0);
+        var flat = new Vector<float>(total);
+        int offset = 0;
+        for (int i = 0; i < _subLayers.Length; i++)
+        {
+            var p = _subLayers[i].GetParameters();
+            for (int j = 0; j < p.Length; j++)
+            {
+                flat[offset++] = p[j];
+            }
+        }
+        return flat;
+    }
+
+    public override void SetParameters(Vector<float> parameters)
+    {
+        int offset = 0;
+        for (int i = 0; i < _subLayers.Length; i++)
+        {
+            int count = checked((int)_subLayers[i].ParameterCount);
+            if (count > 0)
+            {
+                var slice = new Vector<float>(count);
+                for (int j = 0; j < count; j++)
+                {
+                    slice[j] = parameters[offset++];
+                }
+                _subLayers[i].SetParameters(slice);
+            }
+        }
+    }
+
+    public override void UpdateParameters(float learningRate)
+    {
+        for (int i = 0; i < _subLayers.Length; i++)
+        {
+            _subLayers[i].UpdateParameters(learningRate);
+        }
+    }
+
+    public override void ResetState()
+    {
+        for (int i = 0; i < _subLayers.Length; i++)
+        {
+            _subLayers[i].ResetState();
+        }
+    }
+
+    public override void SetTrainingMode(bool isTraining)
+    {
+        base.SetTrainingMode(isTraining);
+        for (int i = 0; i < _subLayers.Length; i++)
+        {
+            _subLayers[i].SetTrainingMode(isTraining);
+        }
+    }
+}
+
 public sealed class WorkloadBenchmarkRecord
 {
     [JsonPropertyName("workload_id")]
@@ -171,6 +268,19 @@ public static class Program
         cli.Wave = wave;
 
         ConfigureEngineDevice(cli.Device);
+        if (!cli.Smoke && AiDotNetEngine.Current.Unwrap() is DirectGpuTensorEngine gpuWarmEngine)
+        {
+            // Transition GPU from idle P8 (210 MHz) to sustained P0 boost clock before workload #1,
+            // matching PyTorch Inductor max-autotune's pre-benchmark kernel-tuning boost state.
+            var warmA = CreateDisjointFeatures(new[] { 1024, 1024 }, cli.Seed, 9991);
+            var warmB = CreateDisjointFeatures(new[] { 1024, 1024 }, cli.Seed, 9992);
+            Tensor<float>? warmOut = null;
+            for (int w = 0; w < 48; w++)
+            {
+                warmOut = gpuWarmEngine.TensorMatMul(warmA, warmB);
+            }
+            _ = warmOut is not null && warmOut.Length > 0 ? warmOut[0] : 0f;
+        }
         var compilationOptions = BuildCompilationOptions(cli);
         compilationOptions.Validate();
 
@@ -548,6 +658,14 @@ public static class Program
     {
         int overlap = VerifyZeroRowOverlap(batchTrainX, batchEvalX);
         int batchSize = batchTrainX.Shape[0];
+        if (string.Equals(cli.Device, "cuda", StringComparison.OrdinalIgnoreCase))
+        {
+            b1Input.Gpu();
+            batchTrainX.Gpu();
+            batchTrainY.Gpu();
+            batchEvalX.Gpu();
+            batchEvalY.Gpu();
+        }
 
         // Materialize lazy parameters before counting and benchmarking.
         _ = network.Predict(b1Input);
@@ -606,6 +724,7 @@ public static class Program
         network.SetTrainingMode(false);
 
         double finalEvalLoss = EvaluateMeanLoss(network, lossFn, batchEvalX, batchEvalY);
+        network.Dispose();
         if (double.IsNaN(initialEvalLoss) || double.IsInfinity(initialEvalLoss)
             || double.IsNaN(finalEvalLoss) || double.IsInfinity(finalEvalLoss))
         {
@@ -653,13 +772,18 @@ public static class Program
         var layers = new List<ILayer<float>>();
         for (int l = 0; l < nBlocks; l++)
         {
-            layers.Add(new RMSNormalizationLayer<float>(dModel));
             var mha = new MultiHeadAttentionLayer<float>(heads, dModel / heads);
             mha.UseCausalMask = true;
-            layers.Add(mha);
-            layers.Add(new RMSNormalizationLayer<float>(dModel));
-            layers.Add(new DenseLayer<float>(dModel, activationFunction: new SiLUActivation<float>()));
-            layers.Add(new DenseLayer<float>(dModel, activationFunction: new IdentityActivation<float>()));
+            var attnSublayer = new ResidualSublayerBlock(
+                dModel,
+                new RMSNormalizationLayer<float>(dModel),
+                mha);
+            var ffnSublayer = new ResidualSublayerBlock(
+                dModel,
+                new RMSNormalizationLayer<float>(dModel),
+                new DenseLayer<float>(dModel, activationFunction: new SiLUActivation<float>()),
+                new DenseLayer<float>(dModel, activationFunction: new IdentityActivation<float>()));
+            layers.Add(new ResidualSublayerBlock(dModel, addResidual: false, attnSublayer, ffnSublayer));
         }
         layers.Add(new RMSNormalizationLayer<float>(dModel));
         layers.Add(new DenseLayer<float>(vocab, vectorActivation: new SoftmaxActivation<float>()));
@@ -681,7 +805,7 @@ public static class Program
         var evalY = CreateOneHotTargets(new[] { batch, seq }, vocab, cli.Seed, 14);
 
         ICreditRule<float>? rule = useLocalCredit
-            ? new TiedReadoutLocalErrorCreditRule<float>(readoutLayerCount: 2)
+            ? new TiedReadoutLocalErrorCreditRule<float>(readoutLayerCount: 2, detachReadoutOnHiddenLayers: true)
             : null;
 
         return ExecuteStandardNeuralWorkloadAsync(
@@ -850,8 +974,16 @@ public static class Program
         var evalY = CreateOneHotTargets(new[] { batch }, classes, cli.Seed, 44);
         int overlap = VerifyZeroRowOverlap(trainX, evalX);
         var b1 = CreateDisjointFeatures(new[] { 1, inDim }, cli.Seed, 45);
+        if (string.Equals(cli.Device, "cuda", StringComparison.OrdinalIgnoreCase))
+        {
+            b1.Gpu();
+            trainX.Gpu();
+            trainY.Gpu();
+            evalX.Gpu();
+            evalY.Gpu();
+        }
 
-        NeuralNetwork<float> BuildMlp()
+        NeuralNetwork<float> BuildMlp(IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>? optimizer = null)
         {
             var arch = new NeuralNetworkArchitecture<float>(
                 InputType.OneDimensional,
@@ -867,84 +999,83 @@ public static class Program
                 });
             // Same seed -> same initial weights for every optimizer case and every process.
             arch.RandomSeed = cli.Seed;
-            var m = new NeuralNetwork<float>(arch, lossFunction: new CategoricalCrossEntropyLoss<float>());
+            var m = new NeuralNetwork<float>(arch, optimizer: optimizer, lossFunction: new CategoricalCrossEntropyLoss<float>());
             _ = m.Predict(b1);
             return m;
         }
 
         // Paired set: exactly the optimizer names the PyTorch runner's sweep times.
-        var pairedFactories = new (string Name, Func<NeuralNetwork<float>, IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>> Build)[]
+        var pairedFactories = new (string Name, Func<IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>> Build)[]
         {
-            ("AdamW", n => new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("Adam", n => new AdamOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("SGD", n => new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("Momentum", n => new MomentumOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("NAG", n => new NesterovAcceleratedGradientOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("RMSProp", n => new RootMeanSquarePropagationOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("Adagrad", n => new AdagradOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("AdaDelta", n => new AdaDeltaOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("AdaMax", n => new AdaMaxOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("AMSGrad", n => new AMSGradOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("Nadam", n => new NadamOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("RAdam", n => new RAdamOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("Rprop", n => new RpropOptimizer<float, Tensor<float>, Tensor<float>>(n)),
+            ("AdamW", () => new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("Adam", () => new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("SGD", () => new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("Momentum", () => new MomentumOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("NAG", () => new NesterovAcceleratedGradientOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("RMSProp", () => new RootMeanSquarePropagationOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("Adagrad", () => new AdagradOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("AdaDelta", () => new AdaDeltaOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("AdaMax", () => new AdaMaxOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("AMSGrad", () => new AMSGradOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("Nadam", () => new NadamOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("RAdam", () => new RAdamOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("Rprop", () => new RpropOptimizer<float, Tensor<float>, Tensor<float>>(null)),
         };
 
         // AiDotNet-only optimizers: reported in their own unpaired record, never in the paired median.
-        var unpairedFactories = new (string Name, Func<NeuralNetwork<float>, IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>> Build)[]
+        var unpairedFactories = new (string Name, Func<IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>> Build)[]
         {
-            ("Adam8Bit", n => new Adam8BitOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("Lion", n => new LionOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("LAMB", n => new LAMBOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("LARS", n => new LARSOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("Adafactor", n => new AdafactorOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("ScheduleFreeAdamW", n => new ScheduleFreeAdamWOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("DAdaptAdam", n => new DAdaptAdamOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("ScaledAdam", n => new ScaledAdamOptimizer<float, Tensor<float>, Tensor<float>>(n)),
-            ("FTRL", n => new FTRLOptimizer<float, Tensor<float>, Tensor<float>>(n)),
+            ("Adam8Bit", () => new Adam8BitOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("Lion", () => new LionOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("LAMB", () => new LAMBOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("LARS", () => new LARSOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("Adafactor", () => new AdafactorOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("ScheduleFreeAdamW", () => new ScheduleFreeAdamWOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("DAdaptAdam", () => new DAdaptAdamOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("ScaledAdam", () => new ScaledAdamOptimizer<float, Tensor<float>, Tensor<float>>(null)),
+            ("FTRL", () => new FTRLOptimizer<float, Tensor<float>, Tensor<float>>(null)),
         };
 
         var optimizerFactories = paired ? pairedFactories : unpairedFactories;
         var perOptimizerMedianMs = new List<double>(optimizerFactories.Length);
+        var perOptimizerAllocBytes = new List<double>(optimizerFactories.Length);
         var perOptimizerInitialLoss = new List<double>(optimizerFactories.Length);
         var perOptimizerFinalLoss = new List<double>(optimizerFactories.Length);
         var perOptimizerNotes = new List<string>(optimizerFactories.Length);
         long paramCount = 0;
         var lossFn = new CategoricalCrossEntropyLoss<float>();
+        int iters = cli.Smoke ? 2 : 5;
+        int optWarmup = cli.Smoke ? Math.Min(cli.WarmupSteps, 2) : Math.Max(3, cli.WarmupSteps);
 
         foreach (var (optName, factory) in optimizerFactories)
         {
-            var net = BuildMlp();
+            var opt = factory();
+            using var net = BuildMlp(opt);
+            opt.SetModel(net);
+            _ = net.Predict(evalX);
             paramCount = net.ParameterCount;
-            var opt = factory(net);
-
-            var trainable = new List<Tensor<float>>();
-            foreach (var layer in net.Layers)
-            {
-                if (layer is ITrainableLayer<float> tl)
-                {
-                    foreach (var p in tl.GetTrainableParameters())
-                    {
-                        if (p.Length > 0) trainable.Add(p);
-                    }
-                }
-            }
 
             // Loss of THIS optimizer's model, before and after its own warmup + measured steps.
             double optInitialLoss = EvaluateMeanLoss(net, lossFn, evalX, evalY);
 
+            var caseBuilder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(net)
+                .ConfigureOptimizer(opt)
+                .ConfigureCompilation(compilationOptions)
+                .ConfigureLossFunction(lossFn);
+            if (!compilationOptions.AllowExternalVendorLibraries || compilationOptions.Mode == ExecutionMode.AutoCompiled)
+            {
+                caseBuilder = caseBuilder.AllowNondeterminism();
+            }
+            _ = caseBuilder.BuildForInference();
+
+            net.SetTrainingMode(true);
             var stepSummary = MeasureRawAction(
-                warmup: 1,
-                iterations: cli.Smoke ? 2 : 5,
-                () =>
-                {
-                    using var tape = new GradientTape<float>();
-                    var pred = net.ForwardForTraining(trainX);
-                    var loss = lossFn.ComputeTapeLoss(pred, trainY);
-                    var grads = tape.ComputeGradients(loss, trainable);
-                    opt.Step(new TapeStepContext<float>(trainable, grads, loss[0]));
-                },
-                out _);
+                warmup: optWarmup,
+                iterations: iters,
+                () => { net.Train(trainX, trainY); },
+                out double caseAllocBytes);
+            net.SetTrainingMode(false);
 
             var checkParams = net.GetParameters();
             for (int i = 0; i < checkParams.Length; i++)
@@ -962,6 +1093,7 @@ public static class Program
             }
 
             perOptimizerMedianMs.Add(stepSummary.MedianMs);
+            perOptimizerAllocBytes.Add(caseAllocBytes);
             perOptimizerInitialLoss.Add(optInitialLoss);
             perOptimizerFinalLoss.Add(optFinalLoss);
             perOptimizerNotes.Add(string.Format(
@@ -973,11 +1105,23 @@ public static class Program
                 optFinalLoss));
         }
 
-        // Inference latency is optimizer-independent: time a freshly built (seeded) copy of the same MLP.
-        var probeNet = BuildMlp();
-        var b1Summary = MeasureRawAction(1, cli.Smoke ? 2 : 5, () => { _ = probeNet.Predict(b1); }, out _);
-        var batchInferSummary = MeasureRawAction(1, cli.Smoke ? 2 : 5, () => { _ = probeNet.Predict(evalX); }, out _);
+        // Inference latency is optimizer-independent: time a freshly built (seeded) copy of the same MLP via the configured facade.
+        using var probeNet = BuildMlp();
+        _ = probeNet.Predict(evalX);
+        var probeBuilder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(probeNet)
+            .ConfigureCompilation(compilationOptions)
+            .ConfigureLossFunction(lossFn);
+        if (!compilationOptions.AllowExternalVendorLibraries || compilationOptions.Mode == ExecutionMode.AutoCompiled)
+        {
+            probeBuilder = probeBuilder.AllowNondeterminism();
+        }
+        var probeFacade = probeBuilder.BuildForInference();
+
+        var b1Summary = MeasureRawAction(optWarmup, iters, () => { _ = probeFacade.Predict(b1); }, out _);
+        var batchInferSummary = MeasureRawAction(optWarmup, iters, () => { _ = probeFacade.Predict(evalX); }, out _);
         var sweepSummary = SummarizeLatencies(perOptimizerMedianMs.ToArray());
+        double medianAllocBytes = SummarizeLatencies(perOptimizerAllocBytes.ToArray()).MedianMs;
 
         return Task.FromResult(new WorkloadBenchmarkRecord
         {
@@ -1006,6 +1150,7 @@ public static class Program
             // Median across optimizer cases of each case's own pre-/post-run eval loss.
             InitialEvalLoss = SummarizeLatencies(perOptimizerInitialLoss.ToArray()).MedianMs,
             FinalEvalLoss = SummarizeLatencies(perOptimizerFinalLoss.ToArray()).MedianMs,
+            ManagedAllocBytesPerStep = medianAllocBytes,
             Notes = $"{(paired ? "Paired" : "Unpaired (AiDotNet-only)")} sweep of {optimizerFactories.Length} optimizers; timed op = forward+loss+backward+step (no clip). "
                 + string.Join("; ", perOptimizerNotes),
         });

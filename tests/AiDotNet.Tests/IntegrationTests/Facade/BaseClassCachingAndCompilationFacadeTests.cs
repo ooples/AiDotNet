@@ -819,4 +819,130 @@ public sealed class BaseClassCachingAndCompilationFacadeTests
         var after = net.GetParameters();
         for (int i = 0; i < y.Length; i++) Assert.Equal(y[i], after[i]);
     }
+
+    [Fact]
+    public void CompiledNeuralPredictor_WithDerivedWeightLayers_InvalidatesOnAllMutations_AndExportsPortably()
+    {
+        const int dim = 16;
+        const int classes = 4;
+        var hhFwd = new HouseholderSubspaceLayer<float>(dim, numReflectors: 4, transpose: false);
+        var rms = new RMSNormalizationLayer<float>(dim);
+        var head = new DenseLayer<float>(classes, activationFunction: new IdentityActivation<float>());
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.MultiClassClassification,
+            complexity: NetworkComplexity.Simple,
+            inputSize: dim,
+            outputSize: classes,
+            layers: new List<ILayer<float>>
+            {
+                new InputLayer<float>(dim),
+                hhFwd,
+                rms,
+                head,
+            });
+
+        var net = new NeuralNetwork<float>(arch, lossFunction: new CategoricalCrossEntropyLoss<float>());
+        var x1 = CreateSeededTensor(new[] { 3, dim }, seed: 2101);
+        var x2 = CreateSeededTensor(new[] { 5, dim }, seed: 2102);
+        _ = net.Predict(x1);
+
+        var result = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(net)
+            .ConfigureCompilation(CompilationOptions.MaxAutotune)
+            .BuildForInference();
+
+        var p0 = result.Predict(x1);
+        Assert.True(MaxAbsDiff(net.Predict(x1), p0) <= 1e-5f);
+        Assert.True(MaxAbsDiff(net.Predict(x2), result.Predict(x2)) <= 1e-5f);
+
+        // 1. Network-level SetParameters invalidates derived-cache compiled plan.
+        var vec = net.GetParameters();
+        for (int i = 0; i < vec.Length; i++) vec[i] = -0.7f * vec[i] + 0.03f;
+        net.SetParameters(vec);
+        var p1 = result.Predict(x1);
+        Assert.True(MaxAbsDiff(p0, p1) > 1e-4f);
+        Assert.True(MaxAbsDiff(net.Predict(x1), p1) <= 1e-5f);
+
+        // 2. Layer-level SetParameters invalidates derived-cache compiled plan.
+        var hhVec = hhFwd.GetParameters();
+        for (int i = 0; i < hhVec.Length; i++) hhVec[i] = hhVec[i] * 0.5f - 0.11f;
+        hhFwd.SetParameters(hhVec);
+        var p2 = result.Predict(x1);
+        Assert.True(MaxAbsDiff(p1, p2) > 1e-4f);
+        Assert.True(MaxAbsDiff(net.Predict(x1), p2) <= 1e-5f);
+
+        // 3. Direct in-place parameter tensor element mutation (advancing Tensor.Version only) invalidates compiled plan.
+        var hhParam = hhFwd.GetTrainableParameters()[0];
+        hhParam.SetFlat(0, hhParam.GetFlat(0) + 1.25f);
+        var p3 = result.Predict(x1);
+        Assert.True(MaxAbsDiff(p2, p3) > 1e-4f);
+        Assert.True(MaxAbsDiff(net.Predict(x1), p3) <= 1e-5f);
+
+        // 4. Portable ProgramPackage serialization round-trip reuses embedded target without recompiling.
+        var restored = new AiDotNet.Models.Results.AiModelResult<float, Tensor<float>, Tensor<float>>();
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
+        {
+            byte[] bytes = result.Serialize();
+            restored.Deserialize(bytes);
+        }
+        Assert.NotEmpty(result.CompiledProgram);
+        Assert.True(MaxAbsDiff(net.Predict(x1), restored.Predict(x1)) <= 1e-5f);
+        Assert.False(restored.CompiledPlansChanged);
+    }
+
+    [Fact]
+    public void CompiledLocalCreditTraining_ViaAiModelBuilder_UpdatesWeightsCleanlyAcrossSteps()
+    {
+        const int rows = 12;
+        const int dim = 12;
+        const int classes = 4;
+        var (x, y) = CreateClassificationDataset(rows, dim, classes, seed: 2201);
+
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.MultiClassClassification,
+            complexity: NetworkComplexity.Simple,
+            inputSize: dim,
+            outputSize: classes,
+            layers: new List<ILayer<float>>
+            {
+                new InputLayer<float>(dim),
+                new DenseLayer<float>(dim, activationFunction: new TanhActivation<float>()),
+                new RMSNormalizationLayer<float>(dim),
+                new DenseLayer<float>(classes, vectorActivation: new SoftmaxActivation<float>()),
+            });
+
+        var net = new NeuralNetwork<float>(arch, lossFunction: new CategoricalCrossEntropyLoss<float>());
+        _ = net.Predict(x);
+        var before = net.GetParameters().Clone();
+
+        var opt = new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(
+            net,
+            new AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.02 });
+
+        var result = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(net)
+            .ConfigureOptimizer(opt)
+            .ConfigureCreditRule(new TiedReadoutLocalErrorCreditRule<float>(readoutLayerCount: 1))
+            .ConfigureCompilation(CompilationOptions.MaxAutotune)
+            .ConfigureLossFunction(new CategoricalCrossEntropyLoss<float>())
+            .BuildForInference();
+
+        for (int step = 0; step < 6; step++)
+        {
+            net.Train(x, y);
+        }
+
+        var after = net.GetParameters();
+        double deltaSq = 0.0;
+        for (int i = 0; i < after.Length; i++)
+        {
+            Assert.False(float.IsNaN(after[i]) || float.IsInfinity(after[i]));
+            double d = after[i] - before[i];
+            deltaSq += d * d;
+        }
+        Assert.True(deltaSq > 1e-6);
+        Assert.True(MaxAbsDiff(net.Predict(x), result.Predict(x)) <= 1e-5f);
+    }
 }

@@ -625,10 +625,11 @@ internal static class LocalObjectiveGradientComputer<T>
             // Depth-stacked single-GEMM readout fast path: instead of launching m separate memory-bound
             // [rows, D] x [D, V] (or [D, U]) GEMMs and allocating m separate [D, V] dWeight buffers, concatenate all
             // selected intermediate hidden states [h_k0; ...; h_k(m-1)] along axis 0 and evaluate the shared pre-head
-            // normalization + fused cross-entropy in ONE batched GEMM.
+            bool canBatchPreparedIds = preparedIds is not null && detachableFusedHead is not null;
+            bool canBatchDenseLoss = !canBatchPreparedIds
+                && CanBatchStandardReadoutLoss(layers[headIndex], loss, alignedTarget, current);
             if (rule is IBatchedLocalReadoutRule batchedRule
-                && preparedIds is not null
-                && detachableFusedHead is not null)
+                && (canBatchPreparedIds || canBatchDenseLoss))
             {
                 var mode = batchedRule.BatchedReadoutMode;
                 bool detach = batchedRule.DetachReadoutOnHiddenLayers;
@@ -723,7 +724,7 @@ internal static class LocalObjectiveGradientComputer<T>
                                 }
                             }
 
-                            if (batchedLoss is null)
+                            if (batchedLoss is null && canBatchPreparedIds && preparedIds is not null && detachableFusedHead is not null)
                             {
                                 var preHeadStacked = detach ? PreHeadReadoutDetached(hStacked) : PreHeadReadout(hStacked);
                                 var tiledIds = TileIntIds(preparedIds, m);
@@ -733,6 +734,13 @@ internal static class LocalObjectiveGradientComputer<T>
                                 {
                                     batchedLoss = ReduceToScalar(engine, fusedBatched);
                                 }
+                            }
+                            else if (batchedLoss is null && canBatchDenseLoss && !detach)
+                            {
+                                var preHeadStacked = PreHeadReadout(hStacked);
+                                var predStacked = layers[headIndex].Forward(preHeadStacked);
+                                var tiledTarget = m == 1 ? alignedTarget : TileFirstAxis(engine, alignedTarget, m);
+                                batchedLoss = LossFn(predStacked, tiledTarget);
                             }
 
                             if (batchedLoss is not null)
@@ -1596,6 +1604,327 @@ internal static class LocalObjectiveGradientComputer<T>
         if (mode == BatchedLocalReadoutMode.None || !preHeadBatchIndependent)
             return false;
         return detach ? preHeadAllDetachable : !progressive;
+    }
+
+    private static bool CanBatchStandardReadoutLoss(
+        ILayer<T> headLayer,
+        LossFunctionBase<T> loss,
+        Tensor<T> alignedTarget,
+        Tensor<T> terminalHidden)
+    {
+        if (typeof(T) != typeof(float))
+        {
+            return false;
+        }
+
+        var headType = headLayer.GetType();
+        if (headType != typeof(DenseLayer<T>)
+            && headType != typeof(FullyConnectedLayer<T>)
+            && headType != typeof(TiedEmbeddingHeadLayer<T>))
+        {
+            return false;
+        }
+
+        var lossType = loss.GetType();
+        if (lossType != typeof(CategoricalCrossEntropyLoss<T>)
+            && lossType != typeof(CrossEntropyWithLogitsLoss<T>)
+            && lossType != typeof(MeanSquaredErrorLoss<T>))
+        {
+            return false;
+        }
+
+        return alignedTarget.Rank >= 1
+            && terminalHidden.Rank >= 2
+            && alignedTarget.Shape[0] == terminalHidden.Shape[0];
+    }
+
+    private static Tensor<T> TileFirstAxis(IEngine engine, Tensor<T> tensor, int count)
+    {
+        if (count <= 1) return tensor;
+        var multiples = new int[tensor.Rank];
+        multiples[0] = count;
+        for (int d = 1; d < multiples.Length; d++) multiples[d] = 1;
+        return engine.TensorTile(tensor, multiples);
+    }
+
+    internal static bool TryBuildCompilableLocalObjective(
+        NeuralNetworkBase<T> network,
+        Tensor<T> sampleInput,
+        ILocalObjectiveCreditRule<T> rule,
+        LossFunctionBase<T> loss,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>> alignTarget,
+        out Func<Tensor<T>, Tensor<T>> forward,
+        out Func<Tensor<T>, Tensor<T>, Tensor<T>> computeLoss)
+    {
+        forward = static x => x;
+        computeLoss = static (p, _) => p;
+
+        if (rule is not TiedReadoutLocalErrorCreditRule<T> tiedRule
+            || rule.AuxiliaryParameters.Count != 0
+            || BlockInputDetachedObserver is not null
+            || ResultObserver is not null)
+        {
+            return false;
+        }
+
+        var lossType = loss.GetType();
+        if (lossType != typeof(CategoricalCrossEntropyLoss<T>)
+            && lossType != typeof(CrossEntropyWithLogitsLoss<T>)
+            && lossType != typeof(MeanSquaredErrorLoss<T>))
+        {
+            return false;
+        }
+
+        var layers = network.Layers;
+        int readoutCount = tiedRule.ReadoutLayerCount;
+        if (readoutCount < 1 || readoutCount >= layers.Count)
+            return false;
+
+        if (AnyLayerUninitialized(layers))
+            MaterializeLazyHiddenLayers(network, layers, layers.Count, sampleInput);
+
+        var (paramsOf, hiddenIdx, _, _) = GetOrBuildTopology(network, readoutCount);
+        if (hiddenIdx.Count == 0)
+        {
+            MaterializeLazyHiddenLayers(network, layers, layers.Count, sampleInput);
+            (paramsOf, hiddenIdx, _, _) = GetOrBuildTopology(network, readoutCount);
+            if (hiddenIdx.Count == 0)
+                return false;
+        }
+
+        int readoutStart = layers.Count - readoutCount;
+        int headIndex = layers.Count - 1;
+        var batchedRule = (IBatchedLocalReadoutRule)tiedRule;
+        int lastHidden = hiddenIdx.Count - 1;
+        var selectedHidden = new List<int>(Math.Max(0, lastHidden));
+        for (int k = 0; k < lastHidden; k++)
+        {
+            if (batchedRule.IsSelectedIntermediateHidden(k, hiddenIdx.Count))
+                selectedHidden.Add(k);
+        }
+
+        var selectedIndices = selectedHidden.ToArray();
+        Tensor<T>[]? stepIntermediates = null;
+        Tensor<T>? terminalHidden = null;
+        var fusedHead = layers[headIndex] as IFusedReadoutLossLayer<T>;
+        var detachableFusedHead = layers[headIndex] as IDetachableFusedReadoutLossLayer<T>;
+        var detachableHeadAsPre = layers[headIndex] as IDetachablePreHeadLayer<T>;
+        bool detachHiddenReadout = tiedRule.DetachReadoutOnHiddenLayers;
+
+        if (detachHiddenReadout)
+        {
+            for (int i = readoutStart; i < headIndex; i++)
+            {
+                bool hasParams = paramsOf[i].Count > 0 || layers[i] is LayerBase<T> { IsInitialized: false };
+                if (hasParams && layers[i] is not IDetachablePreHeadLayer<T> { CanForwardWithDetachedParameters: true })
+                {
+                    return false;
+                }
+            }
+
+            bool headHasParams = paramsOf[headIndex].Count > 0 || layers[headIndex] is LayerBase<T> { IsInitialized: false };
+            if (headHasParams
+                && detachableFusedHead is null
+                && (detachableHeadAsPre is null || !detachableHeadAsPre.CanForwardWithDetachedParameters))
+            {
+                return false;
+            }
+        }
+
+        Tensor<T> RunPreHead(Tensor<T> h)
+        {
+            var r = h;
+            for (int i = readoutStart; i < headIndex; i++)
+                r = layers[i].Forward(r);
+            return r;
+        }
+
+        Tensor<T> RunReadout(Tensor<T> h)
+        {
+            return layers[headIndex].Forward(RunPreHead(h));
+        }
+
+        forward = x =>
+        {
+            var eng = AiDotNetEngine.Current;
+            var hiddenOut = new Tensor<T>?[readoutStart];
+            var current = x;
+            for (int i = 0; i < readoutStart; i++)
+            {
+                if (paramsOf[i].Count > 0 && i > 0)
+                    current = eng.StopGradient(current);
+                current = layers[i].Forward(current);
+                hiddenOut[i] = current;
+            }
+
+            terminalHidden = current;
+            if (selectedIndices.Length > 0)
+            {
+                var captured = new Tensor<T>[selectedIndices.Length];
+                for (int j = 0; j < selectedIndices.Length; j++)
+                {
+                    var hk = hiddenOut[hiddenIdx[selectedIndices[j]]];
+                    if (hk is null)
+                        throw new InvalidOperationException("Selected hidden layer produced no output.");
+                    captured[j] = hk;
+                }
+                stepIntermediates = captured;
+            }
+            else
+            {
+                stepIntermediates = Array.Empty<Tensor<T>>();
+            }
+
+            return fusedHead is not null ? RunPreHead(current) : RunReadout(current);
+        };
+
+        computeLoss = (terminalOut, tgt) =>
+        {
+            var eng = AiDotNetEngine.Current;
+            var ops = MathHelper.GetNumericOperations<T>();
+            Tensor<T>? terminalPred = null;
+            Tensor<T> alignedTgt;
+            Tensor<T> combined;
+
+            if (fusedHead is not null && fusedHead.TryComputeFusedLoss(terminalOut, tgt, loss) is { } fusedTerm)
+            {
+                alignedTgt = tgt;
+                combined = ReduceToScalar(eng, fusedTerm);
+            }
+            else
+            {
+                terminalPred = fusedHead is not null ? layers[headIndex].Forward(terminalOut) : terminalOut;
+                alignedTgt = alignTarget(terminalPred, tgt);
+                combined = ReduceToScalar(eng, loss.ComputeTapeLoss(terminalPred, alignedTgt));
+            }
+
+            var interms = stepIntermediates;
+            if (interms is null || interms.Length == 0)
+                return combined;
+
+            int m = interms.Length;
+            var hTerm = terminalHidden;
+            var preHeadDetachedStates = detachHiddenReadout ? new object?[Math.Max(0, headIndex - readoutStart)] : null;
+            object? headDetachedPreState = null;
+            FusedReadoutPreparedState<T> headDetachedFusedState = default;
+
+            Tensor<T> RunPreHeadIntermediate(Tensor<T> h)
+            {
+                if (!detachHiddenReadout || preHeadDetachedStates is null)
+                    return RunPreHead(h);
+                var r = h;
+                for (int i = readoutStart; i < headIndex; i++)
+                {
+                    if (layers[i] is IDetachablePreHeadLayer<T> dp && dp.CanForwardWithDetachedParameters)
+                        r = dp.ForwardWithDetachedParameters(r, ref preHeadDetachedStates[i - readoutStart]);
+                    else
+                        r = layers[i].Forward(r);
+                }
+                return r;
+            }
+
+            Tensor<T> ComputeIntermediateHeadLoss(Tensor<T> preHeadInput, Tensor<T> targetForHead)
+            {
+                if (detachHiddenReadout)
+                {
+                    if (detachableFusedHead is not null
+                        && detachableFusedHead.TryComputeFusedLossDetached(preHeadInput, targetForHead, loss, ref headDetachedFusedState) is { } fusedDetached)
+                    {
+                        return ReduceToScalar(eng, fusedDetached);
+                    }
+                    if (detachableHeadAsPre is not null && detachableHeadAsPre.CanForwardWithDetachedParameters)
+                    {
+                        var predDet = detachableHeadAsPre.ForwardWithDetachedParameters(preHeadInput, ref headDetachedPreState);
+                        return ReduceToScalar(eng, loss.ComputeTapeLoss(predDet, targetForHead));
+                    }
+                }
+                else if (fusedHead is not null
+                         && fusedHead.TryComputeFusedLoss(preHeadInput, targetForHead, loss) is { } fusedAttached)
+                {
+                    return ReduceToScalar(eng, fusedAttached);
+                }
+
+                return ReduceToScalar(eng, loss.ComputeTapeLoss(layers[headIndex].Forward(preHeadInput), targetForHead));
+            }
+
+            bool preHeadBatchIndep = true;
+            if (hTerm is not null)
+            {
+                for (int i = readoutStart; i < headIndex; i++)
+                {
+                    if (layers[i] is not IDetachablePreHeadLayer<T> dp || !dp.PreservesIndependentStackedBatches(hTerm.Rank))
+                    {
+                        preHeadBatchIndep = false;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                preHeadBatchIndep = false;
+            }
+
+            bool allSameShape = hTerm is not null;
+            if (hTerm is not null)
+            {
+                for (int j = 0; j < m; j++)
+                {
+                    if (!SameShape(interms[j], hTerm))
+                    {
+                        allSameShape = false;
+                        break;
+                    }
+                }
+            }
+
+            if (preHeadBatchIndep
+                && allSameShape
+                && hTerm is not null
+                && !tiedRule.UseDepthProgressiveWeight
+                && CanBatchStandardReadoutLoss(layers[headIndex], loss, alignedTgt, hTerm))
+            {
+                var hStacked = m == 1 ? interms[0] : eng.TensorConcatenate(interms, axis: 0);
+                var rawTiledTgt = m == 1 ? alignedTgt : TileFirstAxis(eng, alignedTgt, m);
+                var tiledTgt = AiDotNet.Tensors.Engines.Autodiff.DifferentiableOps.IsRecording<T>() && alignedTgt.GradFn is not null
+                    ? eng.StopGradient(rawTiledTgt)
+                    : rawTiledTgt;
+                using var suppressTiledCapture = MeanReductionCapture<T>.Begin();
+                var preHeadStacked = RunPreHeadIntermediate(hStacked);
+                var batchedLocal = ComputeIntermediateHeadLoss(preHeadStacked, tiledTgt);
+
+                double scale = m * batchedRule.BaseLocalWeight;
+                var scaledBatched = BitConverter.DoubleToInt64Bits(scale) == BitConverter.DoubleToInt64Bits(1.0)
+                    ? batchedLocal
+                    : eng.TensorMultiplyScalar(batchedLocal, ops.FromDouble(scale));
+                return eng.TensorAdd(combined, scaledBatched);
+            }
+
+            int totalHidden = hiddenIdx.Count;
+            for (int j = 0; j < m; j++)
+            {
+                int k = selectedIndices[j];
+                Tensor<T> localLoss;
+                using (MeanReductionCapture<T>.Begin())
+                {
+                    var preHeadK = RunPreHeadIntermediate(interms[j]);
+                    localLoss = ComputeIntermediateHeadLoss(preHeadK, alignedTgt);
+                }
+                double weight = batchedRule.BaseLocalWeight;
+                if (tiedRule.UseDepthProgressiveWeight)
+                {
+                    double depthFrac = (k + 1.0) / totalHidden;
+                    weight *= depthFrac * depthFrac;
+                }
+                var weightedLocal = BitConverter.DoubleToInt64Bits(weight) == BitConverter.DoubleToInt64Bits(1.0)
+                    ? localLoss
+                    : eng.TensorMultiplyScalar(localLoss, ops.FromDouble(weight));
+                combined = eng.TensorAdd(combined, weightedLocal);
+            }
+
+            return combined;
+        };
+
+        return true;
     }
 
     private static Tensor<T> ReduceToScalar(IEngine engine, Tensor<T> t)

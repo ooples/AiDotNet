@@ -63,5 +63,11 @@ internal interface IDetachableFusedReadoutLossLayer<T> : IFusedReadoutLossLayer<
         bool detachParameters,
         ref FusedReadoutPreparedState<T> preparedState);
 
+    Tensor<T>? TryComputeFusedLossDetached(
+        Tensor<T> input,
+        Tensor<T> target,
+        ILossFunction<T> loss,
+        ref FusedReadoutPreparedState<T> preparedState);
+
     bool TryGetVocabularyRowsForSampling(out Tensor<T> vocabRows, out Tensor<T>? bias, out bool vocabRowsAreInputMajor);
 }

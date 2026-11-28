@@ -178,6 +178,11 @@ public partial class RMSNormalizationLayer<T> : LayerBase<T>, IShapeContract, ID
     {
         EnsureInitializedFromInput(input);
 
+        if (!AiDotNet.Tensors.Engines.Autodiff.BackwardFunctions<T>.CreatesGraph)
+        {
+            return Engine.RMSNorm(input, _gamma, NumOps.ToDouble(_epsilon), out _);
+        }
+
         int rank = input.Shape.Length;
         int featureSize = input.Shape[rank - 1];
 
@@ -207,8 +212,6 @@ public partial class RMSNormalizationLayer<T> : LayerBase<T>, IShapeContract, ID
     Tensor<T> IDetachablePreHeadLayer<T>.ForwardWithDetachedParameters(Tensor<T> input, ref object? detachedState)
     {
         EnsureInitializedFromInput(input);
-        int rank = input.Shape.Length;
-        int featureSize = input.Shape[rank - 1];
         var detachedGamma = detachedState as Tensor<T>;
         if (detachedGamma is null)
         {
@@ -216,6 +219,13 @@ public partial class RMSNormalizationLayer<T> : LayerBase<T>, IShapeContract, ID
             detachedState = detachedGamma;
         }
 
+        if (!AiDotNet.Tensors.Engines.Autodiff.BackwardFunctions<T>.CreatesGraph)
+        {
+            return Engine.RMSNorm(input, detachedGamma, NumOps.ToDouble(_epsilon), out _);
+        }
+
+        int rank = input.Shape.Length;
+        int featureSize = input.Shape[rank - 1];
         var squared = Engine.TensorSquare(input);
         var sumSq = Engine.ReduceSum(squared, new[] { rank - 1 }, keepDims: true);
         var meanSq = Engine.TensorDivideScalar(sumSq, NumOps.FromDouble(featureSize));

@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Threading;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
@@ -19,6 +20,18 @@ internal static class CompilationRuntimeSettings
 
     [ThreadStatic]
     private static CompilationOptions? t_current;
+
+    [ThreadStatic]
+    private static CompilationOptions? t_lastAppliedSource;
+
+    [ThreadStatic]
+    private static JitCompilationConfig? t_lastAppliedJit;
+
+    [ThreadStatic]
+    private static long t_lastAppliedFingerprint;
+
+    [ThreadStatic]
+    private static TensorCodecOptions? t_lastAppliedCodec;
 
     internal static CompilationOptions Current => t_current ?? Volatile.Read(ref s_default);
 
@@ -53,6 +66,23 @@ internal static class CompilationRuntimeSettings
         JitCompilationConfig? jitConfig = null,
         bool setAsProcessDefault = false)
     {
+        var sourceOptions = options ?? CompilationOptions.Default;
+        long fp = ComputeFastFingerprint(sourceOptions, jitConfig);
+        if (!setAsProcessDefault
+            && t_current is not null
+            && t_lastAppliedCodec is not null
+            && ReferenceEquals(t_lastAppliedSource, sourceOptions)
+            && ReferenceEquals(t_lastAppliedJit, jitConfig)
+            && t_lastAppliedFingerprint == fp)
+        {
+            DerivedTensorCacheSettings.SetThreadOverride(t_current.EnableDerivedWeightCaching);
+            if (!ReferenceEquals(TensorCodecOptions.Current, t_lastAppliedCodec))
+            {
+                TensorCodecOptions.SetCurrent(t_lastAppliedCodec);
+            }
+            return;
+        }
+
         var resolved = options is not null ? new CompilationOptions(options) : CompilationOptions.Default;
         resolved.Validate();
 
@@ -97,6 +127,11 @@ internal static class CompilationRuntimeSettings
         TensorCodecOptions.SetCurrent(codecOptions);
 
         TryConfigureTensorBackendRuntime(resolved, compileEnabled);
+
+        t_lastAppliedSource = sourceOptions;
+        t_lastAppliedJit = jitConfig;
+        t_lastAppliedFingerprint = fp;
+        t_lastAppliedCodec = codecOptions;
     }
 
     /// <summary>
@@ -139,40 +174,148 @@ internal static class CompilationRuntimeSettings
         };
     }
 
+    private static long ComputeFastFingerprint(CompilationOptions o, JitCompilationConfig? j)
+    {
+        unchecked
+        {
+            long h = 1469598103934665603L;
+            h = (h ^ (int)o.Mode) * 1099511628211L;
+            h = (h ^ (int)o.PrecisionTier) * 1099511628211L;
+            int boolBits =
+                (o.EnableDerivedWeightCaching ? 1 : 0)
+                | (o.EnableCudaGraphTrees ? 2 : 0)
+                | (o.EnableMultiBucketShapeRouting ? 4 : 0)
+                | (o.EnableSegmentedBlockGraphs ? 8 : 0)
+                | (o.EnableHybridFusionTileIr ? 16 : 0)
+                | (o.EnableMaxAutotune ? 32 : 0)
+                | (o.AllowExternalVendorLibraries ? 64 : 0)
+                | (o.PreferSelfContainedDirectPtx ? 128 : 0)
+                | (o.EnableGpuResidentOptimizerScalars ? 256 : 0)
+                | (o.EnableDevicePredicatedDynamicRouting ? 512 : 0)
+                | (o.PersistCompiledProgram ? 1024 : 0);
+            h = (h ^ boolBits) * 1099511628211L;
+            h = (h ^ (o.SequenceLengthBuckets?.Length ?? -1)) * 1099511628211L;
+            h = (h ^ (o.BatchSizeBuckets?.Length ?? -1)) * 1099511628211L;
+            if (j is not null)
+            {
+                int jitBits =
+                    (j.Enabled ? 1 : 0)
+                    | (j.EnableDataflowFusion ? 2 : 0)
+                    | (j.EnableAlgebraicBackward ? 4 : 0)
+                    | (j.EnableConvBnFusion ? 8 : 0)
+                    | (j.EnableAttentionFusion ? 16 : 0)
+                    | (j.EnablePointwiseFusion ? 32 : 0)
+                    | (j.EnableConstantFolding ? 64 : 0)
+                    | (j.EnableForwardCSE ? 128 : 0)
+                    | (j.EnableBlasBatch ? 256 : 0)
+                    | (j.EnableMixedPrecisionCompilation ? 512 : 0);
+                h = (h ^ jitBits) * 1099511628211L;
+            }
+            return h;
+        }
+    }
+
+    private static class BackendReflectionCache
+    {
+        internal static readonly Action<bool>? SetAllowTf32;
+        internal static readonly Action<bool>? SetConvTf32;
+        internal static readonly Action<bool>? SetAllowVendor;
+        internal static readonly Action<bool>? SetPreferDirectPtx;
+        internal static readonly Action<bool>? SetEnableTf32;
+        internal static readonly Action<bool>? SetEnableMaxAutotune;
+        internal static readonly Action<string?>? SetAutotuneCacheDir;
+        internal static readonly FieldInfo? FloatInferGraphField;
+        internal static readonly FieldInfo? DoubleInferGraphField;
+        internal static readonly Action<bool>? SetFloatWeightNormWorkspace;
+
+        static BackendReflectionCache()
+        {
+            try
+            {
+                var tensorsAssembly = typeof(TensorCodecOptions).Assembly;
+                var policyType = tensorsAssembly.GetType("AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaDispatchPolicy");
+                if (policyType is not null)
+                {
+                    SetAllowTf32 = BuildBoolSetter(policyType, "AllowTF32");
+                    SetConvTf32 = BuildBoolSetter(policyType, "ConvReducedPrecisionTF32");
+                    SetAllowVendor = BuildBoolSetter(policyType, "AllowVendorLibraries");
+                    SetPreferDirectPtx = BuildBoolSetter(policyType, "PreferDirectPtx");
+                    SetEnableTf32 = BuildBoolSetter(policyType, "EnableTf32");
+                    SetEnableMaxAutotune = BuildBoolSetter(policyType, "EnableMaxAutotune");
+
+                    var cacheProp = policyType.GetProperty("AutotuneCacheDirectory");
+                    var cacheSetter = cacheProp?.GetSetMethod();
+                    if (cacheSetter is not null && cacheProp is not null && cacheProp.PropertyType == typeof(string))
+                    {
+                        SetAutotuneCacheDir = (Action<string?>)Delegate.CreateDelegate(typeof(Action<string?>), cacheSetter);
+                    }
+                }
+
+                const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                var openPlanType = tensorsAssembly.GetType("AiDotNet.Tensors.Engines.Compilation.CompiledInferencePlan`1");
+                if (openPlanType is not null)
+                {
+                    var floatField = openPlanType.MakeGenericType(typeof(float)).GetField("InferenceCudaGraphOverride", flags);
+                    if (floatField is not null && floatField.FieldType == typeof(bool?))
+                        FloatInferGraphField = floatField;
+
+                    var doubleField = openPlanType.MakeGenericType(typeof(double)).GetField("InferenceCudaGraphOverride", flags);
+                    if (doubleField is not null && doubleField.FieldType == typeof(bool?))
+                        DoubleInferGraphField = doubleField;
+                }
+
+                var openTrainPlanType = tensorsAssembly.GetType("AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan`1");
+                if (openTrainPlanType is not null)
+                {
+                    var wnProp = openTrainPlanType.MakeGenericType(typeof(float)).GetProperty("GpuWeightNormWorkspaceEnabled", flags);
+                    var wnSetter = wnProp?.GetSetMethod(nonPublic: true);
+                    if (wnSetter is not null && wnProp is not null && wnProp.PropertyType == typeof(bool))
+                    {
+                        SetFloatWeightNormWorkspace = (Action<bool>)Delegate.CreateDelegate(typeof(Action<bool>), wnSetter);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    "CompilationRuntimeSettings: initializing the Tensors backend runtime policy handles failed; " +
+                    $"package defaults stay in effect. {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        private static Action<bool>? BuildBoolSetter(Type targetType, string propertyName)
+        {
+            var prop = targetType.GetProperty(propertyName);
+            var setter = prop?.GetSetMethod();
+            if (setter is not null && prop is not null && prop.PropertyType == typeof(bool))
+            {
+                return (Action<bool>)Delegate.CreateDelegate(typeof(Action<bool>), setter);
+            }
+            return null;
+        }
+    }
+
     private static void TryConfigureTensorBackendRuntime(CompilationOptions options, bool compileEnabled)
     {
         try
         {
-            var tensorsAssembly = typeof(TensorCodecOptions).Assembly;
             bool allowTf32 = options.PrecisionTier == ComputePrecisionTier.TF32;
-            var policyType = tensorsAssembly.GetType("AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaDispatchPolicy");
-            if (policyType is not null)
+            BackendReflectionCache.SetAllowTf32?.Invoke(allowTf32);
+            BackendReflectionCache.SetConvTf32?.Invoke(allowTf32);
+            BackendReflectionCache.SetAllowVendor?.Invoke(options.AllowExternalVendorLibraries);
+            BackendReflectionCache.SetPreferDirectPtx?.Invoke(!options.AllowExternalVendorLibraries || options.PreferSelfContainedDirectPtx);
+            BackendReflectionCache.SetEnableTf32?.Invoke(allowTf32);
+            BackendReflectionCache.SetEnableMaxAutotune?.Invoke(options.EnableMaxAutotune);
+            if (options.EnableMaxAutotune)
             {
-                TrySetStaticBoolProperty(policyType, "AllowTF32", allowTf32);
-                TrySetStaticBoolProperty(policyType, "ConvReducedPrecisionTF32", allowTf32);
-                TrySetStaticBoolProperty(policyType, "AllowVendorLibraries", options.AllowExternalVendorLibraries);
-                TrySetStaticBoolProperty(policyType, "PreferDirectPtx", !options.AllowExternalVendorLibraries || options.PreferSelfContainedDirectPtx);
-                TrySetStaticBoolProperty(policyType, "EnableTf32", allowTf32);
-                TrySetStaticBoolProperty(policyType, "EnableMaxAutotune", options.EnableMaxAutotune);
-                if (options.EnableMaxAutotune)
-                {
-                    var cacheProp = policyType.GetProperty("AutotuneCacheDirectory");
-                    if (cacheProp is not null && cacheProp.CanWrite && cacheProp.PropertyType == typeof(string))
-                    {
-                        cacheProp.SetValue(null, options.ResolveEffectiveAutotuneCacheDirectory());
-                    }
-                }
+                BackendReflectionCache.SetAutotuneCacheDir?.Invoke(options.ResolveEffectiveAutotuneCacheDirectory());
             }
 
-            // Enable static-shape inference CUDA Graph capture/replay on CompiledInferencePlan<T> when
-            // CompilationOptions.EnableCudaGraphTrees is active, eliminating host-device step syncs during Predict().
             bool enableInferCudaGraph = compileEnabled && options.EnableCudaGraphTrees;
-            var openPlanType = tensorsAssembly.GetType("AiDotNet.Tensors.Engines.Compilation.CompiledInferencePlan`1");
-            if (openPlanType is not null)
-            {
-                SetInferenceCudaGraphOverride(openPlanType.MakeGenericType(typeof(float)), enableInferCudaGraph);
-                SetInferenceCudaGraphOverride(openPlanType.MakeGenericType(typeof(double)), enableInferCudaGraph);
-            }
+            object boxedFlag = (bool?)enableInferCudaGraph;
+            BackendReflectionCache.FloatInferGraphField?.SetValue(null, boxedFlag);
+            BackendReflectionCache.DoubleInferGraphField?.SetValue(null, boxedFlag);
+            BackendReflectionCache.SetFloatWeightNormWorkspace?.Invoke(enableInferCudaGraph);
         }
         catch (Exception ex)
         {
@@ -181,28 +324,6 @@ internal static class CompilationRuntimeSettings
             System.Diagnostics.Trace.TraceWarning(
                 "CompilationRuntimeSettings: applying the Tensors backend runtime policy failed; remaining policy " +
                 $"updates were skipped and the package defaults stay in effect for them. {ex.GetType().Name}: {ex.Message}");
-        }
-    }
-
-    private static void SetInferenceCudaGraphOverride(Type closedPlanType, bool enabled)
-    {
-        const System.Reflection.BindingFlags flags =
-            System.Reflection.BindingFlags.Static |
-            System.Reflection.BindingFlags.Public |
-            System.Reflection.BindingFlags.NonPublic;
-        var field = closedPlanType.GetField("InferenceCudaGraphOverride", flags);
-        if (field is not null && field.FieldType == typeof(bool?))
-        {
-            field.SetValue(null, (bool?)enabled);
-        }
-    }
-
-    private static void TrySetStaticBoolProperty(Type targetType, string propertyName, bool value)
-    {
-        var prop = targetType.GetProperty(propertyName);
-        if (prop is not null && prop.CanWrite && prop.PropertyType == typeof(bool))
-        {
-            prop.SetValue(null, value);
         }
     }
 }

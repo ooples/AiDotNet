@@ -151,8 +151,11 @@ if HAS_TRITON:
         tl.store(y_ptr + row_idx * stride_row + col_offsets, y, mask=mask)
 
 
+HAS_NATIVE_RMS_NORM = hasattr(F, "rms_norm")
+
+
 class RMSNorm(nn.Module):
-    def __init__(self, dim: int, eps: float = 1e-6, allow_triton_eval: bool = True) -> None:
+    def __init__(self, dim: int, eps: float = 1e-6, allow_triton_eval: bool = False) -> None:
         super().__init__()
         self.dim = dim
         self.eps = eps
@@ -160,9 +163,12 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if HAS_NATIVE_RMS_NORM:
+            return F.rms_norm(x, (self.dim,), self.weight, self.eps)
         if (
             HAS_TRITON
             and self.allow_triton_eval
+            and not torch.compiler.is_compiling()
             and not torch.is_grad_enabled()
             and x.is_cuda
             and x.is_contiguous()
@@ -585,8 +591,17 @@ def build_autocast_ctx(device: torch.device, precision: str):
     return nullcontext()
 
 
-def configure_precision_flags(device: torch.device, precision: str) -> None:
+def configure_precision_flags(device: torch.device, precision: str, mode_name: str = "inductor-max-autotune") -> None:
     p = precision.lower()
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
+        try:
+            import torch._inductor.config as inductor_cfg  # type: ignore
+
+            inductor_cfg.epilogue_fusion = True
+            inductor_cfg.coordinate_descent_tuning = mode_name == "inductor-max-autotune"
+        except Exception:
+            pass
     if p == "fp32":
         torch.set_float32_matmul_precision("highest")
         if device.type == "cuda":
@@ -846,6 +861,8 @@ def run_optimizer_sweep(args: argparse.Namespace, device: torch.device) -> Dict[
     per_opt_notes: List[str] = []
     param_count = 0
     iters = 2 if args.smoke else 5
+    opt_warmup = min(args.warmup, 2) if args.smoke else max(3, args.warmup)
+    sweep_train_tag = args.mode
 
     for opt_name, build_opt in opt_builders:
         net = make_mlp()
@@ -854,14 +871,34 @@ def run_optimizer_sweep(args: argparse.Namespace, device: torch.device) -> Dict[
         opt = build_opt(params)
         initial_loss = eval_loss_of(net)
 
-        def step_fn() -> None:
-            opt.zero_grad(set_to_none=True)
-            out = net(train_x)
-            loss = F.cross_entropy(out, train_y)
-            loss.backward()
-            opt.step()
+        def eager_mlp_loss(x: torch.Tensor, y: torch.Tensor, _m: nn.Module = net) -> torch.Tensor:
+            return F.cross_entropy(_m(x), y)
 
-        summary = measure_raw_action(device, warmup=1, steps=iters, fn=step_fn)
+        exec_mlp_loss, case_train_tag = maybe_compile_module(eager_mlp_loss, args.mode, device)
+        sweep_train_tag = case_train_tag
+
+        def step_fn(apply_update: bool = True) -> None:
+            opt.zero_grad(set_to_none=True)
+            with build_autocast_ctx(device, args.precision):
+                loss = exec_mlp_loss(train_x, train_y)
+            loss.backward()
+            if apply_update:
+                opt.step()
+
+        probe_commits = opt_warmup > 0
+        try:
+            step_fn(apply_update=probe_commits)
+            sync_device(device)
+            rem_warmup = opt_warmup - 1 if probe_commits else 0
+        except Exception as exc:
+            if device.type == "cuda":
+                raise
+            opt.zero_grad(set_to_none=True)
+            exec_mlp_loss = eager_mlp_loss
+            sweep_train_tag = f"cpu-inductor-unavailable({type(exc).__name__})"
+            rem_warmup = opt_warmup
+
+        summary = measure_raw_action(device, warmup=rem_warmup, steps=iters, fn=step_fn)
         for p in params:
             if not torch.isfinite(p).all():
                 raise RuntimeError(f"PyTorch optimizer '{opt_name}' produced non-finite parameters.")
@@ -878,27 +915,44 @@ def run_optimizer_sweep(args: argparse.Namespace, device: torch.device) -> Dict[
             f"{opt_name}:step_median_ms={summary['median_ms']:.4f},loss={initial_loss:.4f}->{final_loss:.4f}"
         )
 
-    # Inference latency is optimizer-independent: time a freshly built (seeded) copy of the same MLP, with
-    # autograd disabled exactly as the standard inference path does.
+    # Inference latency is optimizer-independent: time a freshly built (seeded) copy of the same MLP under the same compile mode.
     probe = make_mlp()
     probe.eval()
+    exec_probe, probe_infer_tag = maybe_compile_module(probe, args.mode, device)
 
     def probe_infer(inp: torch.Tensor) -> None:
         with torch.no_grad():
-            _ = probe(inp)
+            with build_autocast_ctx(device, args.precision):
+                _ = exec_probe(inp)
 
-    b1_summary = measure_raw_action(device, 1, iters, lambda: probe_infer(b1_x))
-    batch_infer_summary = measure_raw_action(device, 1, iters, lambda: probe_infer(eval_x))
+    try:
+        probe_infer(b1_x)
+        sync_device(device)
+        probe_rem_warmup = max(0, opt_warmup - 1)
+    except Exception as exc:
+        if device.type == "cuda":
+            raise
+        exec_probe = probe
+        probe_infer_tag = f"cpu-inductor-unavailable({type(exc).__name__})"
+        probe_rem_warmup = opt_warmup
+
+    b1_summary = measure_raw_action(device, probe_rem_warmup, iters, lambda: probe_infer(b1_x))
+    batch_infer_summary = measure_raw_action(device, probe_rem_warmup, iters, lambda: probe_infer(eval_x))
     sweep_summary = summarize_latencies(per_opt_medians)
+    exec_label = (
+        probe_infer_tag
+        if probe_infer_tag == sweep_train_tag
+        else f"infer={probe_infer_tag};train={sweep_train_tag}"
+    )
 
     return {
         "workload_id": "wave1_optimizer_base_sweep",
         "wave": 1,
         "framework": "PyTorch",
-        "execution_mode": f"foreach/fused({len(opt_builders)}opts)",
+        "execution_mode": exec_label,
         "requested_mode": args.mode,
-        "inference_execution_mode": "eager",
-        "train_execution_mode": "eager",
+        "inference_execution_mode": probe_infer_tag,
+        "train_execution_mode": sweep_train_tag,
         "precision_tier": args.precision.upper(),
         "device": args.device,
         "seed": args.seed,
@@ -1260,7 +1314,7 @@ def main(args: argparse.Namespace) -> int:
     else:
         device = torch.device("cpu")
 
-    configure_precision_flags(device, args.precision)
+    configure_precision_flags(device, args.precision, args.mode)
     print(
         f"[PyTorch.CrossFamilyCompiledSuite] torch={torch.__version__} device={device} "
         f"mode={args.mode} precision={args.precision} wave={args.wave} smoke={args.smoke} seed={args.seed} triton={HAS_TRITON}"

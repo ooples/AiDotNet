@@ -24,6 +24,12 @@ internal static class DerivedTensorCacheSettings
     [ThreadStatic]
     private static int t_threadOverride;
 
+    [ThreadStatic]
+    private static int t_inferenceCompileDepth;
+
+    [ThreadStatic]
+    private static int t_inferenceCompileCacheHits;
+
     internal static bool DefaultEnabled
     {
         get => Volatile.Read(ref s_defaultEnabled) != 0;
@@ -35,6 +41,40 @@ internal static class DerivedTensorCacheSettings
 
     internal static bool IsEnabled
         => t_threadOverride != 0 ? t_threadOverride > 0 : DefaultEnabled;
+
+    internal static bool InInferenceCompileScope => t_inferenceCompileDepth > 0;
+
+    internal static void NoteInferenceCompileHit()
+    {
+        if (t_inferenceCompileDepth > 0)
+            t_inferenceCompileCacheHits++;
+    }
+
+    internal static InferenceCompileScope EnterInferenceCompileScope() => new(active: true);
+
+    internal struct InferenceCompileScope : IDisposable
+    {
+        private bool _active;
+        private readonly int _hitsBefore;
+
+        internal InferenceCompileScope(bool active)
+        {
+            _active = active;
+            _hitsBefore = t_inferenceCompileCacheHits;
+            if (active)
+                t_inferenceCompileDepth++;
+        }
+
+        internal bool HadCacheHits => _active && t_inferenceCompileCacheHits != _hitsBefore;
+
+        public void Dispose()
+        {
+            if (!_active) return;
+            _active = false;
+            if (t_inferenceCompileDepth > 0)
+                t_inferenceCompileDepth--;
+        }
+    }
 }
 
 /// <summary>
@@ -57,18 +97,21 @@ internal sealed class DerivedTensorCache<T> : IDerivedParameterCache
 
     /// <summary>
     /// Returns <c>true</c> when the current execution context is a non-differentiable, non-tracing pass
-    /// eligible to serve cached derived parameter tensors.
+    /// eligible to serve cached derived parameter tensors, or a predictor-managed inference trace that tracks
+    /// <see cref="DerivedTensorCacheGeneration"/>.
     /// </summary>
     internal static bool CanUse(IEngine engine, bool requireEvalMode = false, bool isTrainingMode = false)
         => (!requireEvalMode || !isTrainingMode)
            && DerivedTensorCacheSettings.IsEnabled
-           && (AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>.IsSuppressed
-               || (AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
-                   && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>()
-                   && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsTrainingTrace))
-           && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
-           && !AiDotNet.NeuralNetworks.GraphCaptureCompatibility.IsActive
-           && ReferenceEquals(engine, engine.Unwrap());
+           && ((DerivedTensorCacheSettings.InInferenceCompileScope
+                && AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>.IsSuppressed)
+               || ((AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>.IsSuppressed
+                    || (AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
+                        && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>()
+                        && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsTrainingTrace))
+                   && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+                   && !AiDotNet.NeuralNetworks.GraphCaptureCompatibility.IsActive
+                   && ReferenceEquals(engine, engine.Unwrap())));
 
     private readonly object _gate = new();
     private readonly Tensor<T>?[] _sources = new Tensor<T>?[MaxSources];
@@ -155,6 +198,8 @@ internal sealed class DerivedTensorCache<T> : IDerivedParameterCache
         if (source0 is null) throw new ArgumentNullException(nameof(source0));
 
         int count = DerivedTensorCacheSources.Count(source1, source2, source3);
+        var executionEngine = engine.Unwrap();
+        DerivedTensorCacheSettings.NoteInferenceCompileHit();
         lock (_gate)
         {
             if (_released)
@@ -164,7 +209,7 @@ internal sealed class DerivedTensorCache<T> : IDerivedParameterCache
             if (_value is { } cached
                 && _generation == generation
                 && _variantKey == variantKey
-                && ReferenceEquals(_engine, engine)
+                && ReferenceEquals(_engine, executionEngine)
                 && SourcesMatch(count, source0, source1, source2, source3))
             {
                 return cached;
@@ -178,15 +223,16 @@ internal sealed class DerivedTensorCache<T> : IDerivedParameterCache
 
             Tensor<T> value;
             bool registeredNew = false;
+            using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
             using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
             using (TensorScope.Suspend())
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             {
-                value = build(engine, sources)
+                value = build(executionEngine, sources)
                     ?? throw new InvalidOperationException("DerivedTensorCache build callback returned null.");
                 if (_registerPersistent && !IsSource(value, sources, count) && !IsSparseTensor(value))
                 {
-                    engine.RegisterPersistentTensor(value, _persistentRole);
+                    executionEngine.RegisterPersistentTensor(value, _persistentRole);
                     registeredNew = true;
                 }
             }
@@ -208,7 +254,7 @@ internal sealed class DerivedTensorCache<T> : IDerivedParameterCache
             }
 
             _sourceCount = count;
-            _engine = engine;
+            _engine = executionEngine;
             _generation = generation;
             _variantKey = variantKey;
             _value = value;
@@ -371,6 +417,8 @@ internal sealed class DerivedTensorPairCache<T> : IDerivedParameterCache
         if (source0 is null) throw new ArgumentNullException(nameof(source0));
 
         int count = DerivedTensorCacheSources.Count(source1, source2, source3);
+        var executionEngine = engine.Unwrap();
+        DerivedTensorCacheSettings.NoteInferenceCompileHit();
         lock (_gate)
         {
             if (_released)
@@ -381,7 +429,7 @@ internal sealed class DerivedTensorPairCache<T> : IDerivedParameterCache
                 && _first is { } cachedFirst
                 && _generation == generation
                 && _variantKey == variantKey
-                && ReferenceEquals(_engine, engine)
+                && ReferenceEquals(_engine, executionEngine)
                 && SourcesMatch(count, source0, source1, source2, source3))
             {
                 return (cachedFirst, _second);
@@ -396,22 +444,23 @@ internal sealed class DerivedTensorPairCache<T> : IDerivedParameterCache
             (Tensor<T> First, Tensor<T>? Second) pair;
             bool regFirst = false;
             bool regSecond = false;
+            using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
             using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
             using (TensorScope.Suspend())
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             {
-                pair = build(engine, sources);
+                pair = build(executionEngine, sources);
                 if (pair.First is null)
                     throw new InvalidOperationException("DerivedTensorPairCache build callback returned a null First tensor.");
                 if (_registerPersistent && !IsSource(pair.First, sources, count) && !IsSparseTensor(pair.First))
                 {
-                    engine.RegisterPersistentTensor(pair.First, _persistentRole);
+                    executionEngine.RegisterPersistentTensor(pair.First, _persistentRole);
                     regFirst = true;
                 }
                 if (_registerPersistent && pair.Second is not null && !ReferenceEquals(pair.Second, pair.First)
                     && !IsSource(pair.Second, sources, count) && !IsSparseTensor(pair.Second))
                 {
-                    engine.RegisterPersistentTensor(pair.Second, _persistentRole);
+                    executionEngine.RegisterPersistentTensor(pair.Second, _persistentRole);
                     regSecond = true;
                 }
             }
@@ -437,7 +486,7 @@ internal sealed class DerivedTensorPairCache<T> : IDerivedParameterCache
             }
 
             _sourceCount = count;
-            _engine = engine;
+            _engine = executionEngine;
             _generation = generation;
             _variantKey = variantKey;
             _first = pair.First;

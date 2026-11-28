@@ -320,6 +320,24 @@ public partial class TiedEmbeddingHeadLayer<T> : LayerBase<T>, ILayerGraphBindin
             input, ids, detachParameters: false, ref unusedState);
     }
 
+    Tensor<T>? IDetachableFusedReadoutLossLayer<T>.TryComputeFusedLossDetached(
+        Tensor<T> input,
+        Tensor<T> target,
+        ILossFunction<T> loss,
+        ref FusedReadoutPreparedState<T> preparedState)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        if (loss is null) throw new ArgumentNullException(nameof(loss));
+
+        var ids = ((IDetachableFusedReadoutLossLayer<T>)this).TryPrepareClassIndexTarget(
+            target, loss, input.Rank, input.Shape.ToArray(), out _);
+        if (ids is null) return null;
+
+        return ((IDetachableFusedReadoutLossLayer<T>)this).TryComputeFusedLossPrepared(
+            input, ids, detachParameters: true, ref preparedState);
+    }
+
     Tensor<int>? IDetachableFusedReadoutLossLayer<T>.TryPrepareClassIndexTarget(
         Tensor<T> target, ILossFunction<T> loss, int inputRank, int[] inputShape, out int vocabularySize)
     {

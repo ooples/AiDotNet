@@ -338,6 +338,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     // (TryPublishDeviceGradients, TryReferenceHostGradients).
     private Dictionary<Tensor<T>, Tensor<T>>? _pendingDeviceGradients;
     private Dictionary<Tensor<T>, Tensor<T>>? _publishedDeviceGradBuffers;
+    private Dictionary<Tensor<T>, Tensor<T>>? _reusablePlanGradMap;
+    private List<(Tensor<T> Parameter, Tensor<T> Gradient)>? _scratchGradSources;
 
     // The layers that publish a tape gradient by reference, by gradient tensor. A tape step's gradients are referenced
     // because nothing writes them after publication, with one exception: a gradient clip scales them in place. The
@@ -7986,25 +7988,32 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     private bool TryPublishDeviceGradients(IReadOnlyDictionary<Tensor<T>, Tensor<T>> grads, GradientSourceOwnership ownership, out int matched)
     {
         matched = 0;
-        var sources = new List<(Tensor<T> Parameter, Tensor<T> Gradient)>();
+        var sources = _scratchGradSources ??= new List<(Tensor<T> Parameter, Tensor<T> Gradient)>(4);
+        sources.Clear();
         if (!CollectDeviceGradients(grads, sources)) return false;
         if (sources.Count == 0) return false;
 
-        var owned = new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         if (ownership == GradientSourceOwnership.Plan)
         {
             // A compiled plan's gradient buffers persist until its next step republishes them (and the plan lands them
             // on the host before it is retired), so they are referenced, not copied: a device copy per parameter per
             // step cost as much host time as the rest of the step.
-            foreach (var (parameter, gradient) in sources)
+            _pendingDeviceGradients = null;
+            var planOwned = _reusablePlanGradMap
+                ??= new Dictionary<Tensor<T>, Tensor<T>>(sources.Count, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+            planOwned.Clear();
+            for (int i = 0; i < sources.Count; i++)
             {
-                owned[parameter] = gradient;
+                var (parameter, gradient) = sources[i];
+                planOwned[parameter] = gradient;
                 matched += gradient.Length;
             }
             _parameterGradients = null;
-            _pendingDeviceGradients = owned;
+            _pendingDeviceGradients = planOwned;
             return true;
         }
+
+        var owned = new Dictionary<Tensor<T>, Tensor<T>>(sources.Count, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         // A tape step's gradients outlive the tape (only the step's other intermediates are released when it ends), so
         // they are referenced like a compiled plan's; Retain makes that explicit. An owned copy per parameter per step
         // cost a device-to-device copy plus a host array for every parameter (the copy's Tensor constructor allocates
@@ -8078,11 +8087,16 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     private bool TryReferenceHostGradients(IReadOnlyDictionary<Tensor<T>, Tensor<T>> grads, out int matched)
     {
         matched = 0;
-        var sources = new List<(Tensor<T> Parameter, Tensor<T> Gradient)>();
+        var sources = _scratchGradSources ??= new List<(Tensor<T> Parameter, Tensor<T> Gradient)>(4);
+        sources.Clear();
         if (!CollectDeviceGradients(grads, sources, requireDevice: false) || sources.Count == 0) return false;
-        var referenced = new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-        foreach (var (parameter, gradient) in sources)
+        _pendingDeviceGradients = null;
+        var referenced = _reusablePlanGradMap
+            ??= new Dictionary<Tensor<T>, Tensor<T>>(sources.Count, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        referenced.Clear();
+        for (int i = 0; i < sources.Count; i++)
         {
+            var (parameter, gradient) = sources[i];
             referenced[parameter] = gradient;
             matched += gradient.Length;
         }
