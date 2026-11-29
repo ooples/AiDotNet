@@ -1480,16 +1480,25 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         }
 
         // The kernel requires a contiguous rank-3 [batch, seq, dModel] input.
-        Tensor<T> input3D = Engine.Reshape(query, [batch, seqLen, dModel]);
-
+        Tensor<T> input3D = rank == 3 ? query : Engine.Reshape(query, [batch, seqLen, dModel]);
         try
         {
             var fused = Engine.MultiHeadAttentionForward(
                 input3D, _queryWeights, _keyWeights, _valueWeights, _outputWeights, _headCount, mask: null);
 
             // Output-projection bias + layer activation (the fused kernel applies neither).
-            Engine.TensorBroadcastAddInPlace(fused, _outputBias);
-            var activated = ApplyActivation(fused);
+            Tensor<T> biased;
+            if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+                && (Engine is CpuEngine || Engine is DirectGpuTensorEngine))
+            {
+                Engine.TensorBroadcastAddInPlace(fused, _outputBias);
+                biased = fused;
+            }
+            else
+            {
+                biased = Engine.TensorAdd(fused, _outputBias);
+            }
+            var activated = ApplyActivation(biased);
 
             // Restore the caller's rank: [dModel] for 1D, [seq, dModel] for 2D,
             // [origBatch..., seq, dModel] otherwise.
@@ -1500,6 +1509,10 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             else if (rank == 2)
             {
                 output = Engine.Reshape(activated, [seqLen, dModel]);
+            }
+            else if (rank == 3)
+            {
+                output = activated;
             }
             else
             {
@@ -1652,9 +1665,34 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             return produced;
         }
 
-        var Q_flat = Engine.TensorMatMul(q2D, _queryWeights);
-        var K_flat = Engine.TensorMatMul(k2D, _keyWeights);
-        var V_flat = Engine.TensorMatMul(v2D, _valueWeights);
+        bool canPackGpuSelfAttention = typeof(T) == typeof(float)
+            && AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsInferenceTrace
+            && Engine.Unwrap() is DirectGpuTensorEngine
+            && ReferenceEquals(q2D, k2D) && ReferenceEquals(q2D, v2D)
+            && _queryBias is null && _valueBias is null && QkvTransform is null
+            && !(IsTrainingMode && _attentionDropout is not null)
+            && _ropeLayer == null && _alibiLayer == null && _attentionGroupSize <= 1 && !UseAuxiliaryLoss;
+
+        Tensor<T> Q_flat;
+        Tensor<T> K_flat;
+        Tensor<T> V_flat;
+        if (canPackGpuSelfAttention)
+        {
+            int qkvRows = batchSize * seqLengthQ;
+            int headsWidth = _headCount * _headDimension;
+            var packedWeights = Engine.TensorConcatenate(new[] { _queryWeights, _keyWeights, _valueWeights }, axis: 1);
+            var packedQkv = Engine.TensorMatMul(q2D, packedWeights);
+            Q_flat = Engine.TensorSlice(packedQkv, new[] { 0, 0 }, new[] { qkvRows, headsWidth });
+            K_flat = Engine.TensorSlice(packedQkv, new[] { 0, headsWidth }, new[] { qkvRows, headsWidth });
+            V_flat = Engine.TensorSlice(packedQkv, new[] { 0, 2 * headsWidth }, new[] { qkvRows, headsWidth });
+        }
+        else
+        {
+            Q_flat = Engine.TensorMatMul(q2D, _queryWeights);
+            K_flat = Engine.TensorMatMul(k2D, _keyWeights);
+            V_flat = Engine.TensorMatMul(v2D, _valueWeights);
+        }
         if (_queryBias is not null)
             Q_flat = Engine.TensorAdd(Q_flat, Engine.TensorBroadcastTo(Engine.Reshape(_queryBias, [1, _embeddingDimension]), Q_flat._shape));
         if (_valueBias is not null)

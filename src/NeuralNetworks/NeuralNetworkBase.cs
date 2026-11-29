@@ -517,7 +517,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <param name="seed">Optional RNG seed for the rule's fixed feedback matrices (for reproducibility).</param>
     public void SetCreditRule(Interfaces.ICreditRule<T>? rule, int? seed = null)
     {
-        _creditRule = rule;
+        if (!ReferenceEquals(_creditRule, rule))
+        {
+            _creditRule = rule;
+            _fusedSession?.Reset(stickyDisable: FusedTrainingDisabledByConfiguration);
+        }
         if (seed.HasValue)
         {
             _creditRuleRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed.Value);
@@ -16213,9 +16217,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // weights, matmuls in reduced precision inside the compiled plan, and the loss scaling, unscale, overflow check
         // and scale update inside the plan (on the device on CUDA). FusedTrainingSession wires it; a configuration
         // with no fused form (FP8) declines to the eager MP wiring below.
-        if (!creditRuleActive
+        bool compilableCreditRule = creditRuleActive && CanCompileActiveCreditRule();
+        if ((!creditRuleActive || compilableCreditRule)
             && TryTrainWithFusedOptimizer(input, expected, resolvedOptimizer, useStreamingDefaults))
         {
+            LastTrainingRoute = compilableCreditRule
+                ? "compiled fused plan (local-objective credit rule)"
+                : "fused attempt";
             return;
         }
 
@@ -16954,31 +16962,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 MarkTrainMutationStarted();
                 opt.Step(context);
 
-                // GPU RESIDENT-WEIGHT COHERENCE: the eager tape optimizer mutates each weight
-                // tensor's CPU backing in place (Adam SIMD via GetLiveBackingArrayOrNull) and bumps
-                // Tensor.Version (#1810). But in a GPU resident/capture scope the forward's upload
-                // fast-path returns the cached device buffer WITHOUT consulting Version (the
-                // ResidentStepActive bypass in DirectGpuTensorEngine.GetOrAllocateBuffer), so the
-                // version bump alone does NOT force a re-upload — the next forward keeps reading the
-                // STALE pre-step device weights and the model trains against frozen weights (drift
-                // without descent → held-out accuracy pinned at chance on GPU while CPU learns).
-                // Fully invalidate each updated weight's resident device buffer so the next forward
-                // re-uploads the current CPU weights.
-                if (Engine is DirectGpuTensorEngine residentGpuEngine)
-                {
-                    foreach (var wtensor in trainableParams)
-                    {
-                        // A device-resident optimizer step (GpuOptimizer) leaves the parameter's device copy
-                        // authoritative, with a pending lazy host download. InvalidateResidentWeightBuffer's contract
-                        // is the opposite case -- the HOST copy was just written -- and it drops both the device buffer
-                        // and that pending download, so calling it here threw the update away: the next forward
-                        // re-uploaded the pre-step host weights and the loss stayed flat. Same predicate as the fused
-                        // path's invalidation below.
-                        if (wtensor.HasPendingGpuData)
-                            continue;
-                        residentGpuEngine.InvalidateResidentWeightBuffer(wtensor);
-                    }
-                }
+                // GPU RESIDENT-WEIGHT COHERENCE is handled once below via
+                // InvalidateWeightCachesAfterSuccessfulWeightUpdate() after both opt.Step
+                // and any extraTrainableTensors updates commit.
             }
 
             // Apply gradient updates to network-level RAW trainable
@@ -16994,24 +16980,31 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // TRAINED — the previous behaviour left them frozen at
             // their initial random values forever, which was the
             // actual review concern.
-            if (extraTrainableTensors.Count > 0 && !mpSkipOptimizerStep)
+            //
+            // GPU weight-cache coherence after the opt.Step + extras-update: see
+            // InvalidateWeightCachesAfterSuccessfulWeightUpdate for the full rationale (cache keys by
+            // array reference → stale GPU weights → model never learns). It runs from a finally because
+            // opt.Step has already written the host weights: if an extras update throws, the device
+            // copies of those weights must still be dropped, or the next forward reads pre-step weights.
+            try
             {
-                T extrasLr = NumOps.FromDouble(GetOptimizerLearningRate(opt));
-                foreach (var extra in extraTrainableTensors)
+                if (extraTrainableTensors.Count > 0 && !mpSkipOptimizerStep)
                 {
-                    if (!allGrads.TryGetValue(extra, out var extraGrad)) continue;
-                    if (extraGrad is null || extraGrad.Length != extra.Length) continue;
-                    var update = Engine.TensorMultiplyScalar(extraGrad, extrasLr);
-                    Engine.TensorSubtractInPlace(extra, update);
+                    T extrasLr = NumOps.FromDouble(GetOptimizerLearningRate(opt));
+                    foreach (var extra in extraTrainableTensors)
+                    {
+                        if (!allGrads.TryGetValue(extra, out var extraGrad)) continue;
+                        if (extraGrad is null || extraGrad.Length != extra.Length) continue;
+                        var update = Engine.TensorMultiplyScalar(extraGrad, extrasLr);
+                        Engine.TensorSubtractInPlace(extra, update);
+                    }
                 }
             }
-
-            // GPU weight-cache coherence after the opt.Step + extras-update above.
-            // See InvalidateWeightCachesAfterSuccessfulWeightUpdate for the full
-            // rationale (cache keys by array reference → stale GPU weights → model
-            // never learns).
-            if (!mpSkipOptimizerStep)
-                InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+            finally
+            {
+                if (!mpSkipOptimizerStep)
+                    InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+            }
 
             // Advance the optimizer's learning-rate scheduler at the
             // tape-batch boundary via the shared helper. Without this,
@@ -17893,44 +17886,159 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     // probe only needs to detect whether the fused step moved ANY live parameter, not
     // an exact norm — so it samples a deterministic stride instead of every element.
 
+    private ITrainableLayer<T>[]? _cachedTrainableLayersInstance;
+    private int _cachedTrainableLayersStructureVersion = -1;
+    private int _cachedTrainableLayersSurfaceEpoch = -1;
+
+    private IReadOnlyList<Tensor<T>>? _cachedModelParametersInstance;
+    private int _cachedModelParametersStructureVersion = -1;
+    private int _cachedModelParametersSurfaceEpoch = -1;
+
+    private string? _cachedLayerGraphBreakReason;
+    private int _cachedGraphBreakStructureVersion = -1;
+    private int _cachedGraphBreakSurfaceEpoch = -1;
+
+    private bool _cachedHasLayerLearningRatePolicy;
+    private int _cachedLrPolicyStructureVersion = -1;
+    private int _cachedLrPolicySurfaceEpoch = -1;
+    private long _cachedLrPolicyEpoch = -1;
+
+    private object? _cachedLocalObjectiveRule;
+    private object? _cachedLocalObjectiveLoss;
+    private int _cachedLocalObjectiveStructureVersion = -1;
+    private int _cachedLocalObjectiveSurfaceEpoch = -1;
+    private Func<Tensor<T>, Tensor<T>>? _cachedCompiledLocalForward;
+    private Func<Tensor<T>, Tensor<T>, Tensor<T>>? _cachedCompiledLocalLoss;
+
+    private Tensor<T>? _lastFusedForwardInput;
+    private Func<IReadOnlyList<ITrainableLayer<T>>>? _layersAfterLazyInitDelegate;
+    private Func<bool>? _excludesWeightDecayDelegate;
+    private Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? _scatterFusedGradientsDelegate;
+    private Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? _publishEagerFallbackGradientsDelegate;
+    private object? _cachedFusedLossRef;
+    private object? _cachedFusedReadoutRef;
+    private Func<Tensor<T>, Tensor<T>>? _cachedFusedLocalForwardRef;
+    private Func<Tensor<T>, Tensor<T>, Tensor<T>>? _cachedFusedLocalLossRef;
+    private Func<Tensor<T>, Tensor<T>>? _cachedWrappedFusedForward;
+    private Func<Tensor<T>, Tensor<T>, Tensor<T>>? _cachedWrappedFusedLoss;
+
+    private bool HasDecayExcludedParameters() => DecayExcludedParameters().Count > 0;
+
+    private ITrainableLayer<T>[] GetCachedTrainableLayers()
+    {
+        int sv = _layerStructureVersion;
+        int pe = LayerBase<T>.ParameterSurfaceEpoch;
+        if (_cachedTrainableLayersInstance is { } hit
+            && _cachedTrainableLayersStructureVersion == sv
+            && _cachedTrainableLayersSurfaceEpoch == pe)
+        {
+            return hit;
+        }
+        var built = Training.TapeTrainingStep<T>.CollectTrainableLayers(Layers, sv);
+        _cachedTrainableLayersInstance = built;
+        _cachedTrainableLayersStructureVersion = _layerStructureVersion;
+        _cachedTrainableLayersSurfaceEpoch = LayerBase<T>.ParameterSurfaceEpoch;
+        return built;
+    }
+
+    private IReadOnlyList<Tensor<T>> GetCachedModelParameters()
+    {
+        int sv = _layerStructureVersion;
+        int pe = LayerBase<T>.ParameterSurfaceEpoch;
+        if (_cachedModelParametersInstance is { } hit
+            && _cachedModelParametersStructureVersion == sv
+            && _cachedModelParametersSurfaceEpoch == pe)
+        {
+            return hit;
+        }
+        var built = Training.TapeTrainingStep<T>.CollectParameters(Layers, sv);
+        _cachedModelParametersInstance = built;
+        _cachedModelParametersStructureVersion = _layerStructureVersion;
+        _cachedModelParametersSurfaceEpoch = LayerBase<T>.ParameterSurfaceEpoch;
+        return built;
+    }
+
     /// <summary>
     /// The first <see cref="LayerBase{T}.CompiledTrainingGraphBreakReason"/> any layer reports, at any depth, or null
     /// when every layer can be compiled and replayed.
     /// </summary>
     private protected string? LayerGraphBreakReason()
     {
+        int sv = _layerStructureVersion;
+        int pe = LayerBase<T>.ParameterSurfaceEpoch;
+        if (_cachedGraphBreakStructureVersion == sv && _cachedGraphBreakSurfaceEpoch == pe)
+            return _cachedLayerGraphBreakReason;
+
+        string? found = null;
         var pending = new Stack<ILayer<T>>(Layers);
         var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
         while (pending.Count > 0)
         {
             var layer = pending.Pop();
             if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.CompiledTrainingGraphBreakReason is { } reason) return reason;
+            if (owner.CompiledTrainingGraphBreakReason is { } reason) { found = reason; break; }
             var subLayers = owner.GetSubLayers();
             if (subLayers is not null)
                 foreach (var child in subLayers) pending.Push(child);
         }
 
-        return null;
+        _cachedLayerGraphBreakReason = found;
+        _cachedGraphBreakStructureVersion = sv;
+        _cachedGraphBreakSurfaceEpoch = pe;
+        return found;
     }
 
     /// <summary>Whether any layer, at any depth, declares its own learning rate.</summary>
     private bool HasLayerLearningRatePolicy()
     {
+        int sv = _layerStructureVersion;
+        int pe = LayerBase<T>.ParameterSurfaceEpoch;
+        long lre = LayerBase<T>.LearningRatePolicyEpoch;
+        if (_cachedLrPolicyStructureVersion == sv && _cachedLrPolicySurfaceEpoch == pe && _cachedLrPolicyEpoch == lre)
+            return _cachedHasLayerLearningRatePolicy;
+
+        bool found = false;
         var pending = new Stack<ILayer<T>>(Layers);
         var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
         while (pending.Count > 0)
         {
             var layer = pending.Pop();
             if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue) return true;
+            if (owner.LearningRateScale != 1.0 || owner.MaxLearningRate.HasValue) { found = true; break; }
             var subLayers = owner.GetSubLayers();
             if (subLayers is not null)
                 foreach (var child in subLayers) pending.Push(child);
         }
 
-        return false;
+        _cachedHasLayerLearningRatePolicy = found;
+        _cachedLrPolicyStructureVersion = sv;
+        _cachedLrPolicySurfaceEpoch = pe;
+        _cachedLrPolicyEpoch = lre;
+        return found;
     }
+    private bool CanCompileActiveCreditRule()
+    {
+        if (_creditRule is not CreditAssignment.TiedReadoutLocalErrorCreditRule<T>
+            || _mixedPrecisionContext is not null
+            || IsGradientCheckpointingEnabled
+            || _weightLifetimeConfigured
+            || this is ICompositeLoss<T>
+            || HasCustomTrainableParameterSelection()
+            || CreditAssignment.LocalObjectiveGradientComputer<T>.BlockInputDetachedObserver is not null
+            || CreditAssignment.LocalObjectiveGradientComputer<T>.ResultObserver is not null)
+        {
+            return false;
+        }
+
+        if (_forwardForTrainingOverridden < 0)
+        {
+            var declaring = GetType().GetMethod(nameof(ForwardForTraining), [typeof(Tensor<T>)])?.DeclaringType;
+            _forwardForTrainingOverridden = declaring == typeof(NeuralNetworkBase<T>) ? 0 : 1;
+        }
+
+        return _forwardForTrainingOverridden == 0;
+    }
+
     private bool TryTrainWithFusedOptimizer(
         Tensor<T> input,
         Tensor<T> expected,
@@ -18022,7 +18130,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // residual blocks, transformer layers) expose those children via
         // GetSubLayers() but aren't ITrainableLayer themselves. Without
         // recursion the fused path silently stops updating part of the model.
-        var trainableLayers = Training.TapeTrainingStep<T>.CollectTrainableLayers(Layers, _layerStructureVersion);
+        var trainableLayers = GetCachedTrainableLayers();
         if (trainableLayers.Length == 0)
             return EmitFusedMissAndFallback("no trainable layers");
 
@@ -18104,35 +18212,101 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 $"{checkpointSegmentSize}) after fused training had committed. The compiled plan was traced with the " +
                 "earlier segments and its optimizer moments cannot move to another plan or the eager optimizer, so the " +
                 "switch would change the training trajectory. Configure checkpointing before the first Train call.");
-        var fusedForwardInput = input;
+        Func<Tensor<T>, Tensor<T>>? compiledLocalForward = null;
+        Func<Tensor<T>, Tensor<T>, Tensor<T>>? compiledLocalLoss = null;
+        if (_creditRule is { IsExactBackprop: false } activeRuleForFused)
+        {
+            if (activeRuleForFused is not Interfaces.ILocalObjectiveCreditRule<T> localRuleForFused)
+                return EmitFusedMissAndFallback("credit rule has no compilable objective");
+
+            int svLocal = _layerStructureVersion;
+            int peLocal = LayerBase<T>.ParameterSurfaceEpoch;
+            if (FusedSession.IsCommitted
+                && _cachedCompiledLocalForward is not null
+                && _cachedCompiledLocalLoss is not null
+                && ReferenceEquals(_cachedLocalObjectiveRule, localRuleForFused)
+                && ReferenceEquals(_cachedLocalObjectiveLoss, loss)
+                && _cachedLocalObjectiveStructureVersion == svLocal
+                && _cachedLocalObjectiveSurfaceEpoch == peLocal)
+            {
+                compiledLocalForward = _cachedCompiledLocalForward;
+                compiledLocalLoss = _cachedCompiledLocalLoss;
+            }
+            else if (!CreditAssignment.LocalObjectiveGradientComputer<T>.TryBuildCompilableLocalObjective(
+                this, input, localRuleForFused, loss, AlignTargetToOutputShape,
+                out compiledLocalForward, out compiledLocalLoss))
+            {
+                return EmitFusedMissAndFallback("credit rule has no compilable objective");
+            }
+            else
+            {
+                _cachedLocalObjectiveRule = localRuleForFused;
+                _cachedLocalObjectiveLoss = loss;
+                _cachedLocalObjectiveStructureVersion = _layerStructureVersion;
+                _cachedLocalObjectiveSurfaceEpoch = LayerBase<T>.ParameterSurfaceEpoch;
+                _cachedCompiledLocalForward = compiledLocalForward;
+                _cachedCompiledLocalLoss = compiledLocalLoss;
+            }
+        }
+
+        _lastFusedForwardInput = input;
+        Func<Tensor<T>, Tensor<T>> stepForward;
+        Func<Tensor<T>, Tensor<T>, Tensor<T>> stepLossFn;
+        if (_cachedWrappedFusedForward is not null
+            && _cachedWrappedFusedLoss is not null
+            && ReferenceEquals(_cachedFusedLossRef, loss)
+            && ReferenceEquals(_cachedFusedReadoutRef, fusedReadoutHead)
+            && ReferenceEquals(_cachedFusedLocalForwardRef, compiledLocalForward)
+            && ReferenceEquals(_cachedFusedLocalLossRef, compiledLocalLoss))
+        {
+            stepForward = _cachedWrappedFusedForward;
+            stepLossFn = _cachedWrappedFusedLoss;
+        }
+        else
+        {
+            var capturedLoss = loss;
+            var capturedReadout = fusedReadoutHead;
+            stepForward = ReleasingEagerIntermediates(compiledLocalForward is not null
+                ? compiledLocalForward
+                : capturedReadout is null
+                    ? (Func<Tensor<T>, Tensor<T>>)(x => GuardedTrainingForward(_lastFusedForwardInput = x))
+                    : x => ForwardForTrainingToReadout(_lastFusedForwardInput = x));
+            stepLossFn = compiledLocalLoss is not null
+                ? compiledLocalLoss
+                : capturedReadout is null
+                    ? (pred, tgt) =>
+                    {
+                        tgt = AlignTargetToOutputShape(pred, tgt);
+                        return ApplyCompositeObjective(capturedLoss.ComputeTapeLoss(pred, tgt), _lastFusedForwardInput ?? input);
+                    }
+                    : (h, tgt) => FusedReadoutObjective(capturedReadout, h, tgt, capturedLoss, _lastFusedForwardInput ?? input);
+            _cachedFusedLossRef = loss;
+            _cachedFusedReadoutRef = fusedReadoutHead;
+            _cachedFusedLocalForwardRef = compiledLocalForward;
+            _cachedFusedLocalLossRef = compiledLocalLoss;
+            _cachedWrappedFusedForward = stepForward;
+            _cachedWrappedFusedLoss = stepLossFn;
+        }
+
         var request = new Training.FusedTrainingStepRequest<T>
         {
             Layers = trainableLayers,
             // A layer the shape walk cannot size builds its children on the step's own first forward.
-            LayersAfterLazyInitialization =
-                () => Training.TapeTrainingStep<T>.CollectTrainableLayers(Layers, _layerStructureVersion),
+            LayersAfterLazyInitialization = _layersAfterLazyInitDelegate ??= GetCachedTrainableLayers,
             Input = input,
             Target = expected,
             // The composite objective re-runs the heads on the traced INPUT; passing the prediction ran the model on
             // its own output (ABCNet's 17 detection channels into its 3-channel trunk).
-            Forward = ReleasingEagerIntermediates(fusedReadoutHead is null
-                ? (Func<Tensor<T>, Tensor<T>>)(x => GuardedTrainingForward(fusedForwardInput = x))
-                : x => ForwardForTrainingToReadout(fusedForwardInput = x)),
-            ComputeLoss = fusedReadoutHead is null
-                ? (pred, tgt) =>
-                {
-                    tgt = AlignTargetToOutputShape(pred, tgt);
-                    return ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), fusedForwardInput);
-                }
-                : (h, tgt) => FusedReadoutObjective(fusedReadoutHead, h, tgt, loss, fusedForwardInput),
+            Forward = stepForward,
+            ComputeLoss = stepLossFn,
             Optimizer = resolvedOptimizer,
             ExtraParameters = fusedExtraParameters,
             Selection = selectedParameters,
             ModelGradientClip = MaxGradNormValue,
-            ExcludesParametersFromWeightDecay = () => DecayExcludedParameters().Count > 0,
+            ExcludesParametersFromWeightDecay = _excludesWeightDecayDelegate ??= HasDecayExcludedParameters,
             RegularizeGradients = OptimizerRegularizer(resolvedOptimizer),
-            OnGradients = ScatterFusedGradients,
-            OnEagerGradients = PublishEagerFallbackGradients,
+            OnGradients = _scatterFusedGradientsDelegate ??= ScatterFusedGradients,
+            OnEagerGradients = _publishEagerFallbackGradientsDelegate ??= PublishEagerFallbackGradients,
             // A layer whose gradient is a tape step the plan cannot reproduce keeps the step on the eager tape.
             GraphBreakReason = LayerGraphBreakReason(),
         };
@@ -19886,7 +20060,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // next forward re-uploads the current host weights. No-op on the CPU engine.
         if (GpuEngine is { } gpuForInvalidate)
         {
-            foreach (var wtensor in Training.TapeTrainingStep<T>.CollectParameters(Layers, _layerStructureVersion))
+            foreach (var wtensor in GetCachedModelParameters())
             {
                 // HasPendingGpuData, not IsGpuResident: IsGpuResident reads only the device tag, which an ordinary
                 // parameter whose device copy the plan just updated (and re-armed for a lazy host download) does not
@@ -19908,6 +20082,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // probe failure: two models with bit-identical parameters predicted
         // differently because one carried packs from its pre-load init).
         AiDotNet.Tensors.Engines.InferenceWeightCache.InvalidateAll();
+        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
     }
 
     /// <summary>
@@ -20399,8 +20574,29 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         SaveOriginalParameters(Layers, _savedOriginalParameters, new HashSet<ILayer<T>>());
 
         // Replace each layer's parameters with their buffer-backed views.
+        // If any layer holds a readonly [TrainableParameter] field whose generated SetTrainableParameters
+        // copies values instead of rebinding the tensor reference, roll back all layers to their standalone
+        // tensors and return null so TapeStepContext.ValidateBufferAlignment never encounters a split network.
         var seenLayers = new HashSet<ILayer<T>>();
-        ReplaceParametersFromMap(Layers, paramToView, seenLayers);
+        if (!ReplaceParametersFromMap(Layers, paramToView, seenLayers))
+        {
+            foreach (var kv in _savedOriginalParameters)
+            {
+                if (kv.Key is ITrainableLayer<T> restoreLayer)
+                {
+                    restoreLayer.SetTrainableParameters(kv.Value);
+                }
+            }
+            _savedOriginalParameters = null;
+            _parameterBuffer = null;
+            // A layer that copies values instead of rebinding its tensor reference does so on every attempt for the
+            // same layer structure, so remember the rejection: without it every step would allocate the full buffer,
+            // copy every weight, attempt the replacement and roll it back again. A structure change (which bumps
+            // _layerStructureVersion) re-tests from scratch. Failures that throw (shape mismatches) are not memoized.
+            _skipParameterBuffer = true;
+            _skipParameterBufferVersion = _layerStructureVersion;
+            return null;
+        }
 
         _parameterBuffer = buffer;
         return buffer;
@@ -20411,7 +20607,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// using a pre-built parameter→view map. This avoids walk-order sensitivity
     /// by looking up each layer's parameters in the map by reference identity.
     /// </summary>
-    private static void ReplaceParametersFromMap(
+    private static bool ReplaceParametersFromMap(
         IEnumerable<ILayer<T>> layers,
         Dictionary<Tensor<T>, Tensor<T>> paramToView,
         HashSet<ILayer<T>> seenLayers)
@@ -20438,13 +20634,25 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     }
                 }
                 if (anyReplaced)
+                {
                     trainable.SetTrainableParameters(layerViews);
+                    var afterSet = trainable.GetTrainableParameters();
+                    if (afterSet.Count != layerViews.Length)
+                        return false;
+                    for (int i = 0; i < layerViews.Length; i++)
+                    {
+                        if (!ReferenceEquals(afterSet[i], layerViews[i]))
+                            return false;
+                    }
+                }
             }
 
             var subLayers = layer.GetSubLayers();
-            if (subLayers.Count > 0)
-                ReplaceParametersFromMap(subLayers, paramToView, seenLayers);
+            if (subLayers.Count > 0 && !ReplaceParametersFromMap(subLayers, paramToView, seenLayers))
+                return false;
         }
+
+        return true;
     }
 
     /// <summary>

@@ -60,6 +60,52 @@ internal sealed class CompiledNeuralPredictor<T>
         internal Tensor<T>? StagedInput;
     }
 
+    private sealed class ParameterMutationStamp
+    {
+        private readonly long _derivedGeneration;
+        private readonly Tensor<T>[] _tensors;
+        private readonly object?[] _storages;
+        private readonly int[] _versions;
+        private readonly int[] _storageVersions;
+        private readonly int[] _gpuVersions;
+
+        internal ParameterMutationStamp(NeuralNetworkBase<T> model)
+        {
+            _derivedGeneration = AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Current;
+            _tensors = model.GetParameterStateChunks().Select(c => c.Tensor).ToArray();
+            _storages = new object?[_tensors.Length];
+            _versions = new int[_tensors.Length];
+            _storageVersions = new int[_tensors.Length];
+            _gpuVersions = new int[_tensors.Length];
+            for (int i = 0; i < _tensors.Length; i++)
+            {
+                var t = _tensors[i];
+                _storages[i] = t.StorageIdentity;
+                _versions[i] = t.Version;
+                _storageVersions[i] = t.StorageMutationVersion;
+                _gpuVersions[i] = t.GpuCacheVersion;
+            }
+        }
+
+        internal bool IsCurrent()
+        {
+            if (AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Current != _derivedGeneration)
+                return false;
+            for (int i = 0; i < _tensors.Length; i++)
+            {
+                var t = _tensors[i];
+                if (t.Version != _versions[i]
+                    || t.StorageMutationVersion != _storageVersions[i]
+                    || t.GpuCacheVersion != _gpuVersions[i]
+                    || !ReferenceEquals(t.StorageIdentity, _storages[i]))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
     /// <summary>How far a replayed graph-capture plan may sit from the eager forward before it is not value-stable.</summary>
     internal const double ValueStabilityTolerance = 1e-3;
 
@@ -103,8 +149,13 @@ internal sealed class CompiledNeuralPredictor<T>
         {
             var sample = _example ?? example;
             DropProgramIfBindingsMoved();
+            if (_programDerivedStamp is not null)
+            {
+                _package = null;
+                _programDerivedStamp = null;
+            }
             if (_package is { } bound && !EnsureBoundToCurrentParameters(bound)) _package = null;
-            if (_package is null && sample is not null) TryTrace(sample);
+            if (_package is null && sample is not null) TryTrace(sample, allowDerivedCaches: false);
             if (_package is null || sample is null) return _package;
             try
             {
@@ -132,15 +183,26 @@ internal sealed class CompiledNeuralPredictor<T>
                 }
             }
             DropProgramIfBindingsMoved();
-            if (_package is { } bound && !EnsureBoundToCurrentParameters(bound)) _package = null;
-            if (_package is null && !TryTrace(input)) return false;
+            bool useDerivedCaches = AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheSettings.IsEnabled;
+            if (_package is not null
+                && _programDerivedStamp is { } derivedStamp
+                && (!useDerivedCaches || !derivedStamp.IsCurrent()))
+            {
+                _package = null;
+                _programDerivedStamp = null;
+            }
+            if (_package is { } bound && !EnsureBoundToCurrentParameters(bound))
+            {
+                _package = null;
+                _programDerivedStamp = null;
+            }
+            if (_package is null && !TryTrace(input, allowDerivedCaches: useDerivedCaches)) return false;
             if (_package is not { } package) return false;
             if (package.Program.InputDimensions[0].Count != input.Rank) return false;
             try
             {
                 using var noGrad = new NoGradScope<T>();
-                output = package.Execute(AiDotNetEngine.Current, new[] { input });
-                return true;
+                return package.TryExecuteCompiled(AiDotNetEngine.Current, new[] { input }, out output);
             }
             catch (ArgumentException)
             {
@@ -165,19 +227,28 @@ internal sealed class CompiledNeuralPredictor<T>
     // set, or the matrix was written in place) the program is traced again and the plans are dropped.
     private long _programBinding = long.MinValue;
     private long _graphBinding = long.MinValue;
+    private ParameterMutationStamp? _programDerivedStamp;
+    private ParameterMutationStamp? _graphDerivedStamp;
 
     private void DropProgramIfBindingsMoved()
     {
         long binding = _model.CompiledBindingVersion;
         if (binding == _programBinding) return;
-        if (_programBinding != long.MinValue) _package = null;
+        if (_programBinding != long.MinValue)
+        {
+            _package = null;
+            _programDerivedStamp = null;
+        }
         _programBinding = binding;
     }
 
-    private bool TryTrace(Tensor<T> example)
+    private bool TryTrace(Tensor<T> example, bool allowDerivedCaches = false)
     {
         try
         {
+            using var derivedScope = allowDerivedCaches
+                ? AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheSettings.EnterInferenceCompileScope()
+                : default;
             // The parameters are named before the forward runs, but a lazily sized model materializes its weights IN
             // that first forward: the trace then saw tensors it was never told were parameters and baked them in as
             // constants, so training never reached the program. Such a forward moves the parameter-surface keys, so
@@ -212,6 +283,7 @@ internal sealed class CompiledNeuralPredictor<T>
                 throw new InvalidOperationException("the traced program names parameters the model does not have.");
             }
             _package = package;
+            _programDerivedStamp = derivedScope.HadCacheHits ? new ParameterMutationStamp(_model) : null;
             RecordBinding(traced);
             return true;
         }
@@ -322,6 +394,7 @@ internal sealed class CompiledNeuralPredictor<T>
                 {
                     _cache.Invalidate();
                     _graphSlotsByShape.Clear();
+                    _graphDerivedStamp = null;
                 }
                 _graphParameters = current;
                 _graphStructureVersion = structure;
@@ -335,8 +408,17 @@ internal sealed class CompiledNeuralPredictor<T>
                 {
                     _cache.Invalidate();
                     _graphSlotsByShape.Clear();
+                    _graphDerivedStamp = null;
                 }
                 _graphBinding = binding;
+            }
+
+            if (_graphDerivedStamp is { } graphStamp
+                && (!AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheSettings.IsEnabled || !graphStamp.IsCurrent()))
+            {
+                _cache.Invalidate();
+                _graphSlotsByShape.Clear();
+                _graphDerivedStamp = null;
             }
         }
         var slot = _graphSlotsByShape.GetOrAdd(input.Shape, static _ => new GraphShapeSlot());
@@ -350,6 +432,10 @@ internal sealed class CompiledNeuralPredictor<T>
             {
                 if (stability.IsPermanentlyDisabled) return new[] { EagerPredict(_model, input) };
 
+                using var derivedScope = AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheSettings.IsEnabled
+                    ? AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheSettings.EnterInferenceCompileScope()
+                    : default;
+
                 var staged = slot.StagedInput;
                 if (staged is null)
                 {
@@ -359,17 +445,46 @@ internal sealed class CompiledNeuralPredictor<T>
                     }
                     slot.StagedInput = staged;
                 }
-                input.Contiguous().AsSpan().CopyTo(staged.AsWritableSpan());
+                AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
 
                 Func<Tensor<T>> traceForward = () => CaptureCompatiblePredict(_model, staged);
                 var plan = _cache.GetOrCompileInference(staged, traceForward);
-                if (stability.IsVerified) return new[] { (Tensor<T>)plan.Execute().CloneDeepCopy() };
+                if (derivedScope.HadCacheHits)
+                {
+                    lock (_graphGate)
+                    {
+                        _graphDerivedStamp ??= new ParameterMutationStamp(_model);
+                    }
+                }
+                if (stability.IsVerified) return new[] { ClonePlanOutput(plan.Execute()) };
+
+                if (TryCreateReversedProbe(input, out var probe))
+                {
+                    var probeReference = CaptureCompatiblePredict(_model, probe);
+                    AiDotNetEngine.Current.TensorCopy(probe, staged);
+                    var probeReplayed = plan.Execute();
+                    double probeDiscrepancy = MaxAbsoluteDifference(probeReplayed, probeReference);
+                    if (probeDiscrepancy <= ValueStabilityTolerance)
+                    {
+                        stability.MarkVerified();
+                        AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
+                        return new[] { ClonePlanOutput(plan.Execute()) };
+                    }
+                    if (stability.TryMarkPermanentlyDisabled())
+                    {
+                        System.Diagnostics.Trace.TraceWarning(
+                            $"JIT disabled for {_model.GetType().FullName}: the compiled plan is not value-stable at shape " +
+                            $"[{string.Join(", ", input.Shape)}] (off by {probeDiscrepancy:E3}); the trace captured input values as " +
+                            "constants. Falling back to eager inference for this shape.");
+                    }
+                    return new[] { CaptureCompatiblePredict(_model, input) };
+                }
 
                 var reference = CaptureCompatiblePredict(_model, input);
                 // At the traced input a broken plan and a correct one agree, so wait for an input that differs.
                 if (!stability.RecordAndCheckDiffers(input)) return new[] { reference };
 
-                replayed = (Tensor<T>)plan.Execute().CloneDeepCopy();
+                replayed = ClonePlanOutput(plan.Execute());
                 double discrepancy = MaxAbsoluteDifference(replayed, reference);
                 if (discrepancy <= ValueStabilityTolerance)
                 {
@@ -429,6 +544,56 @@ internal sealed class CompiledNeuralPredictor<T>
         {
             AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(savedOptions);
         }
+    }
+
+    private static Tensor<T> ClonePlanOutput(Tensor<T> output)
+    {
+        if (AiDotNetEngine.Current.TryGet<DirectGpuTensorEngine>(out var gpu)
+            && gpu.TryCloneOwnedOnDevice(output) is { } gpuOwned)
+        {
+            return gpuOwned;
+        }
+
+        return (Tensor<T>)output.CloneDeepCopy();
+    }
+
+    private static bool TryCreateReversedProbe(Tensor<T> input, out Tensor<T> probe)
+    {
+        if (input.Length <= 1)
+        {
+            probe = input;
+            return false;
+        }
+
+        var original = input.Contiguous().AsSpan().ToArray();
+        var reversed = (T[])original.Clone();
+        Array.Reverse(reversed);
+        if (AllElementsEqual(reversed, original))
+        {
+            probe = input;
+            return false;
+        }
+
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        {
+            probe = new Tensor<T>(reversed, input.Shape.ToArray());
+        }
+        return true;
+    }
+
+    private static bool AllElementsEqual(T[] left, T[] right)
+    {
+#if NET6_0_OR_GREATER
+        return left.AsSpan().SequenceEqual(right);
+#else
+        if (left.Length != right.Length) return false;
+        var cmp = System.Collections.Generic.EqualityComparer<T>.Default;
+        for (int i = 0; i < left.Length; i++)
+        {
+            if (!cmp.Equals(left[i], right[i])) return false;
+        }
+        return true;
+#endif
     }
 
     private static double MaxAbsoluteDifference(Tensor<T> left, Tensor<T> right)
