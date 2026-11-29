@@ -65,7 +65,7 @@ namespace AiDotNet.Classification.Meta;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-    [ResearchPaper("In Defense of One-Vs-All Classification", "https://jmlr.org/papers/v5/rifkin04a.html")]
+[ResearchPaper("In Defense of One-Vs-All Classification", "https://jmlr.org/papers/v5/rifkin04a.html")]
 public partial class OneVsRestClassifier<T> : MetaClassifierBase<T>
 {
     /// <summary>

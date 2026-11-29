@@ -249,11 +249,19 @@ public partial class RNNTransducer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         var layers = new List<LayerBase<T>>();
         _network = new ConformerAsrNetwork<T>(Engine, layers, new ConformerAsrConfiguration
         {
-            SampleRate = _options.SampleRate, NumMels = _options.NumMels, EncoderDim = _options.EncoderDim,
-            NumEncoderLayers = _options.NumEncoderLayers, NumAttentionHeads = _options.NumEncoderHeads,
-            Decoder = ConformerAsrDecoder.Transducer, PredictionDim = _options.PredictionDim,
-            PredictionLayers = _options.NumPredictionLayers, PredictionEmbeddingDim = _options.EmbeddingDim,
-            JointDim = _options.JointDim, VocabSize = _options.VocabSize, FrequencyMasks = 0, TimeMasks = 0,
+            SampleRate = _options.SampleRate,
+            NumMels = _options.NumMels,
+            EncoderDim = _options.EncoderDim,
+            NumEncoderLayers = _options.NumEncoderLayers,
+            NumAttentionHeads = _options.NumEncoderHeads,
+            Decoder = ConformerAsrDecoder.Transducer,
+            PredictionDim = _options.PredictionDim,
+            PredictionLayers = _options.NumPredictionLayers,
+            PredictionEmbeddingDim = _options.EmbeddingDim,
+            JointDim = _options.JointDim,
+            VocabSize = _options.VocabSize,
+            FrequencyMasks = 0,
+            TimeMasks = 0,
         });
         Layers.AddRange(layers);
         if (_options.DropoutRate > 0)

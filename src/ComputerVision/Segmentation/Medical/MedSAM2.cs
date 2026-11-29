@@ -105,7 +105,11 @@ public partial class MedSAM2<T> : Common.MedicalSegmentationBase<T>, ITrainingOb
         int side = _options.ImageSize ?? 512;
         var training = new Sam2TrainingSettings
         {
-            PointProbability = 0.5, BoxProbability = 1.0, ReverseProbability = 0.0, BoxNoiseBound = 10.0, CorrectedFramesAsPrompted = true,
+            PointProbability = 0.5,
+            BoxProbability = 1.0,
+            ReverseProbability = 0.0,
+            BoxNoiseBound = 10.0,
+            CorrectedFramesAsPrompted = true,
         };
         _runtime = new Sam2Runtime<T>(Engine, _options, sizeIndex: 0, sam21: true, side, training, _userOptimizer);
         Layers.AddRange(_runtime.Layers);

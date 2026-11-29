@@ -49,7 +49,7 @@ namespace AiDotNet.Classification.Trees;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-    [ResearchPaper("Classification and Regression Trees", "https://doi.org/10.1201/9781315139470")]
+[ResearchPaper("Classification and Regression Trees", "https://doi.org/10.1201/9781315139470")]
 public partial class DecisionTreeClassifier<T> : ProbabilisticClassifierBase<T>, ITreeBasedClassifier<T>
 {
 

@@ -251,8 +251,8 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
     /// lazily after construction, so <c>_options</c> is already assigned by the time it runs - which is
     /// exactly what a base-constructor argument could never express.
     /// </summary>
-    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer() =>PaperOptimizerFactory.VerifyHandBuilt(this,
-            
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer() => PaperOptimizerFactory.VerifyHandBuilt(this,
+
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>

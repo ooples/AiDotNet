@@ -523,7 +523,9 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
 
         return new MedicalSegmentationResult<T>
         {
-            Labels = Engine.Reshape(mask, new[] { h, w }), Probabilities = probs, Structures = structures,
+            Labels = Engine.Reshape(mask, new[] { h, w }),
+            Probabilities = probs,
+            Structures = structures,
         };
     }
     #endregion

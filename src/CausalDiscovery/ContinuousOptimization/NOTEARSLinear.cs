@@ -161,8 +161,12 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
                     preciseData[row, column] = NumOps.ToDouble(data[row, column]);
             var solver = new NOTEARSLinear<double>(new CausalDiscoveryOptions
             {
-                SparsityPenalty = Lambda1, EdgeThreshold = WThreshold, MaxIterations = MaxIterations,
-                AcyclicityTolerance = HTolerance, MaxPenalty = _rhoMax, LossType = LossType
+                SparsityPenalty = Lambda1,
+                EdgeThreshold = WThreshold,
+                MaxIterations = MaxIterations,
+                AcyclicityTolerance = HTolerance,
+                MaxPenalty = _rhoMax,
+                LossType = LossType
             });
             var preciseWeights = solver.DiscoverStructureCore(preciseData);
             _lastIterations = solver._lastIterations;

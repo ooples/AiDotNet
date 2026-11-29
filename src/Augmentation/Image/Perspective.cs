@@ -178,11 +178,11 @@ public class Perspective<T> : SpatialImageAugmenterBase<T>
             double dx = dst[i][0], dy = dst[i][1];
 
             a[i * 2, 0] = sx; a[i * 2, 1] = sy; a[i * 2, 2] = 1;
-            a[i * 2, 3] = 0;  a[i * 2, 4] = 0;  a[i * 2, 5] = 0;
+            a[i * 2, 3] = 0; a[i * 2, 4] = 0; a[i * 2, 5] = 0;
             a[i * 2, 6] = -dx * sx; a[i * 2, 7] = -dx * sy;
             b[i * 2] = dx;
 
-            a[i * 2 + 1, 0] = 0;  a[i * 2 + 1, 1] = 0;  a[i * 2 + 1, 2] = 0;
+            a[i * 2 + 1, 0] = 0; a[i * 2 + 1, 1] = 0; a[i * 2 + 1, 2] = 0;
             a[i * 2 + 1, 3] = sx; a[i * 2 + 1, 4] = sy; a[i * 2 + 1, 5] = 1;
             a[i * 2 + 1, 6] = -dy * sx; a[i * 2 + 1, 7] = -dy * sy;
             b[i * 2 + 1] = dy;

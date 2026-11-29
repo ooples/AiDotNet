@@ -800,8 +800,15 @@ internal sealed class OpenAiWhisperTranscriber<T>
             var current = new List<WhisperTranscriptSegment>();
             WhisperTranscriptSegment NewSegment(double start, double end, List<int> sliced) => new()
             {
-                Seek = seek, Start = start, End = end, Text = Decode(sliced.Where(x => x < Eot)), Tokens = sliced, Temperature = result.Temperature,
-                AvgLogprob = result.AvgLogprob, CompressionRatio = result.CompressionRatio, NoSpeechProb = result.NoSpeechProb,
+                Seek = seek,
+                Start = start,
+                End = end,
+                Text = Decode(sliced.Where(x => x < Eot)),
+                Tokens = sliced,
+                Temperature = result.Temperature,
+                AvgLogprob = result.AvgLogprob,
+                CompressionRatio = result.CompressionRatio,
+                NoSpeechProb = result.NoSpeechProb,
             };
             var isTimestamp = tokens.Select(x => x >= TimestampBegin).ToList();
             bool singleEnding = isTimestamp.Count >= 2 && !isTimestamp[isTimestamp.Count - 2] && isTimestamp[isTimestamp.Count - 1];

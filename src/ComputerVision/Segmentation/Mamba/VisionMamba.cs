@@ -123,10 +123,23 @@ public partial class VisionMamba<T> : Common.SemanticSegmentationBase<T>
         {
             Backbone = new VimConfiguration
             {
-                ImageHeight = Canvas(_height), ImageWidth = Canvas(_width), Channels = _channels, PatchSize = 16, Stride = 16, Dim = dim,
-                Depth = 24, StateDim = 16, DropPathRate = _options.DropRate, ClassToken = false, Rope = small, RopeResidual = small,
+                ImageHeight = Canvas(_height),
+                ImageWidth = Canvas(_width),
+                Channels = _channels,
+                PatchSize = 16,
+                Stride = 16,
+                Dim = dim,
+                Depth = 24,
+                StateDim = 16,
+                DropPathRate = _options.DropRate,
+                ClassToken = false,
+                Rope = small,
+                RopeResidual = small,
             },
-            OutIndices = new[] { 5, 11, 17, 23 }, Classes = _numClasses, HeadChannels = dim, AuxiliaryChannels = 256,
+            OutIndices = new[] { 5, 11, 17, 23 },
+            Classes = _numClasses,
+            HeadChannels = dim,
+            AuxiliaryChannels = 256,
         };
     }
 

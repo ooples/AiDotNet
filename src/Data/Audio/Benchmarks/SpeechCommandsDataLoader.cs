@@ -322,7 +322,7 @@ public class SpeechCommandsDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T
             _backgroundNoiseFiles = _options.Split switch
             {
                 DatasetSplit.Validation => allBgFiles.Where(IsValidationBg).ToList(),
-                _                       => allBgFiles.Where(f => !IsValidationBg(f)).ToList(),
+                _ => allBgFiles.Where(f => !IsValidationBg(f)).ToList(),
             };
             // If the designated per-split pool is empty (e.g., running_tap.wav is
             // missing from the archive), fall back to the full background file list
@@ -335,8 +335,8 @@ public class SpeechCommandsDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T
             double splitScale = _options.Split switch
             {
                 DatasetSplit.Validation => 10102.0 / 85511.0,
-                DatasetSplit.Test       => 4890.0 / 85511.0,
-                _                       => 1.0,
+                DatasetSplit.Test => 4890.0 / 85511.0,
+                _ => 1.0,
             };
             int silenceCount = (int)Math.Round(_options.SilenceSampleCount * splitScale);
             if (_options.MaxSamplesPerClass.HasValue)
