@@ -121,6 +121,7 @@ public static partial class CompiledTapeTrainingStep<T>
         internal double configuredMaxGradNorm;
         // Mixed precision (FusedMixedPrecision): the configuration the plan was committed with, and the plan whose loss
         // scaling is configured (a new plan for a new shape takes the previous one's scaler state).
+        internal AiDotNet.Tensors.Engines.Compilation.ExternalLrSchedule? externalLrSchedule;
         internal string? mixedPrecisionSignature;
         internal object? lossScaledPlan;
         internal long fusedStepCount;
@@ -144,6 +145,13 @@ public static partial class CompiledTapeTrainingStep<T>
         internal CompiledModelCache<T>? retiringCache;
         // Plans replaying a closure objective, keyed by its traced signature (see ClosureObjectiveState).
         internal ClosureObjectiveState<T>? closureState;
+        internal int cachedParameterSurfaceEpoch = -1;
+        internal bool cachedHasUnversionedLayer;
+        internal bool cachedHasExtras;
+        internal UncertaintyQuantification.Layers.BayesianDenseLayer<T>[]? cachedBayesianLayers;
+        internal Dictionary<Tensor<T>, Tensor<T>>? publishedGradMap;
+        internal Tensor<T>[]? lastPublishedParams;
+        internal Tensor<T>[]? lastPublishedGrads;
     }
 
 
@@ -593,6 +601,7 @@ public static partial class CompiledTapeTrainingStep<T>
         internal readonly object? Optimizer;
         internal readonly object? Scheduler;
         internal readonly object? SchedulerMode;
+        internal readonly int SchedulerModeRaw;
         internal readonly bool Scheduled;
         internal readonly bool Bf16;
         internal readonly int Int8Block, Int8Minimum;
@@ -617,8 +626,13 @@ public static partial class CompiledTapeTrainingStep<T>
             {
                 Scheduler = (object?)source.LearningRateScheduler ?? schedule;
                 SchedulerMode = source.SchedulerStepMode;
+                SchedulerModeRaw = (int)source.SchedulerStepMode;
             }
-            else Scheduler = schedule;
+            else
+            {
+                Scheduler = schedule;
+                SchedulerModeRaw = -1;
+            }
             Bf16 = bf16;
             Int8Block = int8Block;
             Int8Minimum = int8Minimum;
@@ -629,6 +643,83 @@ public static partial class CompiledTapeTrainingStep<T>
             LayerOwners = layers?.Cast<object>().ToArray();
             LayerSlots = layers?.Select(layer => layer.GetTrainableParameters().ToArray()).ToArray();
             LayerSlotShapes = LayerSlots?.Select(slots => slots.Select(parameter => parameter._shape.ToArray()).ToArray()).ToArray();
+        }
+
+        private OptimizerContract(OptimizerContract source, object? scheduler)
+        {
+            Configuration = source.Configuration;
+            Optimizer = source.Optimizer;
+            Scheduler = scheduler;
+            SchedulerMode = source.SchedulerMode;
+            SchedulerModeRaw = source.SchedulerModeRaw;
+            Scheduled = source.Scheduled;
+            Bf16 = source.Bf16;
+            Int8Block = source.Int8Block;
+            Int8Minimum = source.Int8Minimum;
+            L2 = source.L2;
+            L2AfterClip = source.L2AfterClip;
+            Extras = source.Extras;
+            Parameters = source.Parameters;
+            LayerOwners = source.LayerOwners;
+            LayerSlots = source.LayerSlots;
+            LayerSlotShapes = source.LayerSlotShapes;
+        }
+
+        /// <summary>
+        /// Returns this contract with its schedule replaced by <paramref name="replacement"/> when it currently records
+        /// exactly <paramref name="previous"/> (the internally created external schedule a checkpoint import rebuilt);
+        /// otherwise returns this contract unchanged, so a user-supplied scheduler is never swapped.
+        /// </summary>
+        internal OptimizerContract WithReboundSchedule(object? previous, object replacement)
+            => previous is not null && ReferenceEquals(Scheduler, previous) && !ReferenceEquals(previous, replacement)
+                ? new OptimizerContract(this, replacement)
+                : this;
+
+        internal bool MatchesSteadyStateReplay(
+            int type,
+            double rate,
+            double beta1,
+            double beta2,
+            double epsilon,
+            double decay,
+            AiDotNet.Tensors.Engines.Compilation.LrSchedule? schedule,
+            object? optimizer,
+            bool bf16,
+            int int8Block,
+            int int8Minimum,
+            AiDotNet.Tensors.Engines.Compilation.FusedOptimizerExtras? extras,
+            double l2,
+            bool l2AfterClip)
+        {
+            if (extras is not null || Extras.Length != 0)
+                return false;
+            var expectedConfig = (type, schedule is null ? rate : 0.0, beta1, beta2, epsilon, decay);
+            if (!Configuration.Equals(expectedConfig)
+                || !ReferenceEquals(Optimizer, optimizer)
+                || Scheduled != (schedule is not null)
+                || Bf16 != bf16
+                || Int8Block != int8Block
+                || Int8Minimum != int8Minimum
+                || !L2.Equals(l2)
+                || L2AfterClip != l2AfterClip)
+            {
+                return false;
+            }
+
+            object? currentScheduler;
+            int currentSchedulerModeRaw;
+            if (optimizer is AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> source)
+            {
+                currentScheduler = (object?)source.LearningRateScheduler ?? schedule;
+                currentSchedulerModeRaw = (int)source.SchedulerStepMode;
+            }
+            else
+            {
+                currentScheduler = schedule;
+                currentSchedulerModeRaw = -1;
+            }
+
+            return ReferenceEquals(Scheduler, currentScheduler) && SchedulerModeRaw == currentSchedulerModeRaw;
         }
 
         internal bool Matches(OptimizerContract other, bool compareParameters = true)
@@ -799,6 +890,32 @@ public static partial class CompiledTapeTrainingStep<T>
         return true;
     }
 
+    private static AiDotNet.Tensors.Engines.Compilation.LrSchedule? ResolveEffectivePlanSchedule(
+        AiDotNet.Tensors.Engines.Compilation.OptimizerType optimizerType,
+        double learningRate,
+        AiDotNet.Tensors.Engines.Compilation.LrSchedule? configuredSchedule)
+    {
+        if (configuredSchedule is not null)
+            return configuredSchedule;
+        // Zero is a valid rate (warmup from zero, a manual pause): it stays on the external schedule so the change from
+        // or to a positive rate keeps the committed plan and its moments. Only a rate the schedule cannot hold (negative
+        // or non-finite) and Rprop, which takes no learning rate, run unscheduled.
+        if (optimizerType == AiDotNet.Tensors.Engines.Compilation.OptimizerType.Rprop
+            || double.IsNaN(learningRate) || double.IsInfinity(learningRate) || learningRate < 0.0)
+            return null;
+        // The external handle exists to keep per-step rate changes off the captured device plan (GPU-resident scalars,
+        // CUDA Graph replay). Off a DirectGpu engine there is nothing to capture, and wrapping a constant rate in a
+        // schedule changes what a fused checkpoint carries: a CPU fused run resumed from its own checkpoint diverged,
+        // and a fused checkpoint no longer resumed on the compiled path (StreamingStepTrainingTests).
+        if (!AiDotNet.Configuration.CompilationRuntimeSettings.GpuResidentOptimizerScalarsEnabled
+            || AiDotNetEngine.Current.Unwrap() is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine)
+            return null;
+        var extSchedule = CurrentState.externalLrSchedule
+            ??= AiDotNet.Tensors.Engines.Compilation.LrSchedule.External(learningRate);
+        extSchedule.LearningRate = learningRate;
+        return extSchedule;
+    }
+
     /// <summary>Runs only a caller-declared graph break through the already configured optimizer.</summary>
     internal static bool TryDeclaredGraphBreak(object owner, object? stateKey, FusedTrainingStepRequest<T> request,
         AiDotNet.Optimizers.Fused.FusedOptimizerConfig config, double l2, bool l2AfterClip, double clip,
@@ -815,8 +932,9 @@ public static partial class CompiledTapeTrainingStep<T>
             _currentState = state;
             _lastFallbackException = null;
             var parameters = CollectDeduplicatedParametersWithExtras(request.Layers, request.ExtraParameters, request.Selection);
+            var effectiveSchedule = ResolveEffectivePlanSchedule(config.Type, (float)config.LearningRate, config.Schedule);
             var contract = new OptimizerContract(parameters, (int)config.Type, config.LearningRate,
-                config.Beta1, config.Beta2, config.Epsilon, config.WeightDecay, config.Schedule, request.Optimizer,
+                config.Beta1, config.Beta2, config.Epsilon, config.WeightDecay, effectiveSchedule, request.Optimizer,
                 config.UseBf16Moments || config.MomentStorage == AiDotNet.Enums.OptimizerMomentStorage.BFloat16,
                 config.MomentStorage == AiDotNet.Enums.OptimizerMomentStorage.Int8Blockwise ? config.Int8MomentBlockSize : 0,
                 config.Int8MinQuantizedLength, config.Extras,
@@ -1120,10 +1238,7 @@ public static partial class CompiledTapeTrainingStep<T>
             // {input, target} pairs hit distinct cache entries.
             var inputShape = input._shape;
             var targetShape = target._shape;
-            var compositeKey = new int[inputShape.Length + 1 + targetShape.Length];
-            Array.Copy(inputShape, 0, compositeKey, 0, inputShape.Length);
-            compositeKey[inputShape.Length] = -1; // separator sentinel (no real dim is negative)
-            Array.Copy(targetShape, 0, compositeKey, inputShape.Length + 1, targetShape.Length);
+            var compositeKey = GetOrBuildCompositeShapeKey(inputShape, targetShape, shapeChanged: false);
 
             bool compiledNow = false;
             ICompiledTrainingPlan<T> plan;
@@ -1218,11 +1333,60 @@ public static partial class CompiledTapeTrainingStep<T>
     /// subsequent call can detect a model switch. Called immediately after
     /// the cache is populated for the first time in a given lifecycle.
     /// </summary>
+    private static bool HasLayerSetChanged<TLayer>(IReadOnlyList<TLayer> layers) where TLayer : class
+    {
+        var cached = _cachedLayerSetIdentities;
+        if (cached is null) return false;
+        if (cached.Length != layers.Count) return true;
+        for (int i = 0; i < cached.Length; i++)
+        {
+            if (!ReferenceEquals(cached[i], layers[i])) return true;
+        }
+        return false;
+    }
+
     private static void RememberLayerSet<TLayer>(IReadOnlyList<TLayer> layers) where TLayer : class
     {
         var ids = new object?[layers.Count];
-        for (int i = 0; i < layers.Count; i++) ids[i] = layers[i];
+        bool hasUnversioned = false;
+        List<UncertaintyQuantification.Layers.BayesianDenseLayer<T>>? bayesian = null;
+        HashSet<ILayer<T>>? visited = null;
+        for (int i = 0; i < layers.Count; i++)
+        {
+            var item = layers[i];
+            ids[i] = item;
+            if (item is ILayer<T> layerObj)
+            {
+                visited ??= new HashSet<ILayer<T>>(TensorReferenceComparer<ILayer<T>>.Instance);
+                ScanLayerMetadataRecursive(layerObj, visited, ref hasUnversioned, ref bayesian);
+            }
+            else if (item is not null)
+            {
+                hasUnversioned = true;
+            }
+        }
         _cachedLayerSetIdentities = ids;
+        CurrentState.cachedParameterSurfaceEpoch = AiDotNet.NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch;
+        CurrentState.cachedHasUnversionedLayer = hasUnversioned;
+        CurrentState.cachedBayesianLayers = bayesian is { Count: > 0 }
+            ? bayesian.ToArray()
+            : System.Array.Empty<UncertaintyQuantification.Layers.BayesianDenseLayer<T>>();
+    }
+
+    private static void ScanLayerMetadataRecursive(
+        ILayer<T> layer,
+        HashSet<ILayer<T>> visited,
+        ref bool hasUnversioned,
+        ref List<UncertaintyQuantification.Layers.BayesianDenseLayer<T>>? bayesian)
+    {
+        if (!visited.Add(layer)) return;
+        if (layer is ITrainableLayer<T> && layer is not AiDotNet.NeuralNetworks.Layers.LayerBase<T>)
+            hasUnversioned = true;
+        if (layer is UncertaintyQuantification.Layers.BayesianDenseLayer<T> b)
+            (bayesian ??= new List<UncertaintyQuantification.Layers.BayesianDenseLayer<T>>()).Add(b);
+        var subs = layer.GetSubLayers();
+        for (int i = 0; i < subs.Count; i++)
+            ScanLayerMetadataRecursive(subs[i], visited, ref hasUnversioned, ref bayesian);
     }
 
     /// <summary>
@@ -1273,7 +1437,13 @@ public static partial class CompiledTapeTrainingStep<T>
                 return;
             }
         }
-        if (shapes.Count >= MaxBatchShapesPerLifecycle)
+        int maxShapes = AiDotNet.Configuration.CompilationRuntimeSettings.MultiBucketShapeRoutingEnabled
+            ? System.Math.Max(
+                MaxBatchShapesPerLifecycle,
+                AiDotNet.Configuration.CompilationRuntimeSettings.Current.SequenceLengthBuckets.Length
+                + AiDotNet.Configuration.CompilationRuntimeSettings.Current.BatchSizeBuckets.Length)
+            : MaxBatchShapesPerLifecycle;
+        if (shapes.Count >= maxShapes)
         {
             _retiringCache?.Invalidate();
             _retiringCache = _cache;
@@ -1292,11 +1462,18 @@ public static partial class CompiledTapeTrainingStep<T>
         _cachedLayerSetIdentities = null;
         _cachedSelectionIdentities = null;
         _cachedUsesExplicitSelection = false;
+        CurrentState.cachedParameterSurfaceEpoch = -1;
+        CurrentState.cachedHasUnversionedLayer = false;
+        CurrentState.cachedHasExtras = false;
+        CurrentState.cachedBayesianLayers = null;
+        CurrentState.publishedGradMap = null;
+        CurrentState.lastPublishedParams = null;
+        CurrentState.lastPublishedGrads = null;
         _configuredPlan = null;
         CurrentState.mixedPrecisionSignature = null;
         CurrentState.lossScaledPlan = null;
         _configuredOptimizerConfig = null;
-            CurrentState.optimizerContract = null;
+        CurrentState.optimizerContract = null;
         _configuredL2 = 0.0;
         _configuredL2AfterClip = false;
         // AiDotNet#1331: drop the persistent input/target tensors so the next
@@ -1401,13 +1578,39 @@ public static partial class CompiledTapeTrainingStep<T>
             return;
         }
 
-        var map = new Dictionary<Tensor<T>, Tensor<T>>(parameters.Length);
-        for (int i = 0; i < parameters.Length; i++)
+        var map = CurrentState.publishedGradMap;
+        bool mapValid = map is not null
+            && ReferenceEquals(CurrentState.lastPublishedParams, parameters)
+            && ReferenceEquals(CurrentState.lastPublishedGrads, gradients);
+        if (mapValid && map is not null)
         {
-            var p = parameters[i];
-            var g = gradients[i];
-            if (p is null || g is null) continue;
-            map[p] = g;
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                var p = parameters[i];
+                var g = gradients[i];
+                if (p is null || g is null) continue;
+                if (!map.TryGetValue(p, out var existing) || !ReferenceEquals(existing, g))
+                {
+                    mapValid = false;
+                    break;
+                }
+            }
+        }
+
+        if (!mapValid || map is null)
+        {
+            map ??= new Dictionary<Tensor<T>, Tensor<T>>(parameters.Length, AiDotNet.Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+            map.Clear();
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                var p = parameters[i];
+                var g = gradients[i];
+                if (p is null || g is null) continue;
+                map[p] = g;
+            }
+            CurrentState.publishedGradMap = map;
+            CurrentState.lastPublishedParams = parameters;
+            CurrentState.lastPublishedGrads = gradients;
         }
 
         if (map.Count > 0) onGradients(map);
@@ -1893,6 +2096,11 @@ public static partial class CompiledTapeTrainingStep<T>
         _lastFallbackException = null;
         CurrentState.distributedReplayDisagreementReason = null;
         CurrentState.distributedReplayEvaluated = false;
+
+        // Keep constant/externally-adjusted learning rates live on a dynamic ExternalLrSchedule handle so
+        // warmup, cosine annealing, or manual per-step LR updates never invalidate _configuredPlan or break
+        // captured full-step CUDA Graphs. (Rprop takes no learning rate and requires lrSchedule == null.)
+        lrSchedule = ResolveEffectivePlanSchedule(optimizerType, learningRate, lrSchedule);
         CurrentState.lastFallbackUnreplayableClosureStep = false;
         // Declared graph breaks bypass probing and consume their random draws once.
 
@@ -1976,23 +2184,44 @@ public static partial class CompiledTapeTrainingStep<T>
         bool reboundLayerSlots = false;
         if (_configuredPlan is not null)
         {
-            requestedContract = new OptimizerContract(
-                CollectDeduplicatedParametersWithExtras(layers, extraTensors, trainableSelection),
-                (int)optimizerType, learningRate, beta1, beta2, epsilon, weightDecay, lrSchedule,
-                eagerOptimizer, useBf16Moments, int8MomentBlockSize, int8MinQuantizedLength,
-                fusedExtras, l2Regularization, l2AfterClip, layers);
-            bool canRebind = closureObjective is null && trainableSelection is null && !_cachedUsesExplicitSelection
+            if (closureObjective is null
+                && CurrentState.optimizerContract is { } previousContractFast
+                && _cachedParameters is not null
+                && !HasLayerSetChanged(layers)
+                && !SelectionChanged(trainableSelection)
                 && (extraTensors is null || extraTensors.Count == 0)
-                && CurrentState.optimizerContract is { } previousContract
-                && CanRebindLayerSlots(previousContract, requestedContract);
-            // A changed explicit subset is the established new-selection lifecycle; a layer-slot rebind preserves state.
-            if (!TryPreflightOptimizer(requestedContract, maxGradNorm, updateClip: false,
-                    newSelectionLifecycle: SelectionChanged(trainableSelection) || canRebind)) return false;
-            if (canRebind)
+                && !CurrentState.cachedHasExtras
+                && !CurrentState.cachedHasUnversionedLayer
+                && CurrentState.cachedParameterSurfaceEpoch == AiDotNet.NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch
+                && previousContractFast.MatchesSteadyStateReplay(
+                    (int)optimizerType, learningRate, beta1, beta2, epsilon, weightDecay, lrSchedule,
+                    eagerOptimizer, useBf16Moments, int8MomentBlockSize, int8MinQuantizedLength,
+                    fusedExtras, l2Regularization, l2AfterClip))
             {
-                if (!TryRebindLayerSlots(requestedContract, input, target, forward, computeLoss, layers, eagerOptimizer))
+                requestedContract = previousContractFast;
+                if (!TryPreflightOptimizer(requestedContract, maxGradNorm, updateClip: false, newSelectionLifecycle: false))
                     return false;
-                reboundLayerSlots = true;
+            }
+            else
+            {
+                requestedContract = new OptimizerContract(
+                    CollectDeduplicatedParametersWithExtras(layers, extraTensors, trainableSelection),
+                    (int)optimizerType, learningRate, beta1, beta2, epsilon, weightDecay, lrSchedule,
+                    eagerOptimizer, useBf16Moments, int8MomentBlockSize, int8MinQuantizedLength,
+                    fusedExtras, l2Regularization, l2AfterClip, layers);
+                bool canRebind = closureObjective is null && trainableSelection is null && !_cachedUsesExplicitSelection
+                    && (extraTensors is null || extraTensors.Count == 0)
+                    && CurrentState.optimizerContract is { } previousContract
+                    && CanRebindLayerSlots(previousContract, requestedContract);
+                // A changed explicit subset is the established new-selection lifecycle; a layer-slot rebind preserves state.
+                if (!TryPreflightOptimizer(requestedContract, maxGradNorm, updateClip: false,
+                        newSelectionLifecycle: SelectionChanged(trainableSelection) || canRebind)) return false;
+                if (canRebind)
+                {
+                    if (!TryRebindLayerSlots(requestedContract, input, target, forward, computeLoss, layers, eagerOptimizer))
+                        return false;
+                    reboundLayerSlots = true;
+                }
             }
         }
         try
@@ -2151,6 +2380,7 @@ public static partial class CompiledTapeTrainingStep<T>
             {
                 RememberLayerSet(layers);
                 RememberSelection(trainableSelection);
+                CurrentState.cachedHasExtras = extraTensors is { Count: > 0 };
             }
             requestedContract ??= new OptimizerContract(parameters, (int)optimizerType, learningRate,
                 beta1, beta2, epsilon, weightDecay, lrSchedule, eagerOptimizer, useBf16Moments,
@@ -2184,10 +2414,7 @@ public static partial class CompiledTapeTrainingStep<T>
             // distinct cache entries.
             var inputShape = input._shape;
             var targetShape = target._shape;
-            var compositeKey = new int[inputShape.Length + 1 + targetShape.Length];
-            Array.Copy(inputShape, 0, compositeKey, 0, inputShape.Length);
-            compositeKey[inputShape.Length] = -1; // separator sentinel (no real dim is negative)
-            Array.Copy(targetShape, 0, compositeKey, inputShape.Length + 1, targetShape.Length);
+            var compositeKey = GetOrBuildCompositeShapeKey(inputShape, targetShape, shapeChanged: false);
 
             ICompiledTrainingPlan<T> plan;
             bool compiledThisCall = false;
@@ -2507,7 +2734,17 @@ public static partial class CompiledTapeTrainingStep<T>
                 foreach (var schedule in withSchedules.LearningRateSchedules)
                 {
                     if (schedule is AiDotNet.Tensors.Engines.Compilation.ExternalLrSchedule external)
+                    {
+                        // The committed contract recorded the external schedule created for this run; the import
+                        // replaced it, and the next call resolves the restored instance. Rebind the contract to it
+                        // (only when it recorded that internal instance, so a user scheduler still has to match),
+                        // or every step after the first resumed one would be rejected as a schedule change.
+                        var previousExternal = CurrentState.externalLrSchedule;
+                        CurrentState.externalLrSchedule = external;
+                        if (CurrentState.optimizerContract is { } committedContract)
+                            CurrentState.optimizerContract = committedContract.WithReboundSchedule(previousExternal, external);
                         optimizer.AdoptRestoredFusedLrSchedule(external);
+                    }
                 }
             }
         }
@@ -2577,6 +2814,12 @@ public static partial class CompiledTapeTrainingStep<T>
 
     private static void RefreshCompiledStochasticState(IReadOnlyList<ITrainableLayer<T>> layers)
     {
+        if (CurrentState.cachedBayesianLayers is { } cachedBayesian)
+        {
+            for (int i = 0; i < cachedBayesian.Length; i++)
+                cachedBayesian[i].RefreshCompiledTrainingSample();
+            return;
+        }
         var visited = new HashSet<ILayer<T>>(TensorReferenceComparer<ILayer<T>>.Instance);
         for (int i = 0; i < layers.Count; i++)
             RefreshCompiledStochasticStateRecursive(layers[i], visited);
@@ -2714,7 +2957,7 @@ public static partial class CompiledTapeTrainingStep<T>
     /// </summary>
     private static void CopyStepData(Tensor<T> source, Tensor<T> destination)
     {
-        if (source.IsGpuResident
+        if ((source.IsGpuResident || source.HasPendingGpuData)
             && AiDotNet.Tensors.Engines.AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine engine)
         {
             ((AiDotNet.Tensors.Engines.IEngine)engine).TensorCopy(source.IsContiguous ? source : source.Contiguous(), destination);

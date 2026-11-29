@@ -237,7 +237,7 @@ internal sealed class FusedTrainingSession<T>
     private bool _replayAgreementVerified;
     private object? _objectiveKey;
     private bool _zeroGradientCrossChecked;
-
+    private System.Runtime.CompilerServices.StrongBox<Tensor<T>?>? _reusableDeferredLoss;
     // The state before the trace step of a plan whose replay is still to be checked, and that step's eager redo: on a
     // disagreeing replay both fused updates are undone and the trace step re-runs eagerly. Dropped once the replay
     // agrees.
@@ -556,14 +556,15 @@ internal sealed class FusedTrainingSession<T>
         else if (verifyPersistence) NumericPersistenceProbeCount++;
         bool gradientsObserved = false;
         bool gradientNonZero = false;
+        bool needNumericGradObserve = verifyPersistence && !structuralRecheck;
+        Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? stepOnGradients = needNumericGradObserve
+            ? OnGradients
+            : request.OnGradients;
         void OnGradients(IReadOnlyDictionary<Tensor<T>, Tensor<T>> gradients)
         {
             // Only the numeric check reads whether the gradients were nonzero (a reduction per gradient on the device).
-            if (verifyPersistence && !structuralRecheck)
-            {
-                gradientsObserved = true;
-                gradientNonZero = AnyGradientNonZero(gradients);
-            }
+            gradientsObserved = true;
+            gradientNonZero = AnyGradientNonZero(gradients);
             request.OnGradients?.Invoke(gradients);
         }
 
@@ -642,7 +643,8 @@ internal sealed class FusedTrainingSession<T>
         // allocated 69 MB afresh, and this arena another 16 MB of its own, every step.
         bool ran;
         T stepLoss;
-        var deferredLoss = new System.Runtime.CompilerServices.StrongBox<Tensor<T>?>();
+        var deferredLoss = _reusableDeferredLoss ??= new System.Runtime.CompilerServices.StrongBox<Tensor<T>?>();
+        deferredLoss.Value = null;
         // A step that may be undone keeps its per-step draws and seed counters, so the eager step that then runs the
         // same batch reuses them instead of consuming the generators a second time.
         var stepDraws = !isDistributed && (trace is not null || snapshot is not null) ? CompiledStepRandom<T>.CaptureDraws() : null;
@@ -671,7 +673,7 @@ internal sealed class FusedTrainingSession<T>
                 int8MinQuantizedLength: config.Int8MinQuantizedLength,
                 extraTensors: request.ExtraParameters,
                 fusedExtras: config.Extras,
-                onGradients: OnGradients,
+                onGradients: stepOnGradients,
                 trainableSelection: request.Selection,
                 owner: _owner,
                 l2Regularization: l2,

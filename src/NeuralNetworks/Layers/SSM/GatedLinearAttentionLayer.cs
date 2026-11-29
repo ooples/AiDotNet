@@ -101,6 +101,7 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
     private Tensor<T> _residualNormGamma;
     [AiDotNet.Attributes.TrainableParameter]
     private Tensor<T> _residualNormBeta;
+    private readonly Tensor<T> _headGateSelector;
     private const double ResidualNormEpsilon = 1e-5;
 
     // Cached values
@@ -196,6 +197,12 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
         _outputBias = new Tensor<T>([modelDimension]);
         _residualNormGamma = new Tensor<T>([modelDimension]);
         _residualNormBeta = new Tensor<T>([modelDimension]);
+        var selectorData = new T[totalDim * numHeads];
+        for (int h = 0; h < numHeads; h++)
+        {
+            selectorData[(h * _headDimension * numHeads) + h] = NumOps.One;
+        }
+        _headGateSelector = new Tensor<T>(selectorData, [totalDim, numHeads]);
 
         InitializeParameters();
     }
@@ -232,38 +239,67 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
             batchSize *= input.Shape[d];
         if (rank < 3) batchSize = 1;
 
-        var input3D = rank == 2
-            ? Engine.Reshape(input, new[] { 1, seqLen, modelDim })
-            : Engine.Reshape(input, new[] { batchSize, seqLen, modelDim });
+        var input3D = rank == 3
+            ? input
+            : (rank == 2
+                ? Engine.Reshape(input, new[] { 1, seqLen, modelDim })
+                : Engine.Reshape(input, new[] { batchSize, seqLen, modelDim }));
 
         int totalDim = _numHeads * _headDimension;
 
-        // Project Q, K, V, G
-        var input2D = Engine.Reshape(input3D, new[] { batchSize * seqLen, modelDim });
-        var q = Engine.Reshape(Engine.TensorMatMul(input2D, _queryWeights), new[] { batchSize, seqLen, totalDim });
-        var k = Engine.Reshape(Engine.TensorMatMul(input2D, _keyWeights), new[] { batchSize, seqLen, totalDim });
-        var v = Engine.Reshape(Engine.TensorMatMul(input2D, _valueWeights), new[] { batchSize, seqLen, totalDim });
-
-        var gFlat = Engine.TensorMatMul(input2D, _gateWeights);
-        var gBias = Engine.Reshape(_gateBias, new[] { 1, totalDim });
-        gFlat = Engine.TensorAdd(gFlat, gBias);
-        var gate = Engine.Sigmoid(Engine.Reshape(gFlat, new[] { batchSize, seqLen, totalDim }));
-
-        // The recurrence consumes one scalar gate per head. Extract the first channel from each
-        // head exactly as the original implementation did, but keep the extraction and scan on the
-        // tape. GlaScanForward records one analytic BPTT node instead of detaching through scalar
-        // writes or expanding O(sequence * heads * headDim^2) tiny operations.
-        var gateByHead = Engine.Reshape(
-            Engine.TensorSliceAxis(
-                Engine.Reshape(gate,
-                    new[] { batchSize, seqLen, _numHeads, _headDimension }),
-                axis: 3,
-                index: 0),
-            new[] { batchSize, seqLen, _numHeads });
+        int rows2D = batchSize * seqLen;
+        var input2D = Engine.Reshape(input3D, new[] { rows2D, modelDim });
+        Tensor<T> q;
+        Tensor<T> k;
+        Tensor<T> v;
+        Tensor<T> gByHeadFlat;
+        if (CanUseDerivedParameterCache)
+        {
+            var selector = _headGateSelector;
+            var qkvgWeights = GetOrBuildDerivedParameter(
+                "GlaPackedQkvgWeights",
+                (eng, srcs) =>
+                {
+                    var effGateW = eng.TensorMatMul(srcs[3], selector);
+                    return AiDotNet.Tensors.Engines.TensorScope.Detach(
+                        eng.TensorConcatenate(new[] { srcs[0], srcs[1], srcs[2], effGateW }, axis: 1));
+                },
+                _queryWeights,
+                _keyWeights,
+                _valueWeights,
+                _gateWeights,
+                variantKey: _numHeads,
+                persistentRole: PersistentTensorRole.Weights,
+                registerPersistent: true);
+            var effectiveGateBias = GetOrBuildDerivedParameter(
+                "GlaEffectiveGateBias",
+                (eng, srcs) => AiDotNet.Tensors.Engines.TensorScope.Detach(
+                    eng.TensorMatMul(eng.Reshape(srcs[0], new[] { 1, totalDim }), selector)),
+                _gateBias,
+                variantKey: _numHeads,
+                persistentRole: PersistentTensorRole.Biases,
+                registerPersistent: true);
+            var qkvgFlat = Engine.TensorMatMul(input2D, qkvgWeights);
+            q = Engine.Reshape(Engine.TensorSlice(qkvgFlat, new[] { 0, 0 }, new[] { rows2D, totalDim }), new[] { batchSize, seqLen, totalDim });
+            k = Engine.Reshape(Engine.TensorSlice(qkvgFlat, new[] { 0, totalDim }, new[] { rows2D, totalDim }), new[] { batchSize, seqLen, totalDim });
+            v = Engine.Reshape(Engine.TensorSlice(qkvgFlat, new[] { 0, 2 * totalDim }, new[] { rows2D, totalDim }), new[] { batchSize, seqLen, totalDim });
+            var gProj = Engine.TensorSlice(qkvgFlat, new[] { 0, 3 * totalDim }, new[] { rows2D, _numHeads });
+            gByHeadFlat = Engine.TensorAdd(gProj, effectiveGateBias);
+        }
+        else
+        {
+            q = Engine.Reshape(Engine.TensorMatMul(input2D, _queryWeights), new[] { batchSize, seqLen, totalDim });
+            k = Engine.Reshape(Engine.TensorMatMul(input2D, _keyWeights), new[] { batchSize, seqLen, totalDim });
+            v = Engine.Reshape(Engine.TensorMatMul(input2D, _valueWeights), new[] { batchSize, seqLen, totalDim });
+            var effectiveGateWeights = Engine.TensorMatMul(_gateWeights, _headGateSelector);
+            var effectiveGateBias = Engine.TensorMatMul(Engine.Reshape(_gateBias, new[] { 1, totalDim }), _headGateSelector);
+            gByHeadFlat = Engine.TensorAdd(Engine.TensorMatMul(input2D, effectiveGateWeights), effectiveGateBias);
+        }
+        var gateByHead = Engine.Reshape(Engine.Sigmoid(gByHeadFlat), new[] { batchSize, seqLen, _numHeads });
         var output = Engine.GlaScanForward(q, k, v, gateByHead, _numHeads);
 
-        // Output projection
-        var outFlat = Engine.Reshape(output, new[] { batchSize * seqLen, totalDim });
+        // Output projection in 2D so LinearFusionPattern + 2D MatMulBackward fuse into single-launch GEMMs
+        var outFlat = Engine.Reshape(output, new[] { rows2D, totalDim });
         var outputFlat = Engine.TensorMatMul(outFlat, _outputWeights);
         var outBias2D = Engine.Reshape(_outputBias, new[] { 1, _modelDimension });
         outputFlat = Engine.TensorAdd(outputFlat, outBias2D);
@@ -284,6 +320,8 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
 
         var result = ApplyActivation(output3D);
 
+        if (rank == 3)
+            return result;
         if (rank == 2)
             return Engine.Reshape(result, new[] { seqLen, _modelDimension });
 
