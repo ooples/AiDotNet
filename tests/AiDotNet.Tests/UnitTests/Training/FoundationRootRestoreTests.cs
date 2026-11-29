@@ -6,6 +6,17 @@ namespace AiDotNet.Tests.UnitTests.Training;
 
 public class FoundationRootRestoreTests
 {
+    /// <summary>
+    /// Skips when this host has no OpenCL device; fails instead when <c>AIDOTNET_REQUIRE_GPU_TESTS=1</c> marks a lane that
+    /// must have one.
+    /// </summary>
+    private static void RequireOpenClDevice(AiDotNet.Tensors.Engines.DirectGpu.OpenCL.OpenClBackend backend)
+    {
+        if (Environment.GetEnvironmentVariable("AIDOTNET_REQUIRE_GPU_TESTS") == "1")
+            Assert.True(backend.IsAvailable, "The required OpenCL lane has no usable device.");
+        Skip.IfNot(backend.IsAvailable, "No OpenCL device is available.");
+    }
+
     private sealed class RestoreAwareNetwork : AiDotNet.NeuralNetworks.NeuralNetwork<float>
     {
         public int Restored;
@@ -54,11 +65,11 @@ public class FoundationRootRestoreTests
         Assert.Equal(1, model.Writes); Assert.Equal(1, model.Restored);
         Assert.Equal(new float[] { 3, 7 }, model.Packed.ToArray());
     }
-    [Fact, Trait("Category", "GPU")]
+    [SkippableFact, Trait("Category", "GPU")]
     public void TimeSeriesChunkRestore_DefersPackedViewWithoutDownloadingDeviceWeights()
     {
         using var backend = new AiDotNet.Tensors.Engines.DirectGpu.OpenCL.OpenClBackend();
-        Assert.True(backend.IsAvailable);
+        RequireOpenClDevice(backend);
         using var direct = new AiDotNet.Tensors.Engines.DirectGpu.DirectGpuEngine(backend);
         using var gpu = new AiDotNet.Tensors.Engines.DirectGpuTensorEngine(direct);
         var previous = AiDotNetEngine.Current; AiDotNetEngine.Current = gpu;
