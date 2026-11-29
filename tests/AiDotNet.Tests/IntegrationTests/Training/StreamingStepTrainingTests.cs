@@ -423,7 +423,7 @@ public class StreamingStepTrainingTests : IDisposable
     {
         var copy = Optimizer(epochs: 100);
         copy.Deserialize(serialized);
-        return copy.PeekPendingFusedOptimizerState();
+        return copy.PeekPendingFusedOptimizerState()?.ToArray();
     }
 
     [Fact(Timeout = 180000)]

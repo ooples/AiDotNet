@@ -841,6 +841,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ILearningRateScheduler? configuredScheduler =
             (optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.LearningRateScheduler;
 
+        if (distCoordinator is not null)
+            RejectOutOfBandFusedStateForDistributedResume(latest);
+
         if (distCoordinator is not null
             && model is NeuralNetworks.NeuralNetworkBase<T> nnForOpt
             && optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> gbo
@@ -939,6 +942,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         rank0StateBytes = File.ReadAllBytes(stateSidecarPath);
                     }
 
+                    RejectOutOfBandFusedStateForDistributedResume(latest);
                     rank0OptimizerBytes = latest.OptimizerData;
                     rank0RngState = System.Text.Encoding.UTF8.GetBytes(ReadStochasticCheckpointState(metadata));
                     rngCheckpointId = latest.CheckpointId;
@@ -1380,6 +1384,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         return output;
+    }
+
+    /// <summary>
+    /// A distributed resume hands every rank the optimizer payload as one array, which cannot carry a fused-plan state
+    /// stored beside it (a state over the in-payload limit). Fail with the reason rather than resume without the moments.
+    /// </summary>
+    private static void RejectOutOfBandFusedStateForDistributedResume(Checkpoint<T, TInput, TOutput> checkpoint)
+    {
+        if (checkpoint.OutOfBandFusedOptimizerState is not null)
+        {
+            throw new NotSupportedException(
+                $"Checkpoint '{checkpoint.CheckpointId}' keeps a fused optimizer state of " +
+                $"{checkpoint.OutOfBandFusedOptimizerState.Length:N0} bytes in its own file, which a distributed resume " +
+                "cannot yet send to every rank. Resume it on a single process.");
+        }
     }
 
     private static long ReadStreamingCursor(Dictionary<string, object> metadata, string key, string checkpointId)
