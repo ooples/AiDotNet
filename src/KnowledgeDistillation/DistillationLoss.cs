@@ -90,9 +90,29 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
     /// distributions are. When the student's soft predictions match the teacher's, KL divergence
     /// approaches zero.</para>
     /// </remarks>
+    /// <inheritdoc />
+    public override bool SupportsTensorExecution => true;
+
+    /// <inheritdoc />
+    public override Tensor<T> ComputeLossTensor(
+        Tensor<T> studentBatchOutput,
+        Tensor<T> teacherBatchOutput,
+        Tensor<T>? trueLabelsBatch = null,
+        Tensor<int>? trueLabelIndices = null)
+    {
+        return DistillationTensorEngineBridge<T>.DistillationKlCrossEntropy(
+            Engine,
+            studentBatchOutput,
+            teacherBatchOutput,
+            trueTargets: trueLabelsBatch,
+            trueTargetIndices: trueLabelIndices,
+            temperature: Temperature,
+            alpha: Alpha);
+    }
+
     public override T ComputeLoss(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null)
     {
-        if (typeof(T) != typeof(double))
+        if (typeof(T) != typeof(float) && typeof(T) != typeof(double))
             return NumOps.FromDouble(new DistillationLoss<double>(Temperature, Alpha).ComputeLoss(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
@@ -160,7 +180,7 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
     /// </remarks>
     public override Matrix<T> ComputeGradient(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null)
     {
-        if (typeof(T) != typeof(double))
+        if (typeof(T) != typeof(float) && typeof(T) != typeof(double))
             return Tensor<double>.FromMatrix(new DistillationLoss<double>(Temperature, Alpha).ComputeGradient(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),

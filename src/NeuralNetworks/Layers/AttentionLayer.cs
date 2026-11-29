@@ -924,27 +924,59 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
     /// <inheritdoc />
     public override void UpdateParameters(Vector<T> parameters)
     {
-        // === Vectorized Parameter Updates (Phase B: US-GPU-015) ===
+        if (parameters is null)
+            throw new ArgumentNullException(nameof(parameters));
+
+        if (_Wq.Length == 0 && parameters.Length > 0)
+        {
+            SetParameters(parameters);
+            return;
+        }
+
+        int expectedLength = _Wq.Length + _Wk.Length + _Wv.Length + _Wo.Length;
+        if (parameters.Length != expectedLength)
+        {
+            throw new ArgumentException(
+                $"Expected {expectedLength} parameters for AttentionLayer (Wq={_Wq.Length}, Wk={_Wk.Length}, Wv={_Wv.Length}, Wo={_Wo.Length}), but got {parameters.Length}.",
+                nameof(parameters));
+        }
+
+        ReadOnlySpan<T> src = parameters.AsSpan();
         int startIndex = 0;
 
-        // Update Wq - slice and copy
-        var wqParams = parameters.Slice(startIndex, _Wq.Length);
-        _Wq = Tensor<T>.FromVector(wqParams).Reshape(_Wq._shape);
-        startIndex += _Wq.Length;
+        if (_Wq.Length > 0)
+        {
+            src.Slice(startIndex, _Wq.Length).CopyTo(_Wq.AsWritableSpan());
+            _Wq.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_Wq);
+            startIndex += _Wq.Length;
+        }
 
-        // Update Wk - slice and copy
-        var wkParams = parameters.Slice(startIndex, _Wk.Length);
-        _Wk = Tensor<T>.FromVector(wkParams).Reshape(_Wk._shape);
-        startIndex += _Wk.Length;
+        if (_Wk.Length > 0)
+        {
+            src.Slice(startIndex, _Wk.Length).CopyTo(_Wk.AsWritableSpan());
+            _Wk.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_Wk);
+            startIndex += _Wk.Length;
+        }
 
-        // Update Wv - slice and copy
-        var wvParams = parameters.Slice(startIndex, _Wv.Length);
-        _Wv = Tensor<T>.FromVector(wvParams).Reshape(_Wv._shape);
+        if (_Wv.Length > 0)
+        {
+            src.Slice(startIndex, _Wv.Length).CopyTo(_Wv.AsWritableSpan());
+            _Wv.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_Wv);
+            startIndex += _Wv.Length;
+        }
 
-        // Notify GPU that tensor data has changed
-        Engine.InvalidatePersistentTensor(_Wq);
-        Engine.InvalidatePersistentTensor(_Wk);
-        Engine.InvalidatePersistentTensor(_Wv);
+        if (_Wo.Length > 0)
+        {
+            src.Slice(startIndex, _Wo.Length).CopyTo(_Wo.AsWritableSpan());
+            _Wo.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_Wo);
+        }
+
+        InvalidateDerivedParameterCaches();
+        BumpParameterEpoch();
     }
 
     /// <inheritdoc />
@@ -953,6 +985,7 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         _dWq = null;
         _dWk = null;
         _dWv = null;
+        _dWo = null;
     }
 
     /// <summary>

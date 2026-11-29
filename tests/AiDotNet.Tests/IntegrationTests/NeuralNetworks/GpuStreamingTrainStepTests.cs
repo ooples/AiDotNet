@@ -44,6 +44,7 @@ public class GpuStreamingTrainStepTests
         using var net = new FeedForwardNeuralNetwork<float>(arch, sgd,
             options: new FeedForwardNeuralNetworkOptions { MaxGradNorm = clip == Clip.None ? 0.0 : 0.05 });
         net.StreamingTraining = StreamingTrainingMode.ForceOn;
+        net.RetainLastStepGradients = true;
         net.FastApproxGradClip = clip == Clip.FastApprox;
         used = start ?? net.GetParameters();
         net.UpdateParameters(used);

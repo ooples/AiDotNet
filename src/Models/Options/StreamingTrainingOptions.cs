@@ -54,6 +54,10 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
         MonitorGradNorm = other.MonitorGradNorm;
         MonitorResourceIntervalSeconds = other.MonitorResourceIntervalSeconds;
         DataParallelUpdateInCompiledPlan = other.DataParallelUpdateInCompiledPlan;
+        GradientClipMode = other.GradientClipMode;
+        MaxGradientNorm = other.MaxGradientNorm;
+        RetainLastStepGradients = other.RetainLastStepGradients;
+        DropGpuActivationCacheEachStep = other.DropGpuActivationCacheEachStep;
     }
 
     /// <summary>
@@ -216,6 +220,30 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
     /// you do not need those charts. It never changes how the model trains.</para>
     /// </remarks>
     public double MonitorResourceIntervalSeconds { get; set; } = 30.0;
+
+    /// <summary>
+    /// Gets or sets how global gradient-norm clipping is computed during streaming training steps.
+    /// </summary>
+    /// <value>Defaults to <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/>.</value>
+    public StreamingGradientClipMode GradientClipMode { get; set; } = StreamingGradientClipMode.ExactStagedGlobalNorm;
+
+    /// <summary>
+    /// Gets or sets an optional global gradient L2 norm clipping threshold (<c>0</c> disables network clipping; <c>null</c> keeps the model/optimizer configuration).
+    /// </summary>
+    public double? MaxGradientNorm { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether streaming steps retain a shadow snapshot of per-parameter gradients for post-step inspection via <c>GetParameterGradients()</c>.
+    /// </summary>
+    /// <value>Defaults to <c>false</c> so streaming steps avoid allocating unscoped shadow copies.</value>
+    public bool RetainLastStepGradients { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether the GPU activation cache is dropped at the end of each streaming step when graph capture is not active.
+    /// </summary>
+    /// <value>Defaults to <c>true</c>.</value>
+    public bool DropGpuActivationCacheEachStep { get; set; } = true;
+
     /// <summary>
     /// Validates the option values.
     /// </summary>
@@ -241,5 +269,11 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
             throw new ArgumentException(
                 "MonitorResourceIntervalSeconds must be a finite, non-negative number of seconds (0 turns resource reporting off).",
                 nameof(MonitorResourceIntervalSeconds));
+        if (!Enum.IsDefined(typeof(StreamingGradientClipMode), GradientClipMode))
+            throw new ArgumentException("GradientClipMode must be a defined StreamingGradientClipMode value.", nameof(GradientClipMode));
+        if (MaxGradientNorm is double maxNorm && (maxNorm < 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm)))
+            throw new ArgumentException(
+                "MaxGradientNorm must be a finite, non-negative value when set (0 disables network gradient clipping).",
+                nameof(MaxGradientNorm));
     }
 }

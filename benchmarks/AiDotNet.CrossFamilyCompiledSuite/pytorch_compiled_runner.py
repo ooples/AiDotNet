@@ -150,6 +150,103 @@ if HAS_TRITON:
         y = x * inv_rms * w
         tl.store(y_ptr + row_idx * stride_row + col_offsets, y, mask=mask)
 
+    @triton.jit
+    def _triton_kd_response_fwd_bwd_kernel(
+        s_ptr,
+        t_ptr,
+        target_ptr,
+        loss_row_ptr,
+        grad_ptr,
+        stride_row,
+        n_rows,
+        n_cols,
+        inv_temp,
+        temp,
+        temp_sq,
+        alpha,
+        one_minus_alpha,
+        inv_n_rows,
+        BLOCK_SIZE: tl.constexpr,
+    ):
+        row_idx = tl.program_id(0)
+        cols = tl.arange(0, BLOCK_SIZE)
+        mask = cols < n_cols
+        s_row = tl.load(s_ptr + row_idx * stride_row + cols, mask=mask, other=-float("inf")).to(tl.float32)
+        t_row = tl.load(t_ptr + row_idx * stride_row + cols, mask=mask, other=-float("inf")).to(tl.float32)
+        y_cls = tl.load(target_ptr + row_idx).to(tl.int32)
+
+        s_scaled = s_row * inv_temp
+        t_scaled = t_row * inv_temp
+        s_max_t = tl.max(s_scaled, axis=0)
+        t_max_t = tl.max(t_scaled, axis=0)
+        s_exp_t = tl.where(mask, tl.exp(s_scaled - s_max_t), 0.0)
+        t_exp_t = tl.where(mask, tl.exp(t_scaled - t_max_t), 0.0)
+        s_lse_t = s_max_t + tl.log(tl.sum(s_exp_t, axis=0))
+        t_lse_t = t_max_t + tl.log(tl.sum(t_exp_t, axis=0))
+        lsm_s_t = s_scaled - s_lse_t
+        lsm_t_t = t_scaled - t_lse_t
+        p_s_t = tl.where(mask, tl.exp(lsm_s_t), 0.0)
+        p_t_t = tl.where(mask, tl.exp(lsm_t_t), 0.0)
+        kl_row = tl.sum(tl.where(p_t_t > 0.0, p_t_t * (lsm_t_t - lsm_s_t), 0.0), axis=0) * temp_sq
+
+        s_max_1 = tl.max(s_row, axis=0)
+        s_exp_1 = tl.where(mask, tl.exp(s_row - s_max_1), 0.0)
+        s_lse_1 = s_max_1 + tl.log(tl.sum(s_exp_1, axis=0))
+        p_s_1 = tl.where(mask, tl.exp(s_row - s_lse_1), 0.0)
+        is_target = cols == y_cls
+        target_logit = tl.sum(tl.where(is_target & mask, s_row, 0.0), axis=0)
+        ce_row = s_lse_1 - target_logit
+
+        total_row = one_minus_alpha * kl_row + alpha * ce_row
+        tl.store(loss_row_ptr + row_idx, total_row * inv_n_rows)
+
+        one_hot = tl.where(is_target, 1.0, 0.0)
+        grad_row = (one_minus_alpha * temp * (p_s_t - p_t_t) + alpha * (p_s_1 - one_hot)) * inv_n_rows
+        tl.store(grad_ptr + row_idx * stride_row + cols, grad_row, mask=mask)
+
+
+class _TritonResponseKdLossFn(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx: Any,
+        s2d: torch.Tensor,
+        t2d: torch.Tensor,
+        target_1d: torch.Tensor,
+        temperature: float,
+        alpha: float,
+    ) -> torch.Tensor:
+        s_c = s2d.contiguous()
+        t_c = t2d.contiguous()
+        y_c = target_1d.contiguous()
+        n_rows, n_cols = s_c.shape
+        loss_rows = torch.empty((n_rows,), dtype=torch.float32, device=s_c.device)
+        grad_buf = torch.empty_like(s_c, dtype=torch.float32)
+        block = 1 << (n_cols - 1).bit_length()
+        _triton_kd_response_fwd_bwd_kernel[(n_rows,)](
+            s_c,
+            t_c,
+            y_c,
+            loss_rows,
+            grad_buf,
+            s_c.stride(0),
+            n_rows,
+            n_cols,
+            1.0 / temperature,
+            float(temperature),
+            float(temperature * temperature),
+            float(alpha),
+            float(1.0 - alpha),
+            1.0 / max(1, n_rows),
+            BLOCK_SIZE=block,
+        )
+        ctx.save_for_backward(grad_buf.to(s2d.dtype))
+        return loss_rows.sum().to(s2d.dtype)
+
+    @staticmethod
+    def backward(ctx: Any, grad_output: torch.Tensor) -> Tuple[Optional[torch.Tensor], ...]:
+        (grad_buf,) = ctx.saved_tensors
+        return grad_buf * grad_output, None, None, None, None
+
 
 HAS_NATIVE_RMS_NORM = hasattr(F, "rms_norm")
 
@@ -547,6 +644,37 @@ def summarize_latencies(samples_ms: List[float]) -> Dict[str, Any]:
     }
 
 
+def summarize_throughput(samples_ms: List[float], tokens_per_step: int) -> Dict[str, Any]:
+    if not samples_ms or tokens_per_step <= 0:
+        return {
+            "median": 0.0,
+            "iqr": 0.0,
+            "p95": 0.0,
+            "mean": 0.0,
+            "sd": 0.0,
+            "min": 0.0,
+            "max": 0.0,
+        }
+    tok_samples = [(tokens_per_step * 1000.0 / ms) if ms > 0.0 else 0.0 for ms in samples_ms]
+    s = sorted(tok_samples)
+    n = len(s)
+    med = s[n // 2] if (n % 2 == 1) else 0.5 * (s[n // 2 - 1] + s[n // 2])
+    q25 = percentile_sorted(s, 0.25)
+    q75 = percentile_sorted(s, 0.75)
+    p95 = percentile_sorted(s, 0.95)
+    mean = statistics.fmean(tok_samples)
+    sd = statistics.stdev(tok_samples) if n > 1 else 0.0
+    return {
+        "median": med,
+        "iqr": q75 - q25,
+        "p95": p95,
+        "mean": mean,
+        "sd": sd,
+        "min": s[0],
+        "max": s[-1],
+    }
+
+
 def sync_device(device: torch.device) -> None:
     if device.type == "cuda":
         torch.cuda.synchronize(device)
@@ -803,6 +931,12 @@ def execute_standard_workload(
             if train_summary["median_ms"] > 0
             else 0.0
         ),
+        "tokens_per_step": int(batch_size * train_x.shape[1]) if train_x.ndim >= 3 else 0,
+        "tokens_per_sec": (
+            summarize_throughput(train_summary["samples_ms"], int(batch_size * train_x.shape[1]))
+            if train_x.ndim >= 3
+            else summarize_throughput([], 0)
+        ),
         "initial_eval_loss": initial_eval_loss,
         "final_eval_loss": final_eval_loss,
         "managed_alloc_bytes_per_step": 0.0,
@@ -979,10 +1113,300 @@ def run_optimizer_sweep(args: argparse.Namespace, device: torch.device) -> Dict[
         # Median across optimizer cases of each case's own pre-/post-run eval loss.
         "initial_eval_loss": summarize_latencies(per_opt_initial_loss)["median_ms"],
         "final_eval_loss": summarize_latencies(per_opt_final_loss)["median_ms"],
+        "tokens_per_step": 0,
+        "tokens_per_sec": summarize_throughput([], 0),
         "managed_alloc_bytes_per_step": 0.0,
         "notes": (
             f"Paired sweep of {len(opt_builders)} PyTorch fused/foreach optimizers; "
             "timed op = forward+loss+backward+step (no clip). " + "; ".join(per_opt_notes)
+        ),
+    }
+
+
+def compute_response_kd_loss(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    target_idx: torch.Tensor,
+    temperature: float,
+    alpha: float,
+) -> torch.Tensor:
+    vocab = student_logits.size(-1)
+    n_rows = student_logits.numel() // vocab
+    s2d = student_logits.reshape(n_rows, vocab)
+    t2d = teacher_logits.reshape(n_rows, vocab)
+    y1d = target_idx.reshape(n_rows)
+    if (
+        HAS_TRITON
+        and not torch.compiler.is_compiling()
+        and torch.is_grad_enabled()
+        and s2d.is_cuda
+        and vocab <= 8192
+    ):
+        return _TritonResponseKdLossFn.apply(s2d, t2d, y1d, temperature, alpha)
+
+    inv_t = 1.0 / temperature
+    with torch.no_grad():
+        lsm_t = F.log_softmax(t2d.float() * inv_t, dim=-1)
+        q_t = lsm_t.exp()
+        safe_lsm_t = torch.where(q_t > 0.0, lsm_t, torch.zeros_like(lsm_t))
+        neg_ent_t = (q_t * safe_lsm_t).sum(dim=-1).mean()
+
+    lsm_s = F.log_softmax(s2d.float() * inv_t, dim=-1)
+    soft_ce = -(q_t * lsm_s).sum(dim=-1).mean()
+    soft_loss = (temperature * temperature) * (soft_ce + neg_ent_t)
+    hard_loss = F.cross_entropy(s2d.float(), y1d)
+    return (alpha * hard_loss + (1.0 - alpha) * soft_loss).to(student_logits.dtype)
+
+
+def compute_sparse_topk_tail_kd_loss(
+    student_logits: torch.Tensor,
+    top_probs: torch.Tensor,
+    top_indices: torch.Tensor,
+    target_idx: torch.Tensor,
+    temperature: float,
+    alpha: float,
+) -> torch.Tensor:
+    vocab = student_logits.size(-1)
+    n_rows = student_logits.numel() // vocab
+    s2d = student_logits.reshape(n_rows, vocab).float()
+    q_top = top_probs.reshape(n_rows, -1).float()
+    idx2d = top_indices.reshape(n_rows, -1)
+    y1d = target_idx.reshape(n_rows)
+    k = q_top.size(-1)
+
+    inv_t = 1.0 / temperature
+    lsm = F.log_softmax(s2d * inv_t, dim=-1)
+    stu_top_log = torch.gather(lsm, dim=1, index=idx2d)
+
+    with torch.no_grad():
+        q_top_safe = torch.where(q_top > 0.0, q_top, torch.ones_like(q_top))
+        top_neg_ent = (q_top * q_top_safe.log()).sum(dim=-1, keepdim=True)
+
+    row_kl = top_neg_ent - (q_top * stu_top_log).sum(dim=-1, keepdim=True)
+    if k < vocab:
+        with torch.no_grad():
+            m_teacher = q_top.sum(dim=-1, keepdim=True)
+            q_tail = (1.0 - m_teacher).clamp_min(0.0)
+            q_tail_safe = torch.where(q_tail > 0.0, q_tail, torch.ones_like(q_tail))
+            tail_neg_ent = q_tail * q_tail_safe.log()
+
+            tail_mask = torch.ones_like(lsm).scatter(1, idx2d, torch.zeros_like(q_top))
+            min_lsm = lsm.amin(dim=-1, keepdim=True) - 1.0
+            lsm_for_max = lsm.scatter(1, idx2d, min_lsm.expand_as(q_top))
+            max_tail_log = lsm_for_max.amax(dim=-1, keepdim=True)
+
+        shifted_tail = (lsm - max_tail_log) * tail_mask
+        tail_exp = shifted_tail.exp() * tail_mask
+        log_tail_stu = max_tail_log + tail_exp.sum(dim=-1, keepdim=True).log()
+        row_kl = row_kl + (tail_neg_ent - q_tail * log_tail_stu)
+
+    soft_loss = (temperature * temperature) * row_kl.mean()
+    hard_loss = F.cross_entropy(s2d, y1d)
+    return (alpha * hard_loss + (1.0 - alpha) * soft_loss).to(student_logits.dtype)
+
+
+def execute_kd_workload(
+    args: argparse.Namespace,
+    device: torch.device,
+    use_sparse_topk: bool,
+) -> Dict[str, Any]:
+    s = args.smoke
+    seed = args.seed
+    batch, seq, d_model, heads = (2, 16, 64, 4) if s else (8, 64, 256, 8)
+    teacher_blocks, student_blocks = (2, 1) if s else (4, 2)
+    vocab = (512 if s else 32768) if use_sparse_topk else (256 if s else 4096)
+    sparse_k = 16 if s else 64
+    temperature = 2.0
+    alpha = 0.5
+    tokens_per_step = batch * seq
+    workload_id = (
+        "wave1_causal_transformer_kd_sparse_topk"
+        if use_sparse_topk
+        else "wave1_causal_transformer_kd_response"
+    )
+    part = 130 if use_sparse_topk else 120
+
+    torch.manual_seed(seed + 1000)
+    teacher = CausalTransformerLM(teacher_blocks, d_model, heads, vocab).to(device)
+    teacher.eval()
+    for p in teacher.parameters():
+        p.requires_grad_(False)
+
+    torch.manual_seed(seed)
+    student = CausalTransformerLM(student_blocks, d_model, heads, vocab).to(device)
+
+    b1_x = make_disjoint_features((1, seq, d_model), seed, part, device)
+    train_x = make_disjoint_features((batch, seq, d_model), seed, part + 1, device)
+    train_y = make_class_targets((batch, seq), vocab, seed, part + 2, device)
+    eval_x = make_disjoint_features((batch, seq, d_model), seed, part + 3, device)
+    eval_y = make_class_targets((batch, seq), vocab, seed, part + 4, device)
+    overlap = verify_zero_row_overlap(train_x, eval_x)
+
+    student_params = int(sum(p.numel() for p in student.parameters()))
+    teacher_params = int(sum(p.numel() for p in teacher.parameters()))
+
+    def eval_kd_loss() -> float:
+        student.eval()
+        with torch.no_grad():
+            t_out = teacher(eval_x)
+            s_out = student(eval_x)
+            if use_sparse_topk:
+                t_probs = F.softmax(t_out.reshape(-1, vocab).float() * (1.0 / temperature), dim=-1)
+                tp, ti = torch.topk(t_probs, k=min(sparse_k, vocab), dim=-1)
+                val = compute_sparse_topk_tail_kd_loss(s_out, tp, ti, eval_y, temperature, alpha)
+            else:
+                val = compute_response_kd_loss(s_out, t_out, eval_y, temperature, alpha)
+        return float(val.item())
+
+    initial_eval_loss = eval_kd_loss()
+    if not math.isfinite(initial_eval_loss):
+        raise RuntimeError(f"Adversarial Gate 10 violation in '{workload_id}': non-finite initial eval loss.")
+
+    exec_teacher, teacher_compile_tag = maybe_compile_module(teacher, args.mode, device)
+    exec_student, infer_mode = maybe_compile_module(student, args.mode, device)
+
+    def run_student_infer(inp: torch.Tensor) -> None:
+        with torch.no_grad():
+            with build_autocast_ctx(device, args.precision):
+                _ = exec_student(inp)
+
+    try:
+        with torch.no_grad():
+            with build_autocast_ctx(device, args.precision):
+                _ = exec_teacher(b1_x)
+        run_student_infer(b1_x)
+        sync_device(device)
+    except Exception as exc:
+        if device.type == "cuda":
+            raise
+        exec_teacher = teacher
+        exec_student = student
+        infer_mode = f"cpu-inductor-unavailable({type(exc).__name__})"
+
+    b1_summary = measure_raw_action(device, args.warmup, args.steps, lambda: run_student_infer(b1_x))
+    batch_infer_summary = measure_raw_action(device, args.warmup, args.steps, lambda: run_student_infer(eval_x))
+
+    student.train()
+    use_fused_adamw = device.type == "cuda"
+    optimizer = torch.optim.AdamW(student.parameters(), lr=1e-3, weight_decay=0.01, fused=use_fused_adamw)
+    params_list = [p for p in student.parameters() if p.requires_grad]
+
+    if use_sparse_topk:
+        def _student_sparse_kd_step(
+            x: torch.Tensor, top_p: torch.Tensor, top_i: torch.Tensor, y: torch.Tensor
+        ) -> torch.Tensor:
+            s_logits = student(x)
+            return compute_sparse_topk_tail_kd_loss(s_logits, top_p, top_i, y, temperature, alpha)
+
+        compiled_kd_fn, train_mode = maybe_compile_module(_student_sparse_kd_step, args.mode, device)
+    else:
+        def _student_resp_kd_step(
+            x: torch.Tensor, t_logits: torch.Tensor, y: torch.Tensor
+        ) -> torch.Tensor:
+            s_logits = student(x)
+            return compute_response_kd_loss(s_logits, t_logits, y, temperature, alpha)
+
+        compiled_kd_fn, train_mode = maybe_compile_module(_student_resp_kd_step, args.mode, device)
+
+    def run_train_step(apply_update: bool = True) -> None:
+        optimizer.zero_grad(set_to_none=True)
+        with torch.no_grad():
+            with build_autocast_ctx(device, args.precision):
+                t_logits = exec_teacher(train_x)
+                if use_sparse_topk:
+                    t_probs = F.softmax(t_logits.reshape(-1, vocab).float() * (1.0 / temperature), dim=-1)
+                    top_p, top_i = torch.topk(t_probs, k=min(sparse_k, vocab), dim=-1)
+                    del t_logits, t_probs
+
+        with build_autocast_ctx(device, args.precision):
+            if use_sparse_topk:
+                loss = compiled_kd_fn(train_x, top_p, top_i, train_y)
+            else:
+                loss = compiled_kd_fn(train_x, t_logits, train_y)
+
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(params_list, max_norm=1.0, foreach=True)
+        if apply_update:
+            optimizer.step()
+        else:
+            optimizer.zero_grad(set_to_none=True)
+
+    probe_commits_update = args.warmup > 0
+    try:
+        run_train_step(apply_update=probe_commits_update)
+        sync_device(device)
+    except Exception as exc:
+        if device.type == "cuda":
+            raise
+        optimizer.zero_grad(set_to_none=True)
+        exec_teacher = teacher
+        if use_sparse_topk:
+            compiled_kd_fn = lambda x, tp, ti, y: compute_sparse_topk_tail_kd_loss(
+                student(x), tp, ti, y, temperature, alpha
+            )
+        else:
+            compiled_kd_fn = lambda x, tl_arg, y: compute_response_kd_loss(
+                student(x), tl_arg, y, temperature, alpha
+            )
+        train_mode = f"cpu-train-fallback({type(exc).__name__})"
+        run_train_step(apply_update=probe_commits_update)
+        sync_device(device)
+
+    remaining_warmup = args.warmup - 1 if probe_commits_update else 0
+    train_summary = measure_raw_action(device, remaining_warmup, args.steps, run_train_step)
+    tok_summary = summarize_throughput(train_summary["samples_ms"], tokens_per_step)
+
+    final_eval_loss = eval_kd_loss()
+    if not math.isfinite(final_eval_loss):
+        raise RuntimeError(f"Adversarial Gate 10 violation in '{workload_id}': non-finite final eval loss.")
+
+    compile_tag = infer_mode if infer_mode == train_mode else f"infer={infer_mode};train={train_mode}"
+    arch_label = (
+        f"CausalTransformerLM-KD-SparseTopK{sparse_k}({teacher_blocks}L->{student_blocks}L)"
+        if use_sparse_topk
+        else f"CausalTransformerLM-KD-Response({teacher_blocks}L->{student_blocks}L)"
+    )
+
+    return {
+        "workload_id": workload_id,
+        "wave": 1,
+        "framework": "PyTorch",
+        "execution_mode": compile_tag,
+        "requested_mode": args.mode,
+        "inference_execution_mode": infer_mode,
+        "train_execution_mode": train_mode,
+        "precision_tier": args.precision.upper(),
+        "device": args.device,
+        "seed": seed,
+        "batch_size": batch,
+        "train_eval_window_overlap": overlap,
+        "model_spec": {
+            "architecture": arch_label,
+            "init": "SeededRandom",
+            "layers": student_blocks,
+            "hidden_dim": d_model,
+            "vocab_or_classes": vocab,
+            "context_or_spatial": seq,
+            "parameter_count": student_params,
+        },
+        "b1_available": True,
+        "b1_inference_latency": b1_summary,
+        "batched_inference_latency": batch_infer_summary,
+        "batched_train_step_latency": train_summary,
+        "batched_infer_items_per_sec": (
+            batch * 1000.0 / batch_infer_summary["median_ms"] if batch_infer_summary["median_ms"] > 0 else 0.0
+        ),
+        "batched_train_items_per_sec": (
+            batch * 1000.0 / train_summary["median_ms"] if train_summary["median_ms"] > 0 else 0.0
+        ),
+        "tokens_per_step": tokens_per_step,
+        "tokens_per_sec": tok_summary,
+        "initial_eval_loss": initial_eval_loss,
+        "final_eval_loss": final_eval_loss,
+        "managed_alloc_bytes_per_step": 0.0,
+        "notes": (
+            f"TeacherParams={teacher_params}; teacher_compile={teacher_compile_tag}; compile={compile_tag}; "
+            f"triton={HAS_TRITON}; fused_adamw={use_fused_adamw}; foreach_clip=True; T={temperature}; alpha={alpha}"
         ),
     }
 
@@ -1025,6 +1449,13 @@ def build_all_workloads(args: argparse.Namespace, device: torch.device) -> List[
             )
 
         workloads.append((1, wid, _run_ct))
+
+    workloads.append(
+        (1, "wave1_causal_transformer_kd_response", lambda: execute_kd_workload(args, device, use_sparse_topk=False))
+    )
+    workloads.append(
+        (1, "wave1_causal_transformer_kd_sparse_topk", lambda: execute_kd_workload(args, device, use_sparse_topk=True))
+    )
 
     def _run_gla() -> Dict[str, Any]:
         batch, seq, d_model, heads, n_blocks, vocab = (
@@ -1333,6 +1764,12 @@ def main(args: argparse.Namespace) -> int:
             continue
         rec = fn()
         records.append(rec)
+        tok_str = (
+            f" ({rec['tokens_per_sec']['median']:>9.1f} tok/s med, "
+            f"IQR {rec['tokens_per_sec']['iqr']:.1f}, p95 {rec['tokens_per_sec']['p95']:.1f})"
+            if rec.get("tokens_per_step", 0) > 0 and "tokens_per_sec" in rec
+            else ""
+        )
         print(
             f"  {rec['workload_id']:<42} | params={rec['model_spec']['parameter_count']:>9} | "
             + (
@@ -1342,7 +1779,7 @@ def main(args: argparse.Namespace) -> int:
             )
             + f"BatchInfer med={rec['batched_inference_latency']['median_ms']:>8.3f} ms "
             f"({rec['batched_infer_items_per_sec']:>8.1f} it/s) | "
-            f"TrainStep med={rec['batched_train_step_latency']['median_ms']:>8.3f} ms | "
+            f"TrainStep med={rec['batched_train_step_latency']['median_ms']:>8.3f} ms{tok_str} | "
             f"loss {rec['initial_eval_loss']:.4f}->{rec['final_eval_loss']:.4f}"
         )
 
