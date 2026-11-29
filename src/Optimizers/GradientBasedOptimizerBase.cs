@@ -52,6 +52,113 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </summary>
     protected GradientBasedOptimizerOptions<T, TInput, TOutput> GradientOptions;
 
+    // Model snapshots the cache evicted unheld, ready to take the next evaluation's state by copy instead of a fresh
+    // DeepCopy (one model's worth of new arrays per epoch). Only snapshots this optimizer issued are taken back.
+    private readonly Stack<IFullModel<T, TInput, TOutput>> _recycledSnapshots = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<IFullModel<T, TInput, TOutput>, object>
+        _issuedSnapshots = new();
+    private static readonly object IssuedSnapshotMarker = new();
+    private const int MaxRecycledSnapshots = 2;
+    private DefaultModelCache<T, TInput, TOutput>? _observedCache;
+
+    /// <summary>
+    /// A gradient-based optimizer follows one trajectory: its step data lives only in the model cache and the best
+    /// slot. So a snapshot the cache evicts, that the cache never handed out and that is not the best solution, is
+    /// referenced by nothing else, and its storage takes the next snapshot by copy.
+    /// </summary>
+    private protected override IFullModel<T, TInput, TOutput> SnapshotSolution(IFullModel<T, TInput, TOutput> solution)
+    {
+        ObserveCacheEvictions();
+        while (_recycledSnapshots.Count > 0)
+        {
+            var reused = _recycledSnapshots.Pop();
+            if (ReferenceEquals(reused, solution) || ReferenceEquals(reused, BestSolutionReference)) continue;
+            if (TryCopyStateInto(solution, reused)) return reused;
+        }
+
+        var snapshot = base.SnapshotSolution(solution);
+        _issuedSnapshots.GetValue(snapshot, static _ => IssuedSnapshotMarker);
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Releases the run's model snapshots as an optimization run ends. The cached step data and the recycled snapshots
+    /// only serve evaluations of this run: a single trajectory never returns to an earlier point once it has moved on,
+    /// and kept they would hold up to a cache's worth of model copies alive for as long as the optimizer is. So a cache
+    /// this optimizer created is emptied, and a later <c>Optimize</c> call starts with an empty one. A cache the caller
+    /// supplied through the options keeps its contents.
+    /// </summary>
+    private protected override void ReleaseRunScratch()
+    {
+        if (OwnsModelCache) ModelCache.ClearCache();
+        _recycledSnapshots.Clear();
+        base.ReleaseRunScratch();
+    }
+
+    private void ObserveCacheEvictions()
+    {
+        var cache = ModelCache as DefaultModelCache<T, TInput, TOutput>;
+        if (ReferenceEquals(cache, _observedCache)) return;
+        if (_observedCache is not null) _observedCache.EvictedUnheld = null;
+        _recycledSnapshots.Clear();
+        _observedCache = cache;
+        if (cache is not null) cache.EvictedUnheld = OnCachedStepDataEvicted;
+    }
+
+    private void OnCachedStepDataEvicted(OptimizationStepData<T, TInput, TOutput> stepData)
+    {
+        var snapshot = stepData.Solution;
+        if (snapshot is null || _recycledSnapshots.Count >= MaxRecycledSnapshots) return;
+        if (!_issuedSnapshots.TryGetValue(snapshot, out _) || ReferenceEquals(snapshot, BestSolutionReference)) return;
+        foreach (var queued in _recycledSnapshots)
+            if (ReferenceEquals(queued, snapshot)) return;
+        _recycledSnapshots.Push(snapshot);
+    }
+
+    // Copies the live solution's parameters and persistent state into an earlier snapshot of the same trajectory. Only
+    // for a model on the chunk contract (which restores in place) of the same type and parameter layout, with the same
+    // active features; anything else takes a fresh DeepCopy.
+    private static bool TryCopyStateInto(IFullModel<T, TInput, TOutput> source, IFullModel<T, TInput, TOutput> destination)
+    {
+#if AIDN_LEGACY_TFM
+        return false;
+#else
+        if (source.GetType() != destination.GetType()
+            || source is not IParameterizable<T, TInput, TOutput> from
+            || destination is not IParameterizable<T, TInput, TOutput> to
+            || !Models.Parameters.ParameterTransfer.UsesChunkContract(from)
+            || !Models.Parameters.ParameterTransfer.UsesChunkContract(to))
+            return false;
+        if (source is IFeatureAware sourceFeatures && destination is IFeatureAware destinationFeatures)
+        {
+            var a = sourceFeatures.GetActiveFeatureIndices();
+            var b = destinationFeatures.GetActiveFeatureIndices();
+            if (!System.Linq.Enumerable.SequenceEqual(a ?? Array.Empty<int>(), b ?? Array.Empty<int>())) return false;
+        }
+        else if (source is IFeatureAware || destination is IFeatureAware) return false;
+
+        using var sourceChunks = from.GetParameterChunks().GetEnumerator();
+        using var destinationChunks = to.GetParameterChunks().GetEnumerator();
+        while (true)
+        {
+            bool more = sourceChunks.MoveNext();
+            if (more != destinationChunks.MoveNext()) return false;
+            if (!more) break;
+            if (sourceChunks.Current.Length != destinationChunks.Current.Length) return false;
+        }
+
+        try
+        {
+            Models.Parameters.ParameterTransfer.Copy(from, to);
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            return false;
+        }
+#endif
+    }
+
     /// <summary>
     /// Gradient-based optimizers ALWAYS skip <c>model.Train()</c> during the
     /// pre-epoch <c>PrepareAndEvaluateSolution</c> call. They update parameters

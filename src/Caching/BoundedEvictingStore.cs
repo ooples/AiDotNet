@@ -68,9 +68,14 @@ internal sealed class BoundedEvictingStore<TValue> where TValue : class
         return value;
     }
 
+    /// <summary>Called, outside the store's lock, with each value <see cref="Set"/> evicts to stay within capacity.</summary>
+    internal System.Action<TValue>? Evicted { get; set; }
+
     /// <summary>Inserts or updates <paramref name="key"/>, evicting per policy when over capacity.</summary>
     public void Set(string key, TValue value)
     {
+        TValue? evictedOne = null;
+        List<TValue>? evictedMore = null;
         if (key is null) throw new ArgumentNullException(nameof(key));
         if (value is null) throw new ArgumentNullException(nameof(value));
 
@@ -87,7 +92,11 @@ internal sealed class BoundedEvictingStore<TValue> where TValue : class
                 while (_values.Count > Capacity)
                 {
                     string victim = SelectVictimUnlocked();
-                    _values.TryRemove(victim, out _);
+                    if (_values.TryRemove(victim, out var gone) && Evicted is not null)
+                    {
+                        if (evictedOne is null) evictedOne = gone;
+                        else (evictedMore ??= new List<TValue>()).Add(gone);
+                    }
                     _tick.Remove(victim);
                     _frequency.Remove(victim);
                 }
@@ -98,6 +107,12 @@ internal sealed class BoundedEvictingStore<TValue> where TValue : class
                 RecordUseUnlocked(key);
             }
         }
+
+        var evicted = Evicted;
+        if (evicted is null || evictedOne is null) return;
+        evicted(evictedOne);
+        if (evictedMore is not null)
+            foreach (var more in evictedMore) evicted(more);
     }
 
     /// <summary>Removes every entry.</summary>

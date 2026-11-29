@@ -85,7 +85,26 @@ public class DefaultModelCache<T, TInput, TOutput> : IModelCache<T, TInput, TOut
     {
         _store = new BoundedEvictingStore<OptimizationStepData<T, TInput, TOutput>>(
             capacity > 0 ? capacity : DefaultCapacity, evictionPolicy);
+        _store.Evicted = OnStoreEvicted;
         _enabled = enabled;
+    }
+
+    // Entries GetCachedStepData has returned: a caller may still hold them after they are evicted.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<OptimizationStepData<T, TInput, TOutput>, object>
+        _handedOut = new();
+
+    private static readonly object HandedOutMarker = new();
+
+    /// <summary>
+    /// Called with each entry the cache evicts that it never returned from <see cref="GetCachedStepData"/>, so nothing
+    /// outside the cache's owner can still hold it. The owning optimizer reuses such an entry's model snapshot.
+    /// </summary>
+    internal Action<OptimizationStepData<T, TInput, TOutput>>? EvictedUnheld { get; set; }
+
+    private void OnStoreEvicted(OptimizationStepData<T, TInput, TOutput> stepData)
+    {
+        if (_handedOut.TryGetValue(stepData, out _)) return;
+        EvictedUnheld?.Invoke(stepData);
     }
 
     /// <inheritdoc />
@@ -128,7 +147,10 @@ public class DefaultModelCache<T, TInput, TOutput> : IModelCache<T, TInput, TOut
     public OptimizationStepData<T, TInput, TOutput>? GetCachedStepData(string key)
     {
         if (key == null) throw new ArgumentNullException(nameof(key), "Cache key cannot be null.");
-        return _enabled ? _store.Get(key) : null;
+        var stepData = _enabled ? _store.Get(key) : null;
+        // GetValue adds atomically: concurrent readers of one entry must not race a check-then-add.
+        if (stepData is not null) _handedOut.GetValue(stepData, static _ => HandedOutMarker);
+        return stepData;
     }
 
     /// <summary>

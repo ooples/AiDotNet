@@ -82,7 +82,47 @@ public class OptimizationStepData<T, TInput, TOutput>
     /// like square footage and location, but might exclude less relevant features.
     /// </para>
     /// </remarks>
-    public List<Vector<T>> SelectedFeatures { get; set; } = new List<Vector<T>>();
+    public List<Vector<T>> SelectedFeatures
+    {
+        get
+        {
+            if (_selectedFeatures is null)
+            {
+                var factory = _selectedFeaturesFactory;
+                _selectedFeaturesFactory = null;
+                _selectedFeatures = factory is null ? new List<Vector<T>>() : factory();
+            }
+
+            return _selectedFeatures;
+        }
+        set
+        {
+            _selectedFeaturesFactory = null;
+            _selectedFeatures = value;
+        }
+    }
+
+    private List<Vector<T>>? _selectedFeatures;
+    private Func<List<Vector<T>>>? _selectedFeaturesFactory;
+
+    /// <summary>
+    /// Defers <see cref="SelectedFeatures"/> until it is first read. An optimizer evaluates a step every epoch and
+    /// reads the column vectors only for the step it reports, so building them eagerly copied the whole training set
+    /// once per epoch for nothing.
+    /// </summary>
+    /// <summary>Takes <paramref name="source"/>'s selected features, still deferred if they were not yet read.</summary>
+    internal void CopySelectedFeaturesFrom(OptimizationStepData<T, TInput, TOutput> source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        _selectedFeatures = source._selectedFeatures;
+        _selectedFeaturesFactory = source._selectedFeaturesFactory;
+    }
+
+    internal void SetSelectedFeaturesFactory(Func<List<Vector<T>>> factory)
+    {
+        _selectedFeatures = null;
+        _selectedFeaturesFactory = factory ?? throw new ArgumentNullException(nameof(factory));
+    }
 
     /// <summary>
     /// Gets or sets the list of selected feature column indices for this optimization step.
@@ -297,6 +337,20 @@ public class OptimizationStepData<T, TInput, TOutput>
     /// kind of input and output data you're working with.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// A step for an evaluated solution and its data subsets. Unlike the parameterless constructor it builds no default
+    /// model and no default data, which the evaluation would discard at once (one throwaway model per epoch).
+    /// </summary>
+    internal OptimizationStepData(IFullModel<T, TInput, TOutput> solution, TInput xTrainSubset, TInput xValSubset,
+        TInput xTestSubset)
+    {
+        FitnessScore = MathHelper.GetNumericOperations<T>().Zero;
+        Solution = solution;
+        XTrainSubset = xTrainSubset;
+        XValSubset = xValSubset;
+        XTestSubset = xTestSubset;
+    }
+
     public OptimizationStepData()
     {
         var numOps = MathHelper.GetNumericOperations<T>();

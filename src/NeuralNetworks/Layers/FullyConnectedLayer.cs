@@ -42,8 +42,8 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [LayerProperty(IsTrainable = true, ChangesShape = true, TestInputShape = "1, 4", TestConstructorArgs = "8, (AiDotNet.Interfaces.IActivationFunction<double>?)null")]
 // ForwardTraced works in exactly two forms and says so: a rank-1 input is reshaped to [1, N] on the
 // way in and back to rank 1 on the way out ("Preserve original rank: if input was 1D, output should
-// be 1D"), and everything else goes through `Engine.TensorMatMul(input, weightsT)` under the comment
-// "[batch, input] * [input, output] -> [batch, output]". One BatchOptional declaration covers both,
+// be 1D"), and everything else goes through the matmul with the transposed weights,
+// [batch, input] -> [batch, output]. One BatchOptional declaration covers both,
 // which is exact rather than merely convenient here: the rank-1 case IS the batch axis being absent.
 //
 // Higher ranks are deliberately NOT declared. OnFirstForward accepts rank >= 1 and reads Shape[^1]
@@ -396,6 +396,32 @@ public partial class FullyConnectedLayer<T> : LayerBase<T>, IShapeContract
         int inputSize = input.Shape[rank - 1];
         int outputSize = OutputShape[0];
 
+        // A copy-on-write clone being built structure-only resolves its shapes without allocating: the source's
+        // weights are shared into it next, so a fresh initialized set would only be replaced. Should a layer miss that
+        // adoption, EnsureInitialized (run by the first real forward and every parameter-surface access) allocates
+        // the weights then. Every other shape-only resolution allocates here as before, so parameter counts and
+        // initialization order outside cloning are unchanged.
+        if (!DefersWeightsForAdoption) AllocateWeightsIfMissing(inputSize, outputSize);
+
+        ResolveShapes(new[] { inputSize }, new[] { outputSize });
+    }
+
+    /// <summary>
+    /// Allocates the weights a shape-only resolution deferred, once the layer's sizes are known.
+    /// </summary>
+    protected override void EnsureInitialized()
+    {
+        if (DefersWeightsForAdoption || InputShape is not { Length: > 0 } inputShape || OutputShape is not { Length: > 0 })
+            return;
+        int inputSize = inputShape[inputShape.Length - 1];
+        int outputSize = OutputShape[0];
+        if (inputSize > 0 && outputSize > 0) AllocateWeightsIfMissing(inputSize, outputSize);
+    }
+
+    private bool DefersWeightsForAdoption => IsResolvingShapesOnly && Helpers.DeserializationHelper.IsBuildingStructureOnly;
+
+    private void AllocateWeightsIfMissing(int inputSize, int outputSize)
+    {
         // Idempotent allocation: skip re-allocation/re-init when correctly-shaped weights already
         // exist (installed by SetParameters/SetTrainableParameters on deserialize, or shared by a
         // copy-on-write clone) so a cloned model's first forward does not overwrite restored/shared
@@ -403,17 +429,13 @@ public partial class FullyConnectedLayer<T> : LayerBase<T>, IShapeContract
         bool weightsAlreadyValid = _weights is { Rank: 2 } wt
             && wt.Shape[0] == outputSize && wt.Shape[1] == inputSize
             && _biases is { } b && b.Length == (UseBias ? outputSize : 0);
+        if (weightsAlreadyValid) return;
 
-        if (!weightsAlreadyValid)
-        {
-            _weights = AllocateLazyWeight([outputSize, inputSize]);
-            _biases = UseBias ? AllocateLazyWeight([outputSize]) : NewBiases(outputSize);
-            InitializeParameters();
-            RegisterTrainableParameter(_weights, PersistentTensorRole.Weights);
-            if (UseBias) RegisterTrainableParameter(_biases, PersistentTensorRole.Biases);
-        }
-
-        ResolveShapes(new[] { inputSize }, new[] { outputSize });
+        _weights = AllocateLazyWeight([outputSize, inputSize]);
+        _biases = UseBias ? AllocateLazyWeight([outputSize]) : NewBiases(outputSize);
+        InitializeParameters();
+        RegisterTrainableParameter(_weights, PersistentTensorRole.Weights);
+        if (UseBias) RegisterTrainableParameter(_biases, PersistentTensorRole.Biases);
     }
 
     /// <summary>
@@ -633,6 +655,12 @@ public partial class FullyConnectedLayer<T> : LayerBase<T>, IShapeContract
     /// used as the final network output.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// Its forward writes no tensor into the layer (the tape holds what backward needs), so it keeps nothing between
+    /// calls. Only this exact type has been checked: a derived layer may keep more, so it counts as keeping a result.
+    /// </summary>
+    protected internal override bool KeepsResultsBetweenCalls => GetType() != typeof(FullyConnectedLayer<T>);
+
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         EnsureInitializedFromInput(input);
@@ -647,11 +675,12 @@ public partial class FullyConnectedLayer<T> : LayerBase<T>, IShapeContract
         // input: [batchSize, inputSize]
         // weights: [outputSize, inputSize]
 
-        // Transpose weights to [inputSize, outputSize]
-        var weightsT = Engine.TensorTranspose(_weights);
-
-        // Matrix multiply: [batch, input] * [input, output] -> [batch, output]
-        var linearOutput = Engine.TensorMatMul(input, weightsT);
+        // [batch, input] * weights^T -> [batch, output]. A rank-2 input takes the transposed-B matmul, which reads the
+        // weights in their stored [output, input] layout: transposing them first materialised a weight-sized copy on
+        // every forward. Higher ranks keep the explicit transpose and matmul.
+        var linearOutput = input.Rank == 2
+            ? Engine.TensorMatMulTransposed(input, _weights)
+            : Engine.TensorMatMul(input, Engine.TensorTranspose(_weights));
 
         // Add biases (broadcast), unless the layer is bias-free
         var biasedOutput = UseBias

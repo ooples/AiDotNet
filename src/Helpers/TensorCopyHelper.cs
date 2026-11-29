@@ -115,6 +115,19 @@ public static class TensorCopyHelper
         // Trailing shapes were validated above, so the sample is one bulk slice copy along dim 0. GetSlice is a
         // view over the source's whole storage, which SetSlice would copy from its start, so the sample's own
         // elements are taken first (ToArray reads a view logically).
+        // Two contiguous host tensors: the sample is one run of elements in each, so copy it directly. The slice view,
+        // its ToArray copy and the wrapping tensor below were three allocations per sample, a whole batch's worth of
+        // arrays every training step.
+        if (source.IsContiguous && dest.IsContiguous && !source.HasPendingGpuData && !dest.HasPendingGpuData)
+        {
+            int sampleSize = source.Length / source.Shape[0];
+            using var sourceKeep = new AiDotNet.Tensors.LinearAlgebra.KeepAliveScope(source);
+            using var destKeep = new AiDotNet.Tensors.LinearAlgebra.KeepAliveScope(dest);
+            source.AsSpanUnmarked().Slice(sourceIndex * sampleSize, sampleSize)
+                .CopyTo(dest.AsWritableSpanUnmarked().Slice(destIndex * sampleSize, sampleSize));
+            return;
+        }
+
         var sample = source.GetSlice(sourceIndex);
         dest.SetSlice(destIndex, new Tensor<T>(sample.ToArray(), sample._shape));
     }
