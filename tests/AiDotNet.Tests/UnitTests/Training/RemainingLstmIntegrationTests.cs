@@ -15,6 +15,17 @@ namespace AiDotNet.Tests.UnitTests.Training;
 [Collection("NonParallelIntegration")]
 public class RemainingLstmIntegrationTests
 {
+    /// <summary>
+    /// Skips when this host has no OpenCL device; fails instead when <c>AIDOTNET_REQUIRE_GPU_TESTS=1</c> marks a lane that
+    /// must have one.
+    /// </summary>
+    private static void RequireOpenClDevice(AiDotNet.Tensors.Engines.DirectGpu.OpenCL.OpenClBackend backend)
+    {
+        if (Environment.GetEnvironmentVariable("AIDOTNET_REQUIRE_GPU_TESTS") == "1")
+            Assert.True(backend.IsAvailable, "The required OpenCL lane has no usable device.");
+        Skip.IfNot(backend.IsAvailable, "No OpenCL device is available.");
+    }
+
     // The production LSTM cell (LstmGateDispatch -> IEngine.LstmCellFromGates) that replaced the legacy
     // graph LSTMCell. x = [input, h, c, W, U, b].
     private static (Tensor<TNum> H, Tensor<TNum> C) Cell<TNum>(IEngine e, Tensor<TNum>[] x)
@@ -166,12 +177,12 @@ public class RemainingLstmIntegrationTests
         finally { AiDotNetEngine.Current = prior; }
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData(false)] [InlineData(true)]
     [Trait("Category", "GPU")]
     public void OpenCl_MemoryControllersKeepCellGradientsOnDevice(bool dnc)
     {
-        using var backend = new OpenClBackend(); Assert.True(backend.IsAvailable);
+        using var backend = new OpenClBackend(); RequireOpenClDevice(backend);
         using var direct = new DirectGpuEngine(backend); using var gpu = new DirectGpuTensorEngine(direct);
         var prior = AiDotNetEngine.Current;
         try

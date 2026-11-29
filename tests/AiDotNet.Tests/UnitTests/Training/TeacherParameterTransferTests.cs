@@ -15,14 +15,25 @@ namespace AiDotNet.Tests.UnitTests.Training;
 [Collection("NonParallelIntegration")]
 public class TeacherParameterTransferTests
 {
-    [Theory]
+    /// <summary>
+    /// Skips when this host has no OpenCL device; fails instead when <c>AIDOTNET_REQUIRE_GPU_TESTS=1</c> marks a lane that
+    /// must have one.
+    /// </summary>
+    private static void RequireOpenClDevice(AiDotNet.Tensors.Engines.DirectGpu.OpenCL.OpenClBackend backend)
+    {
+        if (Environment.GetEnvironmentVariable("AIDOTNET_REQUIRE_GPU_TESTS") == "1")
+            Assert.True(backend.IsAvailable, "The required OpenCL lane has no usable device.");
+        Skip.IfNot(backend.IsAvailable, "No OpenCL device is available.");
+    }
+
+    [SkippableTheory]
     [InlineData(0, 0)] [InlineData(0, .75)]
     [InlineData(1, 0)] [InlineData(1, .75)]
     [InlineData(2, 0)] [InlineData(2, .75)]
     [Trait("Category", "GPU")]
     public void ProjectorCopyAndEma_StayOnDeviceAndPreserveIndependentStorage(int kind, double momentum)
     {
-        using var backend = new OpenClBackend(); Assert.True(backend.IsAvailable);
+        using var backend = new OpenClBackend(); RequireOpenClDevice(backend);
         using var direct = new DirectGpuEngine(backend); using var gpu = new DirectGpuTensorEngine(direct);
         var prior = AiDotNetEngine.Current; AiDotNetEngine.Current = gpu;
         try
@@ -52,11 +63,11 @@ public class TeacherParameterTransferTests
         finally { AiDotNetEngine.Current = prior; }
     }
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "GPU")]
     public void MomentumEncoder_CopyAndUpdateUseResidentChunks()
     {
-        using var backend = new OpenClBackend(); Assert.True(backend.IsAvailable);
+        using var backend = new OpenClBackend(); RequireOpenClDevice(backend);
         using var direct = new DirectGpuEngine(backend); using var gpu = new DirectGpuTensorEngine(direct);
         var prior = AiDotNetEngine.Current; AiDotNetEngine.Current = gpu;
         try
@@ -89,11 +100,11 @@ public class TeacherParameterTransferTests
         finally { AiDotNetEngine.Current = prior; }
     }
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "GPU")]
     public void CompositeSslModel_CheckpointUsesLiveEncoderAndProjectorChunks()
     {
-        using var backend = new OpenClBackend(); Assert.True(backend.IsAvailable);
+        using var backend = new OpenClBackend(); RequireOpenClDevice(backend);
         using var direct = new DirectGpuEngine(backend); using var gpu = new DirectGpuTensorEngine(direct);
         var prior = AiDotNetEngine.Current; AiDotNetEngine.Current = gpu;
         try
