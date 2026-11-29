@@ -228,6 +228,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     // reconstructs cloned/round-tripped graph layers with this enabled so a
     // model whose adjacency is only set at runtime survives serialization.
     private bool _implicitIdentityWhenUnset;
+    private bool _adjacencyIsImplicitIdentity;
 
     /// <summary>
     /// Whether this layer includes a trainable bias vector.
@@ -590,11 +591,16 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// <inheritdoc />
     public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
     {
+        SetAdjacencyMatrixCore(adjacencyMatrix, isImplicitIdentity: false);
+    }
+
+    private void SetAdjacencyMatrixCore(Tensor<T> adjacencyMatrix, bool isImplicitIdentity)
+    {
         // Check if we need to re-extract edges (new matrix or first time)
         bool needsExtraction = _adjacencyMatrix != adjacencyMatrix || !_edgesExtracted;
 
         _adjacencyMatrix = adjacencyMatrix;
-
+        _adjacencyIsImplicitIdentity = isImplicitIdentity;
         // Extract edges from adjacency matrix for auxiliary loss computation only if needed
         // We only extract edges from the first batch (assuming all batches have the same graph structure)
         if (needsExtraction)
@@ -761,32 +767,64 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
                     "GraphConvolutionalLayer requires an adjacency matrix. Call " +
                     "SetAdjacencyMatrix(...) with the graph structure before Forward.");
 
-            SetAdjacencyMatrix(Engine.TensorEye<T>(inferredNumNodes));
+            SetAdjacencyMatrixCore(Engine.TensorEye<T>(inferredNumNodes), isImplicitIdentity: true);
             return;
         }
 
-        // A previously-set dense adjacency can go shape-stale if the node count
-        // changes between calls; rebuild an identity of the right size so the
-        // matmul stays well-formed (the adjacency was supplied, just outdated).
+        // An implicitly generated identity adjacency can go shape-stale if the node count
+        // changes between calls; rebuild an identity of the right size. Explicit user-supplied
+        // adjacency matrices have a fixed node count and must never be overwritten silently.
         bool mismatched2D = _adjacencyMatrix.Shape.Length == 2
             && (_adjacencyMatrix.Shape[0] != inferredNumNodes
                 || _adjacencyMatrix.Shape[1] != inferredNumNodes);
 
         if (mismatched2D)
         {
-            SetAdjacencyMatrix(Engine.TensorEye<T>(inferredNumNodes));
+            if (!_adjacencyIsImplicitIdentity)
+            {
+                throw new ArgumentException(
+                    $"Input node count ({inferredNumNodes}) does not match explicit adjacency matrix shape " +
+                    $"[{_adjacencyMatrix.Shape[0]}, {_adjacencyMatrix.Shape[1]}].",
+                    nameof(input));
+            }
+            SetAdjacencyMatrixCore(Engine.TensorEye<T>(inferredNumNodes), isImplicitIdentity: true);
         }
     }
 
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
+        if (IsInferringShapes)
+        {
+            var shapeOut = (int[])input._shape.Clone();
+            if (shapeOut.Length >= 1)
+                shapeOut[shapeOut.Length - 1] = _weights.Shape[1];
+            return new Tensor<T>(shapeOut);
+        }
+
         EnsureDenseAdjacencyForInput(input);
 
         // Store original shape for any-rank tensor support
         _originalInputShape = input._shape;
         int rank = input.Shape.Length;
 
+        if (!_useSparseAggregation && rank == 2 && _adjacencyMatrix != null && _adjacencyMatrix.Shape.Length == 2)
+        {
+            int nodes2d = input.Shape[0];
+            int outFeatures2d = _weights.Shape[1];
+            KeepResident(ref _residentTiledAdjacency, _adjacencyMatrix);
+            var xw2d = Engine.TensorMatMul(input, _weights);
+            var prop2d = Engine.TensorMatMul(_adjacencyMatrix, xw2d);
+            var biased2d = _useBias
+                ? Engine.TensorAdd(prop2d, Engine.Reshape(_bias, [1, outFeatures2d]))
+                : prop2d;
+            var out2d = ApplyActivation(biased2d);
+            if (IsTrainingMode)
+            {
+                _lastNodeFeatures = Engine.Reshape(out2d, [1, nodes2d, outFeatures2d]);
+            }
+            return out2d;
+        }
         // Handle any-rank tensor: collapse leading dims for rank > 3
         Tensor<T> processInput;
         int batchSize;
@@ -905,21 +943,16 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         return result;
     }
 
-    [Scratch]
     private Tensor<T>? _tiledAdjacency;
-    [Scratch]
     private Tensor<T>? _tiledAdjacencySource;
     private int _tiledAdjacencyVersion;
-    [Scratch]
     private object? _tiledAdjacencyStorageIdentity;
 
     /// <summary>Adds the [1, 1, F] bias by broadcasting (no [B, N, F] tile is materialized), when the layer has one.</summary>
     private Tensor<T> AddBias(Tensor<T> output, int outputFeatures)
         => _useBias ? Engine.TensorAdd(output, Engine.Reshape(_bias, [1, 1, outputFeatures])) : output;
 
-    [Scratch]
     private Tensor<T>? _residentTiledAdjacency;
-    [Scratch]
     private IEngine? _residentTiledAdjacencyOwner;
 
     /// <summary>
@@ -928,6 +961,8 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     private void KeepResident(ref Tensor<T>? slot, Tensor<T> tensor)
     {
         var owner = Engine;
+        if (owner is not CpuEngine && owner is not DirectGpuTensorEngine)
+            return;
         if (ReferenceEquals(slot, tensor) && ReferenceEquals(_residentTiledAdjacencyOwner, owner)) return;
         if (slot is not null) _residentTiledAdjacencyOwner?.UnregisterPersistentTensor(slot);
         slot = null;

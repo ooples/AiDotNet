@@ -208,4 +208,6 @@ public class CategoricalCrossEntropyLoss<T> : LossFunctionBase<T>
             Engine.TensorMultiplyScalar(target, NumOps.FromDouble(1.0 - _labelSmoothing)),
             NumOps.FromDouble(_labelSmoothing / k));
     }
+
+    internal Tensor<T> SmoothTargetForFusedReadout(Tensor<T> target) => SmoothTarget(target);
 }

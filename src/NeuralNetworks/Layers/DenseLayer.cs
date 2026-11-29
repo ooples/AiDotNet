@@ -331,17 +331,104 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
     /// </remarks>
     public Tensor<T>? TryComputeFusedLoss(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
     {
+        FusedReadoutPreparedState<T> unusedState = default;
+        return TryComputeFusedLossCore(input, target, loss, detachParameters: false, ref unusedState);
+    }
+
+    Tensor<T>? IDetachableFusedReadoutLossLayer<T>.TryComputeFusedLossDetached(
+        Tensor<T> input,
+        Tensor<T> target,
+        ILossFunction<T> loss,
+        ref FusedReadoutPreparedState<T> preparedState)
+        => TryComputeFusedLossCore(input, target, loss, detachParameters: true, ref preparedState);
+
+    private Tensor<T>? TryComputeFusedLossCore(
+        Tensor<T> input,
+        Tensor<T> target,
+        ILossFunction<T> loss,
+        bool detachParameters,
+        ref FusedReadoutPreparedState<T> preparedState)
+    {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (target is null) throw new ArgumentNullException(nameof(target));
         if (loss is null) throw new ArgumentNullException(nameof(loss));
 
         var ids = ((IDetachableFusedReadoutLossLayer<T>)this).TryPrepareClassIndexTarget(
             target, loss, input.Rank, input.Shape.ToArray(), out _);
-        if (ids is null) return null;
+        if (ids is not null)
+        {
+            return ((IDetachableFusedReadoutLossLayer<T>)this).TryComputeFusedLossPrepared(
+                input, ids, detachParameters, ref preparedState);
+        }
 
-        FusedReadoutPreparedState<T> unusedState = default;
-        return ((IDetachableFusedReadoutLossLayer<T>)this).TryComputeFusedLossPrepared(
-            input, ids, detachParameters: false, ref unusedState);
+        if (GetType() == typeof(DenseLayer<T>)
+            && _isInitialized
+            && !LowPrecisionResident
+            && ScalarActivation is null
+            && VectorActivation is not null
+            && VectorActivation.GetType() == typeof(SoftmaxActivation<T>)
+            && loss.GetType() == typeof(AiDotNet.LossFunctions.CategoricalCrossEntropyLoss<T>)
+            && input.Rank >= 2
+            && target.Rank == input.Rank)
+        {
+            int inputSize = _weights.Shape[0], outputSize = _weights.Shape[1];
+            if (outputSize >= 2
+                && input.Shape[input.Rank - 1] == inputSize
+                && target.Shape[target.Rank - 1] == outputSize)
+            {
+                bool batchShapeMatches = true;
+                for (int axis = 0; axis < input.Rank - 1; axis++)
+                {
+                    if (input.Shape[axis] != target.Shape[axis])
+                    {
+                        batchShapeMatches = false;
+                        break;
+                    }
+                }
+
+                int rows = input.Length / inputSize;
+                if (batchShapeMatches && rows > 0 && input.Length == rows * inputSize && target.Length == rows * outputSize)
+                {
+                    if (IsTrainingMode || AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is not null
+                        || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+                    {
+                        DropQuantizedWeights();
+                    }
+
+                    var flatInput = input.Rank == 2 ? input : Engine.Reshape(input, new[] { rows, inputSize });
+                    Tensor<T> weightToUse;
+                    Tensor<T>? biasToUse;
+                    if (detachParameters)
+                    {
+                        preparedState.DetachedWeight ??= Engine.StopGradient(_weights);
+                        weightToUse = preparedState.DetachedWeight;
+                        if (UseBias)
+                        {
+                            preparedState.DetachedBias ??= Engine.StopGradient(_biases);
+                            biasToUse = preparedState.DetachedBias;
+                        }
+                        else
+                        {
+                            biasToUse = null;
+                        }
+                    }
+                    else
+                    {
+                        weightToUse = _weights;
+                        biasToUse = BiasOrNull();
+                    }
+
+                    var logits2D = Engine.FusedLinear(flatInput, weightToUse, biasToUse, FusedActivationType.None);
+                    var target2D = target.Rank == 2 ? target : Engine.Reshape(target, new[] { rows, outputSize });
+                    var cce = (AiDotNet.LossFunctions.CategoricalCrossEntropyLoss<T>)loss;
+                    var smoothedTarget = cce.SmoothTargetForFusedReadout(target2D);
+                    CountFusedReadoutLoss();
+                    return Engine.TensorSoftmaxCrossEntropy(logits2D, smoothedTarget);
+                }
+            }
+        }
+
+        return null;
     }
 
     Tensor<int>? IDetachableFusedReadoutLossLayer<T>.TryPrepareClassIndexTarget(
