@@ -1575,6 +1575,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.BertEmbeddingLayerTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FullyConnectedCopyOnWriteCloneTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.PredictInBatchesBufferReuseTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TrainingForwardModeGuardTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.RestrictedBackwardSourcesParityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.VariationalAutoencoderPosteriorTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.GanFusedTrainingTests.|
