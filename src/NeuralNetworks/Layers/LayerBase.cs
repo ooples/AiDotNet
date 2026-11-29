@@ -3260,8 +3260,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             // agreed to. Asserting them blames the layer for someone else's inference, which is
             // exactly what the MaskAdapter / Mask2Former / SlimSAM cluster was reporting. The
             // parameterized axis is still checked — that one the layer genuinely determines, and
-            // it sits at the END for feature-last layers, not always at 0.
-            if (_spatialAxesWerePropagated && i != ParameterizedAxisIndex(reported.Length)) continue;
+            // it sits at the END for feature-last layers, not always at 0. A layer relaxed through its
+            // IShapeContract keeps every axis the contract fixes from configuration.
+            if (_spatialAxesWerePropagated && !IsClaimedAxis(i, reported.Length)) continue;
 
             if (reported[i] == actual[i + 1]) continue;
 
@@ -3329,6 +3330,39 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// determined by the layer, so they are not a claim it stands behind.
     /// </summary>
     private bool _spatialAxesWerePropagated;
+
+    /// <summary>
+    /// For a layer relaxed through its <see cref="IShapeContract"/>, which declared output axes it determines
+    /// itself; null when its <see cref="ShapeRelationKind"/> decides instead.
+    /// </summary>
+    private bool[]? _claimedAxes;
+
+    /// <summary>Whether declared output axis <paramref name="axis"/> is a claim this layer makes.</summary>
+    private bool IsClaimedAxis(int axis, int rank) =>
+        _claimedAxes is { } claimed && claimed.Length == rank
+            ? claimed[axis]
+            : axis == ParameterizedAxisIndex(rank);
+
+    /// <summary>
+    /// The declared output axes this layer's <see cref="IShapeContract"/> fixes from its configuration, or null
+    /// when it has no contract for its input rank or the contract does not line up with the declared output.
+    /// </summary>
+    /// <param name="outputRank">The declared per-sample output rank.</param>
+    private bool[]? AxesClaimedByContract(int outputRank)
+    {
+        if (this is not IShapeContract shapeContract || InputShape is null) return null;
+        var contract = shapeContract.OutputAxesFor(InputShape.Length);
+        if (contract is null) return null;
+
+        // Declared shapes exclude the batch axis; a contract may name it.
+        var perSample = contract.Where(axis => axis.Axis != AiDotNet.Enums.TensorAxis.Batch).ToList();
+        if (perSample.Count != outputRank) return null;
+
+        var claimed = new bool[outputRank];
+        for (int i = 0; i < outputRank; i++)
+            claimed[i] = perSample[i].Relation.Kind == AxisRelation.Form.Fixed;
+        return claimed;
+    }
 
     /// <summary>
     /// Set when <see cref="ResolveShapes"/> accepted an input shape that keeps a declared-free
@@ -4700,14 +4734,24 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// so no real check is lost.
     /// </para>
     /// <para>
-    /// Only applies to layers that opted into a <see cref="ShapeRelationKind"/>; everything else is
-    /// left exactly as before.
+    /// A layer with a <see cref="ShapeRelationKind"/> keeps claiming its one parameterized axis. A layer
+    /// without one but with an <see cref="IShapeContract"/> keeps claiming exactly the axes its contract
+    /// marks <see cref="AxisRelation.Form.Fixed"/>, the ones set by its configuration; every other axis
+    /// is derived from the input, so the number the walk wrote there is the walk's, not the layer's.
+    /// Before the contract was read here, a max-pooling layer (channels same, spatial axes windowed,
+    /// no coarse kind) kept PSENet's 640-pixel declaration and threw on a 128-pixel page. A layer with
+    /// neither is left exactly as before.
     /// </para>
     /// </remarks>
     internal void RelaxPropagatedSpatialAxes()
     {
-        if (OutputShapeRelation == ShapeRelationKind.Unknown) return;
         if (OutputShape is null || OutputShape.Length < 2) return;
+        if (OutputShapeRelation == ShapeRelationKind.Unknown)
+        {
+            var claimed = AxesClaimedByContract(OutputShape.Length);
+            if (claimed is null) return;
+            _claimedAxes = claimed;
+        }
 
         // Keep the NUMBERS — the declared shape is load-bearing: tensor allocation reads it and
         // rejects a -1 outright ("Shape dimension 2 must be non-negative"). Record instead that the

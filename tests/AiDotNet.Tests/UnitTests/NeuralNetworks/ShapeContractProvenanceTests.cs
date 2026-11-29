@@ -197,6 +197,63 @@ public class ShapeContractProvenanceTests
         Assert.Equal([12, -1], implied);
     }
 
+    /// <summary>
+    /// A layer with no coarse relation but a per-axis contract is relaxed on the axes its contract derives from the
+    /// input. Max pooling declares none of the four relation kinds (channels same, spatial axes windowed), so it kept
+    /// the walk's 640-pixel declaration and a PSENet training forward on a 128-pixel page threw.
+    /// </summary>
+    [Fact]
+    public void AContractLayerIsRelaxedOnTheAxesItsContractDerivesFromTheInput()
+    {
+        var pool = Declare(new MaxPoolingLayer<double>(3, 2), input: [64, 320, 320], output: [64, 159, 159]);
+        Relax(pool);
+
+        // Must NOT throw: every axis of a pooling layer follows its input, so none is the layer's claim.
+        var produced = new Tensor<double>([1, 64, 31, 31]);
+        Verify(pool, produced, new Tensor<double>([1, 64, 64, 64]));
+    }
+
+    /// <summary>The axes a contract fixes from configuration stay enforced after relaxing.</summary>
+    [Fact]
+    public void AContractLayerStillEnforcesTheAxesItsContractFixes()
+    {
+        var conv = Declare(new DilatedConvolutionalLayer<double>(outputDepth: 8, kernelSize: 3, dilation: 1, stride: 2),
+            input: [3, 32, 32], output: [8, 15, 15]);
+        Relax(conv);
+
+        // The spatial axes follow the input, so a smaller page is not a mismatch...
+        Verify(conv, new Tensor<double>([1, 8, 4, 4]), new Tensor<double>([1, 3, 10, 10]));
+
+        // ...but the output depth is the layer's own configuration, so a wrong one still is.
+        var other = Declare(new DilatedConvolutionalLayer<double>(outputDepth: 8, kernelSize: 3, dilation: 1, stride: 2),
+            input: [3, 32, 32], output: [8, 15, 15]);
+        Relax(other);
+        var ex = Assert.ThrowsAny<Exception>(() =>
+            Verify(other, new Tensor<double>([1, 16, 4, 4]), new Tensor<double>([1, 3, 10, 10])));
+        Assert.IsType<InvalidOperationException>(ex.GetBaseException());
+    }
+
+    private static TLayer Declare<TLayer>(TLayer layer, int[] input, int[] output) where TLayer : LayerBase<double>
+    {
+        foreach (var (name, value) in new[] { ("InputShape", input), ("OutputShape", output) })
+        {
+            (typeof(LayerBase<double>).GetProperty(name, Any)
+                ?? throw new InvalidOperationException($"LayerBase.{name} is gone."))
+                .SetValue(layer, value);
+        }
+        return layer;
+    }
+
+    private static void Relax(LayerBase<double> layer) =>
+        (typeof(LayerBase<double>).GetMethod("RelaxPropagatedSpatialAxes", Any)
+            ?? throw new InvalidOperationException("LayerBase.RelaxPropagatedSpatialAxes is gone."))
+            .Invoke(layer, null);
+
+    private static void Verify(LayerBase<double> layer, Tensor<double> produced, Tensor<double> received) =>
+        typeof(LayerBase<double>).GetMethods(Any)
+            .First(m => m.Name == "VerifyReportedOutputShape" && m.GetParameters().Length == 2)
+            .Invoke(layer, new object[] { produced, received });
+
     private const int HiddenSize = 16;
 
     private static PreLNTransformerBlock<double> NewBlock() =>

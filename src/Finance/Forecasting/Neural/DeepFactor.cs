@@ -528,7 +528,8 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        return _useNativeMode ? ForecastNative(input) : ForecastOnnx(input);
+        // A prediction is inference: dropout off, batch normalization on its running statistics.
+        return _useNativeMode ? InInferenceMode(() => ForecastNative(input)) : ForecastOnnx(input);
     }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
@@ -790,7 +791,8 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ForecastNative(Tensor<T> input)
     {
-        SetTrainingMode(false);
+        // No training-mode switch here: Forecast and PredictCore run this in inference mode, and the training
+        // forward reaches it too, where dropout and batch normalization keep their training behaviour.
         return Forward(input);
     }
 

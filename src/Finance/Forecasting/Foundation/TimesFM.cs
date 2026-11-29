@@ -564,13 +564,13 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        return _useNativeMode ? ForecastNative(input) : ForecastOnnx(input);
+        return _useNativeMode ? InInferenceMode(() => ForecastNative(input)) : ForecastOnnx(input);
     }
 
     /// <summary>
     /// TimesFM training-mode forward. Bypasses <see cref="Forecast"/> /
-    /// <c>ForecastNative</c> because that path calls
-    /// <c>SetTrainingMode(false)</c> before running the model — which
+    /// <c>ForecastNative</c> because <see cref="Forecast"/> runs in
+    /// inference mode — which
     /// silences dropout and attention noise during training. Going
     /// directly through <c>Forward</c> preserves training-mode behavior.
     /// </summary>
@@ -1027,7 +1027,8 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     private Tensor<T> ForecastNative(Tensor<T> input)
     {
-        SetTrainingMode(false);
+        // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
+        // and a training forward that reaches it must keep dropout and batch normalization in training mode.
         return Forward(input);
     }
 

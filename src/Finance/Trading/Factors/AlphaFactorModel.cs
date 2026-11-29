@@ -327,7 +327,11 @@ public partial class AlphaFactorModel<T> : FinancialModelBase<T>, IFactorModel<T
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        return _useNativeMode ? PredictNative(input) : PredictOnnx(input);
+        // A prediction is inference: batch normalization on its running statistics (a single instance would
+        // otherwise normalize every feature to its own value and collapse the output) and no dropout. The switch
+        // lives here rather than in PredictNative because the training forward reaches PredictNative too, where
+        // batch normalization has to use the batch's statistics and update its running ones.
+        return _useNativeMode ? InInferenceMode(() => PredictNative(input)) : PredictOnnx(input);
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -683,9 +687,9 @@ public partial class AlphaFactorModel<T> : FinancialModelBase<T>, IFactorModel<T
     /// parameters and every training step is a silent no-op (the GradientFlow_ShouldBeNonZeroAndFinite,
     /// Training_ShouldChangeParameters and LossStrictlyDecreasesOnMemorizationTask failures). Route
     /// training through <see cref="PredictNative"/>, which walks the raw layer stack so the forward is
-    /// recorded on the tape and gradients flow to every layer's parameters. PredictNative also runs the
-    /// encoder BatchNorm in inference mode (running stats) — required so a batch-of-one training step
-    /// does not normalize every feature to its own mean and collapse the output. Mirrors the NTM #1670 /
+    /// recorded on the tape and gradients flow to every layer's parameters. It runs in the model's current
+    /// training mode, so the encoder's batch normalization trains on the batch's statistics and updates its
+    /// running ones; only <see cref="PredictCore"/> switches to inference mode. Mirrors the NTM #1670 /
     /// FactorTransformer tape-severance fix.
     /// </para>
     /// </remarks>
@@ -724,15 +728,8 @@ public partial class AlphaFactorModel<T> : FinancialModelBase<T>, IFactorModel<T
     /// </remarks>
     private Tensor<T> PredictNative(Tensor<T> input)
     {
-        // Inference mode is REQUIRED here: the encoder stack contains
-        // BatchNormalizationLayers, which in training mode normalize across the
-        // batch axis. A single-instance prediction (batch = 1) then has each
-        // feature's batch-mean equal to its own value, so the normalized output
-        // is ~0 regardless of the input and every constant input collapses to the
-        // same prediction. Inference mode uses the running statistics instead, so
-        // BatchNorm stays affine and the input level propagates.
-        SetTrainingMode(false);
-
+        // No training-mode switch here: PredictCore already runs this in inference mode, and the training
+        // forward reaches it too, where batch normalization has to train on the batch's statistics.
         var current = input;
         foreach (var layer in Layers)
         {
