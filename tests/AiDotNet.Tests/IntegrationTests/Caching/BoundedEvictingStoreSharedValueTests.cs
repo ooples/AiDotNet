@@ -3,7 +3,7 @@ using AiDotNet.Caching;
 using AiDotNet.Enums;
 using Xunit;
 
-namespace AiDotNet.Tests.UnitTests.Caching;
+namespace AiDotNet.Tests.IntegrationTests.Caching;
 
 // The store reports an evicted value so its owner can reuse it. A value stored under two keys is still in the store
 // after one key is evicted, so it must not be reported until the last key holding it goes.
