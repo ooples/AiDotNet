@@ -444,7 +444,7 @@ public static class LlamaModelBuilder<T>
 
     // Reads an HF [outDim, inDim] row-major matrix into destination[0 .. outDim*inDim) as [inDim, outDim] row-major.
     [AiDotNet.Attributes.ScalarKernel("Converts decoded checkpoint values (double) to T once each at load; there is no bulk double-to-T conversion.")]
-    private static void DecodeTransposed(INamedTensorSource weights, string name, int outDim, int inDim, T[] destination)
+    internal static void DecodeTransposed(INamedTensorSource weights, string name, int outDim, int inDim, T[] destination)
     {
         if (!HasTensor(weights, name))
             throw new InvalidDataException($"checkpoint is missing required tensor '{name}'.");
