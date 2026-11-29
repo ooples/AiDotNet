@@ -855,9 +855,6 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         return (currentFitnessScore, fitDetectionResult, evaluationData);
     }
 
-    /// <summary>
-    /// Directly evaluates a model without external evaluator dependency.
-    /// </summary>
     // The training targets do not change between epochs, so their prediction type is inferred once per target object
     // rather than re-scanning every label each epoch.
     private object? _predictionTypeTargets;
@@ -872,6 +869,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         return inferred;
     }
 
+    /// <summary>
+    /// Directly evaluates a model without external evaluator dependency.
+    /// </summary>
     private ModelEvaluationData<T, TInput, TOutput> EvaluateModelDirectly(ModelEvaluationInput<T, TInput, TOutput> input)
     {
         var model = input.Model;
@@ -1340,6 +1340,17 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     }
 
     /// <summary>
+    /// Called as an optimization run builds its result: releases what only the run itself needed. The base drops the
+    /// run's targets (also so a later run that reuses the target object infers its prediction type afresh) and its
+    /// best-solution reference.
+    /// </summary>
+    private protected virtual void ReleaseRunScratch()
+    {
+        _predictionTypeTargets = null;
+        BestSolutionReference = null;
+    }
+
+    /// <summary>
     /// Creates a new optimization result based on the best step data found during optimization.
     /// </summary>
     /// <param name="bestStepData">The data from the best optimization step.</param>
@@ -1362,17 +1373,6 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// This makes it easy for you or other code to work with the results.
     /// </para>
     /// </remarks>
-    /// <summary>
-    /// Called as an optimization run builds its result: releases what only the run itself needed. The base drops the
-    /// run's targets (also so a later run that reuses the target object infers its prediction type afresh) and its
-    /// best-solution reference.
-    /// </summary>
-    private protected virtual void ReleaseRunScratch()
-    {
-        _predictionTypeTargets = null;
-        BestSolutionReference = null;
-    }
-
     protected OptimizationResult<T, TInput, TOutput> CreateOptimizationResult(OptimizationStepData<T, TInput, TOutput> bestStepData, OptimizationInputData<T, TInput, TOutput> input)
     {
         ReleaseRunScratch();
@@ -1648,6 +1648,22 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     }
 
     /// <summary>
+    /// The independent copy of <paramref name="solution"/> an evaluation stores in its step data (and so in the model
+    /// cache and, if it wins, as the best solution) while the live solution keeps training.
+    /// </summary>
+    /// <remarks>
+    /// A fresh <see cref="IFullModel{T, TInput, TOutput}.DeepCopy"/> here. Population optimizers keep it: their step
+    /// data can live in a population outside the cache, where a reused snapshot would be overwritten under them.
+    /// <see cref="GradientBasedOptimizerBase{T, TInput, TOutput}"/> follows one trajectory and reuses snapshots the cache
+    /// has evicted.
+    /// </remarks>
+    private protected virtual IFullModel<T, TInput, TOutput> SnapshotSolution(IFullModel<T, TInput, TOutput> solution)
+        => solution.DeepCopy();
+
+    /// <summary>The solution <see cref="UpdateBestSolution"/> last recorded as best, so it is never reused.</summary>
+    private protected IFullModel<T, TInput, TOutput>? BestSolutionReference { get; private set; }
+
+    /// <summary>
     /// Updates the best step data if the current step data has a better solution.
     /// </summary>
     /// <param name="currentStepData">The current optimization step data.</param>
@@ -1669,22 +1685,6 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// This is a key part of optimization - always keeping track of the best solution found so far.
     /// </para>
     /// </remarks>
-    /// <summary>
-    /// The independent copy of <paramref name="solution"/> an evaluation stores in its step data (and so in the model
-    /// cache and, if it wins, as the best solution) while the live solution keeps training.
-    /// </summary>
-    /// <remarks>
-    /// A fresh <see cref="IFullModel{T, TInput, TOutput}.DeepCopy"/> here. Population optimizers keep it: their step
-    /// data can live in a population outside the cache, where a reused snapshot would be overwritten under them.
-    /// <see cref="GradientBasedOptimizerBase{T, TInput, TOutput}"/> follows one trajectory and reuses snapshots the cache
-    /// has evicted.
-    /// </remarks>
-    private protected virtual IFullModel<T, TInput, TOutput> SnapshotSolution(IFullModel<T, TInput, TOutput> solution)
-        => solution.DeepCopy();
-
-    /// <summary>The solution <see cref="UpdateBestSolution"/> last recorded as best, so it is never reused.</summary>
-    private protected IFullModel<T, TInput, TOutput>? BestSolutionReference { get; private set; }
-
     protected void UpdateBestSolution(OptimizationStepData<T, TInput, TOutput> currentStepData, ref OptimizationStepData<T, TInput, TOutput> bestStepData)
     {
         try

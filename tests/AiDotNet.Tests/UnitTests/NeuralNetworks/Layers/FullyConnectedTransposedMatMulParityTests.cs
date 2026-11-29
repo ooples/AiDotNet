@@ -68,6 +68,33 @@ public sealed class FullyConnectedTransposedMatMulParityTests
         AssertClose(dbRef, grads[b], rows);
     }
 
+    // The transposed-B forward must not knock a dense network off the fused compiled training step.
+    [Fact]
+    public void ADenseNetwork_StillTrainsOnTheFusedStep()
+    {
+        var architecture = new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<float>(
+            inputType: AiDotNet.Enums.InputType.OneDimensional,
+            taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression,
+            complexity: AiDotNet.Enums.NetworkComplexity.Simple,
+            inputSize: 6,
+            outputSize: 3,
+            layers: new System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<float>>
+            {
+                new FullyConnectedLayer<float>(6, 8, new AiDotNet.ActivationFunctions.ReLUActivation<float>()),
+                new FullyConnectedLayer<float>(8, 3, (AiDotNet.Interfaces.IActivationFunction<float>?)null),
+            })
+        { RandomSeed = 5 };
+        var network = new AiDotNet.NeuralNetworks.NeuralNetwork<float>(architecture);
+        var rng = new Random(3);
+        var x = new Tensor<float>(new[] { 8, 6 });
+        var t = new Tensor<float>(new[] { 8, 3 });
+        for (int i = 0; i < x.Length; i++) x[i] = (float)(rng.NextDouble() * 2 - 1);
+        for (int i = 0; i < t.Length; i++) t[i] = (float)(rng.NextDouble() * 2 - 1);
+        for (int i = 0; i < 3; i++) network.Train(x, t);
+        Assert.True(network.FusedSession.IsCommitted,
+            network.LastFusedGateMissReason ?? network.FusedSession.LastMissReason ?? "route: " + network.LastTrainingRoute);
+    }
+
     // Float GEMM rounding grows with the contraction length; this bound is sqrt(k)-scaled float epsilon with headroom.
     private static void AssertClose(double[] expected, Tensor<float> actual, int contraction)
     {

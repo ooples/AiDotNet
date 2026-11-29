@@ -105,11 +105,6 @@ public class OptimizationStepData<T, TInput, TOutput>
     private List<Vector<T>>? _selectedFeatures;
     private Func<List<Vector<T>>>? _selectedFeaturesFactory;
 
-    /// <summary>
-    /// Defers <see cref="SelectedFeatures"/> until it is first read. An optimizer evaluates a step every epoch and
-    /// reads the column vectors only for the step it reports, so building them eagerly copied the whole training set
-    /// once per epoch for nothing.
-    /// </summary>
     /// <summary>Takes <paramref name="source"/>'s selected features, still deferred if they were not yet read.</summary>
     internal void CopySelectedFeaturesFrom(OptimizationStepData<T, TInput, TOutput> source)
     {
@@ -118,6 +113,11 @@ public class OptimizationStepData<T, TInput, TOutput>
         _selectedFeaturesFactory = source._selectedFeaturesFactory;
     }
 
+    /// <summary>
+    /// Defers <see cref="SelectedFeatures"/> until it is first read. An optimizer evaluates a step every epoch and
+    /// reads the column vectors only for the step it reports, so building them eagerly copied the whole training set
+    /// once per epoch for nothing.
+    /// </summary>
     internal void SetSelectedFeaturesFactory(Func<List<Vector<T>>> factory)
     {
         _selectedFeatures = null;
