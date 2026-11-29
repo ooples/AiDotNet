@@ -21,49 +21,49 @@ namespace AiDotNet.AutoML
     /// <typeparam name="TOutput">The output data type</typeparam>
     public abstract partial class AutoMLModelBase<T, TInput, TOutput> : IAutoMLModel<T, TInput, TOutput>, IModelShape
     {
-    // --- declared state (ModelStateRegistry) ---
-    // Identical in every model base because these bases are siblings over the same interfaces rather
-    // than one hierarchy; the logic itself lives once in ModelStateRegistry/ModelStateEnvelope.
+        // --- declared state (ModelStateRegistry) ---
+        // Identical in every model base because these bases are siblings over the same interfaces rather
+        // than one hierarchy; the logic itself lives once in ModelStateRegistry/ModelStateEnvelope.
 
-    /// <summary>State that is not a parameter vector, declared once and persisted by this base.</summary>
-    private readonly AiDotNet.Models.ModelStateRegistry<T> _declaredState = new();
-    private bool _declaredStateRegistered;
+        /// <summary>State that is not a parameter vector, declared once and persisted by this base.</summary>
+        private readonly AiDotNet.Models.ModelStateRegistry<T> _declaredState = new();
+        private bool _declaredStateRegistered;
 
-    /// <summary>
-    /// Declare state here that the parameter vector does not carry -- a retained training set,
-    /// fitted knots, kernel centres, an ensemble's children. Both halves of the payload are driven
-    /// by the declaration, so they cannot drift.
-    /// </summary>
-    /// <param name="state">The registry to declare into.</param>
-    protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-    }
-    /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
-    /// <param name="state">The registry to declare into.</param>
-    /// <remarks>
-    /// Emitted by ModelStateGenerator into the partial model, so a model author declares nothing. The
-    /// hand-written <c>RegisterState</c> beside it exists only for state the classifier genuinely
-    /// cannot place; anything it CAN place belongs here, where it cannot be forgotten.
-    /// </remarks>
-    protected virtual void RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        RegisterGeneratedStateCore(state);
-    }
-
-    /// <summary>The declared state, registered once and lazily so it runs after the constructor.</summary>
-    protected AiDotNet.Models.ModelStateRegistry<T> DeclaredState
-    {
-        get
+        /// <summary>
+        /// Declare state here that the parameter vector does not carry -- a retained training set,
+        /// fitted knots, kernel centres, an ensemble's children. Both halves of the payload are driven
+        /// by the declaration, so they cannot drift.
+        /// </summary>
+        /// <param name="state">The registry to declare into.</param>
+        protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
         {
-            if (!_declaredStateRegistered)
-            {
-                _declaredStateRegistered = true;
-                RegisterGeneratedState(_declaredState);
-                RegisterState(_declaredState);
-            }
-            return _declaredState;
         }
-    }
+        /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
+        /// <param name="state">The registry to declare into.</param>
+        /// <remarks>
+        /// Emitted by ModelStateGenerator into the partial model, so a model author declares nothing. The
+        /// hand-written <c>RegisterState</c> beside it exists only for state the classifier genuinely
+        /// cannot place; anything it CAN place belongs here, where it cannot be forgotten.
+        /// </remarks>
+        protected virtual void RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T> state)
+        {
+            RegisterGeneratedStateCore(state);
+        }
+
+        /// <summary>The declared state, registered once and lazily so it runs after the constructor.</summary>
+        protected AiDotNet.Models.ModelStateRegistry<T> DeclaredState
+        {
+            get
+            {
+                if (!_declaredStateRegistered)
+                {
+                    _declaredStateRegistered = true;
+                    RegisterGeneratedState(_declaredState);
+                    RegisterState(_declaredState);
+                }
+                return _declaredState;
+            }
+        }
         /// <summary>
         /// Standard key used in trial parameter dictionaries to store the model <see cref="Type"/>.
         /// Using this constant avoids typo-related runtime failures across all AutoML strategies.
@@ -714,308 +714,308 @@ namespace AiDotNet.AutoML
             return Array.Empty<int>();
         }
 
-    /// <inheritdoc/>
-    public virtual DynamicShapeInfo GetDynamicShapeInfo()
-    {
-        if (BestModel is IModelShape shapedModel)
+        /// <inheritdoc/>
+        public virtual DynamicShapeInfo GetDynamicShapeInfo()
         {
-            return shapedModel.GetDynamicShapeInfo();
+            if (BestModel is IModelShape shapedModel)
+            {
+                return shapedModel.GetDynamicShapeInfo();
+            }
+
+            return DynamicShapeInfo.None;
         }
 
-        return DynamicShapeInfo.None;
-    }
-
-    /// <inheritdoc />
-    public virtual void SaveModel(string filePath)
-    {
-        if (BestModel == null)
-            throw new InvalidOperationException("No best model to save.");
-
-        BestModel.SaveModel(filePath);
-    }
-
-    /// <summary>
-    /// Loads the model from a file
-    /// </summary>
-    public virtual void LoadModel(string filePath)
-    {
-        if (BestModel == null)
+        /// <inheritdoc />
+        public virtual void SaveModel(string filePath)
         {
-            throw new InvalidOperationException(
-                "Cannot load model: BestModel is null. " +
-                "Initialize BestModel by running SearchAsync first, or use ModelLoader.Load " +
-                "to load the underlying model type directly from the AIMF file.");
+            if (BestModel == null)
+                throw new InvalidOperationException("No best model to save.");
+
+            BestModel.SaveModel(filePath);
         }
 
-        BestModel.LoadModel(filePath);
-    }
-
-    /// <summary>
-    /// Serializes the model to bytes
-    /// </summary>
-    public virtual byte[] Serialize()
-    {
-        ModelPersistenceGuard.EnforceBeforeSerialize();
-        if (BestModel == null)
-            throw new InvalidOperationException("No best model to serialize.");
-
-        using (ModelPersistenceGuard.InternalOperation())
+        /// <summary>
+        /// Loads the model from a file
+        /// </summary>
+        public virtual void LoadModel(string filePath)
         {
-            return BestModel.Serialize();
-        }
-    }
+            if (BestModel == null)
+            {
+                throw new InvalidOperationException(
+                    "Cannot load model: BestModel is null. " +
+                    "Initialize BestModel by running SearchAsync first, or use ModelLoader.Load " +
+                    "to load the underlying model type directly from the AIMF file.");
+            }
 
-    /// <summary>
-    /// Deserializes the model from bytes
-    /// </summary>
-    public virtual void Deserialize(byte[] data)
-    {
-        // Strips and applies any declared-state trailer, so the body below reads the payload
-        // exactly as it did before this existed.
-        data = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, data);
-        ModelPersistenceGuard.EnforceBeforeDeserialize();
-        if (BestModel == null)
-        {
-            throw new InvalidOperationException(
-                "Cannot deserialize model: BestModel is null. " +
-                "Initialize BestModel by running SearchAsync first, or use ModelLoader.Load " +
-                "to load the underlying model type directly.");
+            BestModel.LoadModel(filePath);
         }
 
-        using (ModelPersistenceGuard.InternalOperation())
+        /// <summary>
+        /// Serializes the model to bytes
+        /// </summary>
+        public virtual byte[] Serialize()
         {
-            BestModel.Deserialize(data);
+            ModelPersistenceGuard.EnforceBeforeSerialize();
+            if (BestModel == null)
+                throw new InvalidOperationException("No best model to serialize.");
+
+            using (ModelPersistenceGuard.InternalOperation())
+            {
+                return BestModel.Serialize();
+            }
         }
-    }
 
-    #endregion
+        /// <summary>
+        /// Deserializes the model from bytes
+        /// </summary>
+        public virtual void Deserialize(byte[] data)
+        {
+            // Strips and applies any declared-state trailer, so the body below reads the payload
+            // exactly as it did before this existed.
+            data = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, data);
+            ModelPersistenceGuard.EnforceBeforeDeserialize();
+            if (BestModel == null)
+            {
+                throw new InvalidOperationException(
+                    "Cannot deserialize model: BestModel is null. " +
+                    "Initialize BestModel by running SearchAsync first, or use ModelLoader.Load " +
+                    "to load the underlying model type directly.");
+            }
 
-    #region IParameterizable Implementation
+            using (ModelPersistenceGuard.InternalOperation())
+            {
+                BestModel.Deserialize(data);
+            }
+        }
 
-    /// <summary>Streams the selected model's parameters without flattening a neural model.</summary>
-    public virtual IEnumerable<Tensor<T>> GetParameterChunks()
-    {
+        #endregion
+
+        #region IParameterizable Implementation
+
+        /// <summary>Streams the selected model's parameters without flattening a neural model.</summary>
+        public virtual IEnumerable<Tensor<T>> GetParameterChunks()
+        {
 #if !AIDN_LEGACY_TFM
-        if (GetType().GetMethod(nameof(GetParameters), Type.EmptyTypes)?.DeclaringType == typeof(AutoMLModelBase<T, TInput, TOutput>))
-        {
-            if (BestModel is null) throw new InvalidOperationException("No best model found.");
-            return InterfaceGuard.Parameterizable(BestModel).GetParameterChunks();
-        }
+            if (GetType().GetMethod(nameof(GetParameters), Type.EmptyTypes)?.DeclaringType == typeof(AutoMLModelBase<T, TInput, TOutput>))
+            {
+                if (BestModel is null) throw new InvalidOperationException("No best model found.");
+                return InterfaceGuard.Parameterizable(BestModel).GetParameterChunks();
+            }
 #endif
-        var flat = GetParameters();
-        return flat.Length == 0 ? Array.Empty<Tensor<T>>() : new[] { new Tensor<T>(new[] { flat.Length }, flat) };
-    }
+            var flat = GetParameters();
+            return flat.Length == 0 ? Array.Empty<Tensor<T>>() : new[] { new Tensor<T>(new[] { flat.Length }, flat) };
+        }
 
-    /// <summary>Restores through the selected model while retaining derived setter contracts.</summary>
-    public virtual void SetParameterChunks(IEnumerable<Tensor<T>> chunks)
-    {
-        if (chunks is null) throw new ArgumentNullException(nameof(chunks));
+        /// <summary>Restores through the selected model while retaining derived setter contracts.</summary>
+        public virtual void SetParameterChunks(IEnumerable<Tensor<T>> chunks)
+        {
+            if (chunks is null) throw new ArgumentNullException(nameof(chunks));
 #if !AIDN_LEGACY_TFM
-        if (GetType().GetMethod(nameof(SetParameters), new[] { typeof(Vector<T>) })?.DeclaringType == typeof(AutoMLModelBase<T, TInput, TOutput>)
-            && GetType().GetMethod(nameof(GetParameters), Type.EmptyTypes)?.DeclaringType == typeof(AutoMLModelBase<T, TInput, TOutput>))
-        {
-            if (BestModel is null) throw new InvalidOperationException("No best model found.");
-            InterfaceGuard.Parameterizable(BestModel).SetParameterChunks(chunks);
-            return;
-        }
+            if (GetType().GetMethod(nameof(SetParameters), new[] { typeof(Vector<T>) })?.DeclaringType == typeof(AutoMLModelBase<T, TInput, TOutput>)
+                && GetType().GetMethod(nameof(GetParameters), Type.EmptyTypes)?.DeclaringType == typeof(AutoMLModelBase<T, TInput, TOutput>))
+            {
+                if (BestModel is null) throw new InvalidOperationException("No best model found.");
+                InterfaceGuard.Parameterizable(BestModel).SetParameterChunks(chunks);
+                return;
+            }
 #endif
-        SetParameters(AiDotNet.Models.Parameters.ParameterChunkBuffer.ToVector(chunks));
-    }
-
-    /// <summary>
-    /// Gets the model parameters
-    /// </summary>
-    public virtual Vector<T> GetParameters()
-    {
-        if (BestModel == null)
-            throw new InvalidOperationException("No best model found.");
-
-        return InterfaceGuard.Parameterizable(BestModel).GetParameters();
-    }
-
-    /// <summary>
-    /// Sets the model parameters
-    /// </summary>
-    public virtual void SetParameters(Vector<T> parameters)
-    {
-        if (BestModel == null)
-            throw new InvalidOperationException("No best model found.");
-
-        InterfaceGuard.Parameterizable(BestModel).SetParameters(parameters);
-    }
-
-    /// <summary>
-    /// Gets the number of parameters
-    /// </summary>
-    public virtual long ParameterCount => InterfaceGuard.TryParameterizable(BestModel)?.ParameterCount ?? 0;
-
-    /// <inheritdoc/>
-    public virtual Vector<T> SanitizeParameters(Vector<T> parameters) => parameters;
-
-    /// <inheritdoc/>
-    public virtual bool SupportsParameterInitialization => ParameterCount > 0;
-
-    /// <summary>
-    /// Creates a new instance with the given parameters
-    /// </summary>
-    public virtual IFullModel<T, TInput, TOutput> WithParameters(Vector<T> parameters)
-    {
-        if (BestModel == null)
-            throw new InvalidOperationException("No best model found. Run SearchAsync, Search, or SearchBestModel first.");
-
-        // Create a deep copy and set the new parameters
-        var copy = DeepCopy();
-        InterfaceGuard.Parameterizable(copy).SetParameters(parameters);
-        return copy;
-    }
-
-    #endregion
-
-    #region IFeatureAware Implementation
-
-    /// <summary>
-    /// Gets the feature names
-    /// </summary>
-    public virtual string[] FeatureNames { get; set; } = Array.Empty<string>();
-
-    /// <summary>
-    /// Gets the feature importance scores
-    /// </summary>
-    public virtual Dictionary<string, T> GetFeatureImportance()
-    {
-        if (BestModel == null)
-            throw new InvalidOperationException("No best model found.");
-
-        return BestModel.GetFeatureImportance();
-    }
-
-    /// <summary>
-    /// Gets the indices of active features
-    /// </summary>
-    public virtual IEnumerable<int> GetActiveFeatureIndices()
-    {
-        if (BestModel == null)
-            throw new InvalidOperationException("No best model found.");
-
-        return InterfaceGuard.FeatureAware(BestModel).GetActiveFeatureIndices();
-    }
-
-    /// <summary>
-    /// Checks if a feature is used
-    /// </summary>
-    public virtual bool IsFeatureUsed(int featureIndex)
-    {
-        if (BestModel == null)
-            throw new InvalidOperationException("No best model found.");
-
-        return InterfaceGuard.FeatureAware(BestModel).IsFeatureUsed(featureIndex);
-    }
-
-    /// <summary>
-    /// Sets the active feature indices
-    /// </summary>
-    public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
-    {
-        if (BestModel == null)
-            throw new InvalidOperationException("No best model found.");
-
-        InterfaceGuard.FeatureAware(BestModel).SetActiveFeatureIndices(featureIndices);
-    }
-
-    #endregion
-
-    #region ICloneable Implementation
-
-    /// <summary>
-    /// Creates a memberwise clone of the AutoML model using MemberwiseClone().
-    /// This performs a shallow copy where reference types are shared between the original and clone.
-    /// </summary>
-    /// <returns>A deep copy of the current AutoML model with independent state.</returns>
-    public virtual IFullModel<T, TInput, TOutput> Clone()
-    {
-        return DeepCopy();
-    }
-
-    /// <summary>
-    /// Creates a deep copy of the AutoML model
-    /// </summary>
-    public virtual IFullModel<T, TInput, TOutput> DeepCopy()
-    {
-        // Create a new instance using the factory method to avoid sharing readonly collections
-        var copy = CreateInstanceForCopy();
-
-        // Deep copy collections under lock to ensure thread safety
-        lock (_lock)
-        {
-            // Deep copy trial history
-            foreach (var t in _trialHistory)
-            {
-                copy._trialHistory.Add(t.Clone());
-            }
-
-            // Deep copy search space parameters
-            // ParameterRange implements ICloneable, so we always call Clone()
-            foreach (var kvp in _searchSpace)
-            {
-                copy._searchSpace[kvp.Key] = (ParameterRange)kvp.Value.Clone();
-            }
-
-            // Copy candidate models (Type references, no deep copy needed)
-            foreach (var model in _candidateModels)
-            {
-                copy._candidateModels.Add(model);
-            }
-
-            // Deep copy constraints
-            // SearchConstraint implements ICloneable, so we always call Clone()
-            foreach (var constraint in _constraints)
-            {
-                copy._constraints.Add((SearchConstraint)constraint.Clone());
-            }
+            SetParameters(AiDotNet.Models.Parameters.ParameterChunkBuffer.ToVector(chunks));
         }
 
-        // Deep copy the best model if it exists
-        copy.BestModel = BestModel?.DeepCopy();
+        /// <summary>
+        /// Gets the model parameters
+        /// </summary>
+        public virtual Vector<T> GetParameters()
+        {
+            if (BestModel == null)
+                throw new InvalidOperationException("No best model found.");
 
-        // Copy value types and other properties
-        copy._optimizationMetric = _optimizationMetric;
-        copy._maximize = _maximize;
-        copy._earlyStoppingPatience = _earlyStoppingPatience;
-        copy._earlyStoppingMinDelta = _earlyStoppingMinDelta;
-        copy._trialsSinceImprovement = _trialsSinceImprovement;
-        copy.BestScore = BestScore;
-        copy.TimeLimit = TimeLimit;
-        copy.TrialLimit = TrialLimit;
-        copy.Status = Status;
-        copy.FeatureNames = (string[])FeatureNames.Clone();
+            return InterfaceGuard.Parameterizable(BestModel).GetParameters();
+        }
 
-        return copy;
-    }
+        /// <summary>
+        /// Sets the model parameters
+        /// </summary>
+        public virtual void SetParameters(Vector<T> parameters)
+        {
+            if (BestModel == null)
+                throw new InvalidOperationException("No best model found.");
 
-    /// <summary>
-    /// Creates a new instance of this model's runtime type for a deep copy to populate.
-    /// </summary>
-    /// <returns>A fresh instance of the derived class.</returns>
-    /// <remarks>
-    /// <para>
-    /// NO LONGER ABSTRACT, for the reason <c>CreateNewInstance</c> stopped being abstract across the
-    /// other model families: an abstract factory hook obliges every subclass to write out "build one
-    /// of me", and the recorded constructor already knows how. Fourteen models implemented it here,
-    /// each re-listing the arguments its own type happens to take, and each one a place a new
-    /// argument can be forgotten.
-    /// </para>
-    /// <para>
-    /// The clone plan replays the constructor the instance was actually built through, so this is the
-    /// same code for every model. Deep copy still transfers trial history, search space and the rest
-    /// afterwards exactly as before -- this only supplies the empty instance it fills.
-    /// </para>
-    /// <para>
-    /// Still virtual: a model whose construction the plan cannot reproduce can override, and ADN0059
-    /// names it when that is the case rather than leaving it to fail at runtime.
-    /// </para>
-    /// </remarks>
-    protected virtual AutoMLModelBase<T, TInput, TOutput> CreateInstanceForCopy()
-        => (AutoMLModelBase<T, TInput, TOutput>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
+            InterfaceGuard.Parameterizable(BestModel).SetParameters(parameters);
+        }
+
+        /// <summary>
+        /// Gets the number of parameters
+        /// </summary>
+        public virtual long ParameterCount => InterfaceGuard.TryParameterizable(BestModel)?.ParameterCount ?? 0;
+
+        /// <inheritdoc/>
+        public virtual Vector<T> SanitizeParameters(Vector<T> parameters) => parameters;
+
+        /// <inheritdoc/>
+        public virtual bool SupportsParameterInitialization => ParameterCount > 0;
+
+        /// <summary>
+        /// Creates a new instance with the given parameters
+        /// </summary>
+        public virtual IFullModel<T, TInput, TOutput> WithParameters(Vector<T> parameters)
+        {
+            if (BestModel == null)
+                throw new InvalidOperationException("No best model found. Run SearchAsync, Search, or SearchBestModel first.");
+
+            // Create a deep copy and set the new parameters
+            var copy = DeepCopy();
+            InterfaceGuard.Parameterizable(copy).SetParameters(parameters);
+            return copy;
+        }
+
+        #endregion
+
+        #region IFeatureAware Implementation
+
+        /// <summary>
+        /// Gets the feature names
+        /// </summary>
+        public virtual string[] FeatureNames { get; set; } = Array.Empty<string>();
+
+        /// <summary>
+        /// Gets the feature importance scores
+        /// </summary>
+        public virtual Dictionary<string, T> GetFeatureImportance()
+        {
+            if (BestModel == null)
+                throw new InvalidOperationException("No best model found.");
+
+            return BestModel.GetFeatureImportance();
+        }
+
+        /// <summary>
+        /// Gets the indices of active features
+        /// </summary>
+        public virtual IEnumerable<int> GetActiveFeatureIndices()
+        {
+            if (BestModel == null)
+                throw new InvalidOperationException("No best model found.");
+
+            return InterfaceGuard.FeatureAware(BestModel).GetActiveFeatureIndices();
+        }
+
+        /// <summary>
+        /// Checks if a feature is used
+        /// </summary>
+        public virtual bool IsFeatureUsed(int featureIndex)
+        {
+            if (BestModel == null)
+                throw new InvalidOperationException("No best model found.");
+
+            return InterfaceGuard.FeatureAware(BestModel).IsFeatureUsed(featureIndex);
+        }
+
+        /// <summary>
+        /// Sets the active feature indices
+        /// </summary>
+        public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
+        {
+            if (BestModel == null)
+                throw new InvalidOperationException("No best model found.");
+
+            InterfaceGuard.FeatureAware(BestModel).SetActiveFeatureIndices(featureIndices);
+        }
+
+        #endregion
+
+        #region ICloneable Implementation
+
+        /// <summary>
+        /// Creates a memberwise clone of the AutoML model using MemberwiseClone().
+        /// This performs a shallow copy where reference types are shared between the original and clone.
+        /// </summary>
+        /// <returns>A deep copy of the current AutoML model with independent state.</returns>
+        public virtual IFullModel<T, TInput, TOutput> Clone()
+        {
+            return DeepCopy();
+        }
+
+        /// <summary>
+        /// Creates a deep copy of the AutoML model
+        /// </summary>
+        public virtual IFullModel<T, TInput, TOutput> DeepCopy()
+        {
+            // Create a new instance using the factory method to avoid sharing readonly collections
+            var copy = CreateInstanceForCopy();
+
+            // Deep copy collections under lock to ensure thread safety
+            lock (_lock)
+            {
+                // Deep copy trial history
+                foreach (var t in _trialHistory)
+                {
+                    copy._trialHistory.Add(t.Clone());
+                }
+
+                // Deep copy search space parameters
+                // ParameterRange implements ICloneable, so we always call Clone()
+                foreach (var kvp in _searchSpace)
+                {
+                    copy._searchSpace[kvp.Key] = (ParameterRange)kvp.Value.Clone();
+                }
+
+                // Copy candidate models (Type references, no deep copy needed)
+                foreach (var model in _candidateModels)
+                {
+                    copy._candidateModels.Add(model);
+                }
+
+                // Deep copy constraints
+                // SearchConstraint implements ICloneable, so we always call Clone()
+                foreach (var constraint in _constraints)
+                {
+                    copy._constraints.Add((SearchConstraint)constraint.Clone());
+                }
+            }
+
+            // Deep copy the best model if it exists
+            copy.BestModel = BestModel?.DeepCopy();
+
+            // Copy value types and other properties
+            copy._optimizationMetric = _optimizationMetric;
+            copy._maximize = _maximize;
+            copy._earlyStoppingPatience = _earlyStoppingPatience;
+            copy._earlyStoppingMinDelta = _earlyStoppingMinDelta;
+            copy._trialsSinceImprovement = _trialsSinceImprovement;
+            copy.BestScore = BestScore;
+            copy.TimeLimit = TimeLimit;
+            copy.TrialLimit = TrialLimit;
+            copy.Status = Status;
+            copy.FeatureNames = (string[])FeatureNames.Clone();
+
+            return copy;
+        }
+
+        /// <summary>
+        /// Creates a new instance of this model's runtime type for a deep copy to populate.
+        /// </summary>
+        /// <returns>A fresh instance of the derived class.</returns>
+        /// <remarks>
+        /// <para>
+        /// NO LONGER ABSTRACT, for the reason <c>CreateNewInstance</c> stopped being abstract across the
+        /// other model families: an abstract factory hook obliges every subclass to write out "build one
+        /// of me", and the recorded constructor already knows how. Fourteen models implemented it here,
+        /// each re-listing the arguments its own type happens to take, and each one a place a new
+        /// argument can be forgotten.
+        /// </para>
+        /// <para>
+        /// The clone plan replays the constructor the instance was actually built through, so this is the
+        /// same code for every model. Deep copy still transfers trial history, search space and the rest
+        /// afterwards exactly as before -- this only supplies the empty instance it fills.
+        /// </para>
+        /// <para>
+        /// Still virtual: a model whose construction the plan cannot reproduce can override, and ADN0059
+        /// names it when that is the case rather than leaving it to fail at runtime.
+        /// </para>
+        /// </remarks>
+        protected virtual AutoMLModelBase<T, TInput, TOutput> CreateInstanceForCopy()
+            => (AutoMLModelBase<T, TInput, TOutput>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
 
 
         #endregion

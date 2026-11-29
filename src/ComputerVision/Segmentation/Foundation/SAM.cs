@@ -135,8 +135,12 @@ public partial class SAM<T> : Common.PromptableSegmentationBase<T>
         int imageSize = (longer + 15) / 16 * 16;
         return SamConfiguration.For(_options.ModelSize) with
         {
-            ImageSize = imageSize, Channels = _channels, EncoderDim = _options.EncoderDim, EncoderDepth = _options.EncoderDepth,
-            EncoderHeads = _options.EncoderHeads, GlobalAttention = _options.GlobalAttentionBlocks,
+            ImageSize = imageSize,
+            Channels = _channels,
+            EncoderDim = _options.EncoderDim,
+            EncoderDepth = _options.EncoderDepth,
+            EncoderHeads = _options.EncoderHeads,
+            GlobalAttention = _options.GlobalAttentionBlocks,
         };
     }
 
@@ -385,7 +389,9 @@ public partial class SAM<T> : Common.PromptableSegmentationBase<T>
         }
         return kept.Select(i => new PromptedSegmentationResult<T>
         {
-            Masks = candidates[i].Mask, Scores = new[] { candidates[i].Iou }, StabilityScores = new[] { candidates[i].Stability },
+            Masks = candidates[i].Mask,
+            Scores = new[] { candidates[i].Iou },
+            StabilityScores = new[] { candidates[i].Stability },
             LowResLogits = candidates[i].Low,
         }).ToList();
     }

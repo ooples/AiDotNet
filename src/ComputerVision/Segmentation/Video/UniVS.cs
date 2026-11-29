@@ -486,8 +486,11 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         var (confidences, visible) = Common.VideoTrackingOps.Statistics(masks);
         return new VideoSegmentationResult<T>
         {
-            Masks = masks, ObjectIds = _objectIds.ToArray(), Confidences = confidences,
-            FrameIndex = frameIndex, IsVisible = visible
+            Masks = masks,
+            ObjectIds = _objectIds.ToArray(),
+            Confidences = confidences,
+            FrameIndex = frameIndex,
+            IsVisible = visible
         };
     }
 

@@ -90,12 +90,12 @@ public class RgbToHsv<T> : ImageAugmenterBase<T>
         double m = v - c;
 
         double r, g, b;
-        if (hPrime < 1)      { r = c; g = xVal; b = 0; }
+        if (hPrime < 1) { r = c; g = xVal; b = 0; }
         else if (hPrime < 2) { r = xVal; g = c; b = 0; }
         else if (hPrime < 3) { r = 0; g = c; b = xVal; }
         else if (hPrime < 4) { r = 0; g = xVal; b = c; }
         else if (hPrime < 5) { r = xVal; g = 0; b = c; }
-        else                 { r = c; g = 0; b = xVal; }
+        else { r = c; g = 0; b = xVal; }
 
         return (r + m, g + m, b + m);
     }

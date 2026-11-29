@@ -34,8 +34,13 @@ public class WaymoDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
     // Also handle KITTI-style string labels for pre-processed exports
     private static readonly Dictionary<string, int> WaymoClassMap = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Vehicle"] = 0, ["Pedestrian"] = 1, ["Cyclist"] = 2, ["Sign"] = 3,
-        ["Car"] = 0, ["Truck"] = 0, ["Van"] = 0 // KITTI-style aliases
+        ["Vehicle"] = 0,
+        ["Pedestrian"] = 1,
+        ["Cyclist"] = 2,
+        ["Sign"] = 3,
+        ["Car"] = 0,
+        ["Truck"] = 0,
+        ["Van"] = 0 // KITTI-style aliases
     };
 
     /// <inheritdoc />

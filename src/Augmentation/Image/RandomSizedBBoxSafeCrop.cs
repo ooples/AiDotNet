@@ -39,9 +39,12 @@ public class RandomSizedBBoxSafeCrop<T> : SpatialImageAugmenterBase<T>
 
         var parms = new Dictionary<string, object>
         {
-            ["crop_y"] = y, ["crop_x"] = x,
-            ["crop_h"] = cropH, ["crop_w"] = cropW,
-            ["target_h"] = TargetHeight, ["target_w"] = TargetWidth
+            ["crop_y"] = y,
+            ["crop_x"] = x,
+            ["crop_h"] = cropH,
+            ["crop_w"] = cropW,
+            ["target_h"] = TargetHeight,
+            ["target_w"] = TargetWidth
         };
 
         return (resized, parms);

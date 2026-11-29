@@ -311,7 +311,9 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
         }
         return kept.Select(i => new PromptedSegmentationResult<T>
         {
-            Masks = candidates[i].Mask, Scores = new[] { candidates[i].Iou }, StabilityScores = new[] { candidates[i].Stability },
+            Masks = candidates[i].Mask,
+            Scores = new[] { candidates[i].Iou },
+            StabilityScores = new[] { candidates[i].Stability },
             LowResLogits = candidates[i].Low,
         }).ToList();
     }

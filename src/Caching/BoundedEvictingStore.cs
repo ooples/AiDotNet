@@ -122,7 +122,7 @@ internal sealed class BoundedEvictingStore<TValue> where TValue : class
             case CacheEvictionPolicy.LFU:
                 _frequency[key] = _frequency.TryGetValue(key, out var f) ? f + 1 : 1;
                 break;
-            // FIFO: insertion order is fixed; a use does not move the key.
+                // FIFO: insertion order is fixed; a use does not move the key.
         }
     }
 

@@ -171,11 +171,11 @@ public class AiModelDataPipeline<T, TInput, TOutput> : IAiModelDataPipeline<T, T
         var modality = DataModalityDetector.Detect<TInput>();
         switch (modality)
         {
-            case DataModality.Image:   config.ImageSettings   = new ImageAugmentationSettings();   break;
+            case DataModality.Image: config.ImageSettings = new ImageAugmentationSettings(); break;
             case DataModality.Tabular: config.TabularSettings = new TabularAugmentationSettings(); break;
-            case DataModality.Audio:   config.AudioSettings   = new AudioAugmentationSettings();   break;
-            case DataModality.Text:    config.TextSettings    = new TextAugmentationSettings();    break;
-            case DataModality.Video:   config.VideoSettings   = new VideoAugmentationSettings();   break;
+            case DataModality.Audio: config.AudioSettings = new AudioAugmentationSettings(); break;
+            case DataModality.Text: config.TextSettings = new TextAugmentationSettings(); break;
+            case DataModality.Video: config.VideoSettings = new VideoAugmentationSettings(); break;
             default: break;
         }
         return config;

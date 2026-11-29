@@ -33,7 +33,7 @@ namespace AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 [ModelTask(ModelTask.Detection)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ResearchPaper("YOLOv8", "https://github.com/ultralytics/ultralytics")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class YOLOSeg<T> : InstanceSegmenterBase<T>
 {
     private readonly CSPDarknet<T> _backbone;

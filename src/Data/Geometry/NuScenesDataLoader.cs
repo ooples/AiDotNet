@@ -31,12 +31,23 @@ public class NuScenesDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
     // nuScenes has 23 detection classes, simplified to 10 super-categories
     private static readonly Dictionary<string, int> NuScenesClassMap = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["car"] = 0, ["truck"] = 1, ["bus"] = 2, ["trailer"] = 3,
-        ["construction_vehicle"] = 4, ["pedestrian"] = 5, ["motorcycle"] = 6,
-        ["bicycle"] = 7, ["traffic_cone"] = 8, ["barrier"] = 9,
+        ["car"] = 0,
+        ["truck"] = 1,
+        ["bus"] = 2,
+        ["trailer"] = 3,
+        ["construction_vehicle"] = 4,
+        ["pedestrian"] = 5,
+        ["motorcycle"] = 6,
+        ["bicycle"] = 7,
+        ["traffic_cone"] = 8,
+        ["barrier"] = 9,
         // KITTI-style aliases for pre-processed exports
-        ["Car"] = 0, ["Truck"] = 1, ["Van"] = 1, ["Pedestrian"] = 5,
-        ["Cyclist"] = 7, ["Person_sitting"] = 5
+        ["Car"] = 0,
+        ["Truck"] = 1,
+        ["Van"] = 1,
+        ["Pedestrian"] = 5,
+        ["Cyclist"] = 7,
+        ["Person_sitting"] = 5
     };
 
     /// <inheritdoc />
