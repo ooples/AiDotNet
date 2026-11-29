@@ -74,7 +74,7 @@ namespace AiDotNet.CausalInference;
 [ModelTask(ModelTask.CausalInference)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-    [ResearchPaper("Marginal Structural Models and Causal Inference in Epidemiology", "https://doi.org/10.1097/00001648-200009000-00011")]
+[ResearchPaper("Marginal Structural Models and Causal Inference in Epidemiology", "https://doi.org/10.1097/00001648-200009000-00011")]
 public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
 {
 

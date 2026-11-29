@@ -84,6 +84,20 @@ public class Checkpoint<T, TInput, TOutput>
     public bool ShouldSerializeOptimizerData() => !OptimizerDataInSidecar;
 
     /// <summary>
+    /// The key in <see cref="OptimizerState"/> recording the length of a fused-plan optimizer state carried beside
+    /// <see cref="OptimizerData"/> instead of inside it.
+    /// </summary>
+    internal const string OutOfBandFusedStateLengthKey = "OutOfBandFusedStateLengthBytes";
+
+    /// <summary>
+    /// A compiled plan's fused optimizer state too large to sit inside <see cref="OptimizerData"/> (one array holds at
+    /// most 2 GB, which the moments of a few hundred million parameters exceed), held in chunks; <c>null</c> when the
+    /// state, if any, is inside <see cref="OptimizerData"/>. The checkpoint manager stores it in its own file.
+    /// </summary>
+    [Newtonsoft.Json.JsonIgnore]
+    internal AiDotNet.Optimizers.FusedPlanStateBuffer? OutOfBandFusedOptimizerState { get; set; }
+
+    /// <summary>
     /// Gets or sets the optimizer type name for reconstruction.
     /// </summary>
     public string? OptimizerTypeName { get; set; }
@@ -183,8 +197,14 @@ public class Checkpoint<T, TInput, TOutput>
     {
         Model = model;
         OptimizerState = ExtractOptimizerState(optimizer);
-        OptimizerData = optimizer?.Serialize() ?? Array.Empty<byte>();
+        using (var capture = AiDotNet.Optimizers.OutOfBandFusedPlanState.BeginCapture())
+        {
+            OptimizerData = optimizer?.Serialize() ?? Array.Empty<byte>();
+            OutOfBandFusedOptimizerState = capture.Captured;
+        }
         OptimizerState["SerializedStateLengthBytes"] = OptimizerData.Length;
+        if (OutOfBandFusedOptimizerState is { } outOfBand)
+            OptimizerState[OutOfBandFusedStateLengthKey] = outOfBand.Length;
         OptimizerTypeName = optimizer?.GetType().AssemblyQualifiedName;
         Epoch = epoch;
         Step = step;
@@ -258,7 +278,8 @@ public class Checkpoint<T, TInput, TOutput>
             }
         }
 
-        optimizer.Deserialize(OptimizerData);
+        using (AiDotNet.Optimizers.OutOfBandFusedPlanState.BeginSupply(OutOfBandFusedOptimizerState))
+            optimizer.Deserialize(OptimizerData);
         return true;
     }
 

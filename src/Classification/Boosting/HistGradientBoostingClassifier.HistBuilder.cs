@@ -335,11 +335,13 @@ public partial class HistGradientBoostingClassifier<T>
 
                 var left = new GrowingNode(node.Start, node.LeftCount, node.Depth + 1)
                 {
-                    SumGrad = node.LeftSumGrad, SumHess = node.LeftSumHess
+                    SumGrad = node.LeftSumGrad,
+                    SumHess = node.LeftSumHess
                 };
                 var right = new GrowingNode(node.Start + node.LeftCount, node.Count - node.LeftCount, node.Depth + 1)
                 {
-                    SumGrad = node.RightSumGrad, SumHess = node.RightSumHess
+                    SumGrad = node.RightSumGrad,
+                    SumHess = node.RightSumHess
                 };
                 node.Left = left;
                 node.Right = right;

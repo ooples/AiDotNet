@@ -2720,7 +2720,7 @@ public static partial class CompiledTapeTrainingStep<T>
             // moments), so the next Step continues the checkpointed trajectory exactly. NOT marked installed here: the
             // caller marks it once the whole fused step has succeeded, so a failure in the import, the step or the
             // gradient publication leaves it pending and the eager fallback still refuses to run.
-            plan.ImportOptimizerState(restored);
+            ImportFusedOptimizerState(plan, restored);
             imported = optimizer;
             // The import carried the checkpoint's step; the plan reports it (AiDotNet.Tensors plan introspection), so a
             // schedule evaluated after a resume uses the resumed step rather than an unknown one.
@@ -2766,6 +2766,29 @@ public static partial class CompiledTapeTrainingStep<T>
         return imported;
     }
 
+    /// <summary>
+    /// The plan's fused optimizer state, streamed into chunks when the plan supports it: the moments of a few hundred
+    /// million parameters exceed the 2 GB a single array (the plan's array export) can hold.
+    /// </summary>
+    private static AiDotNet.Optimizers.FusedPlanStateBuffer? ExportFusedOptimizerState(ICompiledTrainingPlan<T> plan)
+    {
+        if (plan is AiDotNet.Tensors.Engines.Compilation.ICompiledTrainingPlanStreamedState streamed)
+            return AiDotNet.Optimizers.FusedPlanStateBuffer.Capture(streamed.ExportOptimizerState);
+        return plan.ExportOptimizerState() is { } bytes ? AiDotNet.Optimizers.FusedPlanStateBuffer.FromBytes(bytes) : null;
+    }
+
+    /// <summary>Installs a restored fused optimizer state into <paramref name="plan"/>, streamed when the plan supports it.</summary>
+    private static void ImportFusedOptimizerState(ICompiledTrainingPlan<T> plan, AiDotNet.Optimizers.FusedPlanStateBuffer state)
+    {
+        if (plan is AiDotNet.Tensors.Engines.Compilation.ICompiledTrainingPlanStreamedState streamed)
+        {
+            using var source = state.OpenRead();
+            streamed.ImportOptimizerState(source);
+            return;
+        }
+        plan.ImportOptimizerState(state.ToArray());
+    }
+
     /// <summary>Makes <paramref name="plan"/> the one <paramref name="optimizer"/> exports its fused state from and releases.</summary>
     private static void AttachFusedOptimizerStateLink(
         ICompiledTrainingPlan<T> plan,
@@ -2773,7 +2796,7 @@ public static partial class CompiledTapeTrainingStep<T>
     {
         var state = CurrentState;
         optimizer.AttachFusedOptimizerState(new AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>.FusedOptimizerStateLink(
-            export: () => ReferenceEquals(state.configuredPlan, plan) ? plan.ExportOptimizerState() : null,
+            export: () => ReferenceEquals(state.configuredPlan, plan) ? ExportFusedOptimizerState(plan) : null,
             release: () =>
             {
                 var previous = _currentState;

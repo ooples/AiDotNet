@@ -60,7 +60,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
     "https://arxiv.org/abs/2404.04469",
     Year = 2024,
     Authors = "Pei Wang, Zhaowei Cai, Hao Yang, Ashwin Swaminathan, R. Manmatha, Stefano Soatto")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.AdamW, WeightDecay = 0.05, WarmupSteps = 10,
                 DecayRate = 0.1, MilestoneFractions = [0.9, 0.95],
                 Schedule = LearningRateSchedulerType.MultiStep,
@@ -162,7 +162,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// </para>
     /// </remarks>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
-        =>PaperOptimizerFactory.VerifyHandBuilt(this,
+        => PaperOptimizerFactory.VerifyHandBuilt(this,
              new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>

@@ -61,7 +61,7 @@ namespace AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 [ModelTask(ModelTask.Detection)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ResearchPaper("Ultralytics YOLOv8", "https://docs.ultralytics.com/models/yolov8/")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class YOLOv8Seg<T> : Common.InstanceSegmentationBase<T>
 {
     private readonly YOLOv8SegOptions _options;

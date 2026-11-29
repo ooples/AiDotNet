@@ -68,7 +68,7 @@ namespace AiDotNet.Classification.Meta;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-    [ResearchPaper("The Strength of Weak Learnability", "https://doi.org/10.1007/BF00116037")]
+[ResearchPaper("The Strength of Weak Learnability", "https://doi.org/10.1007/BF00116037")]
 public partial class VotingClassifier<T> : MetaClassifierBase<T>
 {
     /// <summary>

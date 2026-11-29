@@ -351,7 +351,8 @@ public partial class Informer<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastNative(Tensor<T> input, double[]? quantiles)
     {
-        SetTrainingMode(false);
+        // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
+        // and a training forward that reaches it must keep dropout and batch normalization in training mode.
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         return Forward(input, training: false);
     }

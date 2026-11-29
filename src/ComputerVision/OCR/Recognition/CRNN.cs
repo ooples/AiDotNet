@@ -96,13 +96,13 @@ public partial class CRNN<T> : OCRBase<T>
         // Bidirectional LSTM Layer 1
         // Input: [batch, seqLen, 512], Output: [batch, seqLen, 256]
         IActivationFunction<T> tanhActivation = new TanhActivation<T>();
-        _lstm1Forward = new LSTMLayer<T>( _hiddenDim, tanhActivation);
-        _lstm1Backward = new LSTMLayer<T>( _hiddenDim, tanhActivation);
+        _lstm1Forward = new LSTMLayer<T>(_hiddenDim, tanhActivation);
+        _lstm1Backward = new LSTMLayer<T>(_hiddenDim, tanhActivation);
 
         // Bidirectional LSTM Layer 2
         // Input: [batch, seqLen, 512 (256*2)], Output: [batch, seqLen, 256]
-        _lstm2Forward = new LSTMLayer<T>( _hiddenDim, tanhActivation);
-        _lstm2Backward = new LSTMLayer<T>( _hiddenDim, tanhActivation);
+        _lstm2Forward = new LSTMLayer<T>(_hiddenDim, tanhActivation);
+        _lstm2Backward = new LSTMLayer<T>(_hiddenDim, tanhActivation);
 
         // LSTMLayer defers its input size until the first forward pass, but CRNN already knows both
         // widths here - the CNN emits _sequenceFeatureDim per step and the second BiLSTM sees the

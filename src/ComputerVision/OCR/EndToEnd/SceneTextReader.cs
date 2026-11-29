@@ -256,18 +256,18 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         var (tl, tr, br, bl) = OrderQuadCorners(quad);
 
         // Target rectangle dimensions: preserve aspect ratio from the quad.
-        double topEdge    = Math.Sqrt(SqDist(tl, tr));
+        double topEdge = Math.Sqrt(SqDist(tl, tr));
         double bottomEdge = Math.Sqrt(SqDist(bl, br));
-        double leftEdge   = Math.Sqrt(SqDist(tl, bl));
-        double rightEdge  = Math.Sqrt(SqDist(tr, br));
+        double leftEdge = Math.Sqrt(SqDist(tl, bl));
+        double rightEdge = Math.Sqrt(SqDist(tr, br));
         int dstW = Math.Max(1, (int)Math.Round(Math.Max(topEdge, bottomEdge)));
         int dstH = Math.Max(1, (int)Math.Round(Math.Max(leftEdge, rightEdge)));
 
         // Solve for the inverse homography H^-1 mapping destination → source.
         // Target corners in destination image space:
         var (dx, dy) = (
-            new[] { 0.0,         dstW - 1.0,  dstW - 1.0,  0.0         },
-            new[] { 0.0,         0.0,         dstH - 1.0,  dstH - 1.0  });
+            new[] { 0.0, dstW - 1.0, dstW - 1.0, 0.0 },
+            new[] { 0.0, 0.0, dstH - 1.0, dstH - 1.0 });
         // Translate the polygon's source corners into CROP-LOCAL coordinates
         // (subtract the crop origin) because `crop` is indexed from (0, 0).
         // Using region.Polygon's full-image coordinates directly would make

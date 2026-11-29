@@ -83,13 +83,21 @@ internal sealed record Sam2Configuration
         1 => new Sam2Configuration { BlocksPerStage = new[] { 1, 2, 11, 2 }, GlobalAttentionBlocks = new[] { 7, 10, 13 }, DropPath = 0.1 },
         2 => new Sam2Configuration
         {
-            BlocksPerStage = new[] { 2, 3, 16, 3 }, EmbedDims = new[] { 112, 224, 448, 896 }, HeadsPerStage = new[] { 2, 4, 8, 16 },
-            GlobalAttentionBlocks = new[] { 12, 16, 20 }, BackgroundPositionSize = 14, DropPath = 0.2,
+            BlocksPerStage = new[] { 2, 3, 16, 3 },
+            EmbedDims = new[] { 112, 224, 448, 896 },
+            HeadsPerStage = new[] { 2, 4, 8, 16 },
+            GlobalAttentionBlocks = new[] { 12, 16, 20 },
+            BackgroundPositionSize = 14,
+            DropPath = 0.2,
         },
         3 => new Sam2Configuration
         {
-            BlocksPerStage = new[] { 2, 6, 36, 4 }, EmbedDims = new[] { 144, 288, 576, 1152 }, HeadsPerStage = new[] { 2, 4, 8, 16 },
-            WindowSizes = new[] { 8, 4, 16, 8 }, GlobalAttentionBlocks = new[] { 23, 33, 43 }, DropPath = 0.3,
+            BlocksPerStage = new[] { 2, 6, 36, 4 },
+            EmbedDims = new[] { 144, 288, 576, 1152 },
+            HeadsPerStage = new[] { 2, 4, 8, 16 },
+            WindowSizes = new[] { 8, 4, 16, 8 },
+            GlobalAttentionBlocks = new[] { 23, 33, 43 },
+            DropPath = 0.3,
         },
         _ => throw new ArgumentOutOfRangeException(nameof(size)),
     };
@@ -127,9 +135,17 @@ internal sealed record Sam2Configuration
     /// </summary>
     public static Sam2Configuration Vit(bool small) => new()
     {
-        PlainVit = true, PatchKernel = 16, PatchStride = 16, PatchPadding = 0, EmbedDims = new[] { small ? 384 : 192 },
-        VitHeads = small ? 6 : 3, BlocksPerStage = new[] { 12 }, HeadsPerStage = new[] { small ? 6 : 3 }, WindowSizes = new[] { 14 },
-        GlobalAttentionBlocks = new[] { 2, 5, 8, 11 }, DropPath = 0.0,
+        PlainVit = true,
+        PatchKernel = 16,
+        PatchStride = 16,
+        PatchPadding = 0,
+        EmbedDims = new[] { small ? 384 : 192 },
+        VitHeads = small ? 6 : 3,
+        BlocksPerStage = new[] { 12 },
+        HeadsPerStage = new[] { small ? 6 : 3 },
+        WindowSizes = new[] { 14 },
+        GlobalAttentionBlocks = new[] { 2, 5, 8, 11 },
+        DropPath = 0.0,
     };
 }
 
@@ -187,31 +203,31 @@ internal sealed partial class Sam2Network<T>
         }
         else
         {
-        BackgroundPosition = Values(c.EmbedDims[0] * c.BackgroundPositionSize * c.BackgroundPositionSize);
-        WindowPosition = Values(c.EmbedDims[0] * c.WindowSizes[0] * c.WindowSizes[0]);
-        int total = 0;
-        for (int stage = 0; stage < c.BlocksPerStage.Length; stage++)
-        {
-            for (int i = 0; i < c.BlocksPerStage[stage]; i++, total++)
+            BackgroundPosition = Values(c.EmbedDims[0] * c.BackgroundPositionSize * c.BackgroundPositionSize);
+            WindowPosition = Values(c.EmbedDims[0] * c.WindowSizes[0] * c.WindowSizes[0]);
+            int total = 0;
+            for (int stage = 0; stage < c.BlocksPerStage.Length; stage++)
             {
-                bool first = stage > 0 && i == 0;
-                int dim = first ? c.EmbedDims[stage - 1] : c.EmbedDims[stage], dimOut = c.EmbedDims[stage];
-                int window = c.GlobalAttentionBlocks.Contains(total) ? 0 : first ? c.WindowSizes[stage - 1] : c.WindowSizes[stage];
-                bool pool = stage > 0 && stage <= c.QueryPoolStages && i == 0;
-                // A pooling block max-pools its queries 2x2 inside each window (q_stride 2), so a windowed one needs an
-                // even window: an odd one drops its last row and column, and a 1x1 window pools to no tokens at all.
-                if (pool && window != 0 && window % 2 != 0)
-                    throw new ArgumentException($"Hiera stage {stage} pools its queries inside the previous stage's {window}x{window} " +
-                        "window; the window sizes of every stage before a pooling stage must be even (or that block global).");
-                Blocks.Add(new Block(Norm(dim, c.LayerNormEpsilon), Linear(3 * dimOut), Linear(dimOut), dim != dimOut ? Linear(dimOut) : null,
-                    Norm(dimOut, c.LayerNormEpsilon), Linear((int)(dimOut * c.MlpRatio)), Linear(dimOut), dim, dimOut, c.HeadsPerStage[stage], window, pool));
+                for (int i = 0; i < c.BlocksPerStage[stage]; i++, total++)
+                {
+                    bool first = stage > 0 && i == 0;
+                    int dim = first ? c.EmbedDims[stage - 1] : c.EmbedDims[stage], dimOut = c.EmbedDims[stage];
+                    int window = c.GlobalAttentionBlocks.Contains(total) ? 0 : first ? c.WindowSizes[stage - 1] : c.WindowSizes[stage];
+                    bool pool = stage > 0 && stage <= c.QueryPoolStages && i == 0;
+                    // A pooling block max-pools its queries 2x2 inside each window (q_stride 2), so a windowed one needs an
+                    // even window: an odd one drops its last row and column, and a 1x1 window pools to no tokens at all.
+                    if (pool && window != 0 && window % 2 != 0)
+                        throw new ArgumentException($"Hiera stage {stage} pools its queries inside the previous stage's {window}x{window} " +
+                            "window; the window sizes of every stage before a pooling stage must be even (or that block global).");
+                    Blocks.Add(new Block(Norm(dim, c.LayerNormEpsilon), Linear(3 * dimOut), Linear(dimOut), dim != dimOut ? Linear(dimOut) : null,
+                        Norm(dimOut, c.LayerNormEpsilon), Linear((int)(dimOut * c.MlpRatio)), Linear(dimOut), dim, dimOut, c.HeadsPerStage[stage], window, pool));
+                }
+                StageEnds.Add(total - 1);
             }
-            StageEnds.Add(total - 1);
-        }
-        // The neck's 1x1 convolutions, coarsest backbone level first (convs[n - i] serves level i).
-        for (int s = c.EmbedDims.Length - 1; s >= 0; s--) NeckConvs.Add(Linear(c.Dim));
-        HighRes0 = Linear(c.Dim / 8);
-        HighRes1 = Linear(c.Dim / 4);
+            // The neck's 1x1 convolutions, coarsest backbone level first (convs[n - i] serves level i).
+            for (int s = c.EmbedDims.Length - 1; s >= 0; s--) NeckConvs.Add(Linear(c.Dim));
+            HighRes0 = Linear(c.Dim / 8);
+            HighRes1 = Linear(c.Dim / 4);
         }
         NoMemory = Values(c.Dim);
 

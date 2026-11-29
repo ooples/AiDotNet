@@ -518,7 +518,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         // for loss, so both paths need the same [..., horizon] contract. Raw
         // distribution params [1, horizon, 3] would break the loss with
         // "Tensor shapes must match. Got [1, 8] and [1, 8, 12]".
-        var distributionParams = ForecastNative(input);
+        var distributionParams = InInferenceMode(() => ForecastNative(input));
         int paramsAxis = distributionParams.Rank - 1;
         var mu = Engine.TensorSliceAxis(distributionParams, axis: paramsAxis, index: 0);
         // RevIN reverse: restore mu to the input's per-instance level/scale.
@@ -535,8 +535,8 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     /// <remarks>
     /// <para>
     /// The default <see cref="FinancialModelBase{T}.ForwardNativeForTraining"/>
-    /// would call <see cref="Forecast"/>, which on this model hits
-    /// <c>ForecastNative</c> ( <c>SetTrainingMode(false)</c> ) and then
+    /// would call <see cref="Forecast"/>, which on this model runs in
+    /// inference mode through <c>ForecastNative</c> and then
     /// extracts mu via <c>distributionParams.Data.Span[…]</c> — a raw
     /// memory copy that's invisible to the gradient tape. With that path,
     /// gradients never reach <c>_distributionHead</c> or the transformer
@@ -878,7 +878,8 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ForecastNative(Tensor<T> input)
     {
-        SetTrainingMode(false);
+        // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
+        // and a training forward that reaches it must keep dropout and batch normalization in training mode.
         return Forward(input);
     }
 

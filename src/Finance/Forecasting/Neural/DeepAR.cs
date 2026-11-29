@@ -277,7 +277,8 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     /// <inheritdoc/>
     protected override Tensor<T> ForecastNative(Tensor<T> input, double[]? quantiles)
     {
-        SetTrainingMode(false);
+        // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
+        // and a training forward that reaches it must keep dropout and batch normalization in training mode.
         var x = Batched(input);
         var (rows, items) = Series(x);
         var paths = Network.Sample(rows, null, null, PredictionHorizon, _options.NumSamples, InferenceRandom(), items);

@@ -486,8 +486,11 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
         var (confidences, visible) = Common.VideoTrackingOps.Statistics(probabilities);
         return new VideoSegmentationResult<T>
         {
-            Masks = probabilities, ObjectIds = _objectIds.ToArray(), Confidences = confidences,
-            FrameIndex = frameIndex, IsVisible = visible
+            Masks = probabilities,
+            ObjectIds = _objectIds.ToArray(),
+            Confidences = confidences,
+            FrameIndex = frameIndex,
+            IsVisible = visible
         };
     }
 

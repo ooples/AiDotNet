@@ -217,6 +217,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private const string TapeStateExtensionMarker = "AiDotNet.GradientTapeOptimizerState.v1";
     private const string SchedulerStateExtensionMarker = "AiDotNet.LearningRateSchedulerState.v1";
     private const string FusedPlanStateExtensionMarker = "AiDotNet.FusedPlanOptimizerState.v1";
+
+    /// <summary>
+    /// The fused-plan state length written in place of the bytes when the state travels outside the payload
+    /// (<see cref="OutOfBandFusedPlanState"/>). Earlier readers reject it as an invalid length rather than misread it.
+    /// </summary>
+    private const int OutOfBandFusedPlanStateLength = -2;
+
+    /// <summary>The largest fused-plan state written inline: the rest of the payload has to fit in the same array.</summary>
+    private const long MaxInlineFusedPlanStateBytes = int.MaxValue - 64L * 1024 * 1024;
     private const string CounterStateExtensionMarker = "AiDotNet.OptimizerCounters.v1";
 
     /// <summary>
@@ -231,7 +240,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// freshly configured plan. While it is pending, an eager step would silently restart the optimizer, so the
     /// eager path refuses to run instead.
     /// </summary>
-    private byte[]? _pendingFusedPlanState;
+    private FusedPlanStateBuffer? _pendingFusedPlanState;
 
     /// <summary>
     /// Set when a checkpoint restored optimizer moments for the EAGER path (a tape step counter or tape tensor
@@ -243,14 +252,14 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <summary>How the compiled plan running this optimizer exports its state and is released.</summary>
     internal sealed class FusedOptimizerStateLink
     {
-        internal FusedOptimizerStateLink(Func<byte[]?> export, Action release)
+        internal FusedOptimizerStateLink(Func<FusedPlanStateBuffer?> export, Action release)
         {
             Export = export ?? throw new ArgumentNullException(nameof(export));
             Release = release ?? throw new ArgumentNullException(nameof(release));
         }
 
         /// <summary>The plan's optimizer state, or <c>null</c> when that plan is no longer the live one.</summary>
-        internal Func<byte[]?> Export { get; }
+        internal Func<FusedPlanStateBuffer?> Export { get; }
 
         /// <summary>Drops the plan so the next fused step configures (and imports into) a fresh one.</summary>
         internal Action Release { get; }
@@ -261,7 +270,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         => _fusedStateLink = link ?? throw new ArgumentNullException(nameof(link));
 
     /// <summary>The fused-plan state restored from a checkpoint and not yet installed, if any.</summary>
-    internal byte[]? PeekPendingFusedOptimizerState() => _pendingFusedPlanState;
+    internal FusedPlanStateBuffer? PeekPendingFusedOptimizerState() => _pendingFusedPlanState;
 
     /// <summary>
     /// Records that the pending fused-plan state is now installed in a plan. Called only after the import
@@ -2720,7 +2729,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (freshCheckpoint is null)
             return;
 
-        using var input = new MemoryStream(_pendingFusedPlanState, writable: false);
+        using var input = _pendingFusedPlanState.OpenRead();
         using var reader = new BinaryReader(input, System.Text.Encoding.UTF8, leaveOpen: true);
         if (reader.ReadInt32() != FusedOptimizerStateMagic)
             return;
@@ -2739,15 +2748,14 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         for (int i = 0; i < checkpoint.Schedules.Length; i++)
             checkpoint.Schedules[i] = freshCheckpoint;
 
-        using var output = new MemoryStream();
-        using (var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true))
+        _pendingFusedPlanState = FusedPlanStateBuffer.Capture(output =>
         {
+            using var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
             writer.Write(FusedOptimizerStateMagic);
             writer.Write(FusedOptimizerStateVersion);
             AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Write(writer, checkpoint);
-        }
-
-        _pendingFusedPlanState = output.ToArray();
+            return true;
+        });
     }
 
     /// <summary>
@@ -2771,7 +2779,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         for (int i = 0; i < planParameters.Count; i++)
             expectedLengths[i] = planParameters[i].Length;
 
-        using var input = new MemoryStream(_pendingFusedPlanState, writable: false);
+        using var input = _pendingFusedPlanState.OpenRead();
         using var reader = new BinaryReader(input, System.Text.Encoding.UTF8, leaveOpen: true);
         if (reader.ReadInt32() != FusedOptimizerStateMagic)
             return;
@@ -3957,7 +3965,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
         // The fused plan's own state (moments, step counter, schedule position). A checkpoint restored but not yet
         // installed is carried forward unchanged, so saving again before the first resumed step loses nothing.
-        byte[]? liveFusedState = _fusedStateLink?.Export();
+        FusedPlanStateBuffer? liveFusedState = _fusedStateLink?.Export();
         if (_fusedStateLink is not null && liveFusedState is null)
         {
             // The linked plan is no longer live (invalidated, or dropped after a fused-path failure, from which the
@@ -3965,13 +3973,29 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             _fusedStateLink = null;
         }
 
-        byte[]? fusedState = liveFusedState ?? _pendingFusedPlanState;
+        FusedPlanStateBuffer? fusedState = liveFusedState ?? _pendingFusedPlanState;
         writer.Write(FusedPlanStateExtensionMarker);
         writer.Write(fusedState is not null);
         if (fusedState is not null)
         {
-            writer.Write(fusedState.Length);
-            writer.Write(fusedState);
+            if (OutOfBandFusedPlanState.TryDivert(fusedState))
+            {
+                // Too large for this byte[] payload: the checkpoint carries it beside the payload.
+                writer.Write(OutOfBandFusedPlanStateLength);
+            }
+            else
+            {
+                if (fusedState.Length > MaxInlineFusedPlanStateBytes)
+                {
+                    throw new InvalidOperationException(
+                        $"The fused-plan optimizer state of {GetType().Name} is {fusedState.Length:N0} bytes, more than " +
+                        "one serialized optimizer payload can hold. Save it through a CheckpointManager, which stores a " +
+                        "state this large in its own file.");
+                }
+                writer.Write((int)fusedState.Length);
+                writer.Flush();
+                fusedState.CopyTo(writer.BaseStream);
+            }
         }
 
         // The batch and epoch counters (CurrentStep / CurrentEpoch). Without them a restored optimizer reported step 0
@@ -4025,7 +4049,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         public bool HasSchedulerSection;
         public PreparedScheduler? Scheduler;
         public SchedulerStepMode? StepMode;
-        public byte[]? FusedPlanState;
+        public FusedPlanStateBuffer? FusedPlanState;
         public (int Step, int Epoch)? Counters;
         public bool RestoredEagerMoments;
     }
@@ -4144,14 +4168,24 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             if (reader.ReadBoolean())
             {
                 int length = reader.ReadInt32();
-                long remaining = reader.BaseStream.Length - reader.BaseStream.Position;
-                if (length <= 0 || length > remaining)
+                if (length == OutOfBandFusedPlanStateLength)
                 {
-                    throw new InvalidOperationException(
-                        $"Optimizer checkpoint declares a fused-plan state of {length} bytes but only {remaining} remain.");
+                    parsed.FusedPlanState = OutOfBandFusedPlanState.TakeSupplied()
+                        ?? throw new InvalidOperationException(
+                            "Optimizer checkpoint keeps its fused-plan state outside this payload, and none was supplied. " +
+                            "Restore it through the Checkpoint it was saved with.");
                 }
+                else
+                {
+                    long remaining = reader.BaseStream.Length - reader.BaseStream.Position;
+                    if (length <= 0 || length > remaining)
+                    {
+                        throw new InvalidOperationException(
+                            $"Optimizer checkpoint declares a fused-plan state of {length} bytes but only {remaining} remain.");
+                    }
 
-                parsed.FusedPlanState = reader.ReadBytes(length);
+                    parsed.FusedPlanState = FusedPlanStateBuffer.ReadFrom(reader.BaseStream, length);
+                }
             }
         }
 

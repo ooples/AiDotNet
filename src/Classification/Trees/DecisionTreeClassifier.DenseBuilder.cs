@@ -310,7 +310,7 @@ public partial class DecisionTreeClassifier<T>
             int offset = _denseData.ValueOffsets[feature];
             Array.Clear(left, 0, classes);
             int leftSize = 0;
-            for (int i = 0; i < count; )
+            for (int i = 0; i < count;)
             {
                 // Move the run of one distinct value left; the boundary after it is a candidate unless it is the last.
                 int rank = (int)(_sortKeys[i] >> 32);
