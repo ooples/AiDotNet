@@ -77,7 +77,7 @@ public class GatedDeltaNetQueryKeyNormTests
         // x = 0 normalizes to 0 (the epsilon keeps the denominator positive), as in the direct form.
         var layer = new GatedDeltaNetLayer<double>(SeqLen, ModelDim, Heads, Kernel);
         var output = layer.Forward(new Tensor<double>(new[] { Batch, SeqLen, ModelDim }));
-        Assert.All(output.ToArray(), v => Assert.True(double.IsFinite(v)));
+        Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
 
     private static (GatedDeltaNetLayer<double> Layer, Tensor<double> Input, Tensor<double> Projection) Setup()

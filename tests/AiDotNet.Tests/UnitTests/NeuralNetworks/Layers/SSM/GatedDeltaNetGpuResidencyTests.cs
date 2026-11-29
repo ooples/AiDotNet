@@ -25,7 +25,11 @@ public class GatedDeltaNetGpuResidencyTests
         DirectGpuTensorEngine? gpu = null;
         try { gpu = new DirectGpuTensorEngine(); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { /* no GPU backend on this host */ }
-        Skip.If(gpu is null || !gpu.SupportsGpu || !gpu.IsGpuAvailable, "No GPU engine available on this host.");
+        bool available = gpu is not null && gpu.SupportsGpu && gpu.IsGpuAvailable;
+        // The required GPU lane runs this case with AIDOTNET_REQUIRE_GPU_TESTS=1: there a missing GPU fails, not skips.
+        if (Environment.GetEnvironmentVariable("AIDOTNET_REQUIRE_GPU_TESTS") == "1")
+            Assert.True(available, "AIDOTNET_REQUIRE_GPU_TESTS=1 but no GPU engine is available on this host.");
+        Skip.If(!available, "No GPU engine available on this host.");
 
         var previous = AiDotNetEngine.Current;
         AiDotNetEngine.Current = gpu;
