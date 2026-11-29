@@ -9,6 +9,7 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 internal static class DistillationHelper<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+    private static readonly bool NeedsDoublePrecision = typeof(T) != typeof(float) && typeof(T) != typeof(double);
 
     private static IEngine Engine => AiDotNetEngine.Current;
 
@@ -19,8 +20,14 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Vector<T> Softmax(Vector<T> logits, double temperature)
     {
+        if (NeedsDoublePrecision)
+        {
+            return Engine.Softmax(
+                Engine.TensorDivideScalar(Tensor<T>.FromVector(logits).Cast<double>(), temperature), -1).Cast<T>().ToVector();
+        }
+
         return Engine.Softmax(
-            Engine.TensorDivideScalar(Tensor<T>.FromVector(logits).Cast<double>(), temperature), -1).Cast<T>().ToVector();
+            Engine.TensorDivideScalar(Tensor<T>.FromVector(logits), NumOps.FromDouble(temperature)), -1).ToVector();
     }
 
     /// <summary>
@@ -28,10 +35,19 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static T KLDivergence(Vector<T> p, Vector<T> q)
     {
-        var pClamped = ClampBelow(Tensor<T>.FromVector(p).Cast<double>(), Epsilon);
-        var qClamped = ClampBelow(Tensor<T>.FromVector(q).Cast<double>(), Epsilon);
-        return NumOps.FromDouble(Engine.TensorSum(Engine.TensorMultiply(pClamped,
-            Engine.TensorLog(Engine.TensorDivide(pClamped, qClamped)))));
+        if (NeedsDoublePrecision)
+        {
+            var pClampedWide = ClampBelowWide(Tensor<T>.FromVector(p).Cast<double>(), Epsilon);
+            var qClampedWide = ClampBelowWide(Tensor<T>.FromVector(q).Cast<double>(), Epsilon);
+            return NumOps.FromDouble(Engine.TensorSum(Engine.TensorMultiply(pClampedWide,
+                Engine.TensorLog(Engine.TensorDivide(pClampedWide, qClampedWide)))));
+        }
+
+        T eps = NumOps.FromDouble(Epsilon);
+        var pClamped = ClampBelowNative(Tensor<T>.FromVector(p), eps);
+        var qClamped = ClampBelowNative(Tensor<T>.FromVector(q), eps);
+        return Engine.TensorSum(Engine.TensorMultiply(pClamped,
+            Engine.TensorLog(Engine.TensorDivide(pClamped, qClamped))));
     }
 
     /// <summary>
@@ -39,9 +55,16 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static T CrossEntropy(Vector<T> p, Vector<T> q)
     {
-        var labels = Tensor<T>.FromVector(p).Cast<double>();
-        var predictions = ClampBelow(Tensor<T>.FromVector(q).Cast<double>(), Epsilon);
-        return NumOps.FromDouble(-Engine.TensorSum(Engine.TensorMultiply(labels, Engine.TensorLog(predictions))));
+        if (NeedsDoublePrecision)
+        {
+            var labelsWide = Tensor<T>.FromVector(p).Cast<double>();
+            var predictionsWide = ClampBelowWide(Tensor<T>.FromVector(q).Cast<double>(), Epsilon);
+            return NumOps.FromDouble(-Engine.TensorSum(Engine.TensorMultiply(labelsWide, Engine.TensorLog(predictionsWide))));
+        }
+
+        var labels = Tensor<T>.FromVector(p);
+        var predictions = ClampBelowNative(Tensor<T>.FromVector(q), NumOps.FromDouble(Epsilon));
+        return NumOps.Negate(Engine.TensorSum(Engine.TensorMultiply(labels, Engine.TensorLog(predictions))));
     }
 
     /// <summary>
@@ -49,8 +72,14 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Matrix<T> SoftmaxRows(Matrix<T> logits, double temperature)
     {
+        if (NeedsDoublePrecision)
+        {
+            return Engine.Softmax(
+                Engine.TensorDivideScalar(Tensor<T>.FromMatrix(logits).Cast<double>(), temperature), 1).Cast<T>().ToMatrix();
+        }
+
         return Engine.Softmax(
-            Engine.TensorDivideScalar(Tensor<T>.FromMatrix(logits).Cast<double>(), temperature), 1).Cast<T>().ToMatrix();
+            Engine.TensorDivideScalar(Tensor<T>.FromMatrix(logits), NumOps.FromDouble(temperature)), 1).ToMatrix();
     }
 
     /// <summary>
@@ -58,10 +87,19 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Vector<T> KLDivergenceRows(Matrix<T> p, Matrix<T> q)
     {
-        var pClamped = ClampBelow(Tensor<T>.FromMatrix(p).Cast<double>(), Epsilon);
-        var qClamped = ClampBelow(Tensor<T>.FromMatrix(q).Cast<double>(), Epsilon);
+        if (NeedsDoublePrecision)
+        {
+            var pClampedWide = ClampBelowWide(Tensor<T>.FromMatrix(p).Cast<double>(), Epsilon);
+            var qClampedWide = ClampBelowWide(Tensor<T>.FromMatrix(q).Cast<double>(), Epsilon);
+            var termsWide = Engine.TensorMultiply(pClampedWide, Engine.TensorLog(Engine.TensorDivide(pClampedWide, qClampedWide)));
+            return Engine.ReduceSum(termsWide, [1], keepDims: false).Cast<T>().ToVector();
+        }
+
+        T eps = NumOps.FromDouble(Epsilon);
+        var pClamped = ClampBelowNative(Tensor<T>.FromMatrix(p), eps);
+        var qClamped = ClampBelowNative(Tensor<T>.FromMatrix(q), eps);
         var terms = Engine.TensorMultiply(pClamped, Engine.TensorLog(Engine.TensorDivide(pClamped, qClamped)));
-        return Engine.ReduceSum(terms, [1], keepDims: false).Cast<T>().ToVector();
+        return Engine.ReduceSum(terms, [1], keepDims: false).ToVector();
     }
 
     /// <summary>
@@ -69,10 +107,18 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Vector<T> CrossEntropyRows(Matrix<T> p, Matrix<T> q)
     {
-        var labels = Tensor<T>.FromMatrix(p).Cast<double>();
-        var predictions = ClampBelow(Tensor<T>.FromMatrix(q).Cast<double>(), Epsilon);
+        if (NeedsDoublePrecision)
+        {
+            var labelsWide = Tensor<T>.FromMatrix(p).Cast<double>();
+            var predictionsWide = ClampBelowWide(Tensor<T>.FromMatrix(q).Cast<double>(), Epsilon);
+            var termsWide = Engine.TensorNegate(Engine.TensorMultiply(labelsWide, Engine.TensorLog(predictionsWide)));
+            return Engine.ReduceSum(termsWide, [1], keepDims: false).Cast<T>().ToVector();
+        }
+
+        var labels = Tensor<T>.FromMatrix(p);
+        var predictions = ClampBelowNative(Tensor<T>.FromMatrix(q), NumOps.FromDouble(Epsilon));
         var terms = Engine.TensorNegate(Engine.TensorMultiply(labels, Engine.TensorLog(predictions)));
-        return Engine.ReduceSum(terms, [1], keepDims: false).Cast<T>().ToVector();
+        return Engine.ReduceSum(terms, [1], keepDims: false).ToVector();
     }
 
     /// <summary>
@@ -82,7 +128,7 @@ internal static class DistillationHelper<T>
     public static Vector<T> StandardSampleLosses(
         Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch, double temperature, double alpha)
     {
-        if (typeof(T) != typeof(double))
+        if (NeedsDoublePrecision)
             return Tensor<double>.FromVector(DistillationHelper<double>.StandardSampleLosses(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
@@ -113,7 +159,7 @@ internal static class DistillationHelper<T>
     public static Matrix<T> StandardSampleGradients(
         Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch, double temperature, double alpha)
     {
-        if (typeof(T) != typeof(double))
+        if (NeedsDoublePrecision)
             return Tensor<double>.FromMatrix(DistillationHelper<double>.StandardSampleGradients(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
@@ -161,7 +207,17 @@ internal static class DistillationHelper<T>
     /// and 0 where the norm product is at most 1e-10.
     /// </summary>
     public static Tensor<T> CosineSimilarityMatrix(Tensor<T> a, Tensor<T> b)
-        => CosineSimilarityMatrixWide(a, b).Cast<T>();
+    {
+        if (NeedsDoublePrecision)
+        {
+            return CosineSimilarityMatrixWide(a, b).Cast<T>();
+        }
+
+        var dot = Engine.TensorMatMul(a, Engine.TensorTranspose(b));
+        var normsA = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(a, a), [1], keepDims: true));
+        var normsB = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(b, b), [1], keepDims: true));
+        return GuardedCosineNative(dot, Engine.TensorMatMul(normsA, Engine.TensorTranspose(normsB)));
+    }
 
     /// <summary>
     /// <see cref="CosineSimilarityMatrix"/> kept in double, for callers that exponentiate the result.
@@ -198,6 +254,14 @@ internal static class DistillationHelper<T>
         var safeDenom = Engine.TensorWhere(positive, denom, Tensor<double>.CreateDefault(denom.Shape.ToArray(), 1.0));
         var cosine = Engine.TensorClamp(Engine.TensorDivide(dot, safeDenom), -1.0, 1.0);
         return Engine.TensorWhere(positive, cosine, new Tensor<double>(dot.Shape.ToArray()));
+    }
+
+    private static Tensor<T> GuardedCosineNative(Tensor<T> dot, Tensor<T> denom)
+    {
+        var positive = Engine.TensorGreaterThan(denom, NumOps.FromDouble(1e-10));
+        var safeDenom = Engine.TensorWhere(positive, denom, Tensor<T>.CreateDefault(denom.Shape.ToArray(), NumOps.One));
+        var cosine = Engine.TensorClamp(Engine.TensorDivide(dot, safeDenom), NumOps.FromDouble(-1.0), NumOps.One);
+        return Engine.TensorWhere(positive, cosine, new Tensor<T>(dot.Shape.ToArray()));
     }
 
     /// <summary>
@@ -276,10 +340,13 @@ internal static class DistillationHelper<T>
     /// <summary>
     /// Elementwise max(value, floor); NaN entries stay NaN (like Math.Max).
     /// </summary>
-    private static Tensor<double> ClampBelow(Tensor<double> values, double floor)
+    private static Tensor<double> ClampBelowWide(Tensor<double> values, double floor)
     {
         return Engine.TensorMax(Tensor<double>.CreateDefault(values.Shape.ToArray(), floor), values);
     }
 
-    // Probability floors are applied in double before any conversion back to T.
+    private static Tensor<T> ClampBelowNative(Tensor<T> values, T floor)
+    {
+        return Engine.TensorMax(Tensor<T>.CreateDefault(values.Shape.ToArray(), floor), values);
+    }
 }

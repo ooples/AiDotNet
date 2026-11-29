@@ -1369,12 +1369,42 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public override void UpdateParameters(Vector<T> parameters)
     {
-        int inputSize = _weights.Shape[0];
-        int outputSize = _weights.Shape[1];
-        int weightCount = inputSize * outputSize;
+        if (parameters is null)
+            throw new ArgumentNullException(nameof(parameters));
 
-        _weights = new Tensor<T>([inputSize, outputSize], parameters.Slice(0, weightCount));
-        _bias = new Tensor<T>([_bias.Shape[0]], parameters.Slice(weightCount, _bias.Shape[0]));
+        int weightCount = _weights.Length;
+        int biasCount = _bias.Length;
+        int weightsAndBiasLength = weightCount + biasCount;
+        if (parameters.Length == ParameterCount && ParameterCount != weightsAndBiasLength)
+        {
+            SetParameters(parameters);
+            return;
+        }
+
+        if (parameters.Length < weightsAndBiasLength)
+        {
+            throw new ArgumentException(
+                $"Expected at least {weightsAndBiasLength} parameters for SpikingLayer, got {parameters.Length}.",
+                nameof(parameters));
+        }
+
+        ReadOnlySpan<T> src = parameters.AsSpan();
+        if (weightCount > 0)
+        {
+            src.Slice(0, weightCount).CopyTo(_weights.AsWritableSpan());
+            _weights.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_weights);
+        }
+
+        if (biasCount > 0)
+        {
+            src.Slice(weightCount, biasCount).CopyTo(_bias.AsWritableSpan());
+            _bias.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_bias);
+        }
+
+        InvalidateDerivedParameterCaches();
+        BumpParameterEpoch();
     }
 
     /// <inheritdoc />

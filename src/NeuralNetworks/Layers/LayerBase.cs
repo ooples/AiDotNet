@@ -6565,7 +6565,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </remarks>
     private static int s_parameterEpoch;
 
-    private static void BumpParameterEpoch()
+    internal static void BumpParameterEpoch()
     {
         System.Threading.Interlocked.Increment(ref s_parameterEpoch);
         DerivedTensorCacheGeneration.Advance();
@@ -8609,6 +8609,54 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// contract sweep out of memory. Recursing over the shared source with an offset copies each
     /// scalar once.
     /// </remarks>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> s_usesBaseSetParameters = new();
+
+    private bool UsesBaseSetParametersMethod()
+    {
+        return s_usesBaseSetParameters.GetOrAdd(GetType(), static runtimeType =>
+        {
+            var method = runtimeType.GetMethod(
+                nameof(SetParameters),
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance,
+                binder: null,
+                types: new[] { typeof(Vector<T>) },
+                modifiers: null);
+            return method?.DeclaringType == typeof(LayerBase<T>);
+        });
+    }
+
+    /// <summary>
+    /// Applies <paramref name="count"/> parameter values starting at <paramref name="offset"/> in <paramref name="source"/>
+    /// directly into this layer's registered dense tensors without allocating a per-layer <see cref="Vector{T}"/> slice
+    /// whenever the layer's concrete layout is already materialized and uses the base <see cref="SetParameters"/> path.
+    /// </summary>
+    internal void ApplyParametersFromSlice(Vector<T> source, int offset, int count)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (count == 0) return;
+
+        bool canApplyInPlace = UsesBaseSetParametersMethod()
+            && GetOrderedParameterComponents().Length > 0
+            && (IsShapeResolved || ParametersAreConstructionSized)
+            && FillParameters(null, 0) == count;
+
+        if (canApplyInPlace)
+        {
+            _pendingParameterRestore = null;
+            int endOffset = ApplyParametersFrom(source, offset);
+            if (endOffset - offset != count)
+            {
+                throw new InvalidOperationException(
+                    $"{GetType().Name} consumed {endOffset - offset} of {count} parameter values at offset {offset}.");
+            }
+            return;
+        }
+
+        var slice = new Vector<T>(count);
+        source.AsSpan().Slice(offset, count).CopyTo(slice.AsWritableSpan());
+        SetParameters(slice);
+    }
+
     private int ApplyParametersFrom(Vector<T> source, int offset)
     {
         var components = GetOrderedParameterComponents();
@@ -8628,6 +8676,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                     // A span write does not bump the tensor's version, and observers of parameter changes (policy
                     // ownership, compiled-plan caches) compare versions: mark the slot written, as SetFlat did.
                     dense.IncrementVersion();
+                    Engine.InvalidatePersistentTensor(dense);
                     offset += count;
                     continue;
                 }
@@ -9840,8 +9889,81 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// to also update those fields.
     /// </para>
     /// </remarks>
+    [ThreadStatic]
+    private static int t_installingFlatParameterBuffer;
+
+    internal readonly struct FlatParameterBufferInstallScope : IDisposable
+    {
+        private readonly bool _entered;
+        internal FlatParameterBufferInstallScope(bool enter)
+        {
+            _entered = enter;
+            if (enter) t_installingFlatParameterBuffer++;
+        }
+        public void Dispose()
+        {
+            if (_entered && t_installingFlatParameterBuffer > 0)
+                t_installingFlatParameterBuffer--;
+        }
+    }
+
+    internal static FlatParameterBufferInstallScope EnterFlatParameterBufferInstallation()
+        => new(enter: true);
+
+    /// <summary>
+    /// Materializes standalone contiguous <c>CoversWholeVector == true</c> (<c>_storageOffset == 0</c>) copies
+    /// for non-shared sliced tensors when a flat <c>ParameterBuffer&lt;T&gt;</c> is not being installed.
+    /// </summary>
+    internal static IReadOnlyList<Tensor<T>> NormalizeIncomingTrainableParameters(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+        if (t_installingFlatParameterBuffer > 0 || parameters.Count == 0)
+            return parameters;
+
+        Tensor<T>[]? normalized = null;
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            var tensor = parameters[i] ?? throw new ArgumentNullException(nameof(parameters));
+            if (tensor is SparseTensor<T>
+                || tensor.IsCowShared
+                || (tensor.IsContiguous && tensor._storageOffset == 0 && tensor.DataVector.Length == tensor.Length))
+            {
+                if (normalized is not null)
+                    normalized[i] = tensor;
+                continue;
+            }
+
+            if (normalized is null)
+            {
+                normalized = new Tensor<T>[parameters.Count];
+                for (int j = 0; j < i; j++)
+                    normalized[j] = parameters[j];
+            }
+
+            var contiguous = tensor.IsContiguous ? tensor : tensor.Contiguous();
+            if (contiguous._storageOffset == 0 && contiguous.DataVector.Length == contiguous.Length)
+            {
+                normalized[i] = contiguous;
+            }
+            else
+            {
+                var standalone = new Tensor<T>((int[])tensor._shape.Clone());
+                contiguous.AsSpan().Slice(0, standalone.Length).CopyTo(standalone.AsWritableSpan());
+                normalized[i] = standalone;
+            }
+        }
+
+        return normalized ?? parameters;
+    }
+
     public virtual void SetTrainableParameters(IReadOnlyList<Tensor<T>> parameters)
     {
+        var incoming = parameters ?? throw new ArgumentNullException(nameof(parameters));
+        parameters = NormalizeIncomingTrainableParameters(incoming);
+        if (!ReferenceEquals(parameters, incoming))
+        {
+            RebindRuntimeParameterHandles(incoming, parameters);
+        }
         if (parameters.Count != _registeredTensors.Count)
         {
             // A count mismatch is not automatically an error: a caller may have asked

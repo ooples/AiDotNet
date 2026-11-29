@@ -789,6 +789,7 @@ public sealed class HouseholderAndBlockwiseCreditIntegrationTests
         try
         {
             streamNet.StreamingTraining = StreamingTrainingMode.ForceOn;
+            streamNet.RetainLastStepGradients = true;
             streamNet.FastApproxGradClip = true;
             for (int step = 0; step < 3; step++)
             {
