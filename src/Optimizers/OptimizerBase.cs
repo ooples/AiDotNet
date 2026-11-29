@@ -1363,11 +1363,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </para>
     /// </remarks>
     /// <summary>
-    /// Called as an optimization run builds its result: releases what only the run itself needed. The base keeps
-    /// nothing of that kind.
+    /// Called as an optimization run builds its result: releases what only the run itself needed. The base drops the
+    /// run's targets (also so a later run that reuses the target object infers its prediction type afresh) and its
+    /// best-solution reference.
     /// </summary>
     private protected virtual void ReleaseRunScratch()
     {
+        _predictionTypeTargets = null;
+        BestSolutionReference = null;
     }
 
     protected OptimizationResult<T, TInput, TOutput> CreateOptimizationResult(OptimizationStepData<T, TInput, TOutput> bestStepData, OptimizationInputData<T, TInput, TOutput> input)
@@ -2335,7 +2338,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             // than adopting half an option set.
             options.FitnessCalculator = FitnessCalculator;
             options.FitDetector = FitDetector;
-            bool suppliedByCaller = options.ModelCacheSuppliedByCaller;
+            // The live cache is kept, so its ownership is the live optimizer's, not the checkpoint's.
+            bool suppliedByCaller = !OwnsModelCache;
             options.ModelCache = ModelCache;
             options.ModelCacheSuppliedByCaller = suppliedByCaller;
             ValidateRestoredOptions(options);

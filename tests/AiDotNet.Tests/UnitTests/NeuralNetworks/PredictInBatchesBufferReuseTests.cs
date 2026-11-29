@@ -81,33 +81,39 @@ public sealed class PredictInBatchesBufferReuseTests
     {
         private readonly NeuralNetwork<float> _inner;
         private readonly Tensor<float> _innerInput;
+        private readonly int _innerBatch;
         public readonly List<Tensor<float>> InnerResults = new();
 
-        public NestingLayer(NeuralNetwork<float> inner, Tensor<float> innerInput)
+        public NestingLayer(NeuralNetwork<float> inner, Tensor<float> innerInput, int innerBatch)
             : base(Inputs, Hidden, new ReLUActivation<float>())
         {
             _inner = inner;
             _innerInput = innerInput;
+            _innerBatch = innerBatch;
         }
 
         protected internal override bool KeepsResultsBetweenCalls => false;
 
         protected override Tensor<float> ForwardTraced(Tensor<float> input)
         {
-            if (!IsTrainingMode) InnerResults.Add(_inner.PredictInBatches(_innerInput, 2).Clone());
+            if (!IsTrainingMode) InnerResults.Add(_inner.PredictInBatches(_innerInput, _innerBatch).Clone());
             return base.ForwardTraced(input);
         }
     }
 
-    [Fact]
-    public void NestedCallOnTheSameThread_LeavesBothResultsCorrect()
+    // 5 rows in batches of 2 gives the inner call buffers of other shapes than the outer call's. 10 rows in batches
+    // of 4 gives it the same shapes (4 and 2), so only separate checkouts keep the two calls apart.
+    [Theory]
+    [InlineData(5, 2)]
+    [InlineData(10, 4)]
+    public void NestedCallOnTheSameThread_LeavesBothResultsCorrect(int innerRows, int innerBatch)
     {
         var inner = Network(new FullyConnectedLayer<float>(Inputs, Hidden, new ReLUActivation<float>()), 5);
         inner.SetTrainingMode(false);
-        var innerInput = Input(5, 7);
+        var innerInput = Input(innerRows, 7);
         var innerExpected = inner.Predict(innerInput).Clone();
 
-        var nesting = new NestingLayer(inner, innerInput);
+        var nesting = new NestingLayer(inner, innerInput, innerBatch);
         var outer = Network(nesting, 9);
         outer.SetTrainingMode(false);
         var x = Input(10, 8);

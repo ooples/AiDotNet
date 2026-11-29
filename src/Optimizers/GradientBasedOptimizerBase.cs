@@ -55,7 +55,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     // Model snapshots the cache evicted unheld, ready to take the next evaluation's state by copy instead of a fresh
     // DeepCopy (one model's worth of new arrays per epoch). Only snapshots this optimizer issued are taken back.
     private readonly Stack<IFullModel<T, TInput, TOutput>> _recycledSnapshots = new();
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<IFullModel<T, TInput, TOutput>, object>
+    // Replaced, not kept, at each run's end: a cache the caller keeps can still hold this run's snapshots, and a later
+    // run must not take one of those (the run's result may be one of them) back for reuse.
+    private System.Runtime.CompilerServices.ConditionalWeakTable<IFullModel<T, TInput, TOutput>, object>
         _issuedSnapshots = new();
     private static readonly object IssuedSnapshotMarker = new();
     private const int MaxRecycledSnapshots = 2;
@@ -92,6 +94,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         if (OwnsModelCache) ModelCache.ClearCache();
         _recycledSnapshots.Clear();
+        _issuedSnapshots = new();
+        // A cache the caller keeps would otherwise hold this optimizer, its model and its state through the callback.
+        DetachCacheObserver();
         base.ReleaseRunScratch();
     }
 
@@ -99,10 +104,21 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         var cache = ModelCache as DefaultModelCache<T, TInput, TOutput>;
         if (ReferenceEquals(cache, _observedCache)) return;
-        if (_observedCache is not null) _observedCache.EvictedUnheld = null;
+        DetachCacheObserver();
         _recycledSnapshots.Clear();
         _observedCache = cache;
         if (cache is not null) cache.EvictedUnheld = OnCachedStepDataEvicted;
+    }
+
+    // Clears the observed cache's callback only while it is still this optimizer's: another optimizer sharing the cache
+    // may have taken the single slot since.
+    private void DetachCacheObserver()
+    {
+        var cache = _observedCache;
+        _observedCache = null;
+        if (cache is not null
+            && Equals(cache.EvictedUnheld, (Action<OptimizationStepData<T, TInput, TOutput>>)OnCachedStepDataEvicted))
+            cache.EvictedUnheld = null;
     }
 
     private void OnCachedStepDataEvicted(OptimizationStepData<T, TInput, TOutput> stepData)

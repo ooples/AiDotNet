@@ -74,9 +74,20 @@ public class CalibratedProbabilityFitDetector<T, TInput, TOutput> : FitDetectorB
     {
         // One calibration serves both the fit type and the confidence level: each built the calibration (and its
         // copies of the predictions and labels) on its own, twice per evaluation.
-        var calibrationError = CalibrationError(evaluationData);
-        var fitType = FitTypeFor(calibrationError);
-        var confidenceLevel = ConfidenceFor(calibrationError);
+        // A subclass may override either; it keeps getting both calls.
+        FitType fitType;
+        T confidenceLevel;
+        if (GetType() == typeof(CalibratedProbabilityFitDetector<T, TInput, TOutput>))
+        {
+            var calibrationError = CalibrationError(evaluationData);
+            fitType = FitTypeFor(calibrationError);
+            confidenceLevel = ConfidenceFor(calibrationError);
+        }
+        else
+        {
+            fitType = DetermineFitType(evaluationData);
+            confidenceLevel = CalculateConfidenceLevel(evaluationData);
+        }
         var recommendations = GenerateRecommendations(fitType, evaluationData);
 
         return new FitDetectorResult<T>

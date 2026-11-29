@@ -62,7 +62,8 @@ public sealed class FacadeTrainingInputAliasingTests
     private static int[] Bits(Tensor<float> t)
     {
         var bits = new int[t.Length];
-        for (int i = 0; i < t.Length; i++) bits[i] = BitConverter.SingleToInt32Bits(t[i]);
+        // BitConverter.SingleToInt32Bits does not exist on net471, which this project also builds.
+        for (int i = 0; i < t.Length; i++) bits[i] = BitConverter.ToInt32(BitConverter.GetBytes(t[i]), 0);
         return bits;
     }
 
@@ -110,8 +111,9 @@ public sealed class FacadeTrainingInputAliasingTests
         Assert.Equal(before[4], Bits(yVal));
         Assert.Equal(before[5], Bits(yTest));
 
+        Assert.NotNull(optimization.BestSolution);
         foreach (var subset in reported)
-            optimization.BestSolution?.Predict(subset);
+            optimization.BestSolution.Predict(subset);
         for (int i = 0; i < 3; i++)
             Assert.Equal(before[i], Bits(reported[i]));
     }

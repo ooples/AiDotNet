@@ -1,3 +1,5 @@
+// GC.GetTotalAllocatedBytes does not exist on net471, which this project also builds.
+#if NET8_0_OR_GREATER
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -148,3 +150,4 @@ public sealed class FacadeTrainingMemoryBoundTests
             $"{extraSteps} more steps ran {longRun.Gen2 - shortRun.Gen2} more gen-2 collections");
     }
 }
+#endif

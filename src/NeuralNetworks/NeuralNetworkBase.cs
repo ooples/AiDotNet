@@ -9903,7 +9903,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             var shape = input.Shape.ToArray();
             shape[0] = end - start;
-            buffer = new Tensor<T>(shape);
+            // The buffer outlives the caller's TensorScope (it is kept for the next call), so the scope must not own it.
+            using (TensorScope.Suspend())
+            {
+                buffer = new Tensor<T>(shape);
+            }
         }
 
         int rowSize = input.Length / input.Shape[0];
