@@ -4284,6 +4284,23 @@ jobs:
         if: always()
         shell: pwsh
         run: ./tools/TestImpact/Assert-FusedOwnershipGpuResults.ps1 -Trx required-gpu-results/fused-ownership-gpu.trx
+      # The GatedDeltaNet residency case skips without a GPU, so the hosted shards cannot prove it. Here a skip fails.
+      - name: Execute GatedDeltaNet GPU residency case
+        if: always()
+        shell: pwsh
+        env:
+          AIDOTNET_LICENSE_KEY: ${{ secrets.AIDOTNET_LICENSE_KEY }}
+          AIDOTNET_REQUIRE_GPU_TESTS: '1'
+        run: |
+          dotnet vstest tests/AiDotNet.Tests/bin/Release/net10.0/AiDotNetTests.dll `
+            '--TestCaseFilter:FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.GatedDeltaNetGpuResidencyTests' `
+            '--logger:trx;LogFileName=gdn-residency-gpu.trx' '--ResultsDirectory:required-gpu-results'
+          if ($LASTEXITCODE -ne 0) { throw 'GatedDeltaNet GPU residency test failed.' }
+          [xml] $trx = Get-Content -LiteralPath required-gpu-results/gdn-residency-gpu.trx -Raw
+          $counters = $trx.TestRun.ResultSummary.Counters
+          if ([int] $counters.total -lt 1 -or $counters.passed -ne $counters.total -or $counters.executed -ne $counters.total) {
+            throw "GatedDeltaNet GPU residency: total=$($counters.total) executed=$($counters.executed) passed=$($counters.passed)."
+          }
       - name: Verify every required case actually executed on CUDA
         if: always()
         shell: pwsh

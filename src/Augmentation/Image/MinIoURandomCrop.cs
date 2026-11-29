@@ -25,8 +25,10 @@ public class MinIoURandomCrop<T> : SpatialImageAugmenterBase<T>
 
         var parms = new Dictionary<string, object>
         {
-            ["crop_y"] = 0, ["crop_x"] = 0,
-            ["crop_h"] = data.Height, ["crop_w"] = data.Width,
+            ["crop_y"] = 0,
+            ["crop_x"] = 0,
+            ["crop_h"] = data.Height,
+            ["crop_w"] = data.Width,
             ["min_iou"] = minIoU
         };
 

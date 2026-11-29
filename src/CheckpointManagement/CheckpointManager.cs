@@ -40,6 +40,12 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
     private const string StateSuffix = ".state";
     private const string OptimizerSuffix = ".optim";
 
+    /// <summary>
+    /// The sidecar of a fused-plan optimizer state too large for the optimizer payload (one array), written only when
+    /// a checkpoint has one.
+    /// </summary>
+    private const string FusedOptimizerSuffix = ".optfused";
+
     private static void WriteJsonFile(object value, Stream file)
     {
         using var text = new StreamWriter(file, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false), 1024, leaveOpen: true);
@@ -102,12 +108,17 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
                     Stage(OptimizerSuffix, stream => stream.Write(checkpoint.OptimizerData, 0, checkpoint.OptimizerData.Length));
                     checkpoint.OptimizerDataInSidecar = true;
                 }
+                var outOfBandFusedState = checkpoint.OutOfBandFusedOptimizerState;
+                if (outOfBandFusedState is not null)
+                    Stage(FusedOptimizerSuffix, outOfBandFusedState.CopyTo);
                 if (model is ICheckpointableModel checkpointable)
                     Stage(StateSuffix, checkpointable.SaveState);
                 Stage(string.Empty, stream => WriteJsonFile(checkpoint, stream));
 
                 if (checkpoint.OptimizerDataInSidecar)
                     Publish(OptimizerSuffix);
+                if (outOfBandFusedState is not null)
+                    Publish(FusedOptimizerSuffix);
                 if (model is ICheckpointableModel)
                     Publish(StateSuffix);
                 Publish(string.Empty);
@@ -189,6 +200,28 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
                         System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var expectedLength)
                     || expectedLength != checkpoint.OptimizerData.LongLength)
                     throw new InvalidDataException($"Checkpoint '{checkpointId}' has an invalid optimizer sidecar length.");
+            }
+
+            if (checkpoint.OptimizerState is not null
+                && checkpoint.OptimizerState.TryGetValue(Checkpoint<T, TInput, TOutput>.OutOfBandFusedStateLengthKey, out var fusedLengthValue))
+            {
+                // The fused-plan state that did not fit in the optimizer payload: without it the restore would refuse,
+                // so a missing or short file fails here, naming the file.
+                var fusedPath = metadata.FilePath + FusedOptimizerSuffix;
+                ValidatePathWithinDirectory(fusedPath, CheckpointDirectory);
+                if (fusedLengthValue is null
+                    || !long.TryParse(Convert.ToString(fusedLengthValue, System.Globalization.CultureInfo.InvariantCulture),
+                        System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var fusedLength))
+                    throw new InvalidDataException($"Checkpoint '{checkpointId}' has an invalid fused optimizer state length.");
+                if (!File.Exists(fusedPath))
+                    throw new FileNotFoundException(
+                        $"Checkpoint '{checkpointId}' keeps its fused optimizer state in '{fusedPath}', which is missing.",
+                        fusedPath);
+                using var fusedFile = new FileStream(fusedPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+                if (fusedFile.Length != fusedLength)
+                    throw new InvalidDataException(
+                        $"Checkpoint '{checkpointId}' fused optimizer state is {fusedFile.Length} bytes; {fusedLength} were saved.");
+                checkpoint.OutOfBandFusedOptimizerState = AiDotNet.Optimizers.FusedPlanStateBuffer.ReadFrom(fusedFile, fusedLength);
             }
 
             return checkpoint;
@@ -346,7 +379,7 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
             // Delete the model-state and optimizer sidecars written by SaveCheckpoint, if present.
             if (metadata.FilePath != null)
             {
-                foreach (var suffix in new[] { StateSuffix, OptimizerSuffix })
+                foreach (var suffix in new[] { StateSuffix, OptimizerSuffix, FusedOptimizerSuffix })
                 {
                     var sidecarPath = metadata.FilePath + suffix;
                     if (File.Exists(sidecarPath))

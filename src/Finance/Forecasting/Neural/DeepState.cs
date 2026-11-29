@@ -502,14 +502,14 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        return _useNativeMode ? ForecastNative(input) : ForecastOnnx(input);
+        return _useNativeMode ? InInferenceMode(() => ForecastNative(input)) : ForecastOnnx(input);
     }
 
     /// <summary>
     /// Training-mode forward: calls <see cref="Forward"/> directly so
     /// the tape forward stays in training mode. The default path goes
-    /// through <c>ForecastNative</c> which calls
-    /// <c>SetTrainingMode(false)</c>, silencing dropout / train-time
+    /// through <see cref="Forecast"/>, which runs in inference mode,
+    /// silencing dropout / train-time
     /// behavior during the gradient-taped pass.
     /// </summary>
     protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
@@ -759,7 +759,8 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ForecastNative(Tensor<T> input)
     {
-        SetTrainingMode(false);
+        // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
+        // and a training forward that reaches it must keep dropout and batch normalization in training mode.
         return Forward(input);
     }
 

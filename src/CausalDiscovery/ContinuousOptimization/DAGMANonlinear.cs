@@ -153,10 +153,10 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
         for (int t = 0; t < T; t++)
         {
             double s = _sValues[t];
-                int defaultInner = (t < T - 1) ? DEFAULT_WARM_ITER : DEFAULT_MAX_ITER;
-                int maxInner = _configuredMaxIterations.HasValue
-                    ? Math.Min(defaultInner, _configuredMaxIterations.Value)
-                    : defaultInner;
+            int defaultInner = (t < T - 1) ? DEFAULT_WARM_ITER : DEFAULT_MAX_ITER;
+            int maxInner = _configuredMaxIterations.HasValue
+                ? Math.Min(defaultInner, _configuredMaxIterations.Value)
+                : defaultInner;
             double prevObj = double.MaxValue;
 
             for (int inner = 1; inner <= maxInner; inner++)

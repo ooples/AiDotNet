@@ -440,7 +440,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         // Mirror the MobileNetV3 / Mask2Former rank-promotion pattern.
         bool promoted = input.Rank == 1;
         var processed = promoted ? PromoteToBatchedTensor(input) : input;
-        var output = _useNativeMode ? ForecastNative(processed) : ForecastOnnx(processed);
+        var output = _useNativeMode ? InInferenceMode(() => ForecastNative(processed)) : ForecastOnnx(processed);
         if (promoted && output.Rank > 1 && output.Shape[0] == 1)
         {
             var squeezed = new int[output.Rank - 1];
@@ -878,7 +878,8 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ForecastNative(Tensor<T> input)
     {
-        SetTrainingMode(false);
+        // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
+        // and a training forward that reaches it must keep dropout and batch normalization in training mode.
         return Forward(input);
     }
 

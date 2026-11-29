@@ -33,8 +33,14 @@ public class KittiDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
     // KITTI 3D object detection class mapping (8 classes + DontCare ignored)
     private static readonly Dictionary<string, int> KittiClassMap = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Car"] = 0, ["Van"] = 1, ["Truck"] = 2, ["Pedestrian"] = 3,
-        ["Person_sitting"] = 4, ["Cyclist"] = 5, ["Tram"] = 6, ["Misc"] = 7
+        ["Car"] = 0,
+        ["Van"] = 1,
+        ["Truck"] = 2,
+        ["Pedestrian"] = 3,
+        ["Person_sitting"] = 4,
+        ["Cyclist"] = 5,
+        ["Tram"] = 6,
+        ["Misc"] = 7
     };
 
     /// <inheritdoc />

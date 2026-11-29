@@ -74,13 +74,28 @@ internal sealed class OpenAiWhisperNetwork<T>
         BiasFreeLinearLayer<T> Values(int count) => Add(new BiasFreeLinearLayer<T>(1, count));
         Attention NewAttention(int n) => new()
         {
-            Query = Linear(n, n), QueryBias = Values(n), Key = Linear(n, n), Value = Linear(n, n), ValueBias = Values(n), Out = Linear(n, n), OutBias = Values(n),
+            Query = Linear(n, n),
+            QueryBias = Values(n),
+            Key = Linear(n, n),
+            Value = Linear(n, n),
+            ValueBias = Values(n),
+            Out = Linear(n, n),
+            OutBias = Values(n),
         };
         Block NewBlock(int n, bool cross) => new()
         {
-            SelfAttention = NewAttention(n), AttentionNormWeight = Values(n), AttentionNormBias = Values(n),
-            CrossAttention = cross ? NewAttention(n) : null, CrossNormWeight = cross ? Values(n) : null, CrossNormBias = cross ? Values(n) : null,
-            Mlp1 = Linear(n, 4 * n), Mlp1Bias = Values(4 * n), Mlp2 = Linear(4 * n, n), Mlp2Bias = Values(n), MlpNormWeight = Values(n), MlpNormBias = Values(n),
+            SelfAttention = NewAttention(n),
+            AttentionNormWeight = Values(n),
+            AttentionNormBias = Values(n),
+            CrossAttention = cross ? NewAttention(n) : null,
+            CrossNormWeight = cross ? Values(n) : null,
+            CrossNormBias = cross ? Values(n) : null,
+            Mlp1 = Linear(n, 4 * n),
+            Mlp1Bias = Values(4 * n),
+            Mlp2 = Linear(4 * n, n),
+            Mlp2Bias = Values(n),
+            MlpNormWeight = Values(n),
+            MlpNormBias = Values(n),
         };
         Conv1 = Add(new NormedConv1DLayer<T>(d.Mels, d.AudioState, 3, 1, 1, 1, 1, false, ConvolutionNormalization.None));
         Conv2 = Add(new NormedConv1DLayer<T>(d.AudioState, d.AudioState, 3, 2, 1, 1, 1, false, ConvolutionNormalization.None));

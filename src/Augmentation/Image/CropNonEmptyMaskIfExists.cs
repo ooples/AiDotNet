@@ -50,8 +50,10 @@ public class CropNonEmptyMaskIfExists<T> : SpatialImageAugmenterBase<T>
 
         var parms = new Dictionary<string, object>
         {
-            ["crop_y"] = bestY, ["crop_x"] = bestX,
-            ["crop_h"] = cropH, ["crop_w"] = cropW
+            ["crop_y"] = bestY,
+            ["crop_x"] = bestX,
+            ["crop_h"] = cropH,
+            ["crop_w"] = cropW
         };
 
         return (data.Crop(bestY, bestX, cropH, cropW), parms);

@@ -114,10 +114,22 @@ public class ConformerOptions : ModelOptions
 
     internal ConformerAsrConfiguration ToConfiguration() => new()
     {
-        SampleRate = SampleRate, NumMels = NumMels, EncoderDim = EncoderDim, NumEncoderLayers = NumEncoderLayers,
-        NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RopeTheta = RopeTheta,
-        Decoder = ConformerAsrDecoder.Transducer, PredictionDim = PredictionDim, PredictionLayers = PredictionLayers, JointDim = JointDim,
-        FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio,
+        SampleRate = SampleRate,
+        NumMels = NumMels,
+        EncoderDim = EncoderDim,
+        NumEncoderLayers = NumEncoderLayers,
+        NumAttentionHeads = NumAttentionHeads,
+        FeedForwardMultiplier = FeedForwardMultiplier,
+        ConvKernel = ConvKernel,
+        RopeTheta = RopeTheta,
+        Decoder = ConformerAsrDecoder.Transducer,
+        PredictionDim = PredictionDim,
+        PredictionLayers = PredictionLayers,
+        JointDim = JointDim,
+        FrequencyMasks = FrequencyMasks,
+        FrequencyMaskWidth = FrequencyMaskWidth,
+        TimeMasks = TimeMasks,
+        TimeMaskRatio = TimeMaskRatio,
         VocabSize = VocabSize,
     };
 }

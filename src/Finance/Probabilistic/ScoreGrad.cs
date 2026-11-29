@@ -448,7 +448,7 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         _random = CreateSamplingStream();
-        return _useNativeMode ? ForecastNative(input) : ForecastOnnx(input);
+        return _useNativeMode ? InInferenceMode(() => ForecastNative(input)) : ForecastOnnx(input);
     }
 
     /// <summary>
@@ -770,7 +770,8 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ForecastNative(Tensor<T> context)
     {
-        SetTrainingMode(false);
+        // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
+        // and a training forward that reaches it must keep dropout and batch normalization in training mode.
 
         int forecastSize = _forecastHorizon * _numFeatures;
 
@@ -915,7 +916,7 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>
         var samples = new List<Tensor<T>>();
         for (int i = 0; i < numSamples; i++)
         {
-            samples.Add(ForecastNative(context));
+            samples.Add(InInferenceMode(() => ForecastNative(context)));
         }
         return samples;
     }

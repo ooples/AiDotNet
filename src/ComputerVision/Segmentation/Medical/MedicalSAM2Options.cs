@@ -65,7 +65,7 @@ public class MedicalSAM2Options : SegmentationModelOptions, ISam2Settings
     /// <summary>How the bank draws an image's memories (default: the paper's normalized similarity, eq. 4).</summary>
     /// <remarks>Set <see cref="MemoryBankResampling.Softmax"/> to draw as the official code does (a softmax over the
     /// cosine similarities) instead of the paper's equation. Both are well-defined for every bank.</remarks>
-    [AiDotNet.Attributes.PaperDefault(MemoryBankResampling.NormalizedSimilarity, Source = "Zhu et al. 2024, eq. 4: memory sampling normalized by similarity.") ]
+    [AiDotNet.Attributes.PaperDefault(MemoryBankResampling.NormalizedSimilarity, Source = "Zhu et al. 2024, eq. 4: memory sampling normalized by similarity.")]
     public MemoryBankResampling MemoryResampling { get; set; } = MemoryBankResampling.NormalizedSimilarity;
 
     /// <summary>The square size images are resized to for the image encoder (null: the paper's 256). Must be a multiple of

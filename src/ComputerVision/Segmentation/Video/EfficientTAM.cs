@@ -222,7 +222,11 @@ public partial class EfficientTAM<T> : Common.VideoSegmentationBase<T>, ITrainin
         _corrections.Clear();
         return new VideoSegmentationResult<T>
         {
-            Masks = Engine.TensorStack(masks, 0), ObjectIds = ids, Confidences = confidences, FrameIndex = frameIndex, IsVisible = visible,
+            Masks = Engine.TensorStack(masks, 0),
+            ObjectIds = ids,
+            Confidences = confidences,
+            FrameIndex = frameIndex,
+            IsVisible = visible,
         };
     }
 

@@ -272,8 +272,8 @@ public partial class OpenVocabSAM<T> : Common.OpenVocabSegmentationBase<T>
     /// <summary>
     /// Open-Vocabulary SAM's default optimizer is AdamW configured from the model options.
     /// </summary>
-    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer() =>PaperOptimizerFactory.VerifyHandBuilt(this,
-            
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer() => PaperOptimizerFactory.VerifyHandBuilt(this,
+
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>

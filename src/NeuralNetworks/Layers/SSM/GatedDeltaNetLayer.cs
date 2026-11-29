@@ -389,14 +389,31 @@ public partial class GatedDeltaNetLayer<T> : LayerBase<T>, IShapeContract
     /// Each head's vector (the last axis of <paramref name="heads"/>) divided by its L2 norm, then multiplied by
     /// <paramref name="scale"/>, reshaped to <paramref name="shape"/>.
     /// </summary>
+    /// <remarks>
+    /// The L2 normalization is an RMSNorm with a unit gain and a rescaled epsilon, exactly: for a head of width d,
+    /// x / sqrt(sum x^2 + eps) = (x / sqrt(sum x^2 / d + eps / d)) / sqrt(d). One fused normalization replaces the
+    /// square, sum, add, square root, broadcast and divide it used to take, and with them the broadcast of the norm to
+    /// the head shape -- which an engine without a device broadcast under a gradient tape tiled on the host, a device
+    /// round trip per call.
+    /// </remarks>
     private Tensor<T> NormalizeHeads(Tensor<T> heads, double scale, int[] shape)
     {
-        int last = heads.Shape.Length - 1;
-        var sumSquares = Engine.ReduceSum(Engine.TensorMultiply(heads, heads), new[] { last }, keepDims: true);
-        var norm = Engine.TensorSqrt(Engine.TensorAddScalar(sumSquares, NumOps.FromDouble(QueryKeyNormEpsilon)));
-        var unit = Engine.TensorDivide(heads, Engine.TensorBroadcastTo(norm, heads._shape));
-        if (scale != 1.0) unit = Engine.TensorMultiplyScalar(unit, NumOps.FromDouble(scale));
+        int width = heads.Shape[heads.Shape.Length - 1];
+        var normalized = Engine.RMSNorm(heads, UnitHeadGain(width), QueryKeyNormEpsilon / width, out _);
+        var unit = Engine.TensorMultiplyScalar(normalized, NumOps.FromDouble(scale / Math.Sqrt(width)));
         return Engine.Reshape(unit, shape);
+    }
+
+    /// <summary>The constant unit gain of the query/key normalization; not a parameter, it is never trained.</summary>
+    private Tensor<T>? _unitHeadGain;
+
+    private Tensor<T> UnitHeadGain(int width)
+    {
+        if (_unitHeadGain is { } gain && gain.Length == width) return gain;
+        var created = new Tensor<T>([width]);
+        created.Fill(NumOps.One);
+        _unitHeadGain = created;
+        return created;
     }
 
     /// <summary>The scan output's per-head RMSNorm with the shared gain, back in the output's own shape.</summary>

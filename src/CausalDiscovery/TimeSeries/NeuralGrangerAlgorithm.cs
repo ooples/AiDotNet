@@ -186,7 +186,7 @@ public class NeuralGrangerAlgorithm<T> : TimeSeriesCausalBase<T>
     /// <summary>
     /// Applies the group-lasso proximal map to all lagged first-layer weights for each input series.
     /// </summary>
-private Tensor<T> ApplyGroupLassoProximal(Tensor<T> weights, int variableCount, int hiddenUnits, double threshold)
+    private Tensor<T> ApplyGroupLassoProximal(Tensor<T> weights, int variableCount, int hiddenUnits, double threshold)
     {
         if (threshold <= 0) return weights;
 
