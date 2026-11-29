@@ -1353,9 +1353,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // evaluation loss measured 2.52 -> 1.89 -> 2.19 -> 2.59 -> 2.84 -> 2.81 -> 2.31 -> 1.99 -> 1.75. On
             // PR #2269 the 1-vs-2-step MoreData probe sampled that hump (2.4497 against an untrained 1.7548).
             // 5-vs-15 clears it, as for BSVD and ABINet; the 0.5 tolerance is unchanged.
+            // It also trains with dropout 0.1 ahead of a 8192-wide flattened head, so GetLastLoss() is one
+            // dropout draw per step: at the same weights a replay read the training draw 2.60 against an
+            // evaluation loss of 1.76. The memorization probe compared two such draws (1.818 -> 2.243) while
+            // the evaluation loss fell, so it is judged on the evaluation loss, as TOTO is.
             {
                 "TimeMAE",
-                new WarmupIterationOverride(moreDataShort: 5, moreDataLong: 15)
+                new WarmupIterationOverride(moreDataShort: 5, moreDataLong: 15, deterministicMemorizationLoss: true)
             },
         };
 
