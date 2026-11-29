@@ -10596,6 +10596,22 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// on the eager tape: left in evaluation mode, that retry would start out of training mode, pass the same check and
     /// train with dropout off after all.
     /// </remarks>
+    /// <summary>How many custom training steps (<see cref="TrainCustomTapeStep"/> and the custom objective and loss
+    /// steps) are running on this network, counting nested ones.</summary>
+    private int _customStepDepth;
+
+    /// <summary>
+    /// Ends a custom objective or loss step. The outermost step leaves the model in evaluation mode, as
+    /// <c>Train</c> does. A nested step, such as the eager fallback inside a custom tape step, gives the outer step
+    /// back the mode it had. Forcing evaluation mode there left the outer step training with dropout off.
+    /// </summary>
+    private void EndCustomStep(bool outermost, bool wasTraining)
+    {
+        _customStepDepth--;
+        bool mode = !outermost && wasTraining;
+        if (IsTrainingMode != mode) SetTrainingMode(mode);
+    }
+
     private InvalidOperationException TrainingLeftEvaluationMode(string culprit)
     {
         SetTrainingMode(true);
@@ -15942,6 +15958,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // wrapping the forward: the fused session keys its plans on forward.Method, and one wrapper would key them all.
         bool training = IsTrainingMode;
         T result;
+        _customStepDepth++;
         try
         {
             result = TrainCustomTapeStepCore(input, target, forward, loss, optimizer, parameterProvider, sessionPerOptimizer,
@@ -15952,6 +15969,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             if (training && !IsTrainingMode) SetTrainingMode(true);
             throw;
+        }
+        finally
+        {
+            _customStepDepth--;
         }
         if (training && !IsTrainingMode)
             throw TrainingLeftEvaluationMode($"{GetType().Name}'s training objective");
@@ -18572,9 +18593,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
     {
         using var stepArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
-        // Restore the caller's mode rather than forcing evaluation: these steps also run nested (the eager
-        // fallback inside a custom tape step), where forcing it left the outer step in evaluation mode.
+        // Ends in evaluation mode, as Train does, unless nested in another custom step (see EndCustomStep).
         bool wasTraining = IsTrainingMode;
+        bool outermostStep = _customStepDepth++ == 0;
         SetTrainingMode(true);
         try
         {
@@ -18597,7 +18618,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         finally
         {
-            if (IsTrainingMode != wasTraining) SetTrainingMode(wasTraining);
+            EndCustomStep(outermostStep, wasTraining);
         }
     }
 
@@ -18855,9 +18876,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 throw new InvalidOperationException("A custom training objective must return exactly one scalar loss.");
             return result;
         }
-        // Restore the caller's mode rather than forcing evaluation: these steps also run nested (the eager
-        // fallback inside a custom tape step), where forcing it left the outer step in evaluation mode.
+        // Ends in evaluation mode, as Train does, unless nested in another custom step (see EndCustomStep).
         bool wasTraining = IsTrainingMode;
+        bool outermostStep = _customStepDepth++ == 0;
         SetTrainingMode(true);
         T lossValue;
         try
@@ -18870,7 +18891,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         finally
         {
-            if (!wasTraining) SetTrainingMode(false);
+            EndCustomStep(outermostStep, wasTraining);
         }
         double value = NumOps.ToDouble(lossValue);
         if (double.IsNaN(value) || double.IsInfinity(value))
@@ -18914,9 +18935,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         Func<Tensor<T>, Tensor<T>, Tensor<T>> computeObjective,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
     {
-        // Restore the caller's mode rather than forcing evaluation: these steps also run nested (the eager
-        // fallback inside a custom tape step), where forcing it left the outer step in evaluation mode.
+        // Ends in evaluation mode, as Train does, unless nested in another custom step (see EndCustomStep).
         bool wasTraining = IsTrainingMode;
+        bool outermostStep = _customStepDepth++ == 0;
         SetTrainingMode(true);
         try
         {
@@ -18951,7 +18972,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         finally
         {
-            if (IsTrainingMode != wasTraining) SetTrainingMode(wasTraining);
+            EndCustomStep(outermostStep, wasTraining);
         }
     }
 

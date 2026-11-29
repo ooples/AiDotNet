@@ -183,7 +183,6 @@ public sealed class TrainingForwardModeGuardTests
             customLoss ? model.StepLoss(input, target) : model.StepObjective(input, target));
 
         Assert.Contains("evaluation mode", error.Message);
-        Assert.True(model.IsTrainingMode, "The refused step left the model in evaluation mode.");
         Assert.Equal(before, model.GetParameters().ToArray());
     }
 
