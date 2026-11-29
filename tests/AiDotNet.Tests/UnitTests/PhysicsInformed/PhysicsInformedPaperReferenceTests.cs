@@ -1542,7 +1542,7 @@ public class PhysicsInformedPaperReferenceTests
             ? new AiDotNet.Optimizers.AdamWOptimizer<float, Tensor<float>, Tensor<float>>(null)
             : new AiDotNet.Optimizers.AdamOptimizer<float, Tensor<float>, Tensor<float>>(null);
         probe.Deserialize(optimizer.Serialize());
-        byte[] payload = probe.PeekPendingFusedOptimizerState()
+        byte[] payload = probe.PeekPendingFusedOptimizerState()?.ToArray()
             ?? throw new InvalidOperationException("Serialized optimizer did not contain a pending fused optimizer plan state.");
         using var payloadReader = new System.IO.BinaryReader(new System.IO.MemoryStream(payload), System.Text.Encoding.UTF8);
         byte[] magic = payloadReader.ReadBytes(4);
