@@ -10567,19 +10567,38 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private Tensor<T> GuardedTrainingForward(Tensor<T> input)
     {
         bool training = IsTrainingMode;
-        var output = ForwardForTraining(input);
-        if (training && !IsTrainingMode)
+        Tensor<T> output;
+        try
         {
-            // Put the mode back before refusing. The fused compiled step catches every exception and retries the step
-            // on the eager tape; left in evaluation mode, that retry would start out of training mode, pass this check
-            // and train with dropout off after all.
-            SetTrainingMode(true);
-            throw new InvalidOperationException(
-                $"{GetType().Name}.ForwardForTraining switched the model to evaluation mode, which turns dropout and every "
-                + "other training-only behaviour off for the rest of training. Run the training forward without the "
-                + "inference path's SetTrainingMode(false), or restore the mode before returning.");
+            output = ForwardForTraining(input);
         }
+        catch
+        {
+            // A forward that switches to evaluation mode and then fails must not hand the retry an evaluation-mode model.
+            if (training && !IsTrainingMode) SetTrainingMode(true);
+            throw;
+        }
+        if (training && !IsTrainingMode)
+            throw TrainingLeftEvaluationMode($"{GetType().Name}.ForwardForTraining");
         return output;
+    }
+
+    /// <summary>
+    /// Puts the model back in training mode and builds the error refusing a training step that switched it to
+    /// evaluation mode.
+    /// </summary>
+    /// <remarks>
+    /// The mode goes back before the refusal because the fused compiled step catches every exception and retries the step
+    /// on the eager tape: left in evaluation mode, that retry would start out of training mode, pass the same check and
+    /// train with dropout off after all.
+    /// </remarks>
+    private InvalidOperationException TrainingLeftEvaluationMode(string culprit)
+    {
+        SetTrainingMode(true);
+        return new InvalidOperationException(
+            $"{culprit} switched the model to evaluation mode, which turns dropout and every other training-only "
+            + "behaviour off for the rest of training. Run it without the inference path's SetTrainingMode(false), or "
+            + "restore the mode before returning.");
     }
 
     public virtual Tensor<T> ForwardForTraining(Tensor<T> input)
@@ -15918,16 +15937,20 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // check GuardedTrainingForward makes on the standard step is made here around the whole step instead. Not by
         // wrapping the forward: the fused session keys its plans on forward.Method, and one wrapper would key them all.
         bool training = IsTrainingMode;
-        var result = TrainCustomTapeStepCore(input, target, forward, loss, optimizer, parameterProvider, sessionPerOptimizer,
-            closureObjective, verifyReplayAgreement, warmupKey, eagerFallback, clipCustomObjective, eagerReason, deferredLoss);
-        if (training && !IsTrainingMode)
+        T result;
+        try
         {
-            SetTrainingMode(true);
-            throw new InvalidOperationException(
-                $"{GetType().Name}'s training objective switched the model to evaluation mode, which turns dropout and every "
-                + "other training-only behaviour off for the rest of training. Run the objective's forward without the "
-                + "inference path's SetTrainingMode(false), or restore the mode before returning.");
+            result = TrainCustomTapeStepCore(input, target, forward, loss, optimizer, parameterProvider, sessionPerOptimizer,
+                closureObjective, verifyReplayAgreement, warmupKey, eagerFallback, clipCustomObjective, eagerReason,
+                deferredLoss);
         }
+        catch
+        {
+            if (training && !IsTrainingMode) SetTrainingMode(true);
+            throw;
+        }
+        if (training && !IsTrainingMode)
+            throw TrainingLeftEvaluationMode($"{GetType().Name}'s training objective");
         return result;
     }
 
@@ -16654,6 +16677,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             else
             {
             stepTape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
+            try
+            {
             if (FusedReadoutForTraining() is { } fusedReadout)
             {
                 // The readout fuses itself with the loss: its [rows, vocabulary] output is never formed. `output` is
@@ -16680,6 +16705,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // Same declared objective as every other tape-loss path. Wiring only some of them left the
             // composite inert for whichever path a model happened to take - ABCNet took this one.
             lossTensor = ApplyCompositeObjective(loss.ComputeTapeLoss(output, expected), input);
+            }
+            }
+            catch
+            {
+                // The tape sets the thread's current tape until disposed; a throw before the using below would leave
+                // later work on this thread recording onto it.
+                stepTape.Dispose();
+                throw;
             }
             }
             using var tape = stepTape;
@@ -18372,17 +18405,25 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         try
         {
             // A declined compiled attempt runs the original eager step without trying the session again.
+            // computeLoss runs outside GuardedTrainingForward, so it is checked here, before its gradients are taken.
+            Tensor<T> CheckedLoss(Tensor<T> prediction)
+            {
+                var lossValue = computeLoss(prediction);
+                if (!IsTrainingMode) throw TrainingLeftEvaluationMode($"{GetType().Name}'s custom loss");
+                return lossValue;
+            }
+
             return StepOnSharedTape(
-                () => computeLoss(GuardedTrainingForward(input)),
+                () => CheckedLoss(GuardedTrainingForward(input)),
                 optimizer ?? GetOrCreateBaseOptimizer(),
                 input,
                 input,
                 (inp, _) => GuardedTrainingForward(inp),
-                (pred, _) => computeLoss(pred));
+                (pred, _) => CheckedLoss(pred));
         }
         finally
         {
-            if (!wasTraining) SetTrainingMode(false);
+            if (IsTrainingMode != wasTraining) SetTrainingMode(wasTraining);
         }
     }
 
@@ -18709,6 +18750,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 EnsureLayerRandomSeedsWired();
                 var result = computeObjective(currentInput, currentExpected);
+                // Without compilation this path runs outside TrainCustomTapeStep's check; refuse before any gradient.
+                if (!IsTrainingMode) throw TrainingLeftEvaluationMode($"{GetType().Name}'s training objective");
                 if (result is null || result.Length != 1)
                     throw new InvalidOperationException("A custom training objective must return exactly one scalar loss.");
                 double value = NumOps.ToDouble(result[0]);
@@ -18734,7 +18777,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         finally
         {
-            if (!wasTraining) SetTrainingMode(false);
+            if (IsTrainingMode != wasTraining) SetTrainingMode(wasTraining);
         }
     }
 
