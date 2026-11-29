@@ -5046,7 +5046,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 {
                     var tensor = declared[i].Tensor;
                     if (tensor is not null && tensor.StreamingPoolHandle >= 0)
-                        WeightRegistry.Materialize(tensor);
+                        WeightRegistry.MaterializeForForward(tensor, Engine);
                 }
             }
             else if (GetSubLayers().Count == 0)
@@ -5056,7 +5056,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 {
                     var tensor = own[i];
                     if (tensor is not null && tensor.StreamingPoolHandle >= 0)
-                        WeightRegistry.Materialize(tensor);
+                        WeightRegistry.MaterializeForForward(tensor, Engine);
                 }
             }
         }
