@@ -173,7 +173,21 @@ public class StreamingExactGradClipAndCheckpointingTests
         layer.SetParameters(p);
     }
 
-    private static FeedForwardNeuralNetwork<float> CreateMultiSegmentMlp(int seed, double maxGradNorm = 0.5)
+    /// <summary>A feed-forward network whose host staging budget is fixed, to drive the automatic clip-mode selection.</summary>
+    private sealed class FixedStagingBudgetFeedForward : FeedForwardNeuralNetwork<float>
+    {
+        private readonly long _budgetBytes;
+
+        public FixedStagingBudgetFeedForward(NeuralNetworkArchitecture<float> arch, FeedForwardNeuralNetworkOptions options, long budgetBytes)
+            : base(arch, lossFunction: new MeanSquaredErrorLoss<float>(), options: options)
+        {
+            _budgetBytes = budgetBytes;
+        }
+
+        internal override long StagingMemoryBudgetBytes() => _budgetBytes;
+    }
+
+    private static FeedForwardNeuralNetwork<float> CreateMultiSegmentMlp(int seed, double maxGradNorm = 0.5, long? stagingBudgetBytes = null)
     {
         var rng = RandomHelper.CreateSeededRandom(seed);
         var layers = new List<ILayer<float>>
@@ -192,16 +206,20 @@ public class StreamingExactGradClipAndCheckpointingTests
             outputSize: OutputDim,
             layers: layers);
 
-        return new FeedForwardNeuralNetwork<float>(
-            arch,
-            lossFunction: new MeanSquaredErrorLoss<float>(),
-            options: new FeedForwardNeuralNetworkOptions { MaxGradNorm = maxGradNorm });
+        var options = new FeedForwardNeuralNetworkOptions { MaxGradNorm = maxGradNorm };
+        return stagingBudgetBytes is long budget
+            ? new FixedStagingBudgetFeedForward(arch, options, budget)
+            : new FeedForwardNeuralNetwork<float>(arch, lossFunction: new MeanSquaredErrorLoss<float>(), options: options);
     }
 
     private static IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>> CreateOptimizerByName(
         string optimizerKind,
-        int epochs = 1)
+        int epochs = 1,
+        double maxGradNorm = 0.0)
     {
+        // The optimizer's MaxGradientNorm is the clip threshold the network's streaming step runs with (0 = no clipping).
+        bool clip = maxGradNorm > 0.0;
+        double clipNorm = clip ? maxGradNorm : GradientClippingHelper.DefaultMaxNorm;
         return optimizerKind switch
         {
             "AdamW" => new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(null, new AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>>
@@ -212,7 +230,8 @@ public class StreamingExactGradClipAndCheckpointingTests
                 BatchSize = BatchSize,
                 UseAdaptiveLearningRate = false,
                 UseEarlyStopping = false,
-                EnableGradientClipping = false,
+                EnableGradientClipping = clip,
+                MaxGradientNorm = clipNorm,
             }),
             "Lion" => new LionOptimizer<float, Tensor<float>, Tensor<float>>(null, new LionOptimizerOptions<float, Tensor<float>, Tensor<float>>
             {
@@ -222,7 +241,8 @@ public class StreamingExactGradClipAndCheckpointingTests
                 BatchSize = BatchSize,
                 UseAdaptiveLearningRate = false,
                 UseEarlyStopping = false,
-                EnableGradientClipping = false,
+                EnableGradientClipping = clip,
+                MaxGradientNorm = clipNorm,
             }),
             "SGD" => new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null, new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
             {
@@ -231,7 +251,8 @@ public class StreamingExactGradClipAndCheckpointingTests
                 BatchSize = BatchSize,
                 UseAdaptiveLearningRate = false,
                 UseEarlyStopping = false,
-                EnableGradientClipping = false,
+                EnableGradientClipping = clip,
+                MaxGradientNorm = clipNorm,
             }),
             "RMSProp" => new RootMeanSquarePropagationOptimizer<float, Tensor<float>, Tensor<float>>(null, new RootMeanSquarePropagationOptimizerOptions<float, Tensor<float>, Tensor<float>>
             {
@@ -240,7 +261,8 @@ public class StreamingExactGradClipAndCheckpointingTests
                 BatchSize = BatchSize,
                 UseAdaptiveLearningRate = false,
                 UseEarlyStopping = false,
-                EnableGradientClipping = false,
+                EnableGradientClipping = clip,
+                MaxGradientNorm = clipNorm,
             }),
             "Adam8Bit" => new Adam8BitOptimizer<float, Tensor<float>, Tensor<float>>(null, new Adam8BitOptimizerOptions<float, Tensor<float>, Tensor<float>>
             {
@@ -250,7 +272,8 @@ public class StreamingExactGradClipAndCheckpointingTests
                 BatchSize = BatchSize,
                 UseAdaptiveLearningRate = false,
                 UseEarlyStopping = false,
-                EnableGradientClipping = false,
+                EnableGradientClipping = clip,
+                MaxGradientNorm = clipNorm,
             }),
             _ => throw new ArgumentOutOfRangeException(nameof(optimizerKind), optimizerKind, "Unsupported optimizer family."),
         };
@@ -300,29 +323,29 @@ public class StreamingExactGradClipAndCheckpointingTests
     }
 
     [Theory]
-    [InlineData("AdamW", StreamingGradientClipMode.ExactStagedGlobalNorm)]
-    [InlineData("AdamW", StreamingGradientClipMode.ExactHostStagedGlobalNorm)]
-    [InlineData("AdamW", StreamingGradientClipMode.ExactTwoPassCheckpointed)]
-    [InlineData("Lion", StreamingGradientClipMode.ExactStagedGlobalNorm)]
-    [InlineData("Lion", StreamingGradientClipMode.ExactHostStagedGlobalNorm)]
-    [InlineData("SGD", StreamingGradientClipMode.ExactStagedGlobalNorm)]
-    [InlineData("SGD", StreamingGradientClipMode.ExactTwoPassCheckpointed)]
-    [InlineData("RMSProp", StreamingGradientClipMode.ExactStagedGlobalNorm)]
-    [InlineData("Adam8Bit", StreamingGradientClipMode.ExactStagedGlobalNorm)]
-    [InlineData("Adam8Bit", StreamingGradientClipMode.ExactHostStagedGlobalNorm)]
-    public async Task FitStreaming_50xSingleStepSpike_ClipsCurrentStepExactlyAndMatchesUnstreamedReference(
+    [InlineData("AdamW", "ExactStagedGlobalNorm")]
+    [InlineData("AdamW", "ExactHostStagedGlobalNorm")]
+    [InlineData("AdamW", "ExactTwoPassCheckpointed")]
+    [InlineData("Lion", "ExactStagedGlobalNorm")]
+    [InlineData("Lion", "ExactHostStagedGlobalNorm")]
+    [InlineData("SGD", "ExactStagedGlobalNorm")]
+    [InlineData("SGD", "ExactTwoPassCheckpointed")]
+    [InlineData("RMSProp", "ExactStagedGlobalNorm")]
+    [InlineData("Adam8Bit", "ExactStagedGlobalNorm")]
+    [InlineData("Adam8Bit", "ExactHostStagedGlobalNorm")]
+    public async Task BuildAsync_StreamingLoader_50xSingleStepSpike_ClipsCurrentStepExactlyAndMatchesUnstreamedReference(
         string optimizerKind,
-        StreamingGradientClipMode clipMode)
+        string clipModeName)
     {
         const double maxNorm = 0.5;
+        var clipMode = (StreamingGradientClipMode)Enum.Parse(typeof(StreamingGradientClipMode), clipModeName);
         var (sampleX, sampleY, stackedX, stackedY) = CreateCalmThen50xSpikeDataset(seed: 1337);
 
         // Reference: unstreamed, uncheckpointed exact global-norm clipping on identical batch order.
-        // StreamingDataLoader with shuffle: false or fixed seed? FitStreaming shuffles with Seed = 101;
-        // run reference through the exact same StreamingDataLoader order with StreamingTrainingMode.ForceOff.
+        // Both runs shuffle the StreamingDataLoader with Seed = 101; the reference runs with StreamingTrainingMode.ForceOff.
         using var refModel = CreateMultiSegmentMlp(seed: 9001, maxGradNorm: maxNorm);
         refModel.StreamingTraining = StreamingTrainingMode.ForceOff;
-        var refOptimizer = CreateOptimizerByName(optimizerKind, epochs: 1);
+        var refOptimizer = CreateOptimizerByName(optimizerKind, epochs: 1, maxGradNorm: maxNorm);
         var refLoader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
             sampleX.Length,
             (idx, _) => Task.FromResult((sampleX[idx], sampleY[idx])),
@@ -332,17 +355,15 @@ public class StreamingExactGradClipAndCheckpointingTests
             .ConfigureModel(refModel)
             .ConfigureOptimizer(refOptimizer)
             .ConfigureDataLoader(refLoader)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
-            {
-                Seed = 101,
-                MaxGradientNorm = maxNorm,
-            })
+            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 101 })
             .BuildAsync();
 
-        // Candidate: FitStreamingAsync with ForceOn + checkpointed segments + exact current-step clipMode.
+        // Candidate: the same streaming-loader build with ForceOn, checkpointed segments and the clip mode under test.
         using var streamModel = CreateMultiSegmentMlp(seed: 9001, maxGradNorm: maxNorm);
         streamModel.EnableGradientCheckpointing(segmentSize: 1);
-        var streamOptimizer = CreateOptimizerByName(optimizerKind, epochs: 1);
+        streamModel.StreamingTraining = StreamingTrainingMode.ForceOn;
+        streamModel.StreamingGradientClipMode = clipMode;
+        var streamOptimizer = CreateOptimizerByName(optimizerKind, epochs: 1, maxGradNorm: maxNorm);
         var streamLoader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
             sampleX.Length,
             (idx, _) => Task.FromResult((sampleX[idx], sampleY[idx])),
@@ -351,18 +372,13 @@ public class StreamingExactGradClipAndCheckpointingTests
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(streamModel)
             .ConfigureOptimizer(streamOptimizer)
-            .FitStreamingAsync(
-                streamLoader,
-                new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
-                {
-                    Seed = 101,
-                    GradientClipMode = clipMode,
-                    MaxGradientNorm = maxNorm,
-                });
+            .ConfigureDataLoader(streamLoader)
+            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 101 })
+            .BuildAsync();
 
         Assert.NotNull(result);
         Assert.Equal(StreamingTrainingMode.ForceOn, streamModel.StreamingTraining);
-        Assert.Equal(clipMode, streamModel.StreamingGradientClipMode);
+        Assert.Equal(clipMode, streamModel.LastSelectedStreamingClipMode);
         Assert.False(streamModel.FastApproxGradClip);
 
         var refParams = refModel.GetParameters().ToArray();
@@ -397,35 +413,33 @@ public class StreamingExactGradClipAndCheckpointingTests
     }
 
     [Theory]
-    [InlineData("AdamW", StreamingGradientClipMode.ExactStagedGlobalNorm)]
-    [InlineData("Lion", StreamingGradientClipMode.ExactHostStagedGlobalNorm)]
-    [InlineData("SGD", StreamingGradientClipMode.ExactTwoPassCheckpointed)]
-    [InlineData("RMSProp", StreamingGradientClipMode.ExactStagedGlobalNorm)]
-    [InlineData("Adam8Bit", StreamingGradientClipMode.ExactStagedGlobalNorm)]
+    [InlineData("AdamW", "ExactStagedGlobalNorm")]
+    [InlineData("Lion", "ExactHostStagedGlobalNorm")]
+    [InlineData("SGD", "ExactTwoPassCheckpointed")]
+    [InlineData("RMSProp", "ExactStagedGlobalNorm")]
+    [InlineData("Adam8Bit", "ExactStagedGlobalNorm")]
     public async Task BuildAsync_WithGradientCheckpointing_50xSingleStepSpike_MatchesUncheckpointedReference(
         string optimizerKind,
-        StreamingGradientClipMode clipMode)
+        string clipModeName)
     {
         const double maxNorm = 0.5;
+        var clipMode = (StreamingGradientClipMode)Enum.Parse(typeof(StreamingGradientClipMode), clipModeName);
         var (_, _, stackedX, stackedY) = CreateCalmThen50xSpikeDataset(seed: 2026);
 
         using var refModel = CreateMultiSegmentMlp(seed: 4242, maxGradNorm: maxNorm);
         refModel.StreamingTraining = StreamingTrainingMode.ForceOff;
-        var refOptimizer = CreateOptimizerByName(optimizerKind, epochs: 1);
+        var refOptimizer = CreateOptimizerByName(optimizerKind, epochs: 1, maxGradNorm: maxNorm);
 
         // Reference runs through the same in-memory direct minibatch order with checkpointing disabled.
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(refModel)
             .ConfigureOptimizer(refOptimizer)
-            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions
-            {
-                Enabled = false,
-                MaxGradientNorm = maxNorm,
-            })
+            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions { Enabled = false })
             .BuildAsync(stackedX, stackedY);
 
         using var ckptModel = CreateMultiSegmentMlp(seed: 4242, maxGradNorm: maxNorm);
-        var ckptOptimizer = CreateOptimizerByName(optimizerKind, epochs: 1);
+        ckptModel.StreamingGradientClipMode = clipMode;
+        var ckptOptimizer = CreateOptimizerByName(optimizerKind, epochs: 1, maxGradNorm: maxNorm);
 
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(ckptModel)
@@ -434,8 +448,6 @@ public class StreamingExactGradClipAndCheckpointingTests
             {
                 Enabled = true,
                 CheckpointEveryNLayers = 1,
-                GradientClipMode = clipMode,
-                MaxGradientNorm = maxNorm,
             })
             .BuildAsync(stackedX, stackedY);
 
@@ -462,7 +474,7 @@ public class StreamingExactGradClipAndCheckpointingTests
     }
 
     [Fact]
-    public async Task AdaptiveEmaClamped_ExplicitOptIn_EnforcesPerSegmentSafetyCeilingOn50xSpike()
+    public async Task FastApproxGradClip_ExplicitOptIn_EnforcesPerSegmentSafetyCeilingOn50xSpike()
     {
         const double maxNorm = 0.25;
         const double lr = 0.05;
@@ -470,6 +482,8 @@ public class StreamingExactGradClipAndCheckpointingTests
 
         using var model = CreateMultiSegmentMlp(seed: 5150, maxGradNorm: maxNorm);
         model.EnableGradientCheckpointing(segmentSize: 1);
+        model.StreamingTraining = StreamingTrainingMode.ForceOn;
+        model.FastApproxGradClip = true;
         var sgd = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
             new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
             {
@@ -478,7 +492,8 @@ public class StreamingExactGradClipAndCheckpointingTests
                 BatchSize = BatchSize,
                 UseAdaptiveLearningRate = false,
                 UseEarlyStopping = false,
-                EnableGradientClipping = false,
+                EnableGradientClipping = true,
+                MaxGradientNorm = maxNorm,
             });
 
         // Train 5 calm batches first so the EMA norm settles near a small calm value (~0.2),
@@ -495,12 +510,10 @@ public class StreamingExactGradClipAndCheckpointingTests
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(sgd)
-                    .FitStreamingAsync(calmLoader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
-                    {
-                        Seed = 1,
-                        GradientClipMode = StreamingGradientClipMode.AdaptiveEmaClamped,
-                        MaxGradientNorm = maxNorm,
-                    });
+                    .ConfigureDataLoader(calmLoader)
+                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1 })
+                    .BuildAsync();
+                Assert.Equal(StreamingGradientClipMode.AdaptiveEmaClamped, model.LastSelectedStreamingClipMode);
             }
             else
             {
@@ -518,8 +531,8 @@ public class StreamingExactGradClipAndCheckpointingTests
         var beforeSpike = model.GetParameters().ToArray();
 
         // Now hit batch 5 (the 50x spike). Without the per-segment safety ceiling, stale calm EMA < maxNorm
-        // yielded clipScale = 1.0 and updated parameters unclipped. With the per-segment ceiling, every segment's
-        // L2 update norm is bounded by lr * maxNorm (4 segments -> global delta L2 <= sqrt(4) * lr * maxNorm = 0.025).
+        // yielded clipScale = 1.0 and updated parameters unclipped. With the safety ceiling, every gradient tensor's
+        // SGD update has L2 norm <= lr * maxNorm, so the global step is <= sqrt(tensor count) * lr * maxNorm.
         var spikeX = new Tensor<float>(new[] { BatchSize, InputDim });
         var spikeY = new Tensor<float>(new[] { BatchSize, OutputDim });
         for (int r = 0; r < BatchSize; r++)
@@ -540,9 +553,11 @@ public class StreamingExactGradClipAndCheckpointingTests
         }
 
         double deltaNorm = Math.Sqrt(deltaNormSq);
-        // 3 checkpointed segments (Layers[0..2]) + 2 trailing readout parameter tensors (Layers[3] weight and bias)
-        // = 5 independently-clamped groups, each bounded by lr * maxNorm = 0.0125 (vs >10.0 unclipped on a 50x spike).
-        double theoreticalSegmentCeiling = Math.Sqrt(5.0) * lr * maxNorm * 1.02;
+        // The ceiling is per gradient tensor, independent of checkpoint segments: 4 dense layers x (weight, bias) = 8
+        // independently-clamped tensors, each bounded by lr * maxNorm = 0.0125 (vs >10.0 unclipped on a 50x spike).
+        int clampedTensors = model.Layers.Sum(l => l is ITrainableLayer<float> t ? t.GetTrainableParameters().Count : 0);
+        Assert.Equal(8, clampedTensors);
+        double theoreticalSegmentCeiling = Math.Sqrt(clampedTensors) * lr * maxNorm * 1.02;
         Assert.True(deltaNorm <= theoreticalSegmentCeiling,
             $"AdaptiveEmaClamped failed to clamp 50x single-step spike: parameter step norm {deltaNorm:F6} exceeded ceiling {theoreticalSegmentCeiling:F6}.");
     }
@@ -562,38 +577,54 @@ public class StreamingExactGradClipAndCheckpointingTests
     }
 
     [Fact]
-    public void StreamingAndCheckpointingOptions_Validate_RejectsInvalidClipModesAndMaxGradientNorms()
+    public async Task AutoClipSelection_StagedGradientsOverHostBudget_RunsExactTwoPassAndMatchesStagedRun()
     {
-        var badStreamingNorm = new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { MaxGradientNorm = -1.0 };
-        Assert.ThrowsAny<ArgumentException>(() => badStreamingNorm.Validate());
+        const double maxNorm = 0.5;
+        var (_, _, stackedX, stackedY) = CreateCalmThen50xSpikeDataset(seed: 4096);
 
-        var nanStreamingNorm = new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { MaxGradientNorm = double.NaN };
-        Assert.ThrowsAny<ArgumentException>(() => nanStreamingNorm.Validate());
+        // Staging fits: the exact staged mode is kept.
+        using var stagedModel = CreateMultiSegmentMlp(seed: 8080, maxGradNorm: maxNorm, stagingBudgetBytes: long.MaxValue);
+        stagedModel.StreamingTraining = StreamingTrainingMode.ForceOn;
+        await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(stagedModel)
+            .ConfigureOptimizer(CreateOptimizerByName("AdamW", epochs: 1, maxGradNorm: maxNorm))
+            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions { Enabled = true, CheckpointEveryNLayers = 1 })
+            .BuildAsync(stackedX, stackedY);
+        Assert.Equal(StreamingGradientClipMode.ExactStagedGlobalNorm, stagedModel.LastSelectedStreamingClipMode);
 
-        var badStreamingMode = new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+        // Staging does not fit: the step switches to the exact two-pass mode on its own, with the same result.
+        using var tightModel = CreateMultiSegmentMlp(seed: 8080, maxGradNorm: maxNorm, stagingBudgetBytes: 0);
+        tightModel.StreamingTraining = StreamingTrainingMode.ForceOn;
+        await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(tightModel)
+            .ConfigureOptimizer(CreateOptimizerByName("AdamW", epochs: 1, maxGradNorm: maxNorm))
+            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions { Enabled = true, CheckpointEveryNLayers = 1 })
+            .BuildAsync(stackedX, stackedY);
+        Assert.Equal(StreamingGradientClipMode.ExactTwoPassCheckpointed, tightModel.LastSelectedStreamingClipMode);
+        Assert.Equal(StreamingGradientClipMode.ExactStagedGlobalNorm, tightModel.StreamingGradientClipMode);
+
+        var stagedParams = stagedModel.GetParameters().ToArray();
+        var tightParams = tightModel.GetParameters().ToArray();
+        Assert.Equal(stagedParams.Length, tightParams.Length);
+        float maxDiff = 0.0f;
+        for (int i = 0; i < stagedParams.Length; i++)
         {
-            GradientClipMode = (StreamingGradientClipMode)999,
-        };
-        Assert.ThrowsAny<ArgumentException>(() => badStreamingMode.Validate());
+            Assert.False(float.IsNaN(tightParams[i]) || float.IsInfinity(tightParams[i]));
+            maxDiff = Math.Max(maxDiff, Math.Abs(stagedParams[i] - tightParams[i]));
+        }
 
-        var zeroDisablesClipping = new GradientCheckpointingOptions { MaxGradientNorm = 0.0 };
-        zeroDisablesClipping.Validate();
-
-        var badCkptNorm = new GradientCheckpointingOptions { MaxGradientNorm = -0.25 };
-        Assert.Throws<ArgumentOutOfRangeException>(() => badCkptNorm.Validate());
-
-        var infMemNorm = new TrainingMemoryConfig { MaxGradientNorm = double.PositiveInfinity };
-        Assert.Throws<ArgumentOutOfRangeException>(() => infMemNorm.Validate());
+        Assert.True(maxDiff <= 1e-5f, $"Auto-selected two-pass clipping diverged from the staged run: maxDiff = {maxDiff:E4}.");
     }
 
     [Theory]
-    [InlineData(StreamingTrainingMode.Auto, StreamingGradientClipMode.ExactStagedGlobalNorm)]
-    [InlineData(StreamingTrainingMode.ForceOn, StreamingGradientClipMode.ExactStagedGlobalNorm)]
-    [InlineData(StreamingTrainingMode.ForceOn, StreamingGradientClipMode.ExactTwoPassCheckpointed)]
+    [InlineData(StreamingTrainingMode.Auto, "ExactStagedGlobalNorm")]
+    [InlineData(StreamingTrainingMode.ForceOn, "ExactStagedGlobalNorm")]
+    [InlineData(StreamingTrainingMode.ForceOn, "ExactTwoPassCheckpointed")]
     public async Task CheckpointedSharedLoopedParameters_AcrossMultipleSegments_MatchUncheckpointedParity(
         StreamingTrainingMode streamingMode,
-        StreamingGradientClipMode clipMode)
+        string clipModeName)
     {
+        var clipMode = (StreamingGradientClipMode)Enum.Parse(typeof(StreamingGradientClipMode), clipModeName);
         static NeuralNetwork<float> BuildLoopedSharedNetwork(int seed)
         {
             var rng = RandomHelper.CreateSeededRandom(seed);
@@ -645,32 +676,30 @@ public class StreamingExactGradClipAndCheckpointingTests
 
         using var refNet = BuildLoopedSharedNetwork(seed: 808);
         refNet.StreamingTraining = StreamingTrainingMode.ForceOff;
-        var refOpt = CreateOptimizerByName("AdamW", epochs: 2);
+        var refOpt = CreateOptimizerByName("AdamW", epochs: 2, maxGradNorm: 1.0);
 
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(refNet)
             .ConfigureOptimizer(refOpt)
-            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions
+            .ConfigureMemoryManagement(new TrainingMemoryConfig
             {
-                Enabled = false,
-                MaxGradientNorm = 1.0,
+                UseGradientCheckpointing = false,
                 RetainLastStepGradients = true,
             })
             .BuildAsync(x, y);
 
         using var ckptNet = BuildLoopedSharedNetwork(seed: 808);
         ckptNet.StreamingTraining = streamingMode;
-        var ckptOpt = CreateOptimizerByName("AdamW", epochs: 2);
+        ckptNet.StreamingGradientClipMode = clipMode;
+        var ckptOpt = CreateOptimizerByName("AdamW", epochs: 2, maxGradNorm: 1.0);
 
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(ckptNet)
             .ConfigureOptimizer(ckptOpt)
-            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions
+            .ConfigureMemoryManagement(new TrainingMemoryConfig
             {
-                Enabled = true,
+                UseGradientCheckpointing = true,
                 CheckpointEveryNLayers = 2,
-                GradientClipMode = clipMode,
-                MaxGradientNorm = 1.0,
                 RetainLastStepGradients = true,
             })
             .BuildAsync(x, y);
@@ -724,7 +753,7 @@ public class StreamingExactGradClipAndCheckpointingTests
             for (int o = 0; o < OutputDim; o++) y[new[] { r, o }] = (float)(rng.NextDouble() - 0.5);
         }
 
-        var opt = CreateOptimizerByName("AdamW", epochs: 1);
+        var opt = CreateOptimizerByName("AdamW", epochs: 1, maxGradNorm: 1.0);
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(deferredNet)
             .ConfigureOptimizer(opt)
@@ -732,7 +761,6 @@ public class StreamingExactGradClipAndCheckpointingTests
             {
                 Enabled = true,
                 CheckpointEveryNLayers = 0, // Auto sqrt(N) while Layers.Count == 0.
-                MaxGradientNorm = 1.0,
             })
             .BuildAsync(x, y);
 

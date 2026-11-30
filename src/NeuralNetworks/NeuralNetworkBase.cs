@@ -15492,10 +15492,22 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     private StreamingGradientClipMode SelectStreamingClipMode()
     {
+        var selected = ResolveStreamingClipMode();
+        LastSelectedStreamingClipMode = selected;
+        return selected;
+    }
+
+    private StreamingGradientClipMode ResolveStreamingClipMode()
+    {
         var mode = StreamingGradientClipMode;
         if (mode is not (StreamingGradientClipMode.ExactStagedGlobalNorm or StreamingGradientClipMode.ExactHostStagedGlobalNorm))
             return mode;
         if (GetEffectiveCheckpointSegmentSize(Layers.Count) <= 0)
+            return mode;
+        // Device-staged gradients on a GPU engine live in device memory; a device out-of-memory there is handled by
+        // ForceSinglePassStreamingClipAfterFusedOom moving the mode to host staging. Only host staging is budgeted here.
+        bool stagesOnHost = mode == StreamingGradientClipMode.ExactHostStagedGlobalNorm || Engine is not DirectGpuTensorEngine;
+        if (!stagesOnHost)
             return mode;
         long stagedBytes = PlanningParameterCount * System.Runtime.InteropServices.Marshal.SizeOf(typeof(T));
         return stagedBytes > StagingMemoryBudgetBytes()
@@ -15503,9 +15515,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             : mode;
     }
 
-    // Half of what the GC reports this process can still use: the staged gradients share it with the parameters, the
-    // optimizer state and the step's working set.
-    private static long StagingMemoryBudgetBytes()
+    /// <summary>The clip mode the most recent streaming step ran with (after automatic selection).</summary>
+    internal StreamingGradientClipMode? LastSelectedStreamingClipMode { get; private set; }
+
+    /// <summary>
+    /// Host memory the exact staged clip may use for its staged gradients: half of what the GC reports this process can
+    /// still use, since the staged gradients share it with the parameters, the optimizer state and the step's working set.
+    /// </summary>
+    internal virtual long StagingMemoryBudgetBytes()
     {
 #if NET5_0_OR_GREATER
         var info = GC.GetGCMemoryInfo();
@@ -16325,37 +16342,16 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 {
                     if (pendingSources.Count == 0) return;
 
+                    // The safety ceiling applies per gradient tensor, exactly as the undeferred path does, so the
+                    // clipped values do not depend on how the backward pass groups its gradients (checkpoint segments,
+                    // stream batches): enabling checkpointing must not change the step.
                     bool batchFinite = true;
-                    if (pendingClipGrads.Count > 0)
+                    for (int i = 0; i < pendingClipGrads.Count; i++)
                     {
-                        double segmentNormSq = 0.0;
-                        for (int i = 0; i < pendingClipGrads.Count; i++)
+                        if (!AccumulateSingleNormAndScale(pendingClipGrads[i]))
                         {
-                            segmentNormSq += ComputeStreamingGradNormSquared(pendingClipGrads[i]);
-                        }
-
-                        if (double.IsNaN(segmentNormSq) || double.IsInfinity(segmentNormSq))
-                        {
-                            curNormSq = double.PositiveInfinity;
                             batchFinite = false;
-                        }
-                        else
-                        {
-                            curNormSq += segmentNormSq;
-                            double segmentNorm = Math.Sqrt(segmentNormSq);
-                            double effectiveScale = baseEmaScale;
-                            if (fastClipBound > 0.0 && segmentNorm > fastClipBound)
-                            {
-                                effectiveScale = Math.Min(effectiveScale, fastClipBound / (segmentNorm + 1e-6));
-                            }
-                            if (effectiveScale < 1.0)
-                            {
-                                T segScaleT = NumOps.FromDouble(effectiveScale);
-                                for (int i = 0; i < pendingClipGrads.Count; i++)
-                                {
-                                    ScaleStreamingGradInPlace(pendingClipGrads[i], segScaleT);
-                                }
-                            }
+                            break;
                         }
                     }
 
