@@ -145,16 +145,46 @@ def completed_process(returncode, output=""):
 
 
 class ClockTests(unittest.TestCase):
-    def tearDown(self):
-        rm.REQUESTED_CLOCKS.clear()
+    def setUp(self):
+        gpu = mock.patch.object(rm, "GPU_ID", "GPU-test")
+        gpu.start()
+        self.addCleanup(gpu.stop)
+
+    def test_ambiguous_gpu_never_locks_or_resets_all_devices(self):
+        with mock.patch.object(rm, "GPU_ID", None), mock.patch.object(rm.subprocess, "run") as smi:
+            with self.assertRaisesRegex(RuntimeError, "benchmark GPU UUID"):
+                rm.lock_clocks(1500, None, {})
+            with self.assertRaisesRegex(RuntimeError, "benchmark GPU UUID"):
+                rm.reset_clocks({"sm": {"exitCode": 0}})
+            smi.assert_not_called()
 
     def test_clock_flags(self):
         steady = dict(loadedSamples=5, smMedianMhz=1500, smMinMhz=1495, smMaxMhz=1505, memMedianMhz=7000)
-        self.assertEqual(rm.clock_flags(steady), set())
-        self.assertEqual(rm.clock_flags(dict(steady, smMinMhz=1200)), {"clock-varied"})
-        rm.REQUESTED_CLOCKS["sm"] = 1800
-        self.assertEqual(rm.clock_flags(steady), {"clock-unlocked"})
-        self.assertEqual(rm.clock_flags(dict(loadedSamples=0)), set())
+        self.assertEqual(rm.clock_flags(steady, {}), set())
+        self.assertEqual(rm.clock_flags(dict(steady, smMinMhz=1200), {}), {"clock-varied"})
+        self.assertEqual(rm.clock_flags(steady, {"sm": 1800}), {"clock-unlocked"})
+        self.assertEqual(rm.clock_flags(dict(loadedSamples=0), {}), {"clock-unmeasured"})
+
+    def test_regenerated_rows_use_the_lock_attempt_active_for_that_launch(self):
+        info = {"clockLocks": [
+            {"time": "2026-11-21T07:00:00", "sm": {"mhz": 1500, "exitCode": 1}},
+            {"time": "2026-11-21T09:00:00", "sm": {"mhz": 1500, "exitCode": 0}}]}
+        clocks = dict(loadedSamples=5, smMedianMhz=1500, smMinMhz=1500, smMaxMhz=1500, memMedianMhz=7000)
+        early = dict(started="2026-11-21T08:00:00", clocks=clocks)
+        self.assertEqual(rm.measurement_flags(early, "cuda", info), "clock-lock-refused")
+        self.assertEqual(rm.measurement_flags(dict(early, started="2026-11-21T10:00:00"), "cuda", info), "")
+        self.assertEqual(rm.measurement_flags(dict(early, clocks=None), "cuda", info),
+                         "clock-lock-refused;clock-unmeasured")
+        self.assertEqual(rm.measurement_flags(early, "cpu", info), "")
+        self.assertEqual(rm.measurement_flags({}, "cuda", {}), "clock-unmeasured")
+
+    def test_cuda_table_discloses_refusal_and_missing_clock_evidence(self):
+        rows = launch_rows("gcn", "aidotnet", [1] * 9) + launch_rows("gcn", "torch-compile", [1] * 9)
+        for row in rows:
+            row.update(device="cuda", flags="clock-lock-refused;clock-unmeasured")
+        table = rm.markdown(rm.summarize(rows, 9))
+        self.assertIn("driver refused", table)
+        self.assertIn("no under-load clock measurements", table)
 
     def test_a_refused_lock_still_checks_the_requested_clock(self):
         steady = dict(loadedSamples=5, smMedianMhz=1500, smMinMhz=1495, smMaxMhz=1505, memMedianMhz=7000)
@@ -163,10 +193,9 @@ class ClockTests(unittest.TestCase):
                 mock.patch("builtins.print"):
             rm.lock_clocks(1800, None, result)
         self.assertEqual(result["sm"]["exitCode"], 1)
-        rm.REQUESTED_CLOCKS["sm"] = 1800
-        self.assertEqual(rm.clock_flags(steady), {"clock-unlocked"})
-        rm.REQUESTED_CLOCKS["sm"] = 1510  # refused, but the GPU ran within tolerance: the refusal alone is no flag
-        self.assertEqual(rm.clock_flags(steady), set())
+        self.assertEqual(rm.clock_flags(steady, {"sm": 1800}), {"clock-unlocked"})
+        # A refusal and an observed miss are reported separately.
+        self.assertEqual(rm.clock_flags(steady, {"sm": 1510}), set())
 
     def test_reset_only_the_locks_that_were_taken(self):
         locked = dict(sm=dict(mhz=1800, exitCode=0, output=""), mem=dict(mhz=7001, exitCode=1, output="refused"))
