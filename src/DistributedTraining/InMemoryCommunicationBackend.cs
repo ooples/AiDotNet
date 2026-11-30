@@ -98,6 +98,7 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
     // The _globalLock ensures thread-safe access to the shared dictionaries.
     private static readonly object _globalLock = new object();
     private static readonly Dictionary<string, List<Vector<T>>> _sharedBuffers = new();
+    private static readonly Dictionary<string, (ReductionOperation Operation, Vector<T> Value)> _completedReductions = new();
     private static readonly Dictionary<string, int> _pendingConsumers = new();
     private static readonly Dictionary<string, int> _barrierCounters = new();
     private static readonly Dictionary<string, int> _barrierReleaseCounts = new();
@@ -306,6 +307,7 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
         foreach (var key in buffersToRemove)
         {
             _sharedBuffers.Remove(key);
+            _completedReductions.Remove(key);
         }
 
         var barriersToRemove = _barrierCounters.Keys.Where(k => k.StartsWith($"{environmentId}_")).ToList();
@@ -504,8 +506,12 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
                 if (_sharedBuffers.ContainsKey(bufferId))
                 {
                     var allData = _sharedBuffers[bufferId];
-                    var result = PerformReduction(allData, operation);
-                    result.AsSpan().CopyTo(data.AsWritableSpan());
+                    if (!_completedReductions.TryGetValue(bufferId, out var result) || result.Operation != operation)
+                    {
+                        result = (operation, PerformReduction(allData, operation));
+                        _completedReductions[bufferId] = result;
+                    }
+                    result.Value.AsSpan().CopyTo(data.AsWritableSpan());
                 }
             }
             finally
@@ -517,6 +523,7 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
                     if (remaining == 0)
                     {
                         _sharedBuffers.Remove(bufferId);
+                        _completedReductions.Remove(bufferId);
                         _pendingConsumers.Remove(bufferId);
                     }
                 }
