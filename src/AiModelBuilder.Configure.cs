@@ -1347,21 +1347,39 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// flow AND after any code path that reassigns <c>_model</c> (e.g., the
     /// AutoML path that selects the best candidate).
     /// </summary>
+    // The model this builder last installed a memory configuration on, and that model's own settings from before.
+    private (NeuralNetworks.NeuralNetworkBase<T> Model, NeuralNetworks.NeuralNetworkBase<T>.MemorySettingsSnapshot Settings)?
+        _memorySettingsBeforeBuilder;
+
     private void ApplyGradientCheckpointingFromMemoryConfig()
     {
         if (_model is not NeuralNetworks.NeuralNetworkBase<T> checkpointingTarget)
             return;
 
         if (_memoryConfig is null)
-            return;
+        {
+            // The caller removed the memory configuration: put back what this model had before an earlier build
+            // installed one. A model the builder never configured keeps its own settings.
+            if (_memorySettingsBeforeBuilder is { } installed && ReferenceEquals(installed.Model, checkpointingTarget))
+            {
+                checkpointingTarget.RestoreMemorySettings(installed.Settings);
+            }
 
-        checkpointingTarget.StreamingGradientClipMode = _memoryConfig.GradientClipMode;
+            _memorySettingsBeforeBuilder = null;
+            return;
+        }
+
+        // The configuration object stays the caller's, so it may have changed since ConfigureMemoryManagement validated
+        // it: validate what this build applies, before anything is written to the model.
+        _memoryConfig.Validate();
+
+        if (_memorySettingsBeforeBuilder is not { } captured || !ReferenceEquals(captured.Model, checkpointingTarget))
+        {
+            _memorySettingsBeforeBuilder = (checkpointingTarget, checkpointingTarget.CaptureMemorySettings());
+        }
+
         checkpointingTarget.RetainLastStepGradients = _memoryConfig.RetainLastStepGradients;
         checkpointingTarget.DropGpuActivationCacheEachStep = _memoryConfig.DropGpuActivationCacheEachStep;
-        if (_streamingTrainingOptions?.MaxGradientNorm is null)
-        {
-            checkpointingTarget.SetFacadeMaxGradNormOverride(_memoryConfig.MaxGradientNorm);
-        }
 
         if (_memoryConfig.UseGradientCheckpointing)
         {

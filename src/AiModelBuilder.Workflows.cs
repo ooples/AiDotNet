@@ -1979,10 +1979,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var config = _memoryConfig ?? new Training.Memory.TrainingMemoryConfig();
         config.UseGradientCheckpointing = resolved.Enabled;
         config.CheckpointEveryNLayers = resolved.CheckpointEveryNLayers;
-        config.GradientClipMode = resolved.GradientClipMode;
-        config.MaxGradientNorm = resolved.MaxGradientNorm;
-        config.RetainLastStepGradients = resolved.RetainLastStepGradients;
-        config.DropGpuActivationCacheEachStep = resolved.DropGpuActivationCacheEachStep;
         return ConfigureMemoryManagement(config);
     }
     /// <summary>

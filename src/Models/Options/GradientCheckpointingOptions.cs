@@ -48,10 +48,6 @@ public class GradientCheckpointingOptions : ModelOptions
     {
         Enabled = other.Enabled;
         CheckpointEveryNLayers = other.CheckpointEveryNLayers;
-        GradientClipMode = other.GradientClipMode;
-        MaxGradientNorm = other.MaxGradientNorm;
-        RetainLastStepGradients = other.RetainLastStepGradients;
-        DropGpuActivationCacheEachStep = other.DropGpuActivationCacheEachStep;
     }
 
     /// <summary>Gets or sets whether activation gradient checkpointing is enabled.</summary>
@@ -64,31 +60,8 @@ public class GradientCheckpointingOptions : ModelOptions
     /// <value>Non-negative integer; defaults to <c>0</c> (automatic segment sizing).</value>
     public int CheckpointEveryNLayers { get; set; } = 0;
 
-    /// <summary>
-    /// Gets or sets how global gradient-norm clipping is computed during checkpointed and streaming backward passes.
-    /// </summary>
-    /// <value>Defaults to <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/>.</value>
-    public StreamingGradientClipMode GradientClipMode { get; set; } = StreamingGradientClipMode.ExactStagedGlobalNorm;
-
-    /// <summary>
-    /// Gets or sets an optional global gradient L2 norm clipping threshold (<c>0</c> disables network clipping; <c>null</c> keeps the model/optimizer configuration).
-    /// </summary>
-    public double? MaxGradientNorm { get; set; }
-
-    /// <summary>
-    /// Gets or sets whether streaming steps retain a shadow snapshot of per-parameter gradients for post-step inspection via <c>GetParameterGradients()</c>.
-    /// </summary>
-    /// <value>Defaults to <c>false</c> so streaming steps avoid allocating unscoped shadow copies.</value>
-    public bool RetainLastStepGradients { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets whether the GPU activation cache is dropped at the end of each checkpointed/streaming step when graph capture is not active.
-    /// </summary>
-    /// <value>Defaults to <c>true</c>.</value>
-    public bool DropGpuActivationCacheEachStep { get; set; } = true;
-
     /// <summary>Validates option values and throws if any setting is out of range.</summary>
-    /// <exception cref="ArgumentOutOfRangeException">Any option value is out of range.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><see cref="CheckpointEveryNLayers"/> is negative.</exception>
     public void Validate()
     {
         if (CheckpointEveryNLayers < 0)
@@ -97,22 +70,6 @@ public class GradientCheckpointingOptions : ModelOptions
                 nameof(CheckpointEveryNLayers),
                 CheckpointEveryNLayers,
                 "CheckpointEveryNLayers must be non-negative (0 selects sqrt(layerCount) automatically).");
-        }
-
-        if (!Enum.IsDefined(typeof(StreamingGradientClipMode), GradientClipMode))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(GradientClipMode),
-                GradientClipMode,
-                "GradientClipMode must be a defined StreamingGradientClipMode value.");
-        }
-
-        if (MaxGradientNorm is double maxNorm && (maxNorm < 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm)))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(MaxGradientNorm),
-                maxNorm,
-                "MaxGradientNorm must be a finite, non-negative value when set (0 disables network gradient clipping).");
         }
     }
 }

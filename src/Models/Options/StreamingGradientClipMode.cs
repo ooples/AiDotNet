@@ -16,7 +16,7 @@ namespace AiDotNet.Models.Options;
 /// size of the current step's gradients while still freeing intermediate layer activations early to
 /// save memory.</para>
 /// </remarks>
-public enum StreamingGradientClipMode
+internal enum StreamingGradientClipMode
 {
     /// <summary>
     /// Single backward pass that frees interior segment activations immediately per segment while

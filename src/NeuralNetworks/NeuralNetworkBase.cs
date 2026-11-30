@@ -713,20 +713,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// reciprocal sqrt blows up activations, the chain amplifies).
     /// </para>
     /// </remarks>
-    private double? _facadeMaxGradNormOverride;
-
     [ThreadStatic]
     private static double? t_scopedMaxGradNormOverride;
 
-    internal bool HasExplicitMaxGradNormOverride => _facadeMaxGradNormOverride.HasValue;
-
-    internal double EffectiveMaxGradNormValue =>
-        t_scopedMaxGradNormOverride ?? _facadeMaxGradNormOverride ?? MaxGradNormValue;
-
-    internal void SetFacadeMaxGradNormOverride(double? maxGradNorm)
-    {
-        _facadeMaxGradNormOverride = maxGradNorm;
-    }
+    // The optimizer's clip for the duration of a model step it drives (GradientBasedOptimizerBase.TryModelOwnStep): the
+    // optimizer's MaxGradientNorm is the one public clip setting, so the network clips by it while that step runs.
+    internal double EffectiveMaxGradNormValue => t_scopedMaxGradNormOverride ?? MaxGradNormValue;
 
     internal readonly struct ScopedMaxGradNormOverride : IDisposable
     {
@@ -746,7 +738,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         => new(overrideValue);
 
     public virtual double MaxGradNormValue =>
-        t_scopedMaxGradNormOverride ?? _facadeMaxGradNormOverride ?? NumOps.ToDouble(MaxGradNorm);
+        t_scopedMaxGradNormOverride ?? NumOps.ToDouble(MaxGradNorm);
 
     /// <summary>
     /// Gets whether this model clips each gradient component independently
@@ -5268,13 +5260,42 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// inspection via <see cref="GetParameterGradients"/>. Defaults to <c>false</c> so streaming training avoids
     /// allocating an unscoped shadow copy of all parameter gradients every step.
     /// </summary>
-    public bool RetainLastStepGradients { get; set; } = false;
+    internal bool RetainLastStepGradients { get; set; } = false;
 
     /// <summary>
     /// Gets or sets whether streaming and activation-checkpointed training steps drop the GPU activation cache
     /// at step end when graph capture is not active. Defaults to <c>true</c>.
     /// </summary>
-    public bool DropGpuActivationCacheEachStep { get; set; } = true;
+    internal bool DropGpuActivationCacheEachStep { get; set; } = true;
+
+    /// <summary>The memory settings the builder can install on this model, captured so the builder can put them back
+    /// when its memory configuration is removed.</summary>
+    internal readonly struct MemorySettingsSnapshot
+    {
+        internal MemorySettingsSnapshot(int segmentSize, bool autoSegmentSize, bool retainLastStepGradients,
+            bool dropGpuActivationCacheEachStep)
+        {
+            SegmentSize = segmentSize;
+            AutoSegmentSize = autoSegmentSize;
+            RetainLastStepGradients = retainLastStepGradients;
+            DropGpuActivationCacheEachStep = dropGpuActivationCacheEachStep;
+        }
+
+        internal int SegmentSize { get; }
+        internal bool AutoSegmentSize { get; }
+        internal bool RetainLastStepGradients { get; }
+        internal bool DropGpuActivationCacheEachStep { get; }
+    }
+
+    internal MemorySettingsSnapshot CaptureMemorySettings() => new(_gradientCheckpointingSegmentSize,
+        _autoGradientCheckpointingSegmentSize, RetainLastStepGradients, DropGpuActivationCacheEachStep);
+
+    internal void RestoreMemorySettings(MemorySettingsSnapshot settings)
+    {
+        SetGradientCheckpointingSegmentSize(settings.SegmentSize, settings.AutoSegmentSize);
+        RetainLastStepGradients = settings.RetainLastStepGradients;
+        DropGpuActivationCacheEachStep = settings.DropGpuActivationCacheEachStep;
+    }
 
     private void DropGpuActivationCacheForStreamingOrCheckpointing()
     {
@@ -15446,10 +15467,43 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// two-pass). Only meaningful when streaming is engaged (e.g. <see cref="StreamingTrainingMode.ForceOn"/>).
     /// </summary>
     /// <summary>
-    /// Gets or sets how global gradient-norm clipping is computed during streaming and checkpointed backward passes.
-    /// Defaults to <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/>.
+    /// How global gradient-norm clipping is computed during streaming and checkpointed backward passes. Not a setting:
+    /// it starts exact and device-staged, a committed GPU out-of-memory moves it to host staging, and
+    /// <see cref="SelectStreamingClipMode"/> takes the exact two-pass form when the staged gradients would not fit in
+    /// host memory. Only <see cref="FastApproxGradClip"/> (an explicit opt-in) selects the approximate mode.
     /// </summary>
-    public StreamingGradientClipMode StreamingGradientClipMode { get; set; } = StreamingGradientClipMode.ExactStagedGlobalNorm;
+    internal StreamingGradientClipMode StreamingGradientClipMode { get; set; } = StreamingGradientClipMode.ExactStagedGlobalNorm;
+
+    /// <summary>
+    /// The clip mode for this streaming step. The exact staged modes hold every parameter's gradient (in device or host
+    /// memory) until the global norm is known; when that staging would not fit in the memory this process can use, and
+    /// the network has checkpoint segments to replay, the exact two-pass mode stages nothing instead.
+    /// </summary>
+    private StreamingGradientClipMode SelectStreamingClipMode()
+    {
+        var mode = StreamingGradientClipMode;
+        if (mode is not (StreamingGradientClipMode.ExactStagedGlobalNorm or StreamingGradientClipMode.ExactHostStagedGlobalNorm))
+            return mode;
+        if (GetEffectiveCheckpointSegmentSize(Layers.Count) <= 0)
+            return mode;
+        long stagedBytes = PlanningParameterCount * System.Runtime.InteropServices.Marshal.SizeOf(typeof(T));
+        return stagedBytes > StagingMemoryBudgetBytes()
+            ? StreamingGradientClipMode.ExactTwoPassCheckpointed
+            : mode;
+    }
+
+    // Half of what the GC reports this process can still use: the staged gradients share it with the parameters, the
+    // optimizer state and the step's working set.
+    private static long StagingMemoryBudgetBytes()
+    {
+#if NET5_0_OR_GREATER
+        var info = GC.GetGCMemoryInfo();
+        long available = info.TotalAvailableMemoryBytes - info.MemoryLoadBytes;
+        return available > 0 ? available / 2 : long.MaxValue;
+#else
+        return long.MaxValue;
+#endif
+    }
 
     /// <summary>
     /// Explicit opt-in approximate EMA gradient clipping toggle mapped to <see cref="StreamingGradientClipMode.AdaptiveEmaClamped"/>.
@@ -15739,7 +15793,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 : 0.0;
             if (double.IsNaN(optimizerClipNorm)) optimizerClipNorm = 0.0;
             bool clip = maxGradNorm > 0.0 || optimizerClipNorm > 0.0;
-            var clipMode = StreamingGradientClipMode;
+            var clipMode = SelectStreamingClipMode();
 
             Tensor<T> RunStreamingForwardObjective()
             {
