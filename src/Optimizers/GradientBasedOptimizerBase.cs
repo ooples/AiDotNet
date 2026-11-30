@@ -4201,7 +4201,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 _lastStepGradientNormSq = TapeClipNormThreadCache.LastPreClipNormSq;
                 TapeClipNormThreadCache.LastPreClipNormSq = null;
                 Interlocked.Increment(ref _tapeStepCount);
-                AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+                AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteMutatedMany(context.Parameters);
                 GradientsClippedAhead = false;
                 _stepNoGrad?.Dispose();
                 _stepNoGrad = null;

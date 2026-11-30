@@ -1273,12 +1273,18 @@ def execute_kd_workload(
     exec_teacher, teacher_compile_tag = maybe_compile_module(teacher, args.mode, device)
     exec_student, infer_mode = maybe_compile_module(student, args.mode, device)
 
+    def _mark_cudagraph_step() -> None:
+        if device.type == "cuda" and hasattr(torch, "compiler") and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
+            torch.compiler.cudagraph_mark_step_begin()
+
     def run_student_infer(inp: torch.Tensor) -> None:
+        _mark_cudagraph_step()
         with torch.no_grad():
             with build_autocast_ctx(device, args.precision):
                 _ = exec_student(inp)
 
     try:
+        _mark_cudagraph_step()
         with torch.no_grad():
             with build_autocast_ctx(device, args.precision):
                 _ = exec_teacher(b1_x)
@@ -1301,36 +1307,29 @@ def execute_kd_workload(
     params_list = [p for p in student.parameters() if p.requires_grad]
 
     if use_sparse_topk:
-        def _student_sparse_kd_step(
-            x: torch.Tensor, top_p: torch.Tensor, top_i: torch.Tensor, y: torch.Tensor
-        ) -> torch.Tensor:
+        def _student_sparse_kd_step(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+            with torch.no_grad():
+                t_logits = teacher(x)
+                t_probs = F.softmax(t_logits.reshape(-1, vocab).float() * (1.0 / temperature), dim=-1)
+                top_p, top_i = torch.topk(t_probs, k=min(sparse_k, vocab), dim=-1)
             s_logits = student(x)
             return compute_sparse_topk_tail_kd_loss(s_logits, top_p, top_i, y, temperature, alpha)
 
         compiled_kd_fn, student_train_mode = maybe_compile_module(_student_sparse_kd_step, args.mode, device)
     else:
-        def _student_resp_kd_step(
-            x: torch.Tensor, t_logits: torch.Tensor, y: torch.Tensor
-        ) -> torch.Tensor:
+        def _student_resp_kd_step(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+            with torch.no_grad():
+                t_logits = teacher(x)
             s_logits = student(x)
             return compute_response_kd_loss(s_logits, t_logits, y, temperature, alpha)
 
         compiled_kd_fn, student_train_mode = maybe_compile_module(_student_resp_kd_step, args.mode, device)
+
     def run_train_step(apply_update: bool = True) -> None:
         optimizer.zero_grad(set_to_none=True)
-        with torch.no_grad():
-            with build_autocast_ctx(device, args.precision):
-                t_logits = exec_teacher(train_x)
-                if use_sparse_topk:
-                    t_probs = F.softmax(t_logits.reshape(-1, vocab).float() * (1.0 / temperature), dim=-1)
-                    top_p, top_i = torch.topk(t_probs, k=min(sparse_k, vocab), dim=-1)
-                    del t_logits, t_probs
-
+        _mark_cudagraph_step()
         with build_autocast_ctx(device, args.precision):
-            if use_sparse_topk:
-                loss = compiled_kd_fn(train_x, top_p, top_i, train_y)
-            else:
-                loss = compiled_kd_fn(train_x, t_logits, train_y)
+            loss = compiled_kd_fn(train_x, train_y)
 
         loss.backward()
         torch.nn.utils.clip_grad_norm_(params_list, max_norm=1.0, foreach=True)
@@ -1350,13 +1349,19 @@ def execute_kd_workload(
         exec_teacher = teacher
         teacher_compile_tag = f"eager-fallback({type(exc).__name__})"
         if use_sparse_topk:
-            compiled_kd_fn = lambda x, tp, ti, y: compute_sparse_topk_tail_kd_loss(
-                student(x), tp, ti, y, temperature, alpha
-            )
+            def _eager_sparse_fallback(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+                with torch.no_grad():
+                    tl = teacher(x)
+                    tp_full = F.softmax(tl.reshape(-1, vocab).float() * (1.0 / temperature), dim=-1)
+                    tp, ti = torch.topk(tp_full, k=min(sparse_k, vocab), dim=-1)
+                return compute_sparse_topk_tail_kd_loss(student(x), tp, ti, y, temperature, alpha)
+            compiled_kd_fn = _eager_sparse_fallback
         else:
-            compiled_kd_fn = lambda x, tl_arg, y: compute_response_kd_loss(
-                student(x), tl_arg, y, temperature, alpha
-            )
+            def _eager_resp_fallback(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+                with torch.no_grad():
+                    tl = teacher(x)
+                return compute_response_kd_loss(student(x), tl, y, temperature, alpha)
+            compiled_kd_fn = _eager_resp_fallback
         student_train_mode = f"cpu-train-fallback({type(exc).__name__})"
         run_train_step(apply_update=probe_commits_update)
         sync_device(device)

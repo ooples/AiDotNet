@@ -1076,7 +1076,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
                 || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
             {
                 // A step that may update these weights follows: the inference stacks rebuild on their next use.
-                DerivedTensorCacheGeneration.Advance();
+                DerivedTensorCacheGeneration.NoteMutatedMany(GetTrainableParameters());
                 stackedWih = engine.TensorConcatenate(new[] { _Wr, _Wz, _Wh }, axis: 0);
                 stackedWhh = engine.TensorConcatenate(new[] { _Ur, _Uz, _Uh }, axis: 0);
                 stackedBias = engine.TensorConcatenate(new[] { _br, _bz, _bh }, axis: 0);

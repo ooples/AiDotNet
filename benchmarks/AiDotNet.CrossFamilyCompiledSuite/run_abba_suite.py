@@ -175,8 +175,11 @@ def resolve_torch_python(explicit_exe: Optional[str]) -> str:
     if env_exe:
         candidates.append(env_exe)
     candidates.append(sys.executable)
-    if os.name == "nt":
-        candidates.append(r"C:\torchbench\venv-win\Scripts\python.exe")
+    venv_dir = os.environ.get("VIRTUAL_ENV", "")
+    if venv_dir:
+        candidates.append(
+            str(Path(venv_dir) / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python"))
+        )
     local_app_data = os.environ.get("LOCALAPPDATA", "")
     if local_app_data:
         for ver in ("Python312", "Python311", "Python313", "Python310"):
@@ -185,6 +188,7 @@ def resolve_torch_python(explicit_exe: Optional[str]) -> str:
     probe_env = dict(os.environ)
     probe_env["CUDA_VISIBLE_DEVICES"] = ""
     seen = set()
+    fallback_torch_only: Optional[str] = None
     for exe in candidates:
         if not exe or exe in seen:
             continue
@@ -193,16 +197,32 @@ def resolve_torch_python(explicit_exe: Optional[str]) -> str:
             continue
         try:
             res = subprocess.run(
-                [exe, "-c", "import torch; print(torch.__version__)"],
+                [
+                    exe,
+                    "-c",
+                    "import torch; has_triton = False\n"
+                    "try:\n"
+                    "    import triton; has_triton = True\n"
+                    "except Exception:\n"
+                    "    pass\n"
+                    "print('TRITON=1' if has_triton else 'TRITON=0')",
+                ],
                 env=probe_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                text=True,
                 timeout=60,
             )
             if res.returncode == 0:
-                return exe
+                if "TRITON=1" in (res.stdout or ""):
+                    return exe
+                if fallback_torch_only is None:
+                    fallback_torch_only = exe
         except Exception:
             continue
+
+    if fallback_torch_only is not None:
+        return fallback_torch_only
 
     raise RuntimeError(
         "Could not find a Python interpreter with 'torch' installed. Pass --python-exe <path-to-python>."

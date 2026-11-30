@@ -15037,7 +15037,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         Guard.NotNull(step);
         // The step may update parameters without advancing their versions (a device-resident optimizer update in a
         // compiled replay): derived inference caches (a recurrent layer's stacked gate weights) rebuild on next use.
-        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteModelMutated(this);
         OnTrainingStepStarting(input, target);
         bool succeeded = false;
         try
@@ -21029,7 +21029,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // probe failure: two models with bit-identical parameters predicted
         // differently because one carried packs from its pre-load init).
         AiDotNet.Tensors.Engines.InferenceWeightCache.InvalidateAll();
-        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteModelMutated(this);
     }
 
     /// <summary>

@@ -10407,7 +10407,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             AiDotNet.Training.TensorCheckpoint<T>.CopyValues(sources[i], dst[i]);
         }
         InvalidateDerivedParameterCaches();
-        DerivedTensorCacheGeneration.Advance();
+        DerivedTensorCacheGeneration.NoteMutatedMany(dst);
     }
 
     /// <summary>
@@ -10525,7 +10525,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
         Engine.InvalidatePersistentTensor(tensor);
         InvalidateDerivedParameterCaches();
-        DerivedTensorCacheGeneration.Advance();
+        DerivedTensorCacheGeneration.NoteMutated(tensor);
     }
 
     #region Derived Parameter Caching

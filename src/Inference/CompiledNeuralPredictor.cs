@@ -62,21 +62,25 @@ internal sealed class CompiledNeuralPredictor<T>
 
     private sealed class ParameterMutationStamp
     {
-        private readonly long _derivedGeneration;
+        private readonly long _unscopedGeneration;
         private readonly Tensor<T>[] _tensors;
         private readonly object?[] _storages;
         private readonly int[] _versions;
         private readonly int[] _storageVersions;
         private readonly int[] _gpuVersions;
+        private readonly AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.MutationCounterBox[] _boxes;
+        private readonly long[] _boxEpochs;
 
         internal ParameterMutationStamp(NeuralNetworkBase<T> model)
         {
-            _derivedGeneration = AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Current;
+            _unscopedGeneration = AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.UnscopedCurrent;
             _tensors = model.GetParameterStateChunks().Select(c => c.Tensor).ToArray();
             _storages = new object?[_tensors.Length];
             _versions = new int[_tensors.Length];
             _storageVersions = new int[_tensors.Length];
             _gpuVersions = new int[_tensors.Length];
+            _boxes = new AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.MutationCounterBox[_tensors.Length];
+            _boxEpochs = new long[_tensors.Length];
             for (int i = 0; i < _tensors.Length; i++)
             {
                 var t = _tensors[i];
@@ -84,12 +88,15 @@ internal sealed class CompiledNeuralPredictor<T>
                 _versions[i] = t.Version;
                 _storageVersions[i] = t.StorageMutationVersion;
                 _gpuVersions[i] = t.GpuCacheVersion;
+                var box = AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.GetBox(t.StorageIdentity ?? t);
+                _boxes[i] = box;
+                _boxEpochs[i] = box.Current;
             }
         }
 
         internal bool IsCurrent()
         {
-            if (AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Current != _derivedGeneration)
+            if (AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.UnscopedCurrent != _unscopedGeneration)
                 return false;
             for (int i = 0; i < _tensors.Length; i++)
             {
@@ -97,7 +104,8 @@ internal sealed class CompiledNeuralPredictor<T>
                 if (t.Version != _versions[i]
                     || t.StorageMutationVersion != _storageVersions[i]
                     || t.GpuCacheVersion != _gpuVersions[i]
-                    || !ReferenceEquals(t.StorageIdentity, _storages[i]))
+                    || !ReferenceEquals(t.StorageIdentity, _storages[i])
+                    || _boxes[i].Current != _boxEpochs[i])
                 {
                     return false;
                 }
@@ -126,6 +134,46 @@ internal sealed class CompiledNeuralPredictor<T>
     /// <summary>True when a saved package's compiled plans gained a target for this machine (re-save to keep it).</summary>
     internal bool HasNewCompiledTargets => _package?.IsDirty == true;
 
+    private static readonly Func<ProgramPackage, IEngine, Tensor<T>[], Action<Tensor<T>>, bool>? s_tryExecuteBorrowed = BindBorrowedExecutor();
+
+    private static Func<ProgramPackage, IEngine, Tensor<T>[], Action<Tensor<T>>, bool>? BindBorrowedExecutor()
+    {
+        try
+        {
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            var methods = typeof(ProgramPackage).GetMethods(flags);
+            for (int i = 0; i < methods.Length; i++)
+            {
+                var candidate = methods[i];
+                if (!string.Equals(candidate.Name, "TryExecuteCompiledBorrowed", StringComparison.Ordinal)
+                    || !candidate.IsGenericMethodDefinition
+                    || candidate.GetGenericArguments().Length != 1
+                    || candidate.GetParameters().Length != 3)
+                {
+                    continue;
+                }
+
+                var closed = candidate.MakeGenericMethod(typeof(T));
+                if (Delegate.CreateDelegate(
+                        typeof(Func<ProgramPackage, IEngine, Tensor<T>[], Action<Tensor<T>>, bool>),
+                        closed,
+                        throwOnBindFailure: false) is Func<ProgramPackage, IEngine, Tensor<T>[], Action<Tensor<T>>, bool> bound)
+                {
+                    return bound;
+                }
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is ArgumentException
+            || ex is NotSupportedException
+            || ex is MemberAccessException
+            || ex is System.Reflection.TargetInvocationException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Predicts through the best available tier.</summary>
     internal Tensor<T>[] Predict(Tensor<T>[] inputs)
     {
@@ -137,6 +185,37 @@ internal sealed class CompiledNeuralPredictor<T>
 
         if (inputs.Length == 1 && TryProgram(input, out var programOutput)) return programOutput;
         return GraphCapturePredict(input);
+    }
+
+    /// <summary>
+    /// Executes the forward pass and invokes <paramref name="consumer"/> on the output tensor while holding the
+    /// active compiled plan slot exclusively, avoiding a full-output device clone when the caller immediately
+    /// reduces the output (e.g., sparse Top-K teacher logit extraction).
+    /// </summary>
+    internal void PredictWithScopedOutput(Tensor<T> input, Action<Tensor<T>> consumer)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (consumer is null) throw new ArgumentNullException(nameof(consumer));
+        _config.ApplyToTensorCodec();
+
+        if (s_tryExecuteBorrowed is not null && TryProgramBorrowed(input, consumer))
+            return;
+
+        if (TryGraphCaptureBorrowed(input, consumer))
+            return;
+
+        var owned = Predict(new[] { input });
+        if (owned.Length == 0)
+            return;
+        try
+        {
+            consumer(owned[0]);
+        }
+        finally
+        {
+            if (!ReferenceEquals(owned[0], input))
+                owned[0].Dispose();
+        }
     }
 
     /// <summary>
@@ -214,6 +293,63 @@ internal sealed class CompiledNeuralPredictor<T>
             {
                 // A compiled or replayed program that fails is never allowed to fail the prediction: stop using the
                 // program tier for this model and answer from the next one.
+                _programDisabled = true;
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Program tier disabled for {_model.GetType().FullName}: {ex.GetType().Name}: {ex.Message}");
+                return false;
+            }
+        }
+    }
+
+    private bool TryProgramBorrowed(Tensor<T> input, Action<Tensor<T>> consumer)
+    {
+        var borrowedFn = s_tryExecuteBorrowed;
+        if (borrowedFn is null) return false;
+        lock (_programGate)
+        {
+            if (_programDisabled) return false;
+            if (_example is null)
+            {
+                using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+                {
+                    _example = input.Clone();
+                }
+            }
+            DropProgramIfBindingsMoved();
+            bool useDerivedCaches = AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheSettings.IsEnabled;
+            if (_package is not null
+                && _programDerivedStamp is { } derivedStamp
+                && (!useDerivedCaches || !derivedStamp.IsCurrent()))
+            {
+                _package = null;
+                _programDerivedStamp = null;
+            }
+            if (_package is { } bound && !EnsureBoundToCurrentParameters(bound))
+            {
+                _package = null;
+                _programDerivedStamp = null;
+            }
+            if (_package is null && !TryTrace(input, allowDerivedCaches: useDerivedCaches)) return false;
+            if (_package is not { } package) return false;
+            if (package.Program.InputDimensions[0].Count != input.Rank) return false;
+            bool consumerEntered = false;
+            try
+            {
+                using var noGrad = new NoGradScope<T>();
+                return borrowedFn(package, AiDotNetEngine.Current, new[] { input }, t =>
+                {
+                    consumerEntered = true;
+                    consumer(t);
+                });
+            }
+            catch (ArgumentException) when (!consumerEntered)
+            {
+                return false;
+            }
+            catch (Exception ex) when (!consumerEntered
+                                       && !_config.ThrowOnFailure
+                                       && ex is InvalidOperationException or NotSupportedException or ProgramFormatException)
+            {
                 _programDisabled = true;
                 System.Diagnostics.Trace.TraceWarning(
                     $"Program tier disabled for {_model.GetType().FullName}: {ex.GetType().Name}: {ex.Message}");
@@ -546,7 +682,7 @@ internal sealed class CompiledNeuralPredictor<T>
         }
     }
 
-    private static Tensor<T> ClonePlanOutput(Tensor<T> output)
+    internal static Tensor<T> ClonePlanOutput(Tensor<T> output)
     {
         if (AiDotNetEngine.Current.TryGet<DirectGpuTensorEngine>(out var gpu)
             && gpu.TryCloneOwnedOnDevice(output) is { } gpuOwned)
@@ -555,6 +691,56 @@ internal sealed class CompiledNeuralPredictor<T>
         }
 
         return (Tensor<T>)output.CloneDeepCopy();
+    }
+
+    private bool TryGraphCaptureBorrowed(Tensor<T> input, Action<Tensor<T>> consumer)
+    {
+        if (!_graphSlotsByShape.TryGetValue(input.Shape, out var slot) || !slot.Stability.IsVerified || slot.Stability.IsPermanentlyDisabled)
+            return false;
+
+        lock (_graphGate)
+        {
+            if (_model.LayerStructureVersion != _graphStructureVersion
+                || AiDotNet.NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch != _graphParameterEpoch
+                || _model.CompiledBindingVersion != _graphBinding)
+            {
+                return false;
+            }
+
+            if (_graphDerivedStamp is { } graphStamp
+                && (!AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheSettings.IsEnabled || !graphStamp.IsCurrent()))
+            {
+                return false;
+            }
+        }
+
+        bool consumerEntered = false;
+        try
+        {
+            lock (slot.Gate)
+            {
+                if (!slot.Stability.IsVerified || slot.Stability.IsPermanentlyDisabled || slot.StagedInput is not { } staged)
+                    return false;
+                Tensor<T> planOutput;
+                using (new NoGradScope<T>())
+                {
+                    AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
+                    var plan = _cache.GetOrCompileInference(staged, () => CaptureCompatiblePredict(_model, staged));
+                    planOutput = plan.Execute();
+                }
+
+                consumerEntered = true;
+                consumer(planOutput);
+                return true;
+            }
+        }
+        catch (Exception ex) when (!consumerEntered && !_config.ThrowOnFailure)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"JIT borrowed fallback for {_model.GetType().FullName} with input shape [{string.Join(", ", input.Shape)}]: " +
+                $"{ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
     }
 
     private static bool TryCreateReversedProbe(Tensor<T> input, out Tensor<T> probe)

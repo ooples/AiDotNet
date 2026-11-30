@@ -140,11 +140,20 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
         return false;
     }
 
+    private IReadOnlyList<Tensor<T>>? _stepParameters;
+
     public void BeginStep()
     {
         Step++;
         _stagedBuffer?.ResetStep();
-        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+        if (_stepParameters is not null)
+        {
+            AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteMutatedMany(_stepParameters);
+        }
+        else
+        {
+            AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+        }
         OnBeginStep();
     }
 
@@ -154,7 +163,7 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
 
     public void RegisterStepParameterOrder(IReadOnlyList<Tensor<T>>? modelParameters)
     {
-        _ = modelParameters;
+        _stepParameters = modelParameters;
     }
 
     public void AbortStep()
