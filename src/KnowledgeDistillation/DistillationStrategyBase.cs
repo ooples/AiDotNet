@@ -139,12 +139,28 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
         if (teacherBatchOutput is null) throw new ArgumentNullException(nameof(teacherBatchOutput));
 
         int cols = studentBatchOutput.Rank <= 1
-            ? Math.Max(1, studentBatchOutput.Length)
-            : Math.Max(1, studentBatchOutput.Shape[studentBatchOutput.Rank - 1]);
-        int rows = Math.Max(1, studentBatchOutput.Length / cols);
+            ? studentBatchOutput.Length
+            : studentBatchOutput.Shape[studentBatchOutput.Rank - 1];
+        int teacherCols = teacherBatchOutput.Rank <= 1
+            ? teacherBatchOutput.Length
+            : teacherBatchOutput.Shape[teacherBatchOutput.Rank - 1];
+        if (studentBatchOutput.Length == 0 || cols <= 0 || teacherCols != cols
+            || teacherBatchOutput.Length != studentBatchOutput.Length)
+        {
+            throw new ArgumentException(
+                "Teacher logits must match the student row and class counts.",
+                nameof(teacherBatchOutput));
+        }
+
+        int rows = studentBatchOutput.Length / cols;
 
         Matrix<T>? labelsMat = null;
-        if (trueLabelsBatch is not null && trueLabelsBatch.Length > 0)
+        if (trueLabelIndices is not null && trueLabelIndices.Length == rows)
+        {
+            var flatIdx = trueLabelIndices.Rank == 1 ? trueLabelIndices : trueLabelIndices.Reshape(new[] { rows });
+            labelsMat = Engine.TensorOneHot<T>(flatIdx, cols).ToMatrix();
+        }
+        else if (trueLabelsBatch is not null && trueLabelsBatch.Length > 0)
         {
             if (trueLabelsBatch.Length == rows * cols)
             {
@@ -156,13 +172,8 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
                 labelsMat = Engine.TensorOneHot<T>(flatIdx, cols).ToMatrix();
             }
         }
-        else if (trueLabelIndices is not null && trueLabelIndices.Length == rows && cols > 1)
-        {
-            var flatIdx = trueLabelIndices.Rank == 1 ? trueLabelIndices : trueLabelIndices.Reshape(new[] { rows });
-            labelsMat = Engine.TensorOneHot<T>(flatIdx, cols).ToMatrix();
-        }
 
-        // Preserve full backward-compatibility for custom Matrix<T>-only strategies via differentiable cotangent dot product.
+        // Preserve full backward-compatibility for custom Matrix<T>-only strategies without surrogate cancellation.
         Matrix<T> grad;
         T scalarLoss;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
@@ -174,16 +185,12 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
         }
 
         var gConst = Engine.Reshape(Tensor<T>.FromMatrix(grad), studentBatchOutput.Shape.ToArray());
-        var surrogate = Engine.ReduceSum(
-            Engine.TensorMultiply(gConst, studentBatchOutput),
-            System.Linq.Enumerable.Range(0, studentBatchOutput.Rank).ToArray(),
-            keepDims: false);
-        Tensor<T> detachedSurrogate;
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            detachedSurrogate = Engine.TensorAddScalar(Engine.TensorNegate(surrogate), scalarLoss);
-        }
-        return Engine.TensorAdd(surrogate, detachedSurrogate);
+        return DistillationTensorEngineBridge<T>.CreateScalarLossWithStudentGradient(
+            Engine,
+            "DistillationStrategyMatrixFallback",
+            scalarLoss,
+            studentBatchOutput,
+            gConst);
     }
 
     private static Matrix<T> ToBatchMatrix2D(Tensor<T> tensor, int rows, int cols)

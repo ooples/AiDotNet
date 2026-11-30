@@ -751,7 +751,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             if (freeze)
             {
-                nnTeacher.SetTrainingMode(false);
                 if (_compilationOptions.Mode != Enums.ExecutionMode.Eager
                     && (_jitCompilationConfig?.Enabled ?? true))
                 {
@@ -760,15 +759,33 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     return (input =>
                     {
                         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-                        var compiledOut = compiledTeacher.Predict(new[] { input });
-                        return compiledOut.Length > 0 ? compiledOut[0] : nnTeacher.Predict(input);
+                        bool priorTrainingMode = nnTeacher.IsTrainingMode;
+                        try
+                        {
+                            nnTeacher.SetTrainingMode(false);
+                            var compiledOut = compiledTeacher.Predict(new[] { input });
+                            return compiledOut.Length > 0 ? compiledOut[0] : nnTeacher.Predict(input);
+                        }
+                        finally
+                        {
+                            nnTeacher.SetTrainingMode(priorTrainingMode);
+                        }
                     }, true);
                 }
 
                 return (input =>
                 {
                     using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-                    return nnTeacher.Predict(input);
+                    bool priorTrainingMode = nnTeacher.IsTrainingMode;
+                    try
+                    {
+                        nnTeacher.SetTrainingMode(false);
+                        return nnTeacher.Predict(input);
+                    }
+                    finally
+                    {
+                        nnTeacher.SetTrainingMode(priorTrainingMode);
+                    }
                 }, false);
             }
 
