@@ -306,7 +306,6 @@ public sealed class PredictorParameterIoDiskFootprintTests : DiffusionUnitTestBa
         // The registry creates the parameter file in the temp directory, so that is the volume probed.
         Assert.Equal(System.IO.Path.GetTempPath(), probed);
         Assert.Contains(probed, refused.Message);
-        Assert.Contains(modelBytes.ToString("N0"), refused.Message);
         Assert.Contains((modelBytes / 2).ToString("N0"), refused.Message);
         Assert.Equal(0, ParameterFileUsedBytes());
         // The session the refused walk engaged is given back: nothing was mapped into it.
@@ -318,8 +317,13 @@ public sealed class PredictorParameterIoDiskFootprintTests : DiffusionUnitTestBa
         NoisePredictorBase<float>.AvailableDiskBytesOverride = _ => modelBytes;
         AssertParameterChunksRoundTrip(predictor.GetParameterChunks, predictor.SetParameterChunks);
         NoisePredictorBase<float>.AvailableDiskBytesOverride = _ => 0;
-        Assert.Equal(predictor.ParameterCount, predictor.GetParameterChunks().Sum(chunk => (long)chunk.Length));
-        AssertWrittenOnce(modelBytes, TensorCount(predictor.GetParameterChunks()));
+        var chunks = predictor.GetParameterChunks().ToArray();
+        Assert.Equal(predictor.ParameterCount, chunks.Sum(chunk => (long)chunk.Length));
+        // Eager resident weights never enter the parameter file. Compare the preflight
+        // estimate with the bytes actually mapped after the successful walk.
+        long mappedBytes = chunks.Where(chunk => chunk.IsWritableMmapAliased).Sum(chunk => (long)chunk.Length * sizeof(float));
+        Assert.Contains($"{mappedBytes:N0} bytes are still to be mapped", refused.Message);
+        AssertWrittenOnce(modelBytes, chunks.Length);
     }
 
     private static MMDiTXNoisePredictor<float> NewMMDiTX(int seed) => new(
