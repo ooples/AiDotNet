@@ -48,8 +48,12 @@ public static class PretrainedLoader<T>
 
             case PretrainedModelKind.HuggingFace:
             {
-                string directory = await DownloadHubModelAsync(source, cancellationToken).ConfigureAwait(false);
-                return LoadFromDirectory(directory, source);
+                using var loader = new HuggingFaceModelLoader<T>(cacheDir: source.CacheDirectory);
+                var files = await loader.DownloadModelAsync(source.Locator, source.Revision, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                if (!files.ContainsKey("config.json"))
+                    throw new InvalidDataException("The hub listing contains no config.json for this model.");
+                return LoadFromDirectory(loader.GetCachePath(source.Locator, source.Revision), source, files);
             }
 
             case PretrainedModelKind.Onnx:
@@ -64,7 +68,8 @@ public static class PretrainedLoader<T>
         }
     }
 
-    private static NeuralNetworkBase<T> LoadFromDirectory(string directory, PretrainedSource source)
+    private static NeuralNetworkBase<T> LoadFromDirectory(string directory, PretrainedSource source,
+        IReadOnlyDictionary<string, string>? verifiedFiles = null)
     {
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
             throw new DirectoryNotFoundException($"Model directory not found: {directory}");
@@ -84,7 +89,7 @@ public static class PretrainedLoader<T>
 
         // The tensor source is only needed during construction (Build copies every weight into the
         // model's own tensors), so it is safe to dispose immediately afterwards.
-        using var weights = ShardedSafetensorsSource.Open(directory);
+        using var weights = ShardedSafetensorsSource.Open(directory, verifiedFiles);
         return factory(config, weights);
     }
 
@@ -121,15 +126,6 @@ public static class PretrainedLoader<T>
                 $"GGUF architecture '{gguf.Config.ModelType}' is not supported. Registered architectures: " +
                 $"{string.Join(", ", PretrainedArchitectures<T>.RegisteredNames)}.");
         return factory(gguf.Config, gguf);
-    }
-
-    private static async Task<string> DownloadHubModelAsync(PretrainedSource source, CancellationToken cancellationToken)
-    {
-        var loader = new HuggingFaceModelLoader<T>(cacheDir: source.CacheDirectory);
-        // Default patterns already fetch *.safetensors + *.json (config.json + optional index).
-        await loader.DownloadModelAsync(source.Locator, source.Revision, cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
-        return loader.GetCachePath(source.Locator, source.Revision);
     }
 
     /// <summary>
