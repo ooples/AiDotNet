@@ -45,7 +45,7 @@ public sealed class ModelHubCatalogParityTests(ITestOutputHelper output)
         double maxAbs = 0, maxRef = 0;
         for (int i = 0; i < reference.Length; i++)
         {
-            Assert.True(float.IsFinite(logits[i]), $"{modelId}: logit {i} is {logits[i]}.");
+            Assert.True(!float.IsNaN(logits[i]) && !float.IsInfinity(logits[i]), $"{modelId}: logit {i} is {logits[i]}.");
             maxAbs = Math.Max(maxAbs, Math.Abs(logits[i] - reference[i]));
             maxRef = Math.Max(maxRef, Math.Abs(reference[i]));
         }
