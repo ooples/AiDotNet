@@ -2,7 +2,6 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.DistributedTraining;
 using AiDotNet.LossFunctions;
 using AiDotNet.Optimizers;
-using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.NeuralNetworks;
@@ -39,6 +38,20 @@ public abstract partial class NeuralNetworkBase<T>
         // octets are exactly representable in FP32 even when the global count exceeds 2^24.
         var numerator = new float[checked(length + 1 + sizeof(long))];
         long localElements = 0;
+        void AccumulateInOrder(long elements, double unscaledLoss, Dictionary<Tensor<T>, Tensor<T>> gradients)
+        {
+            localElements = checked(localElements + elements);
+            float weight = elements;
+            int offset = 0;
+            foreach (var parameter in parameters)
+            {
+                var values = (float[])(object)gradients[parameter].ToArray();
+                for (int i = 0; i < values.Length; i++)
+                    numerator[offset + i] += values[i] * weight;
+                offset += parameter.Length;
+            }
+            numerator[length] += (float)unscaledLoss * weight;
+        }
         long totalElements = 0;
         bool wasTraining = IsTrainingMode;
         var denseLayers = Layers.OfType<DenseLayer<T>>().ToArray();
@@ -56,22 +69,7 @@ public abstract partial class NeuralNetworkBase<T>
                     {
                         foreach (var example in batch)
                         {
-                            using var tape = new GradientTape<T>();
-                            var (objective, target) = ComputeAccumulationMicroBatchObjective(example.Input, example.Target, loss);
-                            long elements = DistributedTapeCoordinator<T>.CountValidElements(target, loss);
-                            if (elements == 0) continue;
-                            localElements = checked(localElements + elements);
-                            float weight = elements;
-                            var grads = ComputeAndFilterGradientsForSelectedParameters(tape, objective, parameters);
-                            int offset = 0;
-                            foreach (var parameter in parameters)
-                            {
-                                var values = (float[])(object)grads[parameter].ToArray();
-                                for (int i = 0; i < values.Length; i++)
-                                    numerator[offset + i] += values[i] * weight;
-                                offset += parameter.Length;
-                            }
-                            numerator[length] += (float)ReadScalarLossAsDouble(objective) * weight;
+                            RunAccumulationMicroBatch(example.Input, example.Target, loss, null, parameters, AccumulateInOrder);
                         }
                     }
                     catch (Exception ex) { failure = ex; }
@@ -101,17 +99,8 @@ public abstract partial class NeuralNetworkBase<T>
                 gradients.Add(parameter, new Tensor<T>(parameter.Shape.ToArray(), new Vector<T>((T[])(object)values)));
                 start += values.Length;
             }
-            Training.TapeTrainingStepper<T>.RegularizeAndClip(optimizer, parameters, gradients,
-                OptimizerRegularizer(optimizer), MaxGradNormValue > 0
-                    ? g => ApplyGradientClipping(g, MaxGradNormValue, CollectLayerOwnedTrainableTensorsForClipping(parameters))
-                    : null);
-            PublishParameterGradients(gradients);
-            MarkTrainMutationStarted();
             var adam = (AdamOptimizer<T, Tensor<T>, Tensor<T>>)optimizer;
-            adam.StepRankInvariant(new TapeStepContext<T>(parameters, gradients, LastLoss));
-            InvalidateResidentGpuBuffersForHostStep(parameters);
-            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
-            StepSchedulerIfSupported(optimizer);
+            CompleteAccumulatedUpdate(optimizer, parameters, gradients, LastLoss, update: adam.StepRankInvariant);
         }
         finally
         {
