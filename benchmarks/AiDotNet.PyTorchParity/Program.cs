@@ -175,6 +175,12 @@ if (args is ["--ddp-cifar-cpu", var cifarDirectory])
     return 0;
 }
 
+if (args is ["--ddp-cifar-cpu-probe", var cifarProbeDirectory])
+{
+    await CifarDdpBenchmark.ProbeAsync(cifarProbeDirectory);
+    return 0;
+}
+
 var benchOptions = BenchmarkOptions.Parse(args);
 if (benchOptions.LstmNumerics is not null)
 {
