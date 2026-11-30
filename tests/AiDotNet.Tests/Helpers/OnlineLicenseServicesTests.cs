@@ -94,17 +94,59 @@ public class OnlineLicenseServicesTests
     {
         internal string? Response { get; set; } = """{"valid":true}""";
         internal int Calls { get; private set; }
+        internal Task? HoldResponse { get; set; }
 
-        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,
+        protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,
             System.Threading.CancellationToken cancellationToken)
         {
             Calls++;
+            if (HoldResponse is not null) await HoldResponse.ConfigureAwait(false);
             if (Response is null) throw new System.Net.Http.HttpRequestException("Simulated outage");
-            return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new System.Net.Http.StringContent(Response)
-            });
+            };
         }
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConcurrentRevocation_RejectsCachedOfflineAndOlderInflightGrants(bool alreadyRevoked)
+    {
+        using var dir = new TempCacheDir();
+        using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
+        using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
+        var signed = LicenseTestSupport.SignedKeyV2();
+        var online = new AiDotNetLicenseKey(signed) { ServerUrl = "https://provider.invalid/check" };
+        var offline = new LicenseValidator(new AiDotNetLicenseKey(signed) { ServerUrl = string.Empty });
+        using var fast = new SimulatedProvider();
+        using var http = new System.Net.Http.HttpClient(fast);
+        var active = new LicenseValidator(online, () => DateTimeOffset.UtcNow, http);
+        var other = new LicenseValidator(online, () => DateTimeOffset.UtcNow, http);
+        Assert.Equal(LicenseKeyStatus.Active, active.Validate().Status);
+        Assert.Equal(LicenseKeyStatus.Active, offline.Validate().Status);
+
+        fast.Response = """{"valid":false,"error":"license_revoked"}""";
+        if (alreadyRevoked) Assert.Equal(LicenseKeyStatus.Revoked, other.Validate().Status);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var delayed = new SimulatedProvider { HoldResponse = release.Task };
+        using var delayedHttp = new System.Net.Http.HttpClient(delayed);
+        var outstanding = new LicenseValidator(online, () => DateTimeOffset.UtcNow, delayedHttp).ValidateAsync();
+        try
+        {
+            Assert.Equal(1, delayed.Calls);
+            Assert.Equal(LicenseKeyStatus.Revoked, (await other.ValidateAsync()).Status);
+            Assert.Equal(LicenseKeyStatus.Revoked, offline.Validate().Status);
+            Assert.Equal(LicenseKeyStatus.Revoked, (await active.ValidateAsync()).Status);
+        }
+        finally { release.SetResult(true); }
+        Assert.Equal(LicenseKeyStatus.Revoked, (await outstanding).Status);
+        Assert.Equal(LicenseKeyStatus.Revoked, offline.Validate().Status);
+
+        fast.Response = """{"valid":true}""";
+        Assert.Equal(LicenseKeyStatus.Active, (await other.ValidateAsync()).Status);
+        Assert.Equal(LicenseKeyStatus.Active, offline.Validate().Status);
     }
 
     [Fact(Timeout = 60000)]
@@ -127,6 +169,12 @@ public class OnlineLicenseServicesTests
             Assert.True(LicenseRevocationProvider.TryInstallFetched(
                 LicenseTestSupport.SignedCrlV2(revokedJti: new[] { "online-token" }), now));
             Assert.Equal(LicenseKeyStatus.Revoked, (await validator.ValidateAsync()).Status);
+            // A newer provider response may not reinstate an independently revoked signed token.
+            var fresh = new LicenseValidator(key, () => now, http);
+            Assert.Equal(LicenseKeyStatus.Revoked, fresh.Validate().Status);
+            var expired = new AiDotNetLicenseKey(LicenseTestSupport.SignedKeyV2(exp: now.AddHours(-2)))
+                { ServerUrl = key.ServerUrl };
+            Assert.Equal(LicenseKeyStatus.Expired, (await new LicenseValidator(expired, () => now, http).ValidateAsync()).Status);
         }
         finally
         {
