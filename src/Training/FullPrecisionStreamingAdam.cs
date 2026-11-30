@@ -45,6 +45,7 @@ internal sealed class FullPrecisionStreamingAdam<T> : FullPrecisionStreamingOpti
     {
         if (param is null) throw new ArgumentNullException(nameof(param));
         if (grad is null) throw new ArgumentNullException(nameof(grad));
+        if (TryStageIfActive(param, grad)) return;
         bool gpuEligible = typeof(T) == typeof(float)
             && param.Length > 0
             && grad.Length == param.Length

@@ -1355,6 +1355,7 @@ public class TrainableParameterGenerator : IIncrementalGenerator
                 // between here and the loop, so the values are stable).
                 sb.AppendLine("        if (parameters is null)");
                 sb.AppendLine("            throw new System.ArgumentNullException(nameof(parameters));");
+                sb.AppendLine("        parameters = NormalizeIncomingTrainableParameters(parameters);");
                 sb.AppendLine("        int __expected = 0;");
                 foreach (var pf in paramFields)
                 {
@@ -1426,6 +1427,9 @@ public class TrainableParameterGenerator : IIncrementalGenerator
             }
             else
             {
+                sb.AppendLine("        if (parameters is null)");
+                sb.AppendLine("            throw new System.ArgumentNullException(nameof(parameters));");
+                sb.AppendLine("        parameters = NormalizeIncomingTrainableParameters(parameters);");
                 sb.AppendLine($"        if (parameters.Count != {paramFields.Count})");
                 sb.AppendLine($"            throw new System.ArgumentException($\"Expected {paramFields.Count} parameters, got {{parameters.Count}}.\");");
                 for (int i = 0; i < paramFields.Count; i++)

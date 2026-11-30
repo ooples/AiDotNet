@@ -1352,16 +1352,39 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_model is not NeuralNetworks.NeuralNetworkBase<T> checkpointingTarget)
             return;
 
-        int effective = 0; // default: disabled
-        if (_memoryConfig is { UseGradientCheckpointing: true } memCfg)
+        if (_memoryConfig is null)
+            return;
+
+        checkpointingTarget.StreamingGradientClipMode = _memoryConfig.GradientClipMode;
+        checkpointingTarget.RetainLastStepGradients = _memoryConfig.RetainLastStepGradients;
+        checkpointingTarget.DropGpuActivationCacheEachStep = _memoryConfig.DropGpuActivationCacheEachStep;
+        if (_streamingTrainingOptions?.MaxGradientNorm is null)
         {
-            int layerCount = checkpointingTarget.Layers.Count;
-            effective = memCfg.CheckpointEveryNLayers > 0
-                ? memCfg.CheckpointEveryNLayers
-                : Math.Max(1, (int)Math.Sqrt(Math.Max(1, layerCount)));
+            checkpointingTarget.SetFacadeMaxGradNormOverride(_memoryConfig.MaxGradientNorm);
         }
 
-        checkpointingTarget.SetGradientCheckpointingSegmentSize(effective);
+        if (_memoryConfig.UseGradientCheckpointing)
+        {
+            if (_memoryConfig.CheckpointEveryNLayers > 0)
+            {
+                checkpointingTarget.SetGradientCheckpointingSegmentSize(
+                    _memoryConfig.CheckpointEveryNLayers,
+                    autoWhenZero: false);
+            }
+            else if (checkpointingTarget.Layers.Count > 0)
+            {
+                int effective = Math.Max(1, (int)Math.Sqrt(checkpointingTarget.Layers.Count));
+                checkpointingTarget.SetGradientCheckpointingSegmentSize(effective, autoWhenZero: false);
+            }
+            else
+            {
+                checkpointingTarget.SetGradientCheckpointingSegmentSize(0, autoWhenZero: true);
+            }
+        }
+        else
+        {
+            checkpointingTarget.SetGradientCheckpointingSegmentSize(0, autoWhenZero: false);
+        }
     }
 
 

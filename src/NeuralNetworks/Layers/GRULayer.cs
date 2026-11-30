@@ -1509,51 +1509,51 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public override void UpdateParameters(Vector<T> parameters)
     {
+        if (parameters is null)
+            throw new ArgumentNullException(nameof(parameters));
+
+        if (!_isInitialized && parameters.Length > 0)
+        {
+            SetParameters(parameters);
+            return;
+        }
+
         int inputWeightSize = _hiddenSize * _inputSize;
         int hiddenWeightSize = _hiddenSize * _hiddenSize;
         int biasSize = _hiddenSize;
+        int expectedLength = 3 * inputWeightSize + 3 * hiddenWeightSize + 3 * biasSize;
+        if (parameters.Length != expectedLength)
+        {
+            throw new ArgumentException(
+                $"Expected {expectedLength} parameters for GRULayer, got {parameters.Length}.",
+                nameof(parameters));
+        }
+
+        ReadOnlySpan<T> src = parameters.AsSpan();
         int idx = 0;
 
-        // Extract and reshape weight tensors using Tensor.FromVector
-        _Wz = Tensor<T>.FromVector(parameters.Slice(idx, inputWeightSize), [_hiddenSize, _inputSize]);
-        idx += inputWeightSize;
+        static void CopyInto(ReadOnlySpan<T> source, ref int offset, int count, Tensor<T> target, IEngine engine)
+        {
+            if (count <= 0) return;
+            source.Slice(offset, count).CopyTo(target.AsWritableSpan());
+            target.IncrementVersion();
+            engine.InvalidatePersistentTensor(target);
+            offset += count;
+        }
 
-        _Wr = Tensor<T>.FromVector(parameters.Slice(idx, inputWeightSize), [_hiddenSize, _inputSize]);
-        idx += inputWeightSize;
+        CopyInto(src, ref idx, inputWeightSize, _Wz, Engine);
+        CopyInto(src, ref idx, inputWeightSize, _Wr, Engine);
+        CopyInto(src, ref idx, inputWeightSize, _Wh, Engine);
+        CopyInto(src, ref idx, hiddenWeightSize, _Uz, Engine);
+        CopyInto(src, ref idx, hiddenWeightSize, _Ur, Engine);
+        CopyInto(src, ref idx, hiddenWeightSize, _Uh, Engine);
+        CopyInto(src, ref idx, biasSize, _bz, Engine);
+        CopyInto(src, ref idx, biasSize, _br, Engine);
+        CopyInto(src, ref idx, biasSize, _bh, Engine);
 
-        _Wh = Tensor<T>.FromVector(parameters.Slice(idx, inputWeightSize), [_hiddenSize, _inputSize]);
-        idx += inputWeightSize;
-
-        _Uz = Tensor<T>.FromVector(parameters.Slice(idx, hiddenWeightSize), [_hiddenSize, _hiddenSize]);
-        idx += hiddenWeightSize;
-
-        _Ur = Tensor<T>.FromVector(parameters.Slice(idx, hiddenWeightSize), [_hiddenSize, _hiddenSize]);
-        idx += hiddenWeightSize;
-
-        _Uh = Tensor<T>.FromVector(parameters.Slice(idx, hiddenWeightSize), [_hiddenSize, _hiddenSize]);
-        idx += hiddenWeightSize;
-
-        _bz = Tensor<T>.FromVector(parameters.Slice(idx, biasSize), [_hiddenSize]);
-        idx += biasSize;
-
-        _br = Tensor<T>.FromVector(parameters.Slice(idx, biasSize), [_hiddenSize]);
-        idx += biasSize;
-
-        _bh = Tensor<T>.FromVector(parameters.Slice(idx, biasSize), [_hiddenSize]);
-
-        // Notify GPU that tensor data has changed
-        Engine.InvalidatePersistentTensor(_Wz);
-        Engine.InvalidatePersistentTensor(_Wr);
-        Engine.InvalidatePersistentTensor(_Wh);
-        Engine.InvalidatePersistentTensor(_Uz);
-        Engine.InvalidatePersistentTensor(_Ur);
-        Engine.InvalidatePersistentTensor(_Uh);
-        Engine.InvalidatePersistentTensor(_bz);
-        Engine.InvalidatePersistentTensor(_br);
-        Engine.InvalidatePersistentTensor(_bh);
-
-        // Invalidate stacked weight buffers since weights have been replaced
         InvalidateGpuStackedWeights();
+        InvalidateDerivedParameterCaches();
+        BumpParameterEpoch();
     }
 
     /// <summary>

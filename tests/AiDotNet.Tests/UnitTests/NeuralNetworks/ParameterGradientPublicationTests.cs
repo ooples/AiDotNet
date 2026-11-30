@@ -209,7 +209,9 @@ public class ParameterGradientPublicationTests
         using var net = new FeedForwardNeuralNetwork<float>(arch, sgdProbe);
         using var twin = new FeedForwardNeuralNetwork<float>(arch, sgdTwin);
         net.StreamingTraining = StreamingTrainingMode.ForceOn;
+        net.RetainLastStepGradients = true;
         twin.StreamingTraining = StreamingTrainingMode.ForceOn;
+        twin.RetainLastStepGradients = true;
         var initial = net.GetParameters();
         twin.UpdateParameters(initial);
         probe.Target = net;

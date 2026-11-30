@@ -99,6 +99,7 @@ internal class StreamingAdam8Bit<T> : BlockQuantizedStreamingOptimizer<T>, IDisp
     {
         if (param is null) throw new ArgumentNullException(nameof(param));
         if (grad is null) throw new ArgumentNullException(nameof(grad));
+        if (TryStageIfActive(param, grad)) return;
 
         bool gpuEligible = typeof(T) == typeof(float)
             && param.Length > 0

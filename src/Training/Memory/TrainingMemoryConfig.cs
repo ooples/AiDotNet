@@ -1,6 +1,7 @@
 using AiDotNet.Diffusion.Memory;
 using AiDotNet.Initialization;
 using AiDotNet.Memory;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.Training.Memory;
 
@@ -92,6 +93,60 @@ public class TrainingMemoryConfig
     /// exceeding this threshold benefit most from checkpointing.</para>
     /// </remarks>
     public long HighActivationMemoryThresholdBytes { get; set; } = 1_048_576;
+
+    /// <summary>
+    /// Gets or sets how global gradient-norm clipping is computed during checkpointed and streaming backward passes.
+    /// </summary>
+    /// <value>Defaults to <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/>.</value>
+    public StreamingGradientClipMode GradientClipMode { get; set; } = StreamingGradientClipMode.ExactStagedGlobalNorm;
+
+    /// <summary>
+    /// Gets or sets an optional global gradient L2 norm clipping threshold (<c>0</c> disables network clipping; <c>null</c> keeps the model/optimizer configuration).
+    /// </summary>
+    public double? MaxGradientNorm { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether streaming steps retain a shadow snapshot of per-parameter gradients for post-step inspection via <c>GetParameterGradients()</c>.
+    /// </summary>
+    /// <value>Defaults to <c>false</c>.</value>
+    public bool RetainLastStepGradients { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether the GPU activation cache is dropped at the end of each checkpointed/streaming step when graph capture is not active.
+    /// </summary>
+    /// <value>Defaults to <c>true</c>.</value>
+    public bool DropGpuActivationCacheEachStep { get; set; } = true;
+
+    /// <summary>
+    /// Validates the memory and checkpointing configuration values.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Any configuration value is out of range.</exception>
+    public void Validate()
+    {
+        if (CheckpointEveryNLayers < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(CheckpointEveryNLayers),
+                CheckpointEveryNLayers,
+                "CheckpointEveryNLayers must be non-negative (0 selects sqrt(layerCount) automatically).");
+        }
+
+        if (!Enum.IsDefined(typeof(StreamingGradientClipMode), GradientClipMode))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(GradientClipMode),
+                GradientClipMode,
+                "GradientClipMode must be a defined StreamingGradientClipMode value.");
+        }
+
+        if (MaxGradientNorm is double maxNorm && (maxNorm < 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm)))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(MaxGradientNorm),
+                maxNorm,
+                "MaxGradientNorm must be a finite, non-negative value when set (0 disables network gradient clipping).");
+        }
+    }
 
     #endregion
 

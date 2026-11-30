@@ -258,6 +258,54 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return (false, $"ignored: {_model?.GetType().Name ?? "null"} does not support mixed precision on the streaming path");
     }
 
+    /// <inheritdoc />
+    public Task<AiModelResult<T, TInput, TOutput>> FitStreamingAsync(
+        IStreamingDataLoader<T, TInput, TOutput> dataLoader,
+        StreamingTrainingOptions<T, TInput, TOutput>? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (dataLoader is null)
+        {
+            throw new ArgumentNullException(nameof(dataLoader));
+        }
+
+        ConfigureDataLoader(dataLoader);
+        if (options is not null)
+        {
+            ConfigureStreamingTraining(options);
+        }
+
+        if (_model is NeuralNetworks.NeuralNetworkBase<T> neuralNet
+            && neuralNet.StreamingTraining == StreamingTrainingMode.Auto)
+        {
+            neuralNet.StreamingTraining = StreamingTrainingMode.ForceOn;
+        }
+
+        return BuildAsync(cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public AiModelResult<T, TInput, TOutput> FitStreaming(
+        IStreamingDataLoader<T, TInput, TOutput> dataLoader,
+        StreamingTrainingOptions<T, TInput, TOutput>? options = null) =>
+        FitStreamingAsync(dataLoader, options, CancellationToken.None).GetAwaiter().GetResult();
+
+    private void ApplyStreamingTrainingOptionsToModel()
+    {
+        if (_model is not NeuralNetworks.NeuralNetworkBase<T> neuralNet || _streamingTrainingOptions is null)
+        {
+            return;
+        }
+
+        neuralNet.StreamingGradientClipMode = _streamingTrainingOptions.GradientClipMode;
+        neuralNet.RetainLastStepGradients = _streamingTrainingOptions.RetainLastStepGradients;
+        neuralNet.DropGpuActivationCacheEachStep = _streamingTrainingOptions.DropGpuActivationCacheEachStep;
+        if (_streamingTrainingOptions.MaxGradientNorm.HasValue)
+        {
+            neuralNet.SetFacadeMaxGradNormOverride(_streamingTrainingOptions.MaxGradientNorm);
+        }
+    }
+
     private async Task InitializeStreamingLazyAndDistributedStateAsync(
         IStreamingDataLoader<T, TInput, TOutput> rawLoader,
         DistributedTraining.ICommunicationBackend<T>? distBackend,
@@ -1831,7 +1879,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // anomaly guard) reduces it; only when neither does is an extra reduction needed, and only with
         // MonitorGradNorm. A step taken by a fused compiled plan reports the norm the plan's own clip computed, which
         // stays on the device until read, so only with MonitorGradNorm.
-        bool networkClips = network is not null && network.MaxGradNormValue > 0.0;
+        bool networkClips = network is not null && network.EffectiveMaxGradNormValue > 0.0;
         if (monitorGradNorm && !networkClips && gradientOptimizer is not null && !gradientOptimizer.ComputeGradientNormEveryStep)
         {
             gradientOptimizer.ComputeGradientNormEveryStep = true;
