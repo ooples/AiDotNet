@@ -26,6 +26,9 @@ namespace AiDotNet.Tests.IntegrationTests.KnowledgeDistillation;
 
 public sealed class CompiledKnowledgeDistillationParityTests
 {
+    // float.IsFinite does not exist on .NET Framework 4.7.1.
+    private static bool IsFiniteSingle(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
     /// <summary>
     /// A loader that implements only the streaming interface (no in-memory features), so a build takes the streaming
     /// supervised route and its streaming distillation step. Yields the rows of a 2-D tensor in order, in fixed batches.
@@ -433,7 +436,7 @@ public sealed class CompiledKnowledgeDistillationParityTests
             float diffStale = Math.Abs(compiledParams[i] - staleParams[i]);
             // Per element, so a NaN or infinite difference fails instead of leaving the running maximum unchanged.
             Assert.True(diffEager < 1e-5f, $"Compiled vs eager parameter {i} diff {diffEager:E4} is not below 1e-5.");
-            Assert.True(float.IsFinite(diffStale), $"Compiled vs stale parameter {i} diff {diffStale} is not finite.");
+            Assert.True(IsFiniteSingle(diffStale), $"Compiled vs stale parameter {i} diff {diffStale} is not finite.");
             if (diffEager > maxCompiledVsEagerDiff) maxCompiledVsEagerDiff = diffEager;
             if (diffStale > maxCompiledVsStaleDiff) maxCompiledVsStaleDiff = diffStale;
         }
@@ -686,7 +689,7 @@ public sealed class CompiledKnowledgeDistillationParityTests
             .ConfigureDataLoader(new RowStreamingLoader(x, y, batchSize))
             .BuildAsync();
         var afterOrdinary = studentStream.GetParameters().ToArray();
-        Assert.All(afterOrdinary, v => Assert.True(float.IsFinite(v)));
+        Assert.All(afterOrdinary, v => Assert.True(IsFiniteSingle(v)));
         Assert.Contains(Enumerable.Range(0, afterOrdinary.Length), i => afterOrdinary[i] != beforeOrdinary[i]);
     }
 

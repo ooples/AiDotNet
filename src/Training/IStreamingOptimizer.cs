@@ -40,6 +40,259 @@ internal interface IStagedClippingStreamingOptimizer<T> : IStreamingOptimizer<T>
         HashSet<Tensor<T>>? clipSet = null,
         Func<Tensor<T>, Tensor<T>, Tensor<T>>? postClipRegularizer = null,
         T? stepLoss = default);
+
+    /// <summary>
+    /// Supplies the canonical full-model parameter order for the upcoming streaming step so native
+    /// optimizer state and checkpoints index moments by full-model parameter position even across
+    /// per-segment subset callbacks.
+    /// </summary>
+    void RegisterStepParameterOrder(IReadOnlyList<Tensor<T>>? modelParameters);
+
+    /// <summary>
+    /// Releases any staged gradients and per-step state without updating model parameters when a
+    /// backward pass fails before <see cref="IStreamingOptimizer{T}.EndStep"/> or during disposal.
+    /// </summary>
+    void AbortStep();
+}
+
+/// <summary>
+/// Overflow-safe LAPACK <c>dnrm2</c>-style scaled sum-of-squares representation
+/// (<c>norm = Scale * sqrt(SumSqScaled)</c>) that distinguishes finite gradients whose raw square
+/// overflows <see cref="double"/> (e.g. <c>[1e200]</c>) from true <c>NaN</c> or <c>Infinity</c>
+/// gradient elements.
+/// </summary>
+internal struct ScaledNormAccumulator
+{
+    private static readonly CpuEngine s_cpuEngine = new();
+
+    public double Scale;
+    public double SumSqScaled;
+    public bool HasNaN;
+    public bool HasInf;
+
+    public bool IsNonFinite => HasNaN || HasInf;
+
+    public double Norm => HasNaN
+        ? double.NaN
+        : HasInf
+            ? double.PositiveInfinity
+            : Scale * Math.Sqrt(SumSqScaled);
+
+    public double NormSquaredOrPosInf
+    {
+        get
+        {
+            if (HasNaN) return double.NaN;
+            if (HasInf) return double.PositiveInfinity;
+            if (Scale <= 0.0 || SumSqScaled <= 0.0) return 0.0;
+            return (Scale * Scale) * SumSqScaled;
+        }
+    }
+
+    public bool HasOverflowingFiniteSquare =>
+        !IsNonFinite && Scale > 0.0 && SumSqScaled > 0.0 && double.IsInfinity((Scale * Scale) * SumSqScaled);
+
+    public void IncludeFiniteNorm(double tensorScale, double tensorSumSqScaled)
+    {
+        if (IsNonFinite || tensorScale <= 0.0 || tensorSumSqScaled <= 0.0)
+        {
+            return;
+        }
+
+        if (Scale <= 0.0)
+        {
+            Scale = tensorScale;
+            SumSqScaled = tensorSumSqScaled;
+        }
+        else if (tensorScale > Scale)
+        {
+            double ratio = Scale / tensorScale;
+            SumSqScaled = SumSqScaled * (ratio * ratio) + tensorSumSqScaled;
+            Scale = tensorScale;
+        }
+        else
+        {
+            double ratio = tensorScale / Scale;
+            SumSqScaled += tensorSumSqScaled * (ratio * ratio);
+        }
+    }
+
+    public void IncludeElement(double value)
+    {
+        if (double.IsNaN(value))
+        {
+            HasNaN = true;
+            return;
+        }
+
+        if (double.IsInfinity(value))
+        {
+            HasInf = true;
+            return;
+        }
+
+        if (IsNonFinite)
+        {
+            return;
+        }
+
+        double abs = Math.Abs(value);
+        if (abs <= 0.0)
+        {
+            return;
+        }
+
+        if (abs > Scale)
+        {
+            double ratio = Scale / abs;
+            SumSqScaled = SumSqScaled * (ratio * ratio) + 1.0;
+            Scale = abs;
+        }
+        else
+        {
+            double ratio = abs / Scale;
+            SumSqScaled += ratio * ratio;
+        }
+    }
+
+    public void IncludeTensor<T>(Tensor<T> grad, INumericOperations<T> ops)
+    {
+        if (grad is null || grad.Length == 0 || HasNaN)
+        {
+            return;
+        }
+
+        if (!grad.HasPendingGpuData
+            && Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>.TrySumOfSquaresHostSimd(grad, out double simdSq)
+            && !double.IsNaN(simdSq)
+            && !double.IsInfinity(simdSq))
+        {
+            IncludeFiniteNorm(1.0, simdSq);
+            return;
+        }
+
+        IEngine eng = grad.HasPendingGpuData ? AiDotNetEngine.Current : s_cpuEngine;
+        double sq = ops.ToDouble(eng.TensorSumOfSquares(grad));
+        if (double.IsNaN(sq))
+        {
+            HasNaN = true;
+            return;
+        }
+
+        if (!double.IsInfinity(sq))
+        {
+            IncludeFiniteNorm(1.0, sq);
+            return;
+        }
+
+        using var scope = TensorScope.Begin();
+        double maxAbs = ops.ToDouble(eng.TensorMaxValue(eng.TensorAbs(grad)));
+        if (double.IsNaN(maxAbs))
+        {
+            HasNaN = true;
+            return;
+        }
+
+        if (double.IsInfinity(maxAbs))
+        {
+            HasInf = true;
+            return;
+        }
+
+        if (maxAbs <= 0.0)
+        {
+            return;
+        }
+
+        var unit = eng.TensorDivideScalar(grad, ops.FromDouble(maxAbs));
+        double unitSq = ops.ToDouble(eng.TensorSumOfSquares(unit));
+        if (double.IsNaN(unitSq))
+        {
+            HasNaN = true;
+            return;
+        }
+
+        if (double.IsInfinity(unitSq))
+        {
+            HasInf = true;
+            return;
+        }
+
+        IncludeFiniteNorm(maxAbs, unitSq);
+    }
+
+    /// <summary>
+    /// Computes <c>maxNorm / (norm + 1e-6)</c> directly from <c>(Scale, SumSqScaled)</c> without
+    /// squaring <see cref="Scale"/> or overflowing <c>Scale * sqrt(SumSqScaled)</c>.
+    /// </summary>
+    public bool TryComputeClipScale(double maxNorm, out double clipScale)
+    {
+        clipScale = 1.0;
+        if (IsNonFinite || maxNorm <= 0.0 || Scale <= 0.0 || SumSqScaled <= 0.0)
+        {
+            return false;
+        }
+
+        double root = Math.Sqrt(SumSqScaled);
+        double thresholdScaled = maxNorm / Scale;
+        if (root <= thresholdScaled)
+        {
+            return false;
+        }
+
+        clipScale = thresholdScaled / (root + (1e-6 / Scale));
+        return clipScale < 1.0;
+    }
+
+    public ScaledNormAccumulator ScaledBy(double factor)
+    {
+        if (IsNonFinite || Scale <= 0.0 || SumSqScaled <= 0.0)
+        {
+            return this;
+        }
+
+        double absFactor = Math.Abs(factor);
+        if (absFactor <= 0.0)
+        {
+            return default;
+        }
+
+        if (absFactor >= 1.0 || Scale <= double.MaxValue)
+        {
+            double newScale = Scale * absFactor;
+            if (newScale > 0.0 && !double.IsInfinity(newScale))
+            {
+                return new ScaledNormAccumulator
+                {
+                    Scale = newScale,
+                    SumSqScaled = SumSqScaled,
+                };
+            }
+        }
+
+        return new ScaledNormAccumulator
+        {
+            Scale = 1.0,
+            SumSqScaled = (Scale * absFactor) * (Scale * absFactor) * SumSqScaled,
+        };
+    }
+
+    public static ScaledNormAccumulator Combine(ScaledNormAccumulator first, ScaledNormAccumulator second)
+    {
+        var combined = new ScaledNormAccumulator
+        {
+            HasNaN = first.HasNaN || second.HasNaN,
+            HasInf = first.HasInf || second.HasInf,
+        };
+        if (combined.IsNonFinite)
+        {
+            return combined;
+        }
+
+        combined.IncludeFiniteNorm(first.Scale, first.SumSqScaled);
+        combined.IncludeFiniteNorm(second.Scale, second.SumSqScaled);
+        return combined;
+    }
 }
 
 /// <summary>
@@ -93,6 +346,17 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
         StepLoss = stepLoss ?? _ops.Zero;
     }
 
+    public void ClearConfiguration()
+    {
+        ClipMode = null;
+        MaxGradNorm = 0.0;
+        OptimizerClipNorm = 0.0;
+        OptimizerClipValue = 0.0;
+        ClipSet = null;
+        PostClipRegularizer = null;
+        StepLoss = _ops.Zero;
+    }
+
     public void ResetStep()
     {
         for (int i = 0; i < _gradients.Count; i++)
@@ -104,11 +368,19 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
         _indexByParam.Clear();
     }
 
+    public void AbortStep()
+    {
+        ResetStep();
+        ClearConfiguration();
+    }
+
     public void Stage(Tensor<T> param, Tensor<T> grad)
     {
         if (param is null) throw new ArgumentNullException(nameof(param));
         if (grad is null) throw new ArgumentNullException(nameof(grad));
-        if (param.Length == 0 || grad.Length == 0) return;
+        if (grad.Length != param.Length)
+            throw new ArgumentException($"Gradient length ({grad.Length}) must match parameter length ({param.Length}).", nameof(grad));
+        if (param.Length == 0) return;
 
         bool hostStage = ClipMode == StreamingGradientClipMode.ExactHostStagedGlobalNorm;
         using var suspendScope = TensorScope.Suspend();
@@ -130,12 +402,20 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
                 else
                 {
                     hostGrad = grad.IsContiguous ? grad : grad.Contiguous();
+                    if (!SameShape(hostGrad._shape, existing._shape))
+                    {
+                        hostGrad = s_cpuEngine.Reshape(hostGrad, existing._shape);
+                    }
                 }
                 s_cpuEngine.TensorAddInPlace(existing, hostGrad);
             }
             else
             {
-                AiDotNetEngine.Current.TensorAddInPlace(existing, grad);
+                var eng = AiDotNetEngine.Current;
+                var aligned = !SameShape(grad._shape, existing._shape)
+                    ? eng.Reshape(grad, existing._shape)
+                    : grad;
+                eng.TensorAddInPlace(existing, aligned);
             }
             return;
         }
@@ -150,7 +430,7 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
         else
         {
             var engine = AiDotNetEngine.Current;
-            var reshaped = grad.Length == param.Length && !SameShape(grad._shape, param._shape)
+            var reshaped = !SameShape(grad._shape, param._shape)
                 ? engine.Reshape(grad, param._shape)
                 : grad;
             staged = new Tensor<T>((int[])param._shape.Clone());
@@ -181,66 +461,78 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
     /// gradients in place BEFORE any parameter mutation, applies value-clipping and post-clip
     /// regularization if configured, and returns the staged lists for the optimizer step.
     /// </summary>
-    public (IReadOnlyList<Tensor<T>> Parameters, IReadOnlyList<Tensor<T>> Gradients, double PreClipNormSq, double? PostClipNormSq)
-        ClipInPlaceAndMaterialize()
+    public (IReadOnlyList<Tensor<T>> Parameters, IReadOnlyList<Tensor<T>> Gradients, double? PreClipNormSq, double? PostClipNormSq)
+        ClipInPlaceAndMaterialize(bool monitorPreClipNorm = false)
     {
         int count = _parameters.Count;
+        bool needClipNorm = MaxGradNorm > 0.0 || OptimizerClipNorm > 0.0;
         if (count == 0)
         {
-            return (_parameters, _gradients, 0.0, 0.0);
+            double? emptyNorm = needClipNorm || monitorPreClipNorm ? 0.0 : null;
+            double? emptyPostNorm = needClipNorm ? 0.0 : null;
+            return (_parameters, _gradients, emptyNorm, emptyPostNorm);
         }
 
         using var suspendScope = TensorScope.Suspend();
         using var suspendArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGrad = new NoGradScope<T>();
 
-        double totalNormSq = 0.0;
-        double outsideNormSq = 0.0;
-        bool needClipNorm = MaxGradNorm > 0.0 || OptimizerClipNorm > 0.0;
+        ScaledNormAccumulator inSetAcc = default;
+        ScaledNormAccumulator outsideAcc = default;
+        bool measuredAnyNorm = needClipNorm || monitorPreClipNorm;
+        bool omittedUpdatedParameterFromNorm = false;
 
-        if (needClipNorm)
+        if (measuredAnyNorm)
         {
             for (int i = 0; i < count; i++)
             {
                 var p = _parameters[i];
                 var g = _gradients[i];
                 bool inClipSet = ClipSet is null || ClipSet.Contains(p);
-                if (!inClipSet && OptimizerClipNorm <= 0.0) continue;
+                if (!inClipSet && OptimizerClipNorm <= 0.0 && !monitorPreClipNorm)
+                {
+                    omittedUpdatedParameterFromNorm = true;
+                    continue;
+                }
 
-                double sq = ComputeNormSquaredExact(g);
-                if (inClipSet) totalNormSq += sq;
-                else outsideNormSq += sq;
+                if (inClipSet)
+                {
+                    inSetAcc.IncludeTensor(g, _ops);
+                }
+                else
+                {
+                    outsideAcc.IncludeTensor(g, _ops);
+                }
             }
         }
 
-        double preClipGlobalNormSq = totalNormSq + outsideNormSq;
-        bool nonFinite = double.IsNaN(preClipGlobalNormSq) || double.IsInfinity(preClipGlobalNormSq);
+        var combinedPreClipAcc = ScaledNormAccumulator.Combine(inSetAcc, outsideAcc);
+        // Outside gradients take part in a clip decision only through the optimizer's own bound. Measuring them for
+        // monitoring must not change that decision: a non-finite outside gradient is reported, never acted on here.
+        bool nonFinite = inSetAcc.IsNonFinite || (OptimizerClipNorm > 0.0 && outsideAcc.IsNonFinite);
 
         double networkScale = 1.0;
         bool networkClips = false;
-        if (!nonFinite && MaxGradNorm > 0.0 && totalNormSq > 0.0)
+        if (!nonFinite && MaxGradNorm > 0.0 && inSetAcc.TryComputeClipScale(MaxGradNorm, out double computedNetScale))
         {
-            double totalNorm = Math.Sqrt(totalNormSq);
-            if (totalNorm > MaxGradNorm)
-            {
-                networkClips = true;
-                networkScale = MaxGradNorm / (totalNorm + 1e-6);
-            }
+            networkClips = true;
+            networkScale = computedNetScale;
         }
 
         double optimizerScale = 1.0;
         bool optimizerClips = false;
-        if (!nonFinite && OptimizerClipNorm > 0.0)
+        if (!nonFinite && !outsideAcc.IsNonFinite && OptimizerClipNorm > 0.0)
         {
-            double afterNetSq = (networkClips ? networkScale * networkScale * totalNormSq : totalNormSq) + outsideNormSq;
-            double afterNetNorm = Math.Sqrt(afterNetSq);
-            if (afterNetNorm > OptimizerClipNorm)
+            var afterNetInSet = networkClips ? inSetAcc.ScaledBy(networkScale) : inSetAcc;
+            var afterNetTotal = ScaledNormAccumulator.Combine(afterNetInSet, outsideAcc);
+            if (afterNetTotal.TryComputeClipScale(OptimizerClipNorm, out double computedOptScale))
             {
                 optimizerClips = true;
-                optimizerScale = OptimizerClipNorm / (afterNetNorm + 1e-6);
+                optimizerScale = computedOptScale;
             }
         }
 
+        bool appliedEveryScaleExactly = true;
         if (networkClips || optimizerClips)
         {
             double inSetScale = networkScale * optimizerScale;
@@ -252,7 +544,7 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
                 double factor = inClipSet ? inSetScale : optimizerScale;
                 if (Math.Abs(factor - 1.0) > 0.0)
                 {
-                    ScaleInPlace(g, factor);
+                    appliedEveryScaleExactly &= ScaleInPlace(g, factor);
                 }
             }
         }
@@ -292,21 +584,31 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
             }
         }
 
+        double? preClipNormSq = measuredAnyNorm && !omittedUpdatedParameterFromNorm
+            ? combinedPreClipAcc.NormSquaredOrPosInf
+            : null;
+
         double? postClipNormSq = null;
-        if (!ranPostClipRegularizer && OptimizerClipValue <= 0.0 && needClipNorm)
+        // The post-clip norm describes what the optimizer receives, so it is published only when every coefficient was
+        // applied in the precision the estimate assumes.
+        if (!ranPostClipRegularizer && OptimizerClipValue <= 0.0 && needClipNorm && !omittedUpdatedParameterFromNorm
+            && appliedEveryScaleExactly)
         {
-            if (nonFinite)
+            if (combinedPreClipAcc.IsNonFinite)
             {
-                postClipNormSq = preClipGlobalNormSq;
+                postClipNormSq = combinedPreClipAcc.NormSquaredOrPosInf;
             }
             else
             {
                 double inSetScale = networkScale * optimizerScale;
-                postClipNormSq = totalNormSq * inSetScale * inSetScale + outsideNormSq * optimizerScale * optimizerScale;
+                var postInSet = inSetAcc.ScaledBy(inSetScale);
+                var postOutside = outsideAcc.ScaledBy(optimizerScale);
+                var postTotal = ScaledNormAccumulator.Combine(postInSet, postOutside);
+                postClipNormSq = postTotal.NormSquaredOrPosInf;
             }
         }
 
-        return (_parameters, _gradients, preClipGlobalNormSq, postClipNormSq);
+        return (_parameters, _gradients, preClipNormSq, postClipNormSq);
     }
 
     public Dictionary<Tensor<T>, Tensor<T>> BuildGradientDictionary()
@@ -319,36 +621,23 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
         return dict;
     }
 
-    private double ComputeNormSquaredExact(Tensor<T> grad)
+    /// <summary>Scales <paramref name="grad"/> in place. Returns false when the coefficient could only be applied rounded
+    /// to <typeparamref name="T"/> with a material error (for example a float coefficient that underflows to zero), so
+    /// the caller does not publish a norm for a scale it did not apply.</summary>
+    private bool ScaleInPlace(Tensor<T> grad, double scale)
     {
+        // Host float and double multiply in double precision, so tiny coefficients are applied exactly.
         if (!grad.HasPendingGpuData
-            && Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>.TrySumOfSquaresHostSimd(grad, out double simdSq))
+            && AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>.TryScaleHostSimd(grad, scale))
         {
-            return simdSq;
+            return true;
         }
 
+        T rounded = _ops.FromDouble(scale);
         IEngine eng = grad.HasPendingGpuData ? AiDotNetEngine.Current : s_cpuEngine;
-        double sq = _ops.ToDouble(eng.TensorSumOfSquares(grad));
-        if (!double.IsNaN(sq) && !double.IsInfinity(sq))
-        {
-            return sq;
-        }
-
-        using var scope = TensorScope.Begin();
-        double maxAbs = _ops.ToDouble(eng.TensorMaxValue(eng.TensorAbs(grad)));
-        if (maxAbs == 0.0 || double.IsNaN(maxAbs) || double.IsInfinity(maxAbs))
-        {
-            return sq;
-        }
-
-        var unit = eng.TensorDivideScalar(grad, _ops.FromDouble(maxAbs));
-        return _ops.ToDouble(eng.TensorSumOfSquares(unit)) * maxAbs * maxAbs;
-    }
-
-    private void ScaleInPlace(Tensor<T> grad, double scale)
-    {
-        IEngine eng = grad.HasPendingGpuData ? AiDotNetEngine.Current : s_cpuEngine;
-        eng.TensorMultiplyScalarInPlace(grad, _ops.FromDouble(scale));
+        eng.TensorMultiplyScalarInPlace(grad, rounded);
+        double applied = _ops.ToDouble(rounded);
+        return Math.Abs(applied - scale) <= 1e-6 * Math.Abs(scale);
     }
 
     private void ClampInPlace(Tensor<T> grad, double maxValue)
@@ -376,5 +665,5 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
         return true;
     }
 
-    public void Dispose() => ResetStep();
+    public void Dispose() => AbortStep();
 }

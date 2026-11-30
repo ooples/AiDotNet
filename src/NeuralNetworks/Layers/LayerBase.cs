@@ -7894,6 +7894,34 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             yield return chunk;
     }
 
+    /// <summary>
+    /// Visits the parameter and buffer tensors this layer (and its non-frozen children) holds right now, without
+    /// resolving lazy shapes or allocating weights. Unallocated (zero-length) slots are skipped.
+    /// </summary>
+    /// <remarks>
+    /// Used for mutation notification, which must not allocate a foundation-scale weight set before training has
+    /// configured streaming storage. Frozen children are skipped: the optimizer never updates them, so their
+    /// derived caches stay valid. Non-<see cref="LayerBase{T}"/> children surface only detached flat copies, which
+    /// carry no derived caches, so they are skipped too.
+    /// </remarks>
+    internal void VisitExistingParameterTensors(Action<Tensor<T>> visit)
+    {
+        var components = GetOrderedParameterComponents();
+        for (int i = 0; i < components.Length; i++)
+        {
+            var component = components[i];
+            if (component.Kind is DeclaredParameterComponentKind.Trainable
+                or DeclaredParameterComponentKind.Buffer)
+            {
+                if (component.Tensor is { Length: > 0 } tensor) visit(tensor);
+                continue;
+            }
+
+            if (component.Layer is LayerBase<T> child && !IsSubLayerParameterFrozen(child))
+                child.VisitExistingParameterTensors(visit);
+        }
+    }
+
     private IEnumerable<ParameterChunk<T>> EnumerateParameterStateChunks(
         string stablePrefix,
         bool includeChildren)
@@ -9291,7 +9319,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// True when <paramref name="subLayer"/> has been frozen via
     /// <see cref="FreezeSubLayerParameters"/> and so contributes nothing to this layer's parameters.
     /// </summary>
-    protected bool IsSubLayerParameterFrozen(ILayer<T>? subLayer)
+    protected internal bool IsSubLayerParameterFrozen(ILayer<T>? subLayer)
     {
         if (subLayer is null || _frozenSubLayers is null) return false;
         for (int i = 0; i < _frozenSubLayers.Count; i++)
@@ -9876,19 +9904,6 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         return output;
     }
 
-    /// <summary>
-    /// Replaces this layer's trainable parameter tensors with the provided tensors.
-    /// Used by <see cref="AiDotNet.Tensors.Engines.Autodiff.ParameterBuffer{T}"/> to replace
-    /// independently-allocated tensors with views into a contiguous buffer.
-    /// </summary>
-    /// <param name="parameters">Replacement tensors in the same order as <see cref="GetTrainableParameters"/>.</param>
-    /// <remarks>
-    /// <para>
-    /// The default implementation replaces tensors in the registered parameter list.
-    /// Layers with private field references to their parameters should override this
-    /// to also update those fields.
-    /// </para>
-    /// </remarks>
     [ThreadStatic]
     private static int t_installingFlatParameterBuffer;
 
@@ -9910,11 +9925,125 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     internal static FlatParameterBufferInstallScope EnterFlatParameterBufferInstallation()
         => new(enter: true);
 
+    private sealed class NormalizedSliceEntry
+    {
+        public readonly Tensor<T> Standalone;
+        public readonly int SourceVersion;
+        public readonly int StandaloneVersion;
+
+        public NormalizedSliceEntry(Tensor<T> standalone, int sourceVersion, int standaloneVersion)
+        {
+            Standalone = standalone;
+            SourceVersion = sourceVersion;
+            StandaloneVersion = standaloneVersion;
+        }
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Tensor<T>, NormalizedSliceEntry>
+        s_normalizedSlices = new();
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.FieldInfo[]>
+        s_readonlyTensorFieldsByType = new();
+
+    private bool IsHeldByReadonlyField(Tensor<T> candidate)
+    {
+        var fields = s_readonlyTensorFieldsByType.GetOrAdd(GetType(), static layerType =>
+        {
+            var found = new List<System.Reflection.FieldInfo>();
+            for (Type? t = layerType; t is not null && t != typeof(LayerBase<T>); t = t.BaseType)
+            {
+                var declared = t.GetFields(
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.DeclaredOnly);
+                for (int i = 0; i < declared.Length; i++)
+                {
+                    if (declared[i].IsInitOnly && typeof(Tensor<T>).IsAssignableFrom(declared[i].FieldType))
+                    {
+                        found.Add(declared[i]);
+                    }
+                }
+            }
+            return found.Count == 0 ? Array.Empty<System.Reflection.FieldInfo>() : found.ToArray();
+        });
+
+        for (int i = 0; i < fields.Length; i++)
+        {
+            if (ReferenceEquals(fields[i].GetValue(this), candidate))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool SameParameterShape(int[] a, int[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (a[i] != b[i]) return false;
+        }
+        return true;
+    }
+
+    private static bool SameSpanValues(ReadOnlySpan<T> left, ReadOnlySpan<T> right)
+    {
+        if (left.Length != right.Length) return false;
+        var comparer = EqualityComparer<T>.Default;
+        for (int i = 0; i < left.Length; i++)
+        {
+            if (!comparer.Equals(left[i], right[i]))
+                return false;
+        }
+        return true;
+    }
+
+    private static Tensor<T> NormalizeSingleSlicedTensor(Tensor<T> tensor)
+    {
+        lock (s_normalizedSlices)
+        {
+            var contiguous = tensor.IsContiguous ? tensor : tensor.Contiguous();
+            var sourceSpan = contiguous.AsSpan().Slice(0, tensor.Length);
+            if (s_normalizedSlices.TryGetValue(tensor, out var cached)
+                && cached.SourceVersion == tensor.Version
+                && cached.StandaloneVersion == cached.Standalone.Version
+                && SameParameterShape(cached.Standalone._shape, tensor._shape)
+                && SameSpanValues(cached.Standalone.AsSpan().Slice(0, cached.Standalone.Length), sourceSpan))
+            {
+                return cached.Standalone;
+            }
+
+            Tensor<T> standalone;
+            if (contiguous._storageOffset == 0 && contiguous.DataVector.Length == contiguous.Length && !ReferenceEquals(contiguous, tensor))
+            {
+                standalone = contiguous;
+            }
+            else
+            {
+                standalone = new Tensor<T>((int[])tensor._shape.Clone());
+                sourceSpan.CopyTo(standalone.AsWritableSpan());
+            }
+
+            s_normalizedSlices.Remove(tensor);
+            s_normalizedSlices.Add(tensor, new NormalizedSliceEntry(standalone, tensor.Version, standalone.Version));
+            return standalone;
+        }
+    }
+
     /// <summary>
     /// Materializes standalone contiguous <c>CoversWholeVector == true</c> (<c>_storageOffset == 0</c>) copies
-    /// for non-shared sliced tensors when a flat <c>ParameterBuffer&lt;T&gt;</c> is not being installed.
+    /// for non-shared sliced tensors when a flat <c>ParameterBuffer&lt;T&gt;</c> is not being installed,
+    /// preserving reference identity across shared weight ties that install the same source slice.
     /// </summary>
     internal static IReadOnlyList<Tensor<T>> NormalizeIncomingTrainableParameters(IReadOnlyList<Tensor<T>> parameters)
+        => NormalizeIncomingTrainableParametersCore(parameters, targetLayer: null);
+
+    private IReadOnlyList<Tensor<T>> NormalizeIncomingTrainableParametersForLayer(IReadOnlyList<Tensor<T>> parameters)
+        => NormalizeIncomingTrainableParametersCore(parameters, targetLayer: this);
+
+    private static IReadOnlyList<Tensor<T>> NormalizeIncomingTrainableParametersCore(
+        IReadOnlyList<Tensor<T>> parameters,
+        LayerBase<T>? targetLayer)
     {
         if (parameters is null) throw new ArgumentNullException(nameof(parameters));
         if (t_installingFlatParameterBuffer > 0 || parameters.Count == 0)
@@ -9926,7 +10055,8 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             var tensor = parameters[i] ?? throw new ArgumentNullException(nameof(parameters));
             if (tensor is SparseTensor<T>
                 || tensor.IsCowShared
-                || (tensor.IsContiguous && tensor._storageOffset == 0 && tensor.DataVector.Length == tensor.Length))
+                || (tensor.IsContiguous && tensor._storageOffset == 0 && tensor.DataVector.Length == tensor.Length)
+                || (targetLayer is not null && targetLayer.IsHeldByReadonlyField(tensor)))
             {
                 if (normalized is not null)
                     normalized[i] = tensor;
@@ -9940,30 +10070,29 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                     normalized[j] = parameters[j];
             }
 
-            var contiguous = tensor.IsContiguous ? tensor : tensor.Contiguous();
-            if (contiguous._storageOffset == 0 && contiguous.DataVector.Length == contiguous.Length)
-            {
-                normalized[i] = contiguous;
-            }
-            else
-            {
-                var standalone = new Tensor<T>((int[])tensor._shape.Clone());
-                contiguous.AsSpan().Slice(0, standalone.Length).CopyTo(standalone.AsWritableSpan());
-                normalized[i] = standalone;
-            }
+            normalized[i] = NormalizeSingleSlicedTensor(tensor);
         }
 
         return normalized ?? parameters;
     }
 
+    /// <summary>
+    /// Replaces this layer's trainable parameter tensors with the provided tensors.
+    /// Used by <see cref="AiDotNet.Tensors.Engines.Autodiff.ParameterBuffer{T}"/> to replace
+    /// independently-allocated tensors with views into a contiguous buffer.
+    /// </summary>
+    /// <param name="parameters">Replacement tensors in the same order as <see cref="GetTrainableParameters"/>.</param>
+    /// <remarks>
+    /// <para>
+    /// The default implementation replaces tensors in the registered parameter list.
+    /// Layers with private field references to their parameters should override this
+    /// to also update those fields.
+    /// </para>
+    /// </remarks>
     public virtual void SetTrainableParameters(IReadOnlyList<Tensor<T>> parameters)
     {
         var incoming = parameters ?? throw new ArgumentNullException(nameof(parameters));
-        parameters = NormalizeIncomingTrainableParameters(incoming);
-        if (!ReferenceEquals(parameters, incoming))
-        {
-            RebindRuntimeParameterHandles(incoming, parameters);
-        }
+        parameters = NormalizeIncomingTrainableParametersForLayer(incoming);
         if (parameters.Count != _registeredTensors.Count)
         {
             // A count mismatch is not automatically an error: a caller may have asked
@@ -9983,6 +10112,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             // them to a single entry.
             if (CanAdoptTrainableParametersWithoutMaterialization(parameters))
             {
+                if (!ReferenceEquals(parameters, incoming))
+                {
+                    RebindRuntimeParameterHandles(incoming, parameters);
+                }
+
                 var declared = DeclaredParameterShapes();
                 ClearRegisteredParameters();
                 for (int i = 0; i < parameters.Count; i++)
@@ -10012,6 +10146,10 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         // alone, and ordinary generated setters (which assign their fields before reaching here)
         // become a cheap no-op. Reflection is paid only at an explicit parameter-rebind boundary,
         // never during Forward.
+        if (!ReferenceEquals(parameters, incoming))
+        {
+            RebindRuntimeParameterHandles(incoming, parameters);
+        }
         RebindRuntimeParameterHandles(_registeredTensors, parameters);
 
         for (int i = 0; i < parameters.Count; i++)
@@ -10048,6 +10186,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 nameof(parameters));
         }
 
+        var incoming = parameters;
+        parameters = NormalizeIncomingTrainableParametersForLayer(incoming);
+
         var roles = new PersistentTensorRole[current.Count];
         for (int i = 0; i < current.Count; i++)
         {
@@ -10060,6 +10201,10 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             }
         }
 
+        if (!ReferenceEquals(parameters, incoming))
+        {
+            RebindRuntimeParameterHandles(incoming, parameters);
+        }
         RebindRuntimeParameterHandles(current, parameters);
         ClearRegisteredParameters();
         for (int i = 0; i < parameters.Count; i++)
@@ -10290,7 +10435,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             AiDotNet.Training.TensorCheckpoint<T>.CopyValues(sources[i], dst[i]);
         }
         InvalidateDerivedParameterCaches();
-        DerivedTensorCacheGeneration.Advance();
+        DerivedTensorCacheGeneration.NoteMutatedMany(dst);
     }
 
     /// <summary>
@@ -10408,7 +10553,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
         Engine.InvalidatePersistentTensor(tensor);
         InvalidateDerivedParameterCaches();
-        DerivedTensorCacheGeneration.Advance();
+        DerivedTensorCacheGeneration.NoteMutated(tensor);
     }
 
     #region Derived Parameter Caching

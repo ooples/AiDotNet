@@ -1058,7 +1058,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             || _lastHiddenState.Shape[0] != batchSize)
         {
             // Non-pooled zero initial state: GraphMode captures h0 by reference across replays.
-            _lastHiddenState = new Tensor<T>([batchSize, _hiddenSize]);
+            _lastHiddenState = TensorScope.Detach(new Tensor<T>([batchSize, _hiddenSize]));
         }
 
         // ooples/AiDotNet.Tensors#1568: the whole sequence as one fused op (one node on a tape; on a GPU, a few kernels
@@ -1076,7 +1076,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
                 || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
             {
                 // A step that may update these weights follows: the inference stacks rebuild on their next use.
-                DerivedTensorCacheGeneration.Advance();
+                DerivedTensorCacheGeneration.NoteMutatedMany(GetTrainableParameters());
                 stackedWih = engine.TensorConcatenate(new[] { _Wr, _Wz, _Wh }, axis: 0);
                 stackedWhh = engine.TensorConcatenate(new[] { _Ur, _Uz, _Uh }, axis: 0);
                 stackedBias = engine.TensorConcatenate(new[] { _br, _bz, _bh }, axis: 0);
@@ -1096,7 +1096,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
                 _lastZ = null;
                 _lastR = null;
                 _lastH = null;
-                _lastHiddenState = finalHidden;
+                _lastHiddenState = _stateful ? PersistState(finalHidden) : finalHidden;
             }
             else if (_stateful)
             {
@@ -1192,7 +1192,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             _lastZ = lastZ;
             _lastR = lastR;
             _lastH = lastH_candidate;
-            _lastHiddenState = currentHiddenState;
+            _lastHiddenState = _stateful ? PersistState(currentHiddenState) : currentHiddenState;
         }
         else if (_stateful)
         {
@@ -1512,9 +1512,17 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         if (parameters is null)
             throw new ArgumentNullException(nameof(parameters));
 
-        if (!_isInitialized && parameters.Length > 0)
+        if (DeferredParameterPayloadLength != 0 || (!_isInitialized && parameters.Length > 0))
         {
             SetParameters(parameters);
+            return;
+        }
+
+        bool allEmpty = _Wz.Length == 0 && _Wr.Length == 0 && _Wh.Length == 0
+            && _Uz.Length == 0 && _Ur.Length == 0 && _Uh.Length == 0
+            && _bz.Length == 0 && _br.Length == 0 && _bh.Length == 0;
+        if (parameters.Length == 0 && allEmpty)
+        {
             return;
         }
 

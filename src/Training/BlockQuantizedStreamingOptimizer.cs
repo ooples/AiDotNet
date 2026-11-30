@@ -14,7 +14,7 @@ namespace AiDotNet.Training;
 /// Concrete optimizers only provide the per-element update rule and moment layout.
 /// </summary>
 internal abstract class BlockQuantizedStreamingOptimizer<T>
-    : IStagedClippingStreamingOptimizer<T>, IStreamingOptimizerLearningRate
+    : IStagedClippingStreamingOptimizer<T>, IStreamingOptimizerLearningRate, IDisposable
 {
     protected sealed class QuantizedState
     {
@@ -140,11 +140,20 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
         return false;
     }
 
+    private IReadOnlyList<Tensor<T>>? _stepParameters;
+
     public void BeginStep()
     {
         Step++;
         _stagedBuffer?.ResetStep();
-        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+        if (_stepParameters is not null)
+        {
+            AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteMutatedMany(_stepParameters);
+        }
+        else
+        {
+            AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+        }
         OnBeginStep();
     }
 
@@ -152,10 +161,27 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
     {
     }
 
+    public void RegisterStepParameterOrder(IReadOnlyList<Tensor<T>>? modelParameters)
+    {
+        _stepParameters = modelParameters;
+    }
+
+    public void AbortStep()
+    {
+        _flushingStagedEndStep = false;
+        _stagedBuffer?.AbortStep();
+    }
+
     public virtual void EndStep()
     {
-        if (_stagedBuffer is not { IsStagedActive: true } staged || staged.Count == 0)
+        if (_stagedBuffer is not { IsStagedActive: true } staged)
             return;
+
+        if (staged.Count == 0)
+        {
+            staged.AbortStep();
+            return;
+        }
 
         _flushingStagedEndStep = true;
         try
@@ -175,9 +201,11 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
         finally
         {
             _flushingStagedEndStep = false;
-            staged.ResetStep();
+            staged.AbortStep();
         }
     }
+
+    public virtual void Dispose() => AbortStep();
 
     public virtual void ApplyBatch(IReadOnlyList<Tensor<T>> parameters, IReadOnlyList<Tensor<T>> gradients)
     {

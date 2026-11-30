@@ -96,11 +96,13 @@ public class TrainingMemoryConfig
     /// <summary>
     /// Gets or sets whether streaming steps retain a shadow snapshot of per-parameter gradients for post-step inspection via <c>GetParameterGradients()</c>.
     /// </summary>
-    /// <remarks>An expert override; the default keeps streaming steps free of unscoped gradient copies. Gradient clipping
-    /// needs nothing here: its threshold is the optimizer's <c>MaxGradientNorm</c>, and the exact clipping strategy is
-    /// chosen automatically.</remarks>
-    /// <value>Defaults to <c>false</c>.</value>
-    public bool RetainLastStepGradients { get; set; } = false;
+    /// <remarks>An expert override. Left <c>null</c>, gradients are retained only for models small enough to afford the
+    /// copy, so large streaming models stay free of unscoped gradient copies. <c>false</c> opts out for every model;
+    /// <c>true</c> opts in, still within the model's retention size cap. Gradient clipping needs nothing here: its
+    /// threshold is the optimizer's <c>MaxGradientNorm</c>, and the exact clipping strategy is chosen
+    /// automatically.</remarks>
+    /// <value>Defaults to <c>null</c> (size-capped retention).</value>
+    public bool? RetainLastStepGradients { get; set; }
 
     /// <summary>
     /// Gets or sets whether the GPU activation cache is dropped at the end of each checkpointed/streaming step when graph capture is not active.

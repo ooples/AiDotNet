@@ -64,6 +64,10 @@ internal static class DistillationTensorEngineBridge<T>
         double temperature,
         int k);
 
+    internal delegate bool CopyFloatToInt32OnDeviceDelegate(
+        DirectGpuTensorEngine engine,
+        Tensor<T> source,
+        Tensor<int> destination);
     private sealed class CustomEngineBindings
     {
         public static readonly CustomEngineBindings Empty = new();
@@ -82,7 +86,7 @@ internal static class DistillationTensorEngineBridge<T>
     // DistillationLossComponents); absent on older packages, where the components are composed from engine ops.
     private static readonly DistillationKlCeComponentsDelegate? s_interfaceKlCeComponents;
     private static readonly SparseTopKTailLossComponentsDelegate? s_interfaceSparseTopKComponents;
-
+    private static readonly CopyFloatToInt32OnDeviceDelegate? s_gpuFloatToInt32Copy;
     private static readonly Type s_cpuEngineType = typeof(CpuEngine);
     private static readonly Type s_gpuEngineType = typeof(DirectGpuTensorEngine);
     private static readonly ConcurrentDictionary<Type, CustomEngineBindings> s_customBindings = new();
@@ -113,6 +117,12 @@ internal static class DistillationTensorEngineBridge<T>
             typeof(IEngine),
             "TensorSparseTopKTailDistillationLoss",
             parameterCount: 8);
+
+        s_gpuFloatToInt32Copy = TryBindDelegate<CopyFloatToInt32OnDeviceDelegate>(
+            typeof(DirectGpuTensorEngine),
+            "TryCopyFloatIndicesToInt32OnDevice",
+            parameterCount: 2,
+            includeNonPublic: true);
     }
 
     /// <summary>Whether the engine computes the loss components inside its fused distillation kernels.</summary>
@@ -122,6 +132,18 @@ internal static class DistillationTensorEngineBridge<T>
     internal static bool HasEngineSparseTopKTail => s_interfaceSparseTopK is not null;
     internal static bool HasEngineTemperatureSoftmaxTopK => s_interfaceTempSoftmaxTopK is not null;
 
+    internal static bool TryCopyFloatIndicesToInt32OnDevice(
+        IEngine engine,
+        Tensor<T> source,
+        Tensor<int> destination)
+    {
+        if (s_gpuFloatToInt32Copy is not null && engine is DirectGpuTensorEngine gpuEngine)
+        {
+            return s_gpuFloatToInt32Copy(gpuEngine, source, destination);
+        }
+
+        return false;
+    }
     /// <summary>
     /// Computes response-based distillation loss (<c>T^2 * KL(teacher || student)</c>, blended with hard cross-entropy
     /// when targets are supplied and <paramref name="alpha"/> &gt; 0) directly over device-resident tensors.
@@ -934,12 +956,17 @@ internal static class DistillationTensorEngineBridge<T>
         });
     }
 
-    private static TDelegate? TryBindDelegate<TDelegate>(Type targetType, string methodName, int parameterCount)
+    private static TDelegate? TryBindDelegate<TDelegate>(
+        Type targetType,
+        string methodName,
+        int parameterCount,
+        bool includeNonPublic = false)
         where TDelegate : class, Delegate
     {
         Exception? lastFailure = null;
         bool sawCandidate = false;
-        foreach (var candidate in BindingCandidates(targetType.GetMethods(BindingFlags.Public | BindingFlags.Instance), methodName, parameterCount))
+        var flags = BindingFlags.Public | BindingFlags.Instance | (includeNonPublic ? BindingFlags.NonPublic : BindingFlags.Default);
+        foreach (var candidate in BindingCandidates(targetType.GetMethods(flags), methodName, parameterCount))
         {
             sawCandidate = true;
             try

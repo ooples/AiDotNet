@@ -17,6 +17,9 @@ namespace AiDotNet.Tests.IntegrationTests.KnowledgeDistillation;
 /// </summary>
 public sealed class DistillationInputValidationAndRangeTests
 {
+    // float.IsFinite does not exist on .NET Framework 4.7.1.
+    private static bool IsFiniteSingle(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
     private static Tensor<float> T2(int rows, int cols, params float[] values) => new(values, new[] { rows, cols });
 
     /// <summary>A matrix-only strategy with a fixed loss and gradient, for the base class's tensor bridge.</summary>
@@ -121,7 +124,7 @@ public sealed class DistillationInputValidationAndRangeTests
 
         Assert.Same(kl, hybrid.GetStrategies()[0].Strategy);
         var student = T2(1, 3, 0.1f, 0.2f, 0.3f);
-        Assert.True(float.IsFinite(hybrid.ComputeLossTensor(student, student).ToArray()[0]));
+        Assert.True(IsFiniteSingle(hybrid.ComputeLossTensor(student, student).ToArray()[0]));
     }
 
     [Fact]
@@ -133,14 +136,14 @@ public sealed class DistillationInputValidationAndRangeTests
         var teacher = new Matrix<float>(1, 2);
         teacher[0, 0] = 2e19f;
         float hotLoss = hot.ComputeLoss(student, teacher);
-        Assert.True(float.IsFinite(hotLoss) && hotLoss > 1e37f, $"loss {hotLoss}");
+        Assert.True(IsFiniteSingle(hotLoss) && hotLoss > 1e37f, $"loss {hotLoss}");
 
         // T = 1e-50 narrows to 0 in float; the hard-only objective must still have a finite gradient.
         var cold = new DistillationLoss<float>(1e-50, 1.0);
         var labels = new Matrix<float>(1, 2);
         labels[0, 1] = 1f;
         var grad = cold.ComputeGradient(student, teacher, labels);
-        Assert.All(new[] { grad[0, 0], grad[0, 1] }, g => Assert.True(float.IsFinite(g)));
+        Assert.All(new[] { grad[0, 0], grad[0, 1] }, g => Assert.True(IsFiniteSingle(g)));
         Assert.Equal(0.5f, grad[0, 0], 5);
         Assert.Equal(-0.5f, grad[0, 1], 5);
     }
@@ -167,7 +170,7 @@ public sealed class DistillationInputValidationAndRangeTests
             engine, logits, probs, idx, fourTargets, null, 1.0, 0.5));
 
         // Teacher-only calls ignore labels entirely.
-        Assert.True(float.IsFinite(DistillationTensorEngineBridge<float>.DistillationKlCrossEntropy(
+        Assert.True(IsFiniteSingle(DistillationTensorEngineBridge<float>.DistillationKlCrossEntropy(
             engine, logits, logits, fourTargets, null, 1.0, 0.0).ToArray()[0]));
     }
 
@@ -240,7 +243,7 @@ public sealed class DistillationInputValidationAndRangeTests
         Assert.Throws<ArgumentException>(() => strategy.ComputeLossFromSparseTargetsTensor(
             student2, T2(2, 2, 0.4f, 0.3f, 0.5f, 0.2f), new Tensor<int>(new[] { 1, 2, 3, 4 }, new[] { 1, 4 })));
 
-        Assert.True(float.IsFinite(strategy.ComputeLossFromSparseTargetsTensor(
+        Assert.True(IsFiniteSingle(strategy.ComputeLossFromSparseTargetsTensor(
             student2, T2(2, 2, 0.4f, 0.3f, 0.5f, 0.2f), new Tensor<int>(new[] { 1, 2, 3, 4 }, new[] { 2, 2 })).ToArray()[0]));
     }
 
