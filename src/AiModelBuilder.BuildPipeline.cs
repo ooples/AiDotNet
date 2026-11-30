@@ -705,9 +705,66 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Resolves the teacher into a single forward function, whichever way the options express it.
+    /// Resolves the teacher into a single forward function, whichever way the options express it, that returns one
+    /// row of logits per input row.
     /// </summary>
+    /// <remarks>
+    /// The distillation loops hand the teacher a batch of rows. A teacher written for one sample at a time (it returns
+    /// a single row whatever the batch) is run once per row and its rows stacked, so it distills against each row's
+    /// own output instead of failing the batch-size check (with one warning, since that costs a teacher call per row);
+    /// any other row-count mismatch is an error.
+    /// </remarks>
     private Func<Tensor<T>, Tensor<T>> ResolveTeacherForward(
+        KnowledgeDistillationOptions<T, TInput, TOutput> kd)
+    {
+        var forward = ResolveRawTeacherForward(kd);
+        var engine = AiDotNetEngine.Current;
+        bool warnedPerRow = false;
+        return input =>
+        {
+            var logits = forward(input);
+            int rows = input.Shape.Length > 1 ? input.Shape[0] : 1;
+            int logitRows = logits.Shape.Length > 1 ? logits.Shape[0] : 1;
+            if (logitRows == rows)
+            {
+                return logits;
+            }
+
+            if (logitRows != 1 || rows == 0)
+            {
+                throw new InvalidOperationException(
+                    $"The distillation teacher returned {logitRows} rows of logits for a batch of {rows} rows; " +
+                    "it must return one row per input row (or a single row for a single-sample input).");
+            }
+
+            if (!warnedPerRow)
+            {
+                warnedPerRow = true;
+                System.Diagnostics.Trace.TraceWarning(
+                    "[AiDotNet] The distillation teacher returned one row of logits for a batch of " + rows +
+                    " rows, so it is run once per row (" + rows + " teacher calls per batch). Return one row per " +
+                    "input row to distill a batch in a single teacher call.");
+            }
+
+            var perRow = new Tensor<T>[rows];
+            for (int r = 0; r < rows; r++)
+            {
+                var rowLogits = forward(SliceLeadingBatch(engine, input, r, 1));
+                perRow[r] = rowLogits.Shape.Length > 1
+                    ? rowLogits
+                    : engine.Reshape(rowLogits, [1, rowLogits.Length]);
+                if (perRow[r].Shape[0] != 1)
+                {
+                    throw new InvalidOperationException(
+                        $"The distillation teacher returned {perRow[r].Shape[0]} rows of logits for a single input row.");
+                }
+            }
+
+            return engine.TensorConcatenate(perRow, 0);
+        };
+    }
+
+    private Func<Tensor<T>, Tensor<T>> ResolveRawTeacherForward(
         KnowledgeDistillationOptions<T, TInput, TOutput> kd)
     {
         if (kd.TeacherForward is not null)

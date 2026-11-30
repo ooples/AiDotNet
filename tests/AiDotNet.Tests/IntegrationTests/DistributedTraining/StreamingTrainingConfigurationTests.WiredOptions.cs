@@ -445,6 +445,53 @@ public sealed partial class StreamingTrainingConfigurationTests
             $"Distillation on the stream did not bring the student toward the teacher (loss {before:R} before, {after:R} after).");
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(8)]
+    public async Task KnowledgeDistillation_OnStreaming_RefusesATeacherWithTheWrongRowCount(int batchSize)
+    {
+        const int cols = 4, outs = 2, rows = 16;
+        var inputs = new Tensor<double>[rows];
+        var targets = new Tensor<double>[rows];
+        for (int i = 0; i < rows; i++)
+        {
+            inputs[i] = new Tensor<double>(new[] { cols });
+            targets[i] = new Tensor<double>(new[] { outs });
+            for (int j = 0; j < cols; j++) inputs[i][j] = Math.Sin((i + j) * 0.3);
+        }
+
+        // Neither one row per input row nor a single row: not a batch teacher and not a per-sample one.
+        Tensor<double> Teacher(Tensor<double> input) => new Tensor<double>(new[] { 3, outs });
+
+        var student = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: cols, outputSize: outs,
+            layers: new List<ILayer<double>> { new DenseLayer<double>(outs) }));
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
+                null,
+                new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.05, MaxIterations = 2 }))
+            .ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>>
+            {
+                TeacherForward = Teacher,
+                Temperature = 2.0,
+                Alpha = 0.0,
+            })
+            .ConfigureDataLoader(new StreamingDataLoader<double, Tensor<double>, Tensor<double>>(
+                sampleCount: rows,
+                sampleReader: (idx, ct) => Task.FromResult((inputs[idx], targets[idx])),
+                batchSize: batchSize,
+                prefetchCount: 1,
+                numWorkers: 1))
+            .BuildAsync());
+
+        var root = error;
+        while (root is not InvalidOperationException && root.InnerException is { } inner) root = inner;
+        Assert.Contains($"returned 3 rows of logits for a batch of {batchSize} rows", root.Message, StringComparison.Ordinal);
+    }
+
     [Fact(Timeout = 90000)]
     public async Task KnowledgeDistillation_OnStreaming_WithoutATeacher_FailsClearly()
     {
