@@ -1573,6 +1573,9 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.GraphAttentionSparseKernelTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AudioVisualCorrespondenceExecutionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.BertEmbeddingLayerTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FullyConnectedCopyOnWriteCloneTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.PredictInBatchesBufferReuseTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TrainingForwardModeGuardTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.RestrictedBackwardSourcesParityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.VariationalAutoencoderPosteriorTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.GanFusedTrainingTests.|
@@ -1609,6 +1612,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SpatialPoolerCompiledInferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SpatialPoolerNormalizationTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.TransformerBlockAttentionConfigurationRoundTripTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.FullyConnectedTransposedMatMulParityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.DenseLayerInitializationRollbackTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.TransformerDecoderLayerDecoderOnlyTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.UNet3DCallerLayersTests.|

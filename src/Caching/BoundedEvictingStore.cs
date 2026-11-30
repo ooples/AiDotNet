@@ -50,9 +50,25 @@ internal sealed class BoundedEvictingStore<TValue> where TValue : class
     }
 
     /// <summary>Returns the value for <paramref name="key"/>, or <c>null</c> if absent.</summary>
-    public TValue? Get(string key)
+    public TValue? Get(string key) => Get(key, onHit: null);
+
+    /// <summary>
+    /// Looks up <paramref name="key"/> and, on a hit, runs <paramref name="onHit"/> on the value under the same lock
+    /// eviction takes, so no eviction can fall between the lookup and the callback.
+    /// </summary>
+    public TValue? Get(string key, System.Action<TValue>? onHit)
     {
         if (key is null) throw new ArgumentNullException(nameof(key));
+        if (onHit is not null)
+        {
+            lock (_lock)
+            {
+                if (!_values.TryGetValue(key, out var held)) return null;
+                RecordUseUnlocked(key);
+                onHit(held);
+                return held;
+            }
+        }
         if (!_values.TryGetValue(key, out var value))
             return null;
 
@@ -68,9 +84,14 @@ internal sealed class BoundedEvictingStore<TValue> where TValue : class
         return value;
     }
 
+    /// <summary>Called, outside the store's lock, with each value <see cref="Set"/> evicts to stay within capacity.</summary>
+    internal System.Action<TValue>? Evicted { get; set; }
+
     /// <summary>Inserts or updates <paramref name="key"/>, evicting per policy when over capacity.</summary>
     public void Set(string key, TValue value)
     {
+        TValue? evictedOne = null;
+        List<TValue>? evictedMore = null;
         if (key is null) throw new ArgumentNullException(nameof(key));
         if (value is null) throw new ArgumentNullException(nameof(value));
 
@@ -87,7 +108,12 @@ internal sealed class BoundedEvictingStore<TValue> where TValue : class
                 while (_values.Count > Capacity)
                 {
                     string victim = SelectVictimUnlocked();
-                    _values.TryRemove(victim, out _);
+                    // A value stored under several keys stays resident until its last key goes.
+                    if (_values.TryRemove(victim, out var gone) && Evicted is not null && !IsResidentUnlocked(gone))
+                    {
+                        if (evictedOne is null) evictedOne = gone;
+                        else (evictedMore ??= new List<TValue>()).Add(gone);
+                    }
                     _tick.Remove(victim);
                     _frequency.Remove(victim);
                 }
@@ -98,6 +124,12 @@ internal sealed class BoundedEvictingStore<TValue> where TValue : class
                 RecordUseUnlocked(key);
             }
         }
+
+        var evicted = Evicted;
+        if (evicted is null || evictedOne is null) return;
+        evicted(evictedOne);
+        if (evictedMore is not null)
+            foreach (var more in evictedMore) evicted(more);
     }
 
     /// <summary>Removes every entry.</summary>
@@ -109,6 +141,14 @@ internal sealed class BoundedEvictingStore<TValue> where TValue : class
             _tick.Clear();
             _frequency.Clear();
         }
+    }
+
+    // Whether any remaining key still holds this value (by reference). Caller holds _lock; the store is small.
+    private bool IsResidentUnlocked(TValue value)
+    {
+        foreach (var held in _values.Values)
+            if (ReferenceEquals(held, value)) return true;
+        return false;
     }
 
     // Refresh the access metadata for a key already present. Caller holds _lock.

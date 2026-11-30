@@ -1315,7 +1315,10 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
                 $"Weight tensor dimensions must be {_weights.Shape[0]}x{_weights.Shape[1]}, but got {weights.Shape[0]}x{weights.Shape[1]}");
         }
 
-        // Set the weights directly
+        // Rebind through the registry: it keeps the engine's persistent handle and the registered list on the live
+        // tensor and advances the parameter-surface epoch, so a compiled training plan rebinds before its next
+        // update instead of training the replaced tensor.
+        ReplaceTrainableParameter(_weights, weights, PersistentTensorRole.Weights);
         _weights = weights;
 
         // Update input shape if needed - Shape[0] is inputSize in new convention

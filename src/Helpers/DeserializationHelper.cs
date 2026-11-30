@@ -3884,8 +3884,74 @@ public static class DeserializationHelper
     /// early and skip this, leaving a lazy layer unresolved with a ParameterCount of 0 -- and
     /// SetParameters then rejected the saved vector outright.
     /// </remarks>
+    // Set while a copy-on-write clone rebuilds a layer whose trained tensors it is about to share from the source: the
+    // rebuilt layer then needs its structure resolved, not its own freshly allocated and initialized weights.
+    [ThreadStatic]
+    private static bool t_structureOnlyPreResolve;
+
+    /// <summary>
+    /// Creates a layer as <see cref="CreateLayerFromType{T}"/> does, but resolves a lazy layer's structure only, without
+    /// allocating its trainable tensors. For copy-on-write cloning, which installs the source's shared tensors next;
+    /// allocating (and initializing) a full set of weights first only to replace them cost one model's worth of fresh
+    /// arrays per clone.
+    /// </summary>
+    internal static ILayer<T> CreateLayerStructureFromType<T>(string layerType, int[] inputShape, int[] outputShape,
+        Dictionary<string, object>? additionalParams)
+    {
+        using var structureOnly = StructureOnlyLayers();
+        return CreateLayerFromType<T>(layerType, inputShape, outputShape, additionalParams);
+    }
+
+    /// <summary>
+    /// While the returned scope is open on this thread, every layer <see cref="CreateLayerFromType{T}"/> builds has its
+    /// structure resolved but no trainable tensors allocated. For a copy-on-write clone, which builds a fresh model
+    /// (through its architecture's layer copies) and then installs the source's shared tensors.
+    /// </summary>
+    internal static StructureOnlyLayerScope StructureOnlyLayers() => new(true);
+
+    /// <summary>
+    /// True while a <see cref="StructureOnlyLayers"/> scope is open on this thread: the layers being built will adopt
+    /// shared tensors, so a shape-only resolution may leave their trainable tensors unallocated.
+    /// </summary>
+    internal static bool IsBuildingStructureOnly => t_structureOnlyPreResolve;
+
+    /// <summary>Restores the previous structure-only setting on dispose.</summary>
+    internal readonly struct StructureOnlyLayerScope : IDisposable
+    {
+        private readonly bool _previous;
+
+        internal StructureOnlyLayerScope(bool enable)
+        {
+            _previous = t_structureOnlyPreResolve;
+            t_structureOnlyPreResolve = enable;
+        }
+
+        public void Dispose() => t_structureOnlyPreResolve = _previous;
+    }
+
     private static void PreResolveLazyShape<T>(ILayer<T> layer, int[]? inputShape)
     {
+        if (t_structureOnlyPreResolve)
+        {
+            if (layer is NeuralNetworks.Layers.LayerBase<T> structural
+                && !structural.IsShapeResolved
+                && inputShape is { Length: > 0 }
+                && System.Array.TrueForAll(inputShape, d => d > 0))
+            {
+                try
+                {
+                    structural.ResolveStructureShapesOnly(inputShape);
+                }
+                catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
+                {
+                    System.Diagnostics.Trace.TraceWarning(
+                        $"DeserializationHelper: structure-only resolve failed for {structural.GetType().Name} " +
+                        $"with inputShape [{string.Join(", ", inputShape)}]: {ex.GetType().Name}: {ex.Message}.");
+                }
+            }
+            return;
+        }
+
         if (layer is NeuralNetworks.Layers.LayerBase<T> lb
             && !lb.IsShapeResolved
             && inputShape != null

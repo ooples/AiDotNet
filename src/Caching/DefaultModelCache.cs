@@ -85,7 +85,32 @@ public class DefaultModelCache<T, TInput, TOutput> : IModelCache<T, TInput, TOut
     {
         _store = new BoundedEvictingStore<OptimizationStepData<T, TInput, TOutput>>(
             capacity > 0 ? capacity : DefaultCapacity, evictionPolicy);
+        _store.Evicted = OnStoreEvicted;
         _enabled = enabled;
+    }
+
+    // Entries GetCachedStepData has returned: a caller may still hold them after they are evicted.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<OptimizationStepData<T, TInput, TOutput>, object>
+        _handedOut = new();
+
+    private static readonly object HandedOutMarker = new();
+
+    private Action<OptimizationStepData<T, TInput, TOutput>>? _markHandedOut;
+
+    // GetValue adds atomically: concurrent readers of one entry must not race a check-then-add.
+    private void MarkHandedOut(OptimizationStepData<T, TInput, TOutput> stepData)
+        => _handedOut.GetValue(stepData, static _ => HandedOutMarker);
+
+    /// <summary>
+    /// Called with each entry the cache evicts that it never returned from <see cref="GetCachedStepData"/>, so nothing
+    /// outside the cache's owner can still hold it. The owning optimizer reuses such an entry's model snapshot.
+    /// </summary>
+    internal Action<OptimizationStepData<T, TInput, TOutput>>? EvictedUnheld { get; set; }
+
+    private void OnStoreEvicted(OptimizationStepData<T, TInput, TOutput> stepData)
+    {
+        if (_handedOut.TryGetValue(stepData, out _)) return;
+        EvictedUnheld?.Invoke(stepData);
     }
 
     /// <inheritdoc />
@@ -128,7 +153,9 @@ public class DefaultModelCache<T, TInput, TOutput> : IModelCache<T, TInput, TOut
     public OptimizationStepData<T, TInput, TOutput>? GetCachedStepData(string key)
     {
         if (key == null) throw new ArgumentNullException(nameof(key), "Cache key cannot be null.");
-        return _enabled ? _store.Get(key) : null;
+        // The entry is marked handed out under the store's eviction lock: marked after the lookup returned, an eviction
+        // in between would report it unheld and its snapshot could be reused while this caller holds it.
+        return _enabled ? _store.Get(key, _markHandedOut ??= MarkHandedOut) : null;
     }
 
     /// <summary>

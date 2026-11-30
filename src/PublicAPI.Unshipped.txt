@@ -756,6 +756,8 @@ virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.InferenceForwardIsLayerChai
 override AiDotNet.NeuralNetworks.NeuralNetwork<T>.InferenceForwardIsLayerChain.get -> bool
 override AiDotNet.NeuralNetworks.Layers.ActivationLayer<T>.KeepsResultsBetweenCalls.get -> bool
 override AiDotNet.NeuralNetworks.Layers.DenseLayer<T>.KeepsResultsBetweenCalls.get -> bool
+override AiDotNet.NeuralNetworks.Layers.FullyConnectedLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.FullyConnectedLayer<T>.KeepsResultsBetweenCalls.get -> bool
 override AiDotNet.NeuralNetworks.Layers.DropoutLayer<T>.KeepsResultsBetweenCalls.get -> bool
 override AiDotNet.NeuralNetworks.Layers.EmbeddingLayer<T>.KeepsResultsBetweenCalls.get -> bool
 override AiDotNet.NeuralNetworks.Layers.FeedForwardLayer<T>.KeepsResultsBetweenCalls.get -> bool

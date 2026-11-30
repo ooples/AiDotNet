@@ -65,6 +65,8 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
         FitDetector = other.FitDetector;
         FitnessCalculator = other.FitnessCalculator;
         ModelCache = other.ModelCache.CreateEmptyCopy();
+        // The empty copy is new and private to these options, so nothing outside the optimizer holds it.
+        ModelCacheSuppliedByCaller = false;
     }
 
     /// <summary>
@@ -533,8 +535,25 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
     /// <para><b>For Beginners:</b> The model cache stores models that have already been evaluated, which can
     /// save time if the same model parameters are encountered again during optimization. This is especially
     /// useful for complex models that take a long time to evaluate.</para>
+    /// <para>
+    /// A gradient-based optimizer empties the cache it created itself when an optimization run ends, so its next run
+    /// starts with an empty cache. A cache assigned here is the caller's: the optimizer leaves its contents in place.
+    /// </para>
     /// </remarks>
-    public IModelCache<T, TInput, TOutput> ModelCache { get; set; } = new DefaultModelCache<T, TInput, TOutput>();
+    public IModelCache<T, TInput, TOutput> ModelCache
+    {
+        get => _modelCache;
+        set
+        {
+            _modelCache = value;
+            ModelCacheSuppliedByCaller = true;
+        }
+    }
+
+    private IModelCache<T, TInput, TOutput> _modelCache = new DefaultModelCache<T, TInput, TOutput>();
+
+    /// <summary>True once <see cref="ModelCache"/> holds a cache the caller assigned rather than the default.</summary>
+    internal bool ModelCacheSuppliedByCaller { get; set; }
 
     /// <summary>
     /// Creates default implementations for the nullable interface objects based on optimizer type.

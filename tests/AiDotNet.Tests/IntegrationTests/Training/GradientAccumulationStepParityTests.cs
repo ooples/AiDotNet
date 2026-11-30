@@ -107,7 +107,7 @@ public class GradientAccumulationStepParityTests
         for (int i = 0; i < local.Length; i++)
         {
             double d = Math.Abs(local[i] - world[i]);
-            if (BitConverter.SingleToInt32Bits(local[i]) != BitConverter.SingleToInt32Bits(world[i])) differ++;
+            if (AiDotNet.MixedPrecision.BitConverterHelper.SingleToInt32Bits(local[i]) != AiDotNet.MixedPrecision.BitConverterHelper.SingleToInt32Bits(world[i])) differ++;
             maxDiff = Math.Max(maxDiff, d);
         }
 

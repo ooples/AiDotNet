@@ -1455,6 +1455,15 @@ public static partial class CompiledTapeTrainingStep<T>
         shapes.Add((_persistentInput, _persistentTarget));
     }
 
+    /// <summary>
+    /// Makes the next fused step collect the layers' parameters afresh instead of reusing the cached list. The cached
+    /// list is reused while the parameter-surface epoch is unchanged, but many layers still rebind a parameter field
+    /// without advancing it (legacy UpdateParameters/UpdateParametersGpu/SetParameterTensors paths), and a plan that
+    /// kept the old tensor would go on training it. The session calls this before each persistence check, so such a
+    /// rebind is picked up (and rebound in place) within one check interval.
+    /// </summary>
+    internal static void RequireFreshParameterCollection() => CurrentState.cachedParameterSurfaceEpoch = -1;
+
     public static void Invalidate()
     {
         _cache?.Invalidate();

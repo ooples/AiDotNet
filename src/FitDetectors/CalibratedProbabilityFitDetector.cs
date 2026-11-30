@@ -72,8 +72,22 @@ public class CalibratedProbabilityFitDetector<T, TInput, TOutput> : FitDetectorB
     /// </remarks>
     public override FitDetectorResult<T> DetectFit(ModelEvaluationData<T, TInput, TOutput> evaluationData)
     {
-        var fitType = DetermineFitType(evaluationData);
-        var confidenceLevel = CalculateConfidenceLevel(evaluationData);
+        // One calibration serves both the fit type and the confidence level: each built the calibration (and its
+        // copies of the predictions and labels) on its own, twice per evaluation.
+        // A subclass may override either; it keeps getting both calls.
+        FitType fitType;
+        T confidenceLevel;
+        if (GetType() == typeof(CalibratedProbabilityFitDetector<T, TInput, TOutput>))
+        {
+            var calibrationError = CalibrationError(evaluationData);
+            fitType = FitTypeFor(calibrationError);
+            confidenceLevel = ConfidenceFor(calibrationError);
+        }
+        else
+        {
+            fitType = DetermineFitType(evaluationData);
+            confidenceLevel = CalculateConfidenceLevel(evaluationData);
+        }
         var recommendations = GenerateRecommendations(fitType, evaluationData);
 
         return new FitDetectorResult<T>
@@ -105,11 +119,16 @@ public class CalibratedProbabilityFitDetector<T, TInput, TOutput> : FitDetectorB
     /// </para>
     /// </remarks>
     protected override FitType DetermineFitType(ModelEvaluationData<T, TInput, TOutput> evaluationData)
+        => FitTypeFor(CalibrationError(evaluationData));
+
+    private T CalibrationError(ModelEvaluationData<T, TInput, TOutput> evaluationData)
     {
         var (expectedCalibration, observedCalibration) = CalculateCalibration(evaluationData);
+        return CalculateCalibrationError(expectedCalibration, observedCalibration);
+    }
 
-        var calibrationError = CalculateCalibrationError(expectedCalibration, observedCalibration);
-
+    private FitType FitTypeFor(T calibrationError)
+    {
         if (NumOps.LessThan(calibrationError, NumOps.FromDouble(_options.GoodFitThreshold)))
         {
             return FitType.GoodFit;
@@ -142,11 +161,10 @@ public class CalibratedProbabilityFitDetector<T, TInput, TOutput> : FitDetectorB
     /// </para>
     /// </remarks>
     protected override T CalculateConfidenceLevel(ModelEvaluationData<T, TInput, TOutput> evaluationData)
+        => ConfidenceFor(CalibrationError(evaluationData));
+
+    private T ConfidenceFor(T calibrationError)
     {
-        var (expectedCalibration, observedCalibration) = CalculateCalibration(evaluationData);
-
-        var calibrationError = CalculateCalibrationError(expectedCalibration, observedCalibration);
-
         // Normalize confidence level to [0, 1]
         return NumOps.Subtract(NumOps.One, NumOps.Divide(calibrationError, NumOps.FromDouble(_options.MaxCalibrationError)));
     }
@@ -221,10 +239,19 @@ public class CalibratedProbabilityFitDetector<T, TInput, TOutput> : FitDetectorB
     /// In a well-calibrated model, these values should be close to each other across all bins.
     /// </para>
     /// </remarks>
+    // The calibration only reads the predictions and labels, so a dense tensor is read in place rather than copied.
+    private static Vector<T> ReadAsVector(TOutput values)
+    {
+        if (values is Tensor<T> tensor && tensor.IsContiguous && tensor.StorageOffset == 0 && !tensor.IsSparse
+            && tensor.Length > 0)
+            return (tensor.Rank == 1 ? tensor : tensor.Reshape([tensor.Length])).AsVector();
+        return ConversionsHelper.ConvertToVector<T, TOutput>(values);
+    }
+
     private (Vector<T>, Vector<T>) CalculateCalibration(ModelEvaluationData<T, TInput, TOutput> evaluationData)
     {
-        var predicted = ConversionsHelper.ConvertToVector<T, TOutput>(evaluationData.ModelStats.Predicted);
-        var actual = ConversionsHelper.ConvertToVector<T, TOutput>(evaluationData.ModelStats.Actual);
+        var predicted = ReadAsVector(evaluationData.ModelStats.Predicted);
+        var actual = ReadAsVector(evaluationData.ModelStats.Actual);
 
         // Issue #1186: when the predictions are a multiclass probability tensor
         // flattened to length N*C (e.g. [100, 3] → 300 entries) and the labels
@@ -318,22 +345,29 @@ public class CalibratedProbabilityFitDetector<T, TInput, TOutput> : FitDetectorB
             var lowerBound = NumOps.Multiply(NumOps.FromDouble(i), binSize);
             var upperBound = NumOps.Multiply(NumOps.FromDouble(i + 1), binSize);
 
-            var binIndices = predicted.Select((p, idx) => new { Prob = p, Index = idx })
-                                      .Where(x => NumOps.GreaterThanOrEquals(x.Prob, lowerBound) && NumOps.LessThan(x.Prob, upperBound))
-                                      .Select(x => NumOps.FromDouble(x.Index))
-                                      .ToList();
+            // One pass in index order: the same members and the same summation order as the per-bin query this
+            // replaces, without an object per prediction per bin.
+            int binCount = 0;
+            var sum = NumOps.Zero;
+            ReadOnlySpan<T> predictedValues = predicted.AsSpan();
+            ReadOnlySpan<T> actualValues = actual.AsSpan();
+            for (int idx = 0; idx < predictedValues.Length; idx++)
+            {
+                var prob = predictedValues[idx];
+                if (NumOps.GreaterThanOrEquals(prob, lowerBound) && NumOps.LessThan(prob, upperBound))
+                {
+                    sum = NumOps.Add(sum, actualValues[idx]);
+                    binCount++;
+                }
+            }
 
-            if (binIndices.Count > 0)
+            if (binCount > 0)
             {
                 expectedCalibration[i] = NumOps.Divide(NumOps.Add(lowerBound, upperBound), NumOps.FromDouble(2));
 
-                var sum = binIndices.Aggregate(NumOps.Zero, (acc, idx) =>
-                    NumOps.Add(acc, actual[NumOps.ToInt32(idx)])
-                );
-
                 observedCalibration[i] = NumOps.Divide(
                     sum,
-                    NumOps.FromDouble(binIndices.Count)
+                    NumOps.FromDouble(binCount)
                 );
             }
             else
