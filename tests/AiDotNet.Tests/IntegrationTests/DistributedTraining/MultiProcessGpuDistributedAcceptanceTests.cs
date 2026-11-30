@@ -165,6 +165,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
         public int MasterPort { get; set; } = 29500;
         public string Strategy { get; set; } = "DDP";
         public bool UseGpu { get; set; } = true;
+        public GpuDeviceType DeviceType { get; set; } = GpuDeviceType.CUDA;
         public int PhysicalGpuIndex { get; set; }
         public int SampleCount { get; set; } = 32;
         public int LocalBatchSize { get; set; } = 8;
@@ -367,7 +368,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
             timeoutMilliseconds: 30_000);
     }
 
-    private static GpuAccelerationConfig BuildGpuConfig(bool useGpu)
+    private static GpuAccelerationConfig BuildGpuConfig(bool useGpu, GpuDeviceType deviceType)
     {
         if (!useGpu)
         {
@@ -380,7 +381,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
 
         return new GpuAccelerationConfig
         {
-            DeviceType = GpuDeviceType.CUDA,
+            DeviceType = deviceType,
             UsageLevel = GpuUsageLevel.AlwaysGpu,
             EnableGpuPersistence = true,
         };
@@ -478,7 +479,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                 .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
                 .ConfigureDataLoader(loader)
-                .ConfigureGpuAcceleration(BuildGpuConfig(spec.UseGpu))
+                .ConfigureGpuAcceleration(BuildGpuConfig(spec.UseGpu, spec.DeviceType))
                 .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                 {
                     Seed = spec.DataSeed,

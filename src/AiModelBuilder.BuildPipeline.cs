@@ -2744,7 +2744,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             bool unsupportedInvariantConfiguration = rankInvariant && (typeof(T) != typeof(float)
                 || _model.GetType() != typeof(NeuralNetworks.FeedForwardNeuralNetwork<T>)
                 || typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>)
-                || gradientAccumulationSteps != 1 || streamingOptions!.DataParallelUpdateInCompiledPlan
+                || gradientAccumulationSteps != 1 || streamingOptions?.DataParallelUpdateInCompiledPlan == true
                 || distCoordinator is not null && distCoordinator.Strategy != DistributedStrategy.DDP
                 || _preprocessingPipeline is not null || _targetPipeline is not null);
             if (rankInvariant && !(distCoordinator?.AllRanks(!unsupportedInvariantConfiguration) ?? !unsupportedInvariantConfiguration))
@@ -3106,10 +3106,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         {
                             if (distillationStep is not null)
                                 throw new NotSupportedException("RankInvariantGradients does not implement distillation.");
-                            var network = (NeuralNetworks.NeuralNetworkBase<T>)(object)_model!;
-                            var examples = new (Tensor<T> Input, Tensor<T> Target)[processedInputs.Length];
+                            var network = (NeuralNetworks.NeuralNetworkBase<T>)(object)_model;
+                            var tensorInputs = (Tensor<T>[])(object)processedInputs;
+                            var tensorTargets = (Tensor<T>[])(object)processedOutputs;
+                            var examples = new (Tensor<T> Input, Tensor<T> Target)[tensorInputs.Length];
                             for (int i = 0; i < examples.Length; i++)
-                                examples[i] = ((Tensor<T>)(object)processedInputs[i]!, (Tensor<T>)(object)processedOutputs[i]!);
+                                examples[i] = (tensorInputs[i], tensorTargets[i]);
                             network.TrainWithTapeAccumulated(examples,
                                 optimizer: _optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>,
                                 rankInvariant: true);

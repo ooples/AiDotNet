@@ -23,7 +23,8 @@ public abstract partial class NeuralNetworkBase<T>
                  !IsRankInvariantActivation(dense.ScalarActivation) || !IsRankInvariantActivation(dense.VectorActivation)));
         if (!(coordinator?.AllRanks(supported) ?? supported))
             throw new NotSupportedException("RankInvariantGradients requires deterministic FP32 dense ReLU/identity layers, MSE and Adam.");
-        var loss = (MeanSquaredErrorLoss<T>)LossFunction!;
+        var loss = LossFunction as MeanSquaredErrorLoss<T>
+            ?? throw new InvalidOperationException("The agreed rank-invariant MSE objective is unavailable.");
 
         var batch = PrepareAccumulatedMicroBatches(examples, normalizeAndPrepareInputs: true, leadingAxisIsBatch: true);
         if (batch.Count > 0 && HasLazyUninitializedLayers()) WarmupLazyLayersForInput(batch[0].Input);
@@ -40,9 +41,11 @@ public abstract partial class NeuralNetworkBase<T>
         long localElements = 0;
         long totalElements = 0;
         bool wasTraining = IsTrainingMode;
+        var denseLayers = Layers.OfType<DenseLayer<T>>().ToArray();
         if (!wasTraining) SetTrainingMode(true);
         try
         {
+            foreach (var dense in denseLayers) dense.UseRankInvariantContractions = true;
             int world = coordinator?.WorldSize ?? 1;
             for (int owner = 0; owner < world; owner++)
             {
@@ -111,6 +114,7 @@ public abstract partial class NeuralNetworkBase<T>
         }
         finally
         {
+            foreach (var dense in denseLayers) dense.UseRankInvariantContractions = false;
             if (!wasTraining) SetTrainingMode(false);
         }
     }
