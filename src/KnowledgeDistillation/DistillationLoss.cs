@@ -105,6 +105,11 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
         Tensor<T>? trueLabelsBatch = null,
         Tensor<int>? trueLabelIndices = null)
     {
+        if (!SupportsTensorExecution)
+        {
+            return base.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
+        }
+
         return DistillationTensorEngineBridge<T>.DistillationKlCrossEntropy(
             Engine,
             studentBatchOutput,

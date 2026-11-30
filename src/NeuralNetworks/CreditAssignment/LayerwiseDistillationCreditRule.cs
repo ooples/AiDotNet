@@ -179,7 +179,7 @@ public sealed class LayerwiseDistillationCreditRule<T> : ILocalObjectiveCreditRu
                 throw new InvalidOperationException(
                     $"Teacher logits [{string.Join(",", teacherLogits.Shape.ToArray())}] do not match student logits [{string.Join(",", prediction.Shape.ToArray())}].");
         }
-        var soft = KnowledgeDistillation.DistillationTensorEngineBridge<T>.DistillationKlCrossEntropy(
+        var softKl = KnowledgeDistillation.DistillationTensorEngineBridge<T>.DistillationKlCrossEntropy(
             e,
             prediction,
             teacherLogits,
@@ -187,7 +187,22 @@ public sealed class LayerwiseDistillationCreditRule<T> : ILocalObjectiveCreditRu
             trueTargetIndices: null,
             temperature: _temperature,
             alpha: 0.0);
+        // Preserve the soft cross-entropy scalar scale (-T^2 * mean(sum p_t * log p_s) = T^2 * KL + T^2 * H(p_t))
+        // while keeping the fused KL objective for gradients.
+        var teacherEntropy = KnowledgeDistillation.DistillationTensorEngineBridge<T>.ComputeDetachedTeacherScaledEntropy(
+            e,
+            teacherLogits,
+            _temperature);
+        if (!teacherEntropy.Shape.ToArray().SequenceEqual(softKl.Shape.ToArray()))
+        {
+            teacherEntropy = e.Reshape(teacherEntropy, softKl.Shape.ToArray());
+        }
+        var soft = e.TensorAdd(softKl, teacherEntropy);
         var hard = e.TensorMultiplyScalar(defaultLoss, Ops.FromDouble(1 - _kdAlpha));
+        if (!soft.Shape.ToArray().SequenceEqual(hard.Shape.ToArray()))
+        {
+            soft = e.Reshape(soft, hard.Shape.ToArray());
+        }
         return e.TensorAdd(hard, e.TensorMultiplyScalar(soft, Ops.FromDouble(_kdAlpha)));
     }
 

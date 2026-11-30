@@ -75,19 +75,24 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         if (strategies == null || strategies.Length == 0)
             throw new ArgumentException("At least one strategy must be provided", nameof(strategies));
 
-        double weightSum = strategies.Sum(s => s.Weight);
+        var snapshot = ((IDistillationStrategy<T> Strategy, double Weight)[])strategies.Clone();
+        double weightSum = 0.0;
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            var (strategy, weight) = snapshot[i];
+            if (strategy is null)
+                throw new ArgumentNullException(nameof(strategies), $"Strategy at index {i} cannot be null.");
+            if (weight < 0 || weight > 1 || double.IsNaN(weight))
+                throw new ArgumentException($"Weights must be between 0 and 1, got {weight}", nameof(strategies));
+            weightSum += weight;
+        }
+
         if (Math.Abs(weightSum - 1.0) > 1e-6)
             throw new ArgumentException($"Strategy weights must sum to 1.0, got {weightSum}", nameof(strategies));
 
-        foreach (var (_, weight) in strategies)
-        {
-            if (weight < 0 || weight > 1)
-                throw new ArgumentException($"Weights must be between 0 and 1, got {weight}", nameof(strategies));
-        }
-
         // A private snapshot: the cached capabilities below describe these children, so a caller's later write to its
         // array must not swap a child under them.
-        _strategies = ((IDistillationStrategy<T> Strategy, double Weight)[])strategies.Clone();
+        _strategies = snapshot;
         bool allTensor = true;
         bool allCompiled = true;
         for (int i = 0; i < _strategies.Length; i++)
@@ -116,7 +121,7 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
     public override bool SupportsTensorExecution => _allSupportTensorExecution && GetType() == typeof(HybridDistillationStrategy<T>);
 
     /// <inheritdoc />
-    public override bool SupportsCompiledTrainingPlan => _allSupportCompiledPlan;
+    public override bool SupportsCompiledTrainingPlan => SupportsTensorExecution && _allSupportCompiledPlan;
 
     /// <inheritdoc />
     public override Tensor<T> ComputeLossTensor(
@@ -125,7 +130,7 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         Tensor<T>? trueLabelsBatch = null,
         Tensor<int>? trueLabelIndices = null)
     {
-        if (!_allSupportTensorExecution)
+        if (!SupportsTensorExecution)
         {
             return base.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
         }

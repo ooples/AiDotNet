@@ -165,7 +165,19 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
         // Supplied labels are either dense [rows, cols] targets or one class index per row; anything else is rejected
         // rather than dropped, which would silently train against the teacher alone.
         Matrix<T>? labelsMat = null;
-        if (trueLabelsBatch is not null && trueLabelsBatch.Length > 0)
+        if (trueLabelIndices is not null && trueLabelIndices.Length > 0)
+        {
+            if (trueLabelIndices.Length != rows)
+            {
+                throw new ArgumentException(
+                    $"{trueLabelIndices.Length} label indices do not give one class index for each of {rows} rows of {cols} classes.",
+                    nameof(trueLabelIndices));
+            }
+
+            var flatIdx = trueLabelIndices.Rank == 1 ? trueLabelIndices : trueLabelIndices.Reshape(new[] { rows });
+            labelsMat = OneHotLabels(flatIdx, rows, cols);
+        }
+        else if (trueLabelsBatch is not null && trueLabelsBatch.Length > 0)
         {
             if (trueLabelsBatch.Length == rows * cols)
             {
@@ -182,18 +194,6 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
                     $"Labels of {trueLabelsBatch.Length} values match neither {rows}x{cols} dense targets nor {rows} class indices.",
                     nameof(trueLabelsBatch));
             }
-        }
-        else if (trueLabelIndices is not null && trueLabelIndices.Length > 0)
-        {
-            if (cols <= 1 || trueLabelIndices.Length != rows)
-            {
-                throw new ArgumentException(
-                    $"{trueLabelIndices.Length} label indices do not give one class index for each of {rows} rows of {cols} classes.",
-                    nameof(trueLabelIndices));
-            }
-
-            var flatIdx = trueLabelIndices.Rank == 1 ? trueLabelIndices : trueLabelIndices.Reshape(new[] { rows });
-            labelsMat = OneHotLabels(flatIdx, rows, cols);
         }
 
         // Preserve full backward-compatibility for custom Matrix<T>-only strategies via differentiable cotangent dot product.
