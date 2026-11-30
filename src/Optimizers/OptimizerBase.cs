@@ -157,6 +157,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     protected IModelCache<T, TInput, TOutput> ModelCache;
 
     /// <summary>
+    /// True when <see cref="ModelCache"/> is one this optimizer created (the options' default or the facade's cache
+    /// configuration) rather than one the caller supplied, so its contents are the optimizer's to release.
+    /// </summary>
+    private protected bool OwnsModelCache { get; private set; }
+
+    /// <summary>
     /// The current learning rate used in the optimization process.
     /// </summary>
     protected T CurrentLearningRate;
@@ -327,6 +333,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         FitDetector = options.FitDetector;
         FitnessCalculator = options.FitnessCalculator;
         ModelCache = options.ModelCache;
+        OwnsModelCache = !options.ModelCacheSuppliedByCaller;
     }
 
     /// <summary>
@@ -350,6 +357,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         if (config is null) throw new ArgumentNullException(nameof(config));
         ModelCache = new DefaultModelCache<T, TInput, TOutput>(
             config.ModelCacheCapacity, config.OptimizerCacheEvictionPolicy, config.Enabled);
+        OwnsModelCache = true;
     }
 
     /// <summary>
@@ -739,20 +747,17 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // index axis 1, but totalFeatures is the flattened per-sample size), so subsetting
         // would throw or corrupt the shape. The indices stay the flat identity range, which
         // AiModelResult treats as a no-op at predict time. Fixes #1468.
-        List<Vector<T>> selectedFeatures;
         TInput XTrainSubset, XValSubset, XTestSubset;
-        if (hasNonFlatInput)
+        if (hasNonFlatInput || IsIdentitySelection(selectedFeaturesIndices, totalFeatures))
         {
-            selectedFeatures = new List<Vector<T>>();
+            // Every feature, in order: the subsets are the inputs themselves. A copy here duplicated the training,
+            // validation and test sets every epoch. Evaluation and training only read them, so sharing is safe.
             XTrainSubset = inputData.XTrain;
             XValSubset = inputData.XValidation;
             XTestSubset = inputData.XTest;
         }
         else
         {
-            selectedFeatures = ModelHelper<T, TInput, TOutput>.GetColumnVectors(
-                inputData.XTrain, [.. selectedFeaturesIndices]);
-
             XTrainSubset = OptimizerHelper<T, TInput, TOutput>.SelectFeatures(
                 inputData.XTrain, selectedFeaturesIndices);
             XValSubset = OptimizerHelper<T, TInput, TOutput>.SelectFeatures(
@@ -792,23 +797,37 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         FitnessList.Add(currentFitnessScore);
 
         // Step 8: Create and store step data
-        var stepData = new OptimizationStepData<T, TInput, TOutput>
+        // Now trained, so the snapshot is of the trained state.
+        var stepData = new OptimizationStepData<T, TInput, TOutput>(
+            SnapshotSolution(solution), XTrainSubset, XValSubset, XTestSubset)
         {
-            Solution = solution.DeepCopy(),  // Now trained, so DeepCopy works
-            SelectedFeatures = selectedFeatures,
             SelectedFeatureIndices = new List<int>(selectedFeaturesIndices),
-            XTrainSubset = XTrainSubset,
-            XValSubset = XValSubset,
-            XTestSubset = XTestSubset,
             FitnessScore = currentFitnessScore,
             FitDetectionResult = fitDetectionResult,
             EvaluationData = evaluationData
         };
 
         // Step 9: Cache the results
+        if (!hasNonFlatInput)
+        {
+            // The column vectors are read only for the step an optimizer reports; build them then.
+            var trainingInput = inputData.XTrain;
+            int[] columns = [.. selectedFeaturesIndices];
+            stepData.SetSelectedFeaturesFactory(
+                () => ModelHelper<T, TInput, TOutput>.GetColumnVectors(trainingInput, columns));
+        }
+
         ModelCache.CacheStepData(cacheKey, stepData);
 
         return stepData;
+    }
+
+    private static bool IsIdentitySelection(List<int> selected, int totalFeatures)
+    {
+        if (selected.Count != totalFeatures) return false;
+        for (int i = 0; i < selected.Count; i++)
+            if (selected[i] != i) return false;
+        return true;
     }
 
     /// <summary>
@@ -836,6 +855,20 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         return (currentFitnessScore, fitDetectionResult, evaluationData);
     }
 
+    // The training targets do not change between epochs, so their prediction type is inferred once per target object
+    // rather than re-scanning every label each epoch.
+    private object? _predictionTypeTargets;
+    private PredictionType _predictionTypeForTargets;
+
+    private PredictionType InferPredictionTypeOnce(TOutput targets)
+    {
+        if (targets is not null && ReferenceEquals(targets, _predictionTypeTargets)) return _predictionTypeForTargets;
+        var inferred = PredictionTypeInference.InferFromTargets<T, TOutput>(targets);
+        _predictionTypeTargets = targets;
+        _predictionTypeForTargets = inferred;
+        return inferred;
+    }
+
     /// <summary>
     /// Directly evaluates a model without external evaluator dependency.
     /// </summary>
@@ -844,7 +877,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         var model = input.Model;
         var inputData = input.InputData;
         var predictionType = input.PredictionTypeOverride
-            ?? PredictionTypeInference.InferFromTargets<T, TOutput>(inputData.YTrain);
+            ?? InferPredictionTypeOnce(inputData.YTrain);
 
         // Only compute stats for the dataset the fitness calculator actually uses.
         // Computing all 3 datasets every epoch (Predict + ErrorStats + PredictionStats each)
@@ -983,7 +1016,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             return multiOutputR2;
         }
 
-        if (!TryGetAlignedVectorsForOptimizer(y, predictions, predictionType, out var actual, out var predicted))
+        // R2 only reads the two vectors, so dense outputs are read in place rather than copied every epoch.
+        if (!TryGetAlignedVectorsForOptimizer(y, predictions, predictionType, out var actual, out var predicted, readOnly: true))
         {
             return new DataSetStats<T, TInput, TOutput>
             {
@@ -1014,8 +1048,15 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
                 // ssTot infinite and R^2 exactly 1: sum the targets as doubles instead.
                 meanActual = NumOps.FromDouble(engine.TensorSum(actual.AsTensor().Cast<double>()) / actual.Length);
             }
-            ssRes = TensorReductionHelper.SumOfSquaresAsDouble(engine, engine.Subtract(actual, predicted).AsTensor());
-            ssTot = TensorReductionHelper.SumOfSquaresAsDouble(engine, engine.TensorSubtractScalar(actual.AsTensor(), meanActual));
+            if (actual is Vector<float> actualFloat && predicted is Vector<float> predictedFloat)
+            {
+                (ssRes, ssTot) = SumsOfSquaredResiduals(actualFloat.AsSpan(), predictedFloat.AsSpan(), NumOps.ToDouble(meanActual));
+            }
+            else
+            {
+                ssRes = TensorReductionHelper.SumOfSquaresAsDouble(engine, engine.Subtract(actual, predicted).AsTensor());
+                ssTot = TensorReductionHelper.SumOfSquaresAsDouble(engine, engine.TensorSubtractScalar(actual.AsTensor(), meanActual));
+            }
         }
         T r2 = ssTot == 0.0
             ? NumOps.Zero
@@ -1032,6 +1073,20 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             Actual = y,
             IsDataProvided = true
         };
+    }
+
+    // Sum((a - p)^2) and Sum((a - mean)^2) in one pass, in double, without the two difference tensors the engine
+    // subtractions would allocate on every evaluation.
+    private static (double Residual, double Total) SumsOfSquaredResiduals(ReadOnlySpan<float> actual, ReadOnlySpan<float> predicted, double mean)
+    {
+        double residual = 0.0, total = 0.0;
+        for (int i = 0; i < actual.Length; i++)
+        {
+            double r = (double)actual[i] - predicted[i], d = actual[i] - mean;
+            residual += r * r;
+            total += d * d;
+        }
+        return (residual, total);
     }
 
     private DataSetStats<T, TInput, TOutput> CalculateDataSetStatsForOptimizer(
@@ -1208,20 +1263,30 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         };
     }
 
+    // A vector over a dense output's own storage, for a caller that only reads it; otherwise a converted copy.
+    private static Vector<T> ReadOnlyVectorOf(TOutput values)
+    {
+        if (values is Tensor<T> tensor && tensor.IsContiguous && tensor.StorageOffset == 0 && !tensor.IsSparse
+            && tensor.Length > 0)
+            return (tensor.Rank == 1 ? tensor : tensor.Reshape([tensor.Length])).AsVector();
+        return ConversionsHelper.ConvertToVector<T, TOutput>(values);
+    }
+
     private static bool TryGetAlignedVectorsForOptimizer(
         TOutput actualOutput,
         TOutput predictedOutput,
         PredictionType predictionType,
         out Vector<T> actual,
-        out Vector<T> predicted)
+        out Vector<T> predicted,
+        bool readOnly = false)
     {
         actual = Vector<T>.Empty();
         predicted = Vector<T>.Empty();
 
         try
         {
-            actual = ConversionsHelper.ConvertToVector<T, TOutput>(actualOutput);
-            predicted = ConversionsHelper.ConvertToVector<T, TOutput>(predictedOutput);
+            actual = readOnly ? ReadOnlyVectorOf(actualOutput) : ConversionsHelper.ConvertToVector<T, TOutput>(actualOutput);
+            predicted = readOnly ? ReadOnlyVectorOf(predictedOutput) : ConversionsHelper.ConvertToVector<T, TOutput>(predictedOutput);
 
             if (actual.Length == predicted.Length)
             {
@@ -1275,6 +1340,17 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     }
 
     /// <summary>
+    /// Called as an optimization run builds its result: releases what only the run itself needed. The base drops the
+    /// run's targets (also so a later run that reuses the target object infers its prediction type afresh) and its
+    /// best-solution reference.
+    /// </summary>
+    private protected virtual void ReleaseRunScratch()
+    {
+        _predictionTypeTargets = null;
+        BestSolutionReference = null;
+    }
+
+    /// <summary>
     /// Creates a new optimization result based on the best step data found during optimization.
     /// </summary>
     /// <param name="bestStepData">The data from the best optimization step.</param>
@@ -1299,6 +1375,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </remarks>
     protected OptimizationResult<T, TInput, TOutput> CreateOptimizationResult(OptimizationStepData<T, TInput, TOutput> bestStepData, OptimizationInputData<T, TInput, TOutput> input)
     {
+        ReleaseRunScratch();
         // Single-trajectory contract (Adam, SGD, RMSProp, etc.): the working
         // solution IS the user's model — already trained in place by the
         // optimizer's per-iteration UpdateSolution. ReferenceEquals returns
@@ -1472,7 +1549,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // every parameter via a stable rolling hash. Cost is O(n) but n is typically
         // a few thousand floats, and the alternative (always re-training) is orders of
         // magnitude more expensive than the hash itself.
-        var parameters = InterfaceGuard.Parameterizable(solution).GetParameters();
+        var parameterizable = InterfaceGuard.Parameterizable(solution);
         unchecked
         {
             // FNV-1a-style rolling hash over all parameters: each new value is mixed
@@ -1481,14 +1558,38 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             const int fnvOffsetBasis = unchecked((int)2166136261);
             const int fnvPrime = 16777619;
             int hash = fnvOffsetBasis;
-            int len = parameters.Length;
+            long len = 0;
             // Hashing, not arithmetic: each element's own hash code, read straight from the backing span.
             var comparer = EqualityComparer<T>.Default;
-            foreach (T value in parameters.AsSpan())
+#if !AIDN_LEGACY_TFM
+            // The key is computed every epoch. A model on the chunk contract exposes its parameters as views of its own
+            // storage, in exactly the order GetParameters concatenates them, so hashing them in place gives the same key
+            // without copying every parameter into a fresh vector (two activation-sized copies per epoch for a network:
+            // each layer's, then the network's).
+            if (Models.Parameters.ParameterTransfer.UsesChunkContract(parameterizable))
             {
-                hash = (hash ^ (value is null ? 0 : comparer.GetHashCode(value))) * fnvPrime;
+                foreach (var chunk in parameterizable.GetParameterChunks())
+                {
+                    if (chunk is null || chunk.Length == 0) continue;
+                    using var chunkKeep = new Tensors.LinearAlgebra.KeepAliveScope(chunk);
+                    foreach (T value in chunk.AsSpanUnmarked())
+                    {
+                        hash = (hash ^ (value is null ? 0 : comparer.GetHashCode(value))) * fnvPrime;
+                    }
+                    len += chunk.Length;
+                }
             }
-            hash = (hash ^ len) * fnvPrime;
+            else
+#endif
+            {
+                var parameters = parameterizable.GetParameters();
+                foreach (T value in parameters.AsSpan())
+                {
+                    hash = (hash ^ (value is null ? 0 : comparer.GetHashCode(value))) * fnvPrime;
+                }
+                len = parameters.Length;
+            }
+            hash = (hash ^ (int)len) * fnvPrime;
 
             // Fold the model's active feature indices into the key, since two
             // identical parameter vectors evaluated against different feature subsets
@@ -1547,6 +1648,22 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     }
 
     /// <summary>
+    /// The independent copy of <paramref name="solution"/> an evaluation stores in its step data (and so in the model
+    /// cache and, if it wins, as the best solution) while the live solution keeps training.
+    /// </summary>
+    /// <remarks>
+    /// A fresh <see cref="IFullModel{T, TInput, TOutput}.DeepCopy"/> here. Population optimizers keep it: their step
+    /// data can live in a population outside the cache, where a reused snapshot would be overwritten under them.
+    /// <see cref="GradientBasedOptimizerBase{T, TInput, TOutput}"/> follows one trajectory and reuses snapshots the cache
+    /// has evicted.
+    /// </remarks>
+    private protected virtual IFullModel<T, TInput, TOutput> SnapshotSolution(IFullModel<T, TInput, TOutput> solution)
+        => solution.DeepCopy();
+
+    /// <summary>The solution <see cref="UpdateBestSolution"/> last recorded as best, so it is never reused.</summary>
+    private protected IFullModel<T, TInput, TOutput>? BestSolutionReference { get; private set; }
+
+    /// <summary>
     /// Updates the best step data if the current step data has a better solution.
     /// </summary>
     /// <param name="currentStepData">The current optimization step data.</param>
@@ -1569,6 +1686,18 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </para>
     /// </remarks>
     protected void UpdateBestSolution(OptimizationStepData<T, TInput, TOutput> currentStepData, ref OptimizationStepData<T, TInput, TOutput> bestStepData)
+    {
+        try
+        {
+            UpdateBestSolutionCore(currentStepData, ref bestStepData);
+        }
+        finally
+        {
+            BestSolutionReference = bestStepData.Solution;
+        }
+    }
+
+    private void UpdateBestSolutionCore(OptimizationStepData<T, TInput, TOutput> currentStepData, ref OptimizationStepData<T, TInput, TOutput> bestStepData)
     {
         // Stash the CURRENT step's fitness so the per-epoch progress callback can report the
         // live loss (which may be diverging / NaN) rather than the monotonic best-so-far
@@ -1615,8 +1744,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             bestStepData.FitnessScore = currentStepData.FitnessScore;
             bestStepData.FitDetectionResult = currentStepData.FitDetectionResult;
             bestStepData.EvaluationData = currentStepData.EvaluationData;
-            bestStepData.SelectedFeatures = currentStepData.SelectedFeatures;
+            bestStepData.CopySelectedFeaturesFrom(currentStepData);
             bestStepData.SelectedFeatureIndices = currentStepData.SelectedFeatureIndices;
+            CopyDataSubsets(currentStepData, bestStepData);
             bestStepData.IsUninitializedPlaceholder = false;
             return;
         }
@@ -1627,7 +1757,6 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             Fitness = currentStepData.FitnessScore,
             FitDetectionResult = currentStepData.FitDetectionResult,
             EvaluationData = currentStepData.EvaluationData,
-            SelectedFeatures = currentStepData.SelectedFeatures,
             SelectedFeatureIndices = currentStepData.SelectedFeatureIndices
         };
 
@@ -1637,19 +1766,36 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             Fitness = bestStepData.FitnessScore,
             FitDetectionResult = bestStepData.FitDetectionResult,
             EvaluationData = bestStepData.EvaluationData,
-            SelectedFeatures = bestStepData.SelectedFeatures,
             SelectedFeatureIndices = bestStepData.SelectedFeatureIndices
         };
 
+        // The selected features stay on the step data, deferred (see SetSelectedFeaturesFactory): routing them
+        // through these results would build them every epoch. They follow whichever step stays best.
         UpdateAndApplyBestSolution(currentResult, ref bestResult);
+        bool currentWon = ReferenceEquals(bestResult.Solution, currentStepData.Solution)
+            && !ReferenceEquals(bestSolution, currentStepData.Solution);
 
         // Update the bestStepData with the new best values
         bestStepData.Solution = bestResult.Solution;
         bestStepData.FitnessScore = bestResult.Fitness;
         bestStepData.FitDetectionResult = bestResult.FitDetectionResult;
         bestStepData.EvaluationData = bestResult.EvaluationData;
-        bestStepData.SelectedFeatures = bestResult.SelectedFeatures;
+        if (currentWon)
+        {
+            bestStepData.CopySelectedFeaturesFrom(currentStepData);
+            CopyDataSubsets(currentStepData, bestStepData);
+        }
         bestStepData.SelectedFeatureIndices = bestResult.SelectedFeatureIndices;
+    }
+
+    // The best step's data subsets go with it into the optimization result (its TrainingResult / ValidationResult /
+    // TestResult X): without this they stayed the placeholder's empty inputs, so the result reported no data.
+    private static void CopyDataSubsets(OptimizationStepData<T, TInput, TOutput> source,
+        OptimizationStepData<T, TInput, TOutput> destination)
+    {
+        destination.XTrainSubset = source.XTrainSubset;
+        destination.XValSubset = source.XValSubset;
+        destination.XTestSubset = source.XTestSubset;
     }
 
     /// <summary>
@@ -2192,7 +2338,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             // than adopting half an option set.
             options.FitnessCalculator = FitnessCalculator;
             options.FitDetector = FitDetector;
+            // The live cache is kept, so its ownership is the live optimizer's, not the checkpoint's.
+            bool suppliedByCaller = !OwnsModelCache;
             options.ModelCache = ModelCache;
+            options.ModelCacheSuppliedByCaller = suppliedByCaller;
             ValidateRestoredOptions(options);
         }
 

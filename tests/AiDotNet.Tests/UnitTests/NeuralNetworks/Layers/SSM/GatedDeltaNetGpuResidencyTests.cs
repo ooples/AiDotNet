@@ -40,7 +40,7 @@ public class GatedDeltaNetGpuResidencyTests
             var data = new float[Batch * SeqLen * ModelDim];
             for (int i = 0; i < data.Length; i++) data[i] = (float)(rng.NextDouble() * 2 - 1);
             var input = new Tensor<float>(new[] { Batch, SeqLen, ModelDim }, new Vector<float>(data));
-            var projection = new Tensor<float>(new[] { Batch, SeqLen, ModelDim }, new Vector<float>(data.Reverse().ToArray()));
+            var projection = new Tensor<float>(new[] { Batch, SeqLen, ModelDim }, new Vector<float>(System.Linq.Enumerable.Reverse(data).ToArray()));
 
             void Step()
             {

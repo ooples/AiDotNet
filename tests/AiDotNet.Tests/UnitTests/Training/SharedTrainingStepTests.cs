@@ -709,6 +709,47 @@ public class SharedTrainingStepTests
         Assert.NotEqual(atReplacement, replacement.ToArray());
     }
 
+    /// <summary>
+    /// A layer that rebinds a weight field without telling the registry (as the legacy UpdateParameters paths do) must
+    /// still be picked up: from the next persistence check on, the plan trains the new tensor and stays fused, and the
+    /// replaced tensor is no longer updated.
+    /// </summary>
+    [Fact]
+    public void AnUnannouncedWeightRebindIsTrainedFromTheNextCheck_AndStaysFused()
+    {
+        var layer = new SwappableDenseLayer(Outputs);
+        layer.Forward(new Tensor<float>(new[] { Batch, Features }));
+        var stepper = new TapeTrainingStepper<float>(new object());
+        var optimizer = Adam();
+        var data = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(37);
+        int interval = FusedTrainingSession<float>.PersistenceRecheckInterval;
+
+        for (int step = 0; step < interval + 4; step++)
+            stepper.Step(PlainRequest(layer, RandomTensor(data, Batch, Features), RandomTensor(data, Batch, Outputs), optimizer));
+        Assert.True(stepper.LastStepFused, $"the fused path did not engage ({stepper.Session.LastMissReason}).");
+
+        var original = layer.CurrentWeights;
+        var replacement = new Tensor<float>(original.ToArray(), original.Shape.ToArray());
+        typeof(DenseLayer<float>)
+            .GetField("_weights", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(layer, replacement);
+
+        for (int step = 0; step < interval; step++)
+            stepper.Step(PlainRequest(layer, RandomTensor(data, Batch, Features), RandomTensor(data, Batch, Outputs), optimizer));
+        var originalAfterCheck = original.ToArray();
+        var replacementAfterCheck = replacement.ToArray();
+
+        for (int step = 0; step < interval; step++)
+        {
+            stepper.Step(PlainRequest(layer, RandomTensor(data, Batch, Features), RandomTensor(data, Batch, Outputs), optimizer));
+            Assert.True(stepper.LastStepFused, $"step {step}: {stepper.Session.LastMissReason}");
+        }
+
+        Assert.Same(replacement, layer.CurrentWeights);
+        Assert.Equal(originalAfterCheck, original.ToArray());
+        Assert.NotEqual(replacementAfterCheck, replacement.ToArray());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
