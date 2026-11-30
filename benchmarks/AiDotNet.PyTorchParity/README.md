@@ -616,6 +616,17 @@ python pytorch/ddp_wikitext.py --wikitext-dir /path/to/wikitext-2 --aidotnet-dll
 
 Six pre-normalized causal Transformer blocks operate on 32-wide word embeddings with sinusoidal positions. Each block uses two attention heads, RMS normalization, and a 64-wide ReLU feed-forward layer. The full-vocabulary decoder predicts every next token. The default schedule and timing boundaries match the Penn Treebank comparison above. Both workers in each runtime also change the last token of every validation window and check that all earlier logits remain identical. The receipt covers parameter updates in every block, replica identity, final parameters, held-out logits and both timings.
 
+### Two-device Linux CUDA language-model comparison
+
+Build the same Release benchmark on the Linux runner and use a CUDA-enabled PyTorch installation with NCCL. Expose exactly two full NVIDIA GPUs to the command. The PyTorch workers use NCCL, and the AiDotNet workers use the production Gloo TCP transport on localhost. Both runtimes use one process per GPU. The Penn Treebank and WikiText-2 commands accept the same corpus directories, shape options and numerical gates as the CPU comparison.
+
+```sh
+CUDA_VISIBLE_DEVICES=0,1 python pytorch/ddp_ptb.py --device cuda --ptb-dir /data/ptb --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/ptb-cuda
+CUDA_VISIBLE_DEVICES=0,1 python pytorch/ddp_wikitext.py --device cuda --wikitext-dir /data/wikitext-2 --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/wikitext-cuda
+```
+
+The timers include batch selection, input transfer, distributed model setup and training through device synchronization. The receipt records both device UUIDs, training and cold-process times, AiDotNet kernel launches during training and the numerical comparisons. A run requires device-backed held-out logits on both ranks. Use `--master-port` to select a different pair of consecutive localhost ports. The separate Windows two-GPU checkpoint, gradient and Gloo acceptance command is `scripts/run-streaming-ddp-acceptance.ps1`.
+
 ### Two-rank ResNet-18 CIFAR-10 CPU comparison
 
 From this directory, run the comparison with NumPy, PyTorch with Gloo and torchvision. The fixture uses the Toronto binary archive. The runner verifies its published MD5 and pinned SHA-256 while streaming the archive. Supply a local archive for offline use. [CIFAR-10 dataset](https://www.cs.toronto.edu/~kriz/cifar.html) · [TensorFlow Datasets SHA-256 record](https://github.com/tensorflow/datasets/blob/24211da0508a86f0a9efd82c69bab9d25cda0a20/tensorflow_datasets/url_checksums/cifar10.txt)

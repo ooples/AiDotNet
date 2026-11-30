@@ -1,12 +1,14 @@
-"""Paired cold CPU language-model training using two in-process ranks and two Gloo workers."""
+"""Paired CPU or two-device CUDA training on the same language-model windows."""
 import argparse
 from collections import Counter
 import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
+from uuid import UUID
 
 import numpy as np
 import torch
@@ -166,48 +168,108 @@ def load_initial(model, directory):
         raise ValueError("Initial parameter layout mismatch.")
 
 
-def torch_rank(rank, directory):
+def torch_rank(rank, directory, cuda=False):
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
+    device = torch.device("cuda", rank) if cuda else torch.device("cpu")
+    if cuda:
+        torch.cuda.set_device(device)
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
     store = dist.FileStore(str(directory / "rendezvous"), 2)
-    dist.init_process_group("gloo", store=store, rank=rank, world_size=2)
+    dist.init_process_group("nccl" if cuda else "gloo", store=store, rank=rank, world_size=2)
     try:
         fixture = json.loads((directory / "fixture.json").read_text())
         schedule = json.loads((directory / "schedule.json").read_text())[rank]
         model = model_for(fixture)
         load_initial(model, directory)
+        if cuda:
+            model.to(device)
         optimizer = torch.optim.SGD(model.parameters(), lr=fixture["LearningRate"])
         windows = torch.tensor(fixture["TrainTokens"]).unfold(0, fixture["Sequence"] + 1, fixture["Sequence"])
+        if cuda:
+            torch.cuda.synchronize(device)
         dist.barrier()
         start = time.perf_counter_ns()
-        ddp = nn.parallel.DistributedDataParallel(model)
+        ddp = nn.parallel.DistributedDataParallel(model, device_ids=[rank] if cuda else None)
         for rows in np.array(schedule).reshape(fixture["Steps"], fixture["LocalBatch"]):
             batch = windows[rows]
+            if cuda:
+                batch = batch.to(device)
             optimizer.zero_grad(set_to_none=True)
             logits = ddp(batch[:, :-1])
             nn.functional.cross_entropy(logits.flatten(0, 1), batch[:, 1:].reshape(-1)).backward()
             optimizer.step()
+        if cuda:
+            torch.cuda.synchronize(device)
         end = time.perf_counter_ns()
         with torch.no_grad():
-            held_out = torch.tensor(fixture["ValidationTokens"][:-1]).reshape(-1, fixture["Sequence"])
+            held_out = torch.tensor(fixture["ValidationTokens"][:-1], device=device).reshape(-1, fixture["Sequence"])
             logits = model(held_out)
+            if cuda and (logits.device != device or any(p.device != device for p in model.parameters())):
+                raise ValueError("PyTorch parameters and held-out logits must reside on the assigned CUDA device.")
             if fixture["Dataset"] == "wikitext":
                 altered = held_out.clone()
                 altered[:, -1] = (altered[:, -1] + 1) % fixture["Vocabulary"]
                 if not torch.equal(logits[:, :-1], model(altered)[:, :-1]):
                     raise ValueError("A future token changed earlier Transformer predictions.")
-            logits.numpy().astype("<f4").tofile(directory / f"torch-{rank}-logits.f32")
+            logits.cpu().numpy().astype("<f4").tofile(directory / f"torch-{rank}-logits.f32")
             weights = torch.cat([p.reshape(-1) for p in model.canonical_parts()])
-            weights.numpy().astype("<f4").tofile(directory / f"torch-{rank}-weights.f32")
+            weights.cpu().numpy().astype("<f4").tofile(directory / f"torch-{rank}-weights.f32")
         (directory / f"torch-{rank}.json").write_text(json.dumps(dict(Rows=schedule, TrainStartTicks=start,
-            TrainEndTicks=end, TicksPerSecond=1_000_000_000)))
+            TrainEndTicks=end, TicksPerSecond=1_000_000_000, Rank=rank, ProcessId=os.getpid(),
+            CudaUuid=cuda_uuid(rank) if cuda else None)))
     finally:
         dist.destroy_process_group()
 
 
-def compare(dataset, data, dll, out, steps, hidden, sequence, local_batch):
+def cuda_uuid(rank):
+    value = str(torch.cuda.get_device_properties(rank).uuid).removeprefix("GPU-")
+    return "GPU-" + str(UUID(value))
+
+
+def cuda_devices():
+    if sys.platform != "linux" or not dist.is_nccl_available() or torch.cuda.device_count() != 2:
+        raise ValueError("CUDA DDP requires Linux, NCCL, and exactly two visible CUDA devices.")
+    devices = [cuda_uuid(rank) for rank in range(2)]
+    if len(set(devices)) != 2:
+        raise ValueError("Two different CUDA UUIDs are required.")
+    return devices
+
+
+def run_rank_processes(dataset, dll, out, env, devices, port):
+    workers = []
+    started = time.perf_counter()
+    try:
+        for rank in range(2):
+            device = "cuda" if devices else "cpu"
+            worker_env = dict(env, CUDA_VISIBLE_DEVICES=devices[rank]) if devices else env
+            command = ["dotnet", dll, f"--ddp-{dataset}-rank", out, str(rank), str(port), "--device", device]
+            workers.append(subprocess.Popen(command, env=worker_env))
+        while any(p.poll() is None for p in workers):
+            if any(p.returncode not in (None, 0) for p in workers):
+                raise RuntimeError("An AiDotNet training worker failed.")
+            if time.perf_counter() - started >= 300:
+                raise TimeoutError("AiDotNet training workers exceeded five minutes.")
+            time.sleep(0.01)
+        if any(p.returncode != 0 for p in workers):
+            raise RuntimeError("An AiDotNet training worker failed.")
+        return time.perf_counter() - started
+    finally:
+        for worker in workers:
+            if worker.poll() is None:
+                worker.kill()
+        for worker in workers:
+            worker.wait()
+
+
+def compare(dataset, data, dll, out, steps, hidden, sequence, local_batch, device="cpu", master_port=29500):
     if min(steps, hidden, sequence, local_batch) < 1:
         raise ValueError("All workload dimensions must be positive.")
+    cuda = device == "cuda"
+    devices = cuda_devices() if cuda else []
+    if cuda and not 1 <= master_port <= 65534:
+        raise ValueError("The TCP base port must leave room for both ranks.")
     out.mkdir(parents=True, exist_ok=False)
     if dataset == "wikitext" and hidden % 2:
         raise ValueError("Two attention heads require an even model width.")
@@ -216,16 +278,23 @@ def compare(dataset, data, dll, out, steps, hidden, sequence, local_batch):
     fixture = write_fixture(dataset, data, out, steps, hidden, sequence, local_batch)
     env = dict(os.environ, AIDOTNET_DISABLE_GPU="1", AIDOTNET_CPU_THREADS="1", OMP_NUM_THREADS="1",
                OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    if cuda:
+        env.pop("AIDOTNET_DISABLE_GPU")
+        env.update(CUDA_VISIBLE_DEVICES=",".join(devices), CUBLAS_WORKSPACE_CONFIG=":4096:8", NVIDIA_TF32_OVERRIDE="0",
+                   AIDOTNET_DIRECTGPU_BACKENDS="cuda")
     binaries = [dll, dll.with_name("AiDotNet.dll")]
+    if cuda:
+        binaries.append(dll.with_name("AiDotNet.Tensors.dll"))
     initial_hashes = [digest(path) for path in binaries]
-    def run_arm(command):
+    def run_arm(run):
         if [digest(path) for path in binaries] != initial_hashes:
             raise ValueError("Benchmark binaries changed before the paired run.")
-        elapsed = timed(command, env)
+        elapsed = run()
         if [digest(path) for path in binaries] != initial_hashes:
             raise ValueError("Benchmark binaries changed during the paired run.")
         return elapsed
-    cold = {"aidotnet": run_arm(["dotnet", dll, f"--ddp-{dataset}-cpu", out])}
+    cold = {"aidotnet": run_arm(lambda: run_rank_processes(dataset, dll, out, env, devices, master_port)
+                               if cuda else timed(["dotnet", dll, f"--ddp-{dataset}-cpu", out], env))}
     def ranks(name):
         return [json.loads((out / f"{name}-{r}.json").read_text()) for r in range(2)]
     schedule = [r["Rows"] for r in ranks("aidotnet")]
@@ -233,7 +302,16 @@ def compare(dataset, data, dll, out, steps, hidden, sequence, local_batch):
     if [len(rows) for rows in schedule] != [per_rank] * 2 or sorted(schedule[0] + schedule[1]) != list(range(2 * per_rank)):
         raise ValueError("The two AiDotNet ranks did not consume each training window exactly once.")
     (out / "schedule.json").write_text(json.dumps(schedule))
-    cold["torch"] = run_arm([sys.executable, Path(__file__).resolve(), "--torch-launch", out])
+    cold["torch"] = run_arm(lambda: timed([sys.executable, Path(__file__).resolve(),
+                                          "--torch-launch-cuda" if cuda else "--torch-launch", out], env))
+    if cuda:
+        for name in cold:
+            records = ranks(name)
+            if ([r["CudaUuid"] for r in records] != devices or [r["Rank"] for r in records] != [0, 1]
+                    or len({r["ProcessId"] for r in records}) != 2):
+                raise ValueError(f"{name} did not train in separate processes on the assigned CUDA devices.")
+        if any(r["TrainingKernelLaunches"] <= 0 or not r["DeviceOutput"] for r in ranks("aidotnet")):
+            raise ValueError("An AiDotNet rank lacks training dispatch or held-out device residency evidence.")
     error, losses, training = {}, {}, {}
     initial = np.fromfile(out / "initial.f32", dtype="<f4")
     group_sizes = model_for(fixture).group_sizes()
@@ -271,6 +349,13 @@ def compare(dataset, data, dll, out, steps, hidden, sequence, local_batch):
                    aidotnet_sha256=initial_hashes[1], hidden=hidden, sequence=sequence,
                    local_batch=local_batch, vocabulary=fixture["Vocabulary"], updates=steps, held_out_tokens=len(targets),
                    maximum_absolute_error=error, validation_cross_entropy=losses, training_seconds=training, cold_process_seconds=cold)
+    if cuda:
+        receipt.update(device="cuda", gpu_uuids=devices, cuda_version=torch.version.cuda,
+                       nccl_version=torch.cuda.nccl.version(), torch_executable=sys.executable,
+                       tensors_sha256=initial_hashes[2],
+                       backends={"aidotnet": "GlooCommunicationBackend/DDP", "torch": "NCCL/DDP"},
+                       processes_per_runtime=2,
+                       aidotnet_training_kernel_launches=[r["TrainingKernelLaunches"] for r in ranks("aidotnet")])
     (out / "comparison.json").write_text(json.dumps(receipt, indent=2))
 
 
@@ -284,10 +369,13 @@ def run_cli(dataset):
     parser.add_argument("--hidden", type=int, default=32)
     parser.add_argument("--sequence", type=int, default=20)
     parser.add_argument("--local-batch", type=int, default=4)
+    parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu",
+                        help="CUDA uses two Linux worker processes per runtime, one per visible GPU.")
+    parser.add_argument("--master-port", type=int, default=29500, help="First of two AiDotNet TCP ports on localhost.")
     args = parser.parse_args()
     compare(dataset, args.data, args.aidotnet_dll.resolve(), args.output.resolve(), args.steps, args.hidden,
-            args.sequence, args.local_batch)
+            args.sequence, args.local_batch, args.device, args.master_port)
 
 
-if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--torch-launch":
-    mp.spawn(torch_rank, args=(Path(sys.argv[2]),), nprocs=2)
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] in ("--torch-launch", "--torch-launch-cuda"):
+    mp.spawn(torch_rank, args=(Path(sys.argv[2]), sys.argv[1] == "--torch-launch-cuda"), nprocs=2)
