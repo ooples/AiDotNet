@@ -34,18 +34,6 @@ public static class PretrainedLoader<T>
     public static IFullModel<T, Tensor<T>, Tensor<T>> Load(PretrainedSource source) =>
         LoadAsync(source, CancellationToken.None).GetAwaiter().GetResult();
 
-    /// <summary>Downloads a Hub model by its repository ID, verifies its files, and loads it for prediction.</summary>
-    /// <param name="modelId">The Hub repository ID, such as <c>org/model-name</c>.</param>
-    /// <param name="hub">Optional caller-owned client with a custom cache or access token.</param>
-    /// <param name="cancellationToken">Cancels the download.</param>
-    /// <returns>The model constructed from the verified configuration and weights.</returns>
-    public static Task<IFullModel<T, Tensor<T>, Tensor<T>>> FromPretrainedAsync(string modelId,
-        HuggingFaceModelLoader<T>? hub = null, CancellationToken cancellationToken = default)
-    {
-        var source = PretrainedSource.HuggingFace(modelId);
-        return hub is null ? LoadAsync(source, cancellationToken) : LoadFromHubAsync(source, hub, cancellationToken);
-    }
-
     /// <summary>Asynchronous variant of <see cref="Load"/>.</summary>
     /// <param name="source">The pretrained-source descriptor.</param>
     /// <param name="cancellationToken">Cancellation for the download phase.</param>
@@ -76,7 +64,7 @@ public static class PretrainedLoader<T>
         }
     }
 
-    private static async Task<IFullModel<T, Tensor<T>, Tensor<T>>> LoadFromHubAsync(PretrainedSource source,
+    internal static async Task<IFullModel<T, Tensor<T>, Tensor<T>>> LoadFromHubAsync(PretrainedSource source,
         HuggingFaceModelLoader<T> loader, CancellationToken cancellationToken)
     {
         var files = await loader.DownloadModelAsync(source.Locator, source.Revision,
