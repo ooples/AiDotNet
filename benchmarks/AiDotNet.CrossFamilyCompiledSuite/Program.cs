@@ -11,6 +11,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.KnowledgeDistillation;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -65,6 +66,30 @@ public sealed class TimingSummary
     public double MaxMs { get; set; }
 }
 
+public sealed class ThroughputSummary
+{
+    [JsonPropertyName("median")]
+    public double Median { get; set; }
+
+    [JsonPropertyName("iqr")]
+    public double Iqr { get; set; }
+
+    [JsonPropertyName("p95")]
+    public double P95 { get; set; }
+
+    [JsonPropertyName("mean")]
+    public double Mean { get; set; }
+
+    [JsonPropertyName("sd")]
+    public double Sd { get; set; }
+
+    [JsonPropertyName("min")]
+    public double Min { get; set; }
+
+    [JsonPropertyName("max")]
+    public double Max { get; set; }
+}
+
 public sealed class ModelSpecTag
 {
     [JsonPropertyName("architecture")]
@@ -87,6 +112,54 @@ public sealed class ModelSpecTag
 
     [JsonPropertyName("parameter_count")]
     public long ParameterCount { get; set; }
+}
+
+internal sealed class PreSplitBenchmarkTensorSplitter : AiDotNet.Preprocessing.DataPreparation.IDataSplitter<float>
+{
+    private readonly Tensor<float> _evalX;
+    private readonly Tensor<float> _evalY;
+
+    public PreSplitBenchmarkTensorSplitter(Tensor<float> evalX, Tensor<float> evalY)
+    {
+        _evalX = evalX ?? throw new ArgumentNullException(nameof(evalX));
+        _evalY = evalY ?? throw new ArgumentNullException(nameof(evalY));
+    }
+
+    public int NumSplits => 1;
+    public bool RequiresLabels => false;
+    public bool SupportsValidation => true;
+    public string Description => "Pre-split disjoint benchmark train/eval partition";
+
+    public AiDotNet.Preprocessing.DataPreparation.DataSplitResult<float> Split(Matrix<float> X, Vector<float>? y = null)
+        => throw new NotSupportedException("PreSplitBenchmarkTensorSplitter supports Tensor<float> partitions.");
+
+    public AiDotNet.Preprocessing.DataPreparation.TensorSplitResult<float> SplitTensor(Tensor<float> X, Tensor<float>? y = null)
+    {
+        var trainIdx = Enumerable.Range(0, X.Shape.Length > 0 ? X.Shape[0] : 0).ToArray();
+        var evalIdx = Enumerable.Range(0, _evalX.Shape.Length > 0 ? _evalX.Shape[0] : 0).ToArray();
+        return new AiDotNet.Preprocessing.DataPreparation.TensorSplitResult<float>
+        {
+            XTrain = X,
+            yTrain = y ?? _evalY,
+            XValidation = _evalX,
+            yValidation = _evalY,
+            XTest = _evalX,
+            yTest = _evalY,
+            TrainIndices = trainIdx,
+            ValidationIndices = evalIdx,
+            TestIndices = evalIdx,
+        };
+    }
+
+    public IEnumerable<AiDotNet.Preprocessing.DataPreparation.DataSplitResult<float>> GetSplits(Matrix<float> X, Vector<float>? y = null)
+    {
+        yield return Split(X, y);
+    }
+
+    public IEnumerable<AiDotNet.Preprocessing.DataPreparation.TensorSplitResult<float>> GetTensorSplits(Tensor<float> X, Tensor<float>? y = null)
+    {
+        yield return SplitTensor(X, y);
+    }
 }
 
 internal sealed class ResidualSublayerBlock : LayerBase<float>
@@ -236,6 +309,12 @@ public sealed class WorkloadBenchmarkRecord
     [JsonPropertyName("batched_train_items_per_sec")]
     public double BatchedTrainItemsPerSec { get; set; }
 
+    [JsonPropertyName("tokens_per_step")]
+    public int TokensPerStep { get; set; }
+
+    [JsonPropertyName("tokens_per_sec")]
+    public ThroughputSummary TokensPerSec { get; set; } = new();
+
     [JsonPropertyName("initial_eval_loss")]
     public double InitialEvalLoss { get; set; }
 
@@ -300,6 +379,12 @@ public static class Program
             await RunIfMatchedAsync(records, cli, compilationOptions, "wave1_causal_transformer_lm_local_credit", () =>
                 RunCausalTransformerLmAsync(cli, compilationOptions, useLocalCredit: true));
 
+            await RunIfMatchedAsync(records, cli, compilationOptions, "wave1_causal_transformer_kd_response", () =>
+                RunCausalTransformerKdAsync(cli, compilationOptions, useSparseTopK: false));
+
+            await RunIfMatchedAsync(records, cli, compilationOptions, "wave1_causal_transformer_kd_sparse_topk", () =>
+                RunCausalTransformerKdAsync(cli, compilationOptions, useSparseTopK: true));
+
             await RunIfMatchedAsync(records, cli, compilationOptions, "wave1_gated_linear_ssm_lm", () =>
                 RunGatedLinearSsmLmAsync(cli, compilationOptions));
 
@@ -339,16 +424,25 @@ public static class Program
 
         foreach (var rec in records)
         {
+            string tokSegment = rec.TokensPerStep > 0
+                ? string.Format(
+                    CultureInfo.InvariantCulture,
+                    " ({0,9:F1} tok/s med, IQR {1:F1}, p95 {2:F1})",
+                    rec.TokensPerSec.Median,
+                    rec.TokensPerSec.Iqr,
+                    rec.TokensPerSec.P95)
+                : string.Empty;
             Console.WriteLine(
                 string.Format(
                     CultureInfo.InvariantCulture,
-                    "  {0,-42} | params={1,9} | B=1 med={2,8:F3} ms | BatchInfer med={3,8:F3} ms ({4,8:F1} it/s) | TrainStep med={5,8:F3} ms | loss {6:F4}->{7:F4}",
+                    "  {0,-42} | params={1,9} | B=1 med={2,8:F3} ms | BatchInfer med={3,8:F3} ms ({4,8:F1} it/s) | TrainStep med={5,8:F3} ms{6} | loss {7:F4}->{8:F4}",
                     rec.WorkloadId,
                     rec.ModelSpec.ParameterCount,
                     rec.B1InferenceLatency.MedianMs,
                     rec.BatchedInferenceLatency.MedianMs,
                     rec.BatchedInferItemsPerSec,
                     rec.BatchedTrainStepLatency.MedianMs,
+                    tokSegment,
                     rec.InitialEvalLoss,
                     rec.FinalEvalLoss));
         }
@@ -484,6 +578,62 @@ public static class Program
             MinMs = sorted[0],
             MaxMs = sorted[n - 1],
         };
+    }
+
+    private static ThroughputSummary SummarizeThroughput(double[] rawSamplesMs, int tokensPerStep)
+    {
+        if (rawSamplesMs.Length == 0 || tokensPerStep <= 0)
+            return new ThroughputSummary();
+
+        var tokSamples = new double[rawSamplesMs.Length];
+        for (int i = 0; i < rawSamplesMs.Length; i++)
+        {
+            tokSamples[i] = rawSamplesMs[i] > 0.0 ? (tokensPerStep * 1000.0 / rawSamplesMs[i]) : 0.0;
+        }
+
+        var sorted = (double[])tokSamples.Clone();
+        Array.Sort(sorted);
+        int n = sorted.Length;
+        double median = (n & 1) == 1 ? sorted[n / 2] : 0.5 * (sorted[(n / 2) - 1] + sorted[n / 2]);
+        double q25 = PercentileSorted(sorted, 0.25);
+        double q75 = PercentileSorted(sorted, 0.75);
+        double p95 = PercentileSorted(sorted, 0.95);
+        double mean = tokSamples.Average();
+        double varSum = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double d = tokSamples[i] - mean;
+            varSum += d * d;
+        }
+        double sd = n > 1 ? Math.Sqrt(varSum / (n - 1)) : 0.0;
+
+        return new ThroughputSummary
+        {
+            Median = median,
+            Iqr = q75 - q25,
+            P95 = p95,
+            Mean = mean,
+            Sd = sd,
+            Min = sorted[0],
+            Max = sorted[n - 1],
+        };
+    }
+
+    private static Tensor<float> CreateIntegerClassTargets(int[] leadingDims, int numClasses, int seed, int partitionOffset)
+    {
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(seed * 6151 + partitionOffset * 99991));
+        int rows = 1;
+        for (int i = 0; i < leadingDims.Length; i++)
+        {
+            rows *= leadingDims[i];
+        }
+
+        float[] data = new float[rows];
+        for (int r = 0; r < rows; r++)
+        {
+            data[r] = rng.Next(0, numClasses);
+        }
+        return new Tensor<float>(data, (int[])leadingDims.Clone());
     }
 
     private static double PercentileSorted(double[] sorted, double p)
@@ -750,6 +900,10 @@ public static class Program
             BatchedTrainStepLatency = trainStepSummary,
             BatchedInferItemsPerSec = batchInferSummary.MedianMs > 0 ? (batchSize * 1000.0 / batchInferSummary.MedianMs) : 0.0,
             BatchedTrainItemsPerSec = trainStepSummary.MedianMs > 0 ? (batchSize * 1000.0 / trainStepSummary.MedianMs) : 0.0,
+            TokensPerStep = batchTrainX.Rank >= 3 ? batchSize * batchTrainX.Shape[1] : 0,
+            TokensPerSec = batchTrainX.Rank >= 3
+                ? SummarizeThroughput(trainStepSummary.SamplesMs, batchSize * batchTrainX.Shape[1])
+                : new ThroughputSummary(),
             InitialEvalLoss = initialEvalLoss,
             FinalEvalLoss = finalEvalLoss,
             ManagedAllocBytesPerStep = allocBytesPerStep,
@@ -830,6 +984,274 @@ public static class Program
             evalX,
             evalY,
             creditRule: rule);
+    }
+
+    private static NeuralNetworkArchitecture<float> BuildRawLogitCausalTransformerArchitecture(
+        int nBlocks,
+        int dModel,
+        int heads,
+        int vocab,
+        int seed)
+    {
+        var layers = new List<ILayer<float>>();
+        for (int l = 0; l < nBlocks; l++)
+        {
+            var mha = new MultiHeadAttentionLayer<float>(heads, dModel / heads);
+            mha.UseCausalMask = true;
+            var attnSublayer = new ResidualSublayerBlock(
+                dModel,
+                new RMSNormalizationLayer<float>(dModel),
+                mha);
+            var ffnSublayer = new ResidualSublayerBlock(
+                dModel,
+                new RMSNormalizationLayer<float>(dModel),
+                new DenseLayer<float>(dModel, activationFunction: new SiLUActivation<float>()),
+                new DenseLayer<float>(dModel, activationFunction: new IdentityActivation<float>()));
+            layers.Add(new ResidualSublayerBlock(dModel, addResidual: false, attnSublayer, ffnSublayer));
+        }
+        layers.Add(new RMSNormalizationLayer<float>(dModel));
+        layers.Add(new DenseLayer<float>(vocab, activationFunction: new IdentityActivation<float>()));
+
+        var arch = new NeuralNetworkArchitecture<float>(
+            InputType.OneDimensional,
+            NeuralNetworkTaskType.MultiClassClassification,
+            NetworkComplexity.Medium,
+            inputSize: dModel,
+            outputSize: vocab,
+            layers: layers);
+        arch.RandomSeed = seed;
+        return arch;
+    }
+
+    private static double EvaluateDistillationLoss(
+        NeuralNetwork<float> teacher,
+        NeuralNetwork<float> student,
+        IDistillationStrategy<float> strategy,
+        Tensor<float> evalX,
+        Tensor<float> evalY)
+    {
+        using var noGrad = new NoGradScope<float>();
+        var teacherLogits = teacher.Predict(evalX);
+        var studentLogits = student.Predict(evalX);
+        var adapter = new DistillationLossAdapter<float>(strategy)
+        {
+            CurrentTrueLabelBatch = evalY,
+        };
+        var lossTensor = adapter.ComputeTapeLoss(studentLogits, teacherLogits);
+        return lossTensor.Length > 0 ? lossTensor.GetFlat(0) : 0.0;
+    }
+
+    private static async Task<WorkloadBenchmarkRecord> RunCausalTransformerKdAsync(
+        BenchmarkCliOptions cli,
+        CompilationOptions compilationOptions,
+        bool useSparseTopK)
+    {
+        int batch = cli.Smoke ? 2 : 8;
+        int seq = cli.Smoke ? 16 : 64;
+        int dModel = cli.Smoke ? 64 : 256;
+        int heads = cli.Smoke ? 4 : 8;
+        int teacherBlocks = cli.Smoke ? 2 : 4;
+        int studentBlocks = cli.Smoke ? 1 : 2;
+        int vocab = useSparseTopK ? (cli.Smoke ? 512 : 32768) : (cli.Smoke ? 256 : 4096);
+        int sparseK = cli.Smoke ? 16 : 64;
+        const double temperature = 2.0;
+        const double alpha = 0.5;
+        int tokensPerStep = batch * seq;
+
+        string workloadId = useSparseTopK
+            ? "wave1_causal_transformer_kd_sparse_topk"
+            : "wave1_causal_transformer_kd_response";
+        int partitionBase = useSparseTopK ? 130 : 120;
+
+        var teacherArch = BuildRawLogitCausalTransformerArchitecture(teacherBlocks, dModel, heads, vocab, unchecked(cli.Seed + 1000));
+        var teacher = new NeuralNetwork<float>(teacherArch, lossFunction: new CrossEntropyLoss<float>());
+        teacher.SetTrainingMode(false);
+
+        int totalSteps = cli.WarmupSteps + cli.MeasureSteps;
+        var studentArch = BuildRawLogitCausalTransformerArchitecture(studentBlocks, dModel, heads, vocab, cli.Seed);
+        var opt = new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(
+            null,
+            new AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 1e-3,
+                WeightDecay = 0.01,
+                BatchSize = batch,
+                MaxIterations = totalSteps,
+                EnableGradientClipping = true,
+                GradientClippingMethod = GradientClippingMethod.ByNorm,
+                MaxGradientNorm = 1.0,
+            });
+        var student = new NeuralNetwork<float>(studentArch, optimizer: opt, lossFunction: new CrossEntropyLoss<float>());
+        opt.SetModel(student);
+
+        var b1 = CreateDisjointFeatures(new[] { 1, seq, dModel }, cli.Seed, partitionBase);
+        var trainX = CreateDisjointFeatures(new[] { batch, seq, dModel }, cli.Seed, partitionBase + 1);
+        var trainY = CreateIntegerClassTargets(new[] { batch, seq }, vocab, cli.Seed, partitionBase + 2);
+        var evalX = CreateDisjointFeatures(new[] { batch, seq, dModel }, cli.Seed, partitionBase + 3);
+        var evalY = CreateIntegerClassTargets(new[] { batch, seq }, vocab, cli.Seed, partitionBase + 4);
+        int overlap = VerifyZeroRowOverlap(trainX, evalX);
+
+        if (string.Equals(cli.Device, "cuda", StringComparison.OrdinalIgnoreCase))
+        {
+            b1.Gpu();
+            trainX.Gpu();
+            trainY.Gpu();
+            evalX.Gpu();
+            evalY.Gpu();
+        }
+
+        // Materialize lazy teacher & student weights before counting parameters and measuring inference.
+        _ = teacher.Predict(b1);
+        _ = student.Predict(b1);
+        long studentParamCount = student.ParameterCount;
+        long teacherParamCount = teacher.ParameterCount;
+
+        IDistillationStrategy<float> strategy = useSparseTopK
+            ? DistillationStrategyFactory<float>.CreateSparseTopKTailBucketStrategy(sparseK, temperature, alpha)
+            : DistillationStrategyFactory<float>.CreateResponseBasedStrategy(temperature, alpha);
+
+        double initialEvalLoss = EvaluateDistillationLoss(teacher, student, strategy, evalX, evalY);
+
+        var inferBuilder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(opt)
+            .ConfigureCompilation(compilationOptions);
+        if (!compilationOptions.AllowExternalVendorLibraries || compilationOptions.Mode == ExecutionMode.AutoCompiled)
+        {
+            inferBuilder = inferBuilder.AllowNondeterminism();
+        }
+        var inferFacade = inferBuilder.BuildForInference();
+
+        var b1Summary = MeasureRawAction(
+            cli.WarmupSteps,
+            cli.MeasureSteps,
+            () => { _ = inferFacade.Predict(b1); },
+            out _);
+
+        var batchInferSummary = MeasureRawAction(
+            cli.WarmupSteps,
+            cli.MeasureSteps,
+            () => { _ = inferFacade.Predict(evalX); },
+            out _);
+
+        // Measure end-to-end Knowledge Distillation training steps (online frozen Teacher + Student + KD Loss + GradClip + AdamW)
+        // directly through AiModelBuilder.ConfigureKnowledgeDistillation(...).BuildAsync(...).
+        double[] trainSamplesMs = new double[cli.MeasureSteps];
+        double tickToMs = 1000.0 / Stopwatch.Frequency;
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        long allocAfter = allocBefore;
+        SynchronizeActiveDevice();
+        long lastTick = Stopwatch.GetTimestamp();
+
+        var kdOptions = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+        {
+            TeacherModel = teacher,
+            Strategy = strategy,
+            Temperature = temperature,
+            Alpha = alpha,
+            SparseTopK = sparseK,
+            BatchSize = batch,
+            Epochs = totalSteps,
+            LearningRate = 1e-3,
+            FreezeTeacher = true,
+            ValidateAfterEpoch = false,
+            OnEpochComplete = (epoch, _) =>
+            {
+                SynchronizeActiveDevice();
+                long now = Stopwatch.GetTimestamp();
+                if (epoch < cli.WarmupSteps)
+                {
+                    if (epoch == cli.WarmupSteps - 1)
+                    {
+                        allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                        lastTick = Stopwatch.GetTimestamp();
+                    }
+                }
+                else
+                {
+                    int sampleIdx = epoch - cli.WarmupSteps;
+                    if ((uint)sampleIdx < (uint)trainSamplesMs.Length)
+                    {
+                        trainSamplesMs[sampleIdx] = (now - lastTick) * tickToMs;
+                    }
+                    if (sampleIdx == trainSamplesMs.Length - 1)
+                    {
+                        allocAfter = GC.GetAllocatedBytesForCurrentThread();
+                    }
+                    lastTick = Stopwatch.GetTimestamp();
+                }
+            },
+        };
+        kdOptions.Validate();
+
+        var kdBuilder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(opt)
+            .ConfigureCompilation(compilationOptions)
+            .ConfigureDataSplitter(new PreSplitBenchmarkTensorSplitter(evalX, evalY))
+            .ConfigureKnowledgeDistillation(kdOptions);
+        if (!compilationOptions.AllowExternalVendorLibraries || compilationOptions.Mode == ExecutionMode.AutoCompiled)
+        {
+            kdBuilder = kdBuilder.AllowNondeterminism();
+        }
+
+        student.SetTrainingMode(true);
+        _ = await kdBuilder.BuildAsync(trainX, trainY);
+        student.SetTrainingMode(false);
+
+        double allocBytesPerStep = cli.MeasureSteps > 0 ? (double)(allocAfter - allocBefore) / cli.MeasureSteps : 0.0;
+        var trainStepSummary = SummarizeLatencies(trainSamplesMs);
+        var tokSummary = SummarizeThroughput(trainSamplesMs, tokensPerStep);
+
+        double finalEvalLoss = EvaluateDistillationLoss(teacher, student, strategy, evalX, evalY);
+        bool compiledKdPlan = strategy is ITensorDistillationStrategy<float> ts
+            && ts.SupportsCompiledTrainingPlan
+            && compilationOptions.Mode != ExecutionMode.Eager;
+        string actualTrainRoute = compiledKdPlan ? $"{cli.Mode}:tensor-compiled" : $"{cli.Mode}:eager";
+        teacher.Dispose();
+        student.Dispose();
+
+        if (double.IsNaN(initialEvalLoss) || double.IsInfinity(initialEvalLoss)
+            || double.IsNaN(finalEvalLoss) || double.IsInfinity(finalEvalLoss))
+        {
+            throw new InvalidOperationException(
+                $"Adversarial Gate 10 violation in '{workloadId}': non-finite eval loss ({initialEvalLoss} -> {finalEvalLoss}).");
+        }
+
+        return new WorkloadBenchmarkRecord
+        {
+            WorkloadId = workloadId,
+            Wave = 1,
+            ExecutionMode = cli.Mode,
+            PrecisionTier = cli.Precision.ToUpperInvariant(),
+            Device = cli.Device,
+            Seed = cli.Seed,
+            BatchSize = batch,
+            TrainEvalWindowOverlap = overlap,
+            ModelSpec = new ModelSpecTag
+            {
+                Architecture = useSparseTopK
+                    ? $"CausalTransformerLM-KD-SparseTopK{sparseK}({teacherBlocks}L->{studentBlocks}L)"
+                    : $"CausalTransformerLM-KD-Response({teacherBlocks}L->{studentBlocks}L)",
+                Layers = studentBlocks,
+                HiddenDim = dModel,
+                VocabOrClasses = vocab,
+                ContextOrSpatial = seq,
+                ParameterCount = studentParamCount,
+            },
+            B1Available = true,
+            B1InferenceLatency = b1Summary,
+            BatchedInferenceLatency = batchInferSummary,
+            BatchedTrainStepLatency = trainStepSummary,
+            BatchedInferItemsPerSec = batchInferSummary.MedianMs > 0 ? (batch * 1000.0 / batchInferSummary.MedianMs) : 0.0,
+            BatchedTrainItemsPerSec = trainStepSummary.MedianMs > 0 ? (batch * 1000.0 / trainStepSummary.MedianMs) : 0.0,
+            TokensPerStep = tokensPerStep,
+            TokensPerSec = tokSummary,
+            InitialEvalLoss = initialEvalLoss,
+            FinalEvalLoss = finalEvalLoss,
+            ManagedAllocBytesPerStep = allocBytesPerStep,
+            Notes = $"TeacherParams={teacherParamCount}; T={temperature:F1}; alpha={alpha:F2}; route={actualTrainRoute}",
+        };
     }
 
     private static Task<WorkloadBenchmarkRecord> RunGatedLinearSsmLmAsync(

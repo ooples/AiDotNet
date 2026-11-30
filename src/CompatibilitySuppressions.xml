@@ -64527,4 +64527,46 @@
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.FitStreamingAsync(AiDotNet.Interfaces.IStreamingDataLoader{`0,`1,`2},AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2},System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.FitStreamingAsync(AiDotNet.Interfaces.IStreamingDataLoader{`0,`1,`2},AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2},System.Threading.CancellationToken)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.FitStreamingAsync(AiDotNet.Interfaces.IStreamingDataLoader{`0,`1,`2},AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2},System.Threading.CancellationToken)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.FitStreaming(AiDotNet.Interfaces.IStreamingDataLoader{`0,`1,`2},AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.FitStreaming(AiDotNet.Interfaces.IStreamingDataLoader{`0,`1,`2},AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.FitStreaming(AiDotNet.Interfaces.IStreamingDataLoader{`0,`1,`2},AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
 </Suppressions>

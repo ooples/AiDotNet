@@ -43,6 +43,8 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
 {
     private readonly (IDistillationStrategy<T> Strategy, double Weight)[] _strategies;
+    private readonly bool _allSupportTensorExecution;
+    private readonly bool _allSupportCompiledPlan;
 
     /// <summary>
     /// Initializes a new instance of the HybridDistillationStrategy class.
@@ -84,7 +86,59 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         }
 
         _strategies = strategies;
+        bool allTensor = true;
+        bool allCompiled = true;
+        for (int i = 0; i < strategies.Length; i++)
+        {
+            if (strategies[i].Strategy is ITensorDistillationStrategy<T> tensorStrategy && tensorStrategy.SupportsTensorExecution)
+            {
+                if (!tensorStrategy.SupportsCompiledTrainingPlan)
+                    allCompiled = false;
+            }
+            else
+            {
+                allTensor = false;
+                allCompiled = false;
+            }
+        }
+        _allSupportTensorExecution = allTensor;
+        _allSupportCompiledPlan = allCompiled;
     }
+
+    /// <inheritdoc />
+    public override bool SupportsTensorExecution => _allSupportTensorExecution;
+
+    /// <inheritdoc />
+    public override bool SupportsCompiledTrainingPlan => _allSupportCompiledPlan;
+
+    /// <inheritdoc />
+    public override Tensor<T> ComputeLossTensor(
+        Tensor<T> studentBatchOutput,
+        Tensor<T> teacherBatchOutput,
+        Tensor<T>? trueLabelsBatch = null,
+        Tensor<int>? trueLabelIndices = null)
+    {
+        if (!_allSupportTensorExecution)
+        {
+            return base.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
+        }
+
+        Tensor<T>? totalLoss = null;
+        for (int i = 0; i < _strategies.Length; i++)
+        {
+            if (_strategies[i].Weight == 0.0)
+                continue;
+            var tensorSub = (ITensorDistillationStrategy<T>)_strategies[i].Strategy;
+            var subLoss = tensorSub.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
+            var weighted = ScaleTensorLoss(subLoss, _strategies[i].Weight);
+            totalLoss = totalLoss is null ? weighted : Engine.TensorAdd(totalLoss, weighted);
+        }
+
+        return totalLoss ?? new Tensor<T>(Array.Empty<int>());
+    }
+
+    private Tensor<T> ScaleTensorLoss(Tensor<T> loss, double weight)
+        => weight == 1.0 ? loss : Engine.TensorMultiplyScalar(loss, NumOps.FromDouble(weight));
 
     /// <summary>
     /// Computes combined loss from all strategies.

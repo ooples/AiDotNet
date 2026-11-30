@@ -30,7 +30,7 @@ namespace AiDotNet.KnowledgeDistillation;
 /// <para><b>Template Method Pattern:</b> The base class defines the structure (properties, validation),
 /// and subclasses implement the specifics (loss computation logic).</para>
 /// </remarks>
-public abstract class DistillationStrategyBase<T> : IDistillationStrategy<T>
+public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<T>
 {
     /// <summary>
     /// Numeric operations for the specified type T.
@@ -122,6 +122,75 @@ public abstract class DistillationStrategyBase<T> : IDistillationStrategy<T>
     /// <para><b>Batch Processing:</b> The loss should be computed over all samples in the batch
     /// and typically averaged. Each row in the input matrices represents one sample.</para>
     /// </remarks>
+    /// <inheritdoc />
+    public virtual bool SupportsTensorExecution => false;
+
+    /// <inheritdoc />
+    public virtual bool SupportsCompiledTrainingPlan => SupportsTensorExecution;
+
+    /// <inheritdoc />
+    public virtual Tensor<T> ComputeLossTensor(
+        Tensor<T> studentBatchOutput,
+        Tensor<T> teacherBatchOutput,
+        Tensor<T>? trueLabelsBatch = null,
+        Tensor<int>? trueLabelIndices = null)
+    {
+        if (studentBatchOutput is null) throw new ArgumentNullException(nameof(studentBatchOutput));
+        if (teacherBatchOutput is null) throw new ArgumentNullException(nameof(teacherBatchOutput));
+
+        int cols = studentBatchOutput.Rank <= 1
+            ? Math.Max(1, studentBatchOutput.Length)
+            : Math.Max(1, studentBatchOutput.Shape[studentBatchOutput.Rank - 1]);
+        int rows = Math.Max(1, studentBatchOutput.Length / cols);
+
+        Matrix<T>? labelsMat = null;
+        if (trueLabelsBatch is not null && trueLabelsBatch.Length > 0)
+        {
+            if (trueLabelsBatch.Length == rows * cols)
+            {
+                labelsMat = ToBatchMatrix2D(trueLabelsBatch, rows, cols);
+            }
+            else if (cols > 1 && trueLabelsBatch.Length == rows)
+            {
+                var flatIdx = Engine.Reshape(trueLabelsBatch, new[] { rows }).Cast<int>();
+                labelsMat = Engine.TensorOneHot<T>(flatIdx, cols).ToMatrix();
+            }
+        }
+        else if (trueLabelIndices is not null && trueLabelIndices.Length == rows && cols > 1)
+        {
+            var flatIdx = trueLabelIndices.Rank == 1 ? trueLabelIndices : trueLabelIndices.Reshape(new[] { rows });
+            labelsMat = Engine.TensorOneHot<T>(flatIdx, cols).ToMatrix();
+        }
+
+        // Preserve full backward-compatibility for custom Matrix<T>-only strategies via differentiable cotangent dot product.
+        Matrix<T> grad;
+        T scalarLoss;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var stuMat = ToBatchMatrix2D(studentBatchOutput, rows, cols);
+            var teaMat = ToBatchMatrix2D(teacherBatchOutput, rows, cols);
+            scalarLoss = ComputeLoss(stuMat, teaMat, labelsMat);
+            grad = ComputeGradient(stuMat, teaMat, labelsMat);
+        }
+
+        var gConst = Engine.Reshape(Tensor<T>.FromMatrix(grad), studentBatchOutput.Shape.ToArray());
+        var surrogate = Engine.ReduceSum(
+            Engine.TensorMultiply(gConst, studentBatchOutput),
+            System.Linq.Enumerable.Range(0, studentBatchOutput.Rank).ToArray(),
+            keepDims: false);
+        Tensor<T> detachedSurrogate;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            detachedSurrogate = Engine.TensorAddScalar(Engine.TensorNegate(surrogate), scalarLoss);
+        }
+        return Engine.TensorAdd(surrogate, detachedSurrogate);
+    }
+
+    private static Matrix<T> ToBatchMatrix2D(Tensor<T> tensor, int rows, int cols)
+        => tensor.Rank == 2 && tensor.Shape[0] == rows && tensor.Shape[1] == cols
+            ? tensor.ToMatrix()
+            : Engine.Reshape(tensor, new[] { rows, cols }).ToMatrix();
+
     public abstract T ComputeLoss(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null);
 
     /// <summary>
