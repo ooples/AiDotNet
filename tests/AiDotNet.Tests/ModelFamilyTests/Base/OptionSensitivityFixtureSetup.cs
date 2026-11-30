@@ -152,6 +152,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.SpeechRecognition.Foundation.BESTRQ<T> && IsGooglePretrainingOption(option) ? "best-rq-masking"
             : network is AiDotNet.Audio.Generation.AudioLM<T> && option is "SemanticCropSeconds" or "CoarseCropSeconds" or "FineCropSeconds" ? "audiolm-stage-crop"
             : network is AiDotNet.Audio.Generation.AudioLM<T> && option is "SemanticTemperature" or "CoarseTemperature" or "FineTemperature" or "Seed" ? "audiolm-code-sampling"
+            : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? "chronos-bolt-decay"
             : network is AiDotNet.TextToSpeech.CodecBased.FishSpeechBase<T> && IsFishScheduleOption(option) ? "fish-training-schedule"
             : network is AiDotNet.Audio.Effects.DAC<T> && option == "QuantizerDropout" ? "dac-quantizer-dropout"
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && IsMaskGctSamplingOption(option) ? "maskgct-token-sampling"
@@ -1486,6 +1487,8 @@ internal static class OptionSensitivityFixtureSetup
 
     internal static int TrainingSteps<T>(INeuralNetworkModel<T> network, string option, int steps)
         => AiDotNet.Tests.VisionLanguage.NormalizationOptionFixture.Handles(network, option) ? 0
+        // The generated ChronosBolt has two warmup steps. Its endpoint first affects an update during decay.
+        : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? Math.Max(steps, 4)
         : network is AiDotNet.TextToSpeech.MultiModal.Moshi<T> && MoshiOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Vevo<T> && VevoOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Llasa<T> && option == "IncludePromptAudio" ? 0
@@ -1641,7 +1644,8 @@ internal static class OptionSensitivityFixtureSetup
         if (network is AiDotNet.SpeechRecognition.Robust.AVHuBERT<T> avHubert
             && avHubert.GetOptions() is AiDotNet.SpeechRecognition.Robust.AVHuBERTOptions avOptions
             && option is "LipSize" or "LogitTemperature" or "AudioMaskLength" or "AudioMaskProbability" or "VideoMaskLength"
-                or "VideoMaskProbability" or "ModalityDropout" or "AudioDropout" or "FeaturePenaltyWeight")
+                or "VideoMaskProbability" or "ModalityDropout" or "AudioDropout" or "FeaturePenaltyWeight"
+                or "DropoutRate" or "LayerDrop")
         {
             // The masks, modality dropout, cluster logits and feature penalty act in masked multimodal cluster
             // prediction (section 3), on half a second of audio and its 12 mouth crops of LipSize at 25 Hz.
@@ -2833,7 +2837,7 @@ internal static class OptionSensitivityFixtureSetup
     }
 
 
-    internal static void UseConfiguredOptimizer<T>(INeuralNetworkModel<T> network)
+    internal static void UseConfiguredOptimizer<T>(INeuralNetworkModel<T> network, string option)
     {
         if (network is not AiDotNet.TextToSpeech.TtsModelBase<T>
             and not AiDotNet.Audio.Codecs.NeuralAudioCodecBase<T>
@@ -2850,7 +2854,8 @@ internal static class OptionSensitivityFixtureSetup
             and not AiDotNet.SpeechRecognition.Specialized.VoxtLM<T>
             and not AiDotNet.Finance.Forecasting.Foundation.Chronos<T>
             and not AiDotNet.Video.Denoising.ShiftNet<T>
-            and not AiDotNet.Audio.Foundations.HuBERT<T>) return;
+            and not AiDotNet.Audio.Foundations.HuBERT<T>
+            && !(network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate")) return;
         // The generated fixtures inject constant-rate optimizers for convergence invariants, and a rebuilt probe
         // inherits the shell's optimizer, whose schedule was built from the shell's options (an ASR model's
         // WarmupSteps). Reconstruct option probes without that override so the paper optimizer reads its settings.
