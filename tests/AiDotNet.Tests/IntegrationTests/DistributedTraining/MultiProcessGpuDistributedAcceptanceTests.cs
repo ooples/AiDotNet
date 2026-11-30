@@ -40,9 +40,10 @@ namespace AiDotNet.Tests.IntegrationTests.DistributedTraining;
 /// (<c>GPU 0 = RTX 3080</c> 12 GB, <c>GPU 1 = RTX 3090</c> 24 GB).
 /// </summary>
 [Collection("SequentialMultiProcessGpuDistributed")]
-public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
+public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposable
 {
     private readonly ITestOutputHelper _output;
+    private readonly string _workerEvidenceDirectory;
     private readonly string _tempRoot = Path.Combine(
         Path.GetTempPath(),
         "aidotnet-mp-gpu-" + Guid.NewGuid().ToString("N"));
@@ -51,6 +52,11 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
     {
         _output = output;
         Directory.CreateDirectory(_tempRoot);
+        var ledger = Environment.GetEnvironmentVariable("AIDOTNET_DDP_ACCEPTANCE_OUT");
+        _workerEvidenceDirectory = string.IsNullOrWhiteSpace(ledger)
+            ? _tempRoot
+            : Path.Combine(ledger, Path.GetFileName(_tempRoot));
+        Directory.CreateDirectory(_workerEvidenceDirectory);
     }
 
     // Every worker process this instance started and has not yet disposed. The CPU tests bound their total running
@@ -190,6 +196,7 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
         public bool CompiledUpdate { get; set; }
         // Mixed precision (the library default: FP16 matmuls, dynamic loss scaling).
         public bool MixedPrecision { get; set; }
+        public bool CaptureRankInvariantSteps { get; set; }
         public string ResultPath { get; set; } = string.Empty;
     }
 
@@ -232,6 +239,8 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
         public long GradientExchanges { get; set; }
         public long UpdateGraphLaunches { get; set; }
         public bool SplitStepGraph { get; set; }
+        public bool DeterministicMode { get; set; }
+        public List<RankInvariantStep> RankInvariantSteps { get; set; } = new();
     }
 
     #endregion
@@ -391,13 +400,15 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
             UseAdaptiveLearningRate = false,
             UseEarlyStopping = false,
             Tolerance = 0.0,
-            EnableGradientClipping = true,
+            EnableGradientClipping = !spec.CaptureRankInvariantSteps,
             MaxGradientNorm = 0.5,
             LearningRateScheduler = scheduler,
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
             FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(),
         };
-        var optimizer = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, optOpts);
+        var optimizer = spec.CaptureRankInvariantSteps
+            ? new RecordingAdam(optOpts, result.RankInvariantSteps)
+            : new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, optOpts);
 
         var layers = new List<ILayer<float>>
         {
@@ -439,6 +450,9 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
         }
 
         result.InitialMse = EvaluateDatasetMse(model, inputs, targets);
+        // Capturing optimizer inputs requires the reference update path. The existing compiled-update
+        // and throughput tests keep their original routing and carry no capture overhead.
+        if (spec.CaptureRankInvariantSteps) model.FusedSession.IsDisabled = true;
 
         var loader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
             sampleCount: spec.SampleCount,
@@ -498,6 +512,7 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
             await builder.BuildAsync().ConfigureAwait(false);
 
             result.EngineName = AiDotNetEngine.Current.Name;
+            result.DeterministicMode = AiDotNet.Tensors.Engines.AiDotNetEngine.DeterministicMode;
             result.SupportsGpu = AiDotNetEngine.Current.SupportsGpu;
             result.FinalWeights = model.GetParameters().ToArray();
             result.FinalMse = EvaluateDatasetMse(model, inputs, targets);
@@ -1016,8 +1031,8 @@ public static class Program
     private RunningWorker StartWorkerProcess(WorkerSpec spec)
     {
         string id = Guid.NewGuid().ToString("N");
-        string specPath = Path.Combine(_tempRoot, $"worker_spec_r{spec.Rank}_{id}.json");
-        string resultPath = Path.Combine(_tempRoot, $"worker_result_r{spec.Rank}_{id}.json");
+        string specPath = Path.Combine(_workerEvidenceDirectory, $"worker_spec_r{spec.Rank}_{id}.json");
+        string resultPath = Path.Combine(_workerEvidenceDirectory, $"worker_result_r{spec.Rank}_{id}.json");
         spec.ResultPath = resultPath;
         File.WriteAllText(specPath, JsonConvert.SerializeObject(spec));
 
