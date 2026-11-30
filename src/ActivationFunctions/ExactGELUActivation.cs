@@ -18,6 +18,11 @@ namespace AiDotNet.ActivationFunctions;
 /// </remarks>
 public class ExactGELUActivation<T> : ActivationFunctionBase<T>
 {
+    /// <summary>Creates the Gaussian error linear unit that evaluates the standard normal cumulative distribution.</summary>
+    public ExactGELUActivation()
+    {
+    }
+
     private static readonly double InverseSqrt2 = 1.0 / Math.Sqrt(2.0);
     private static readonly double InverseSqrt2Pi = 1.0 / Math.Sqrt(2.0 * Math.PI);
 

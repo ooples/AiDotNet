@@ -125,6 +125,11 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
         return true;
     }
 
+    /// <inheritdoc />
+    protected override bool SupportsModelOwnStep =>
+        !_options.UseAdaptiveMomentum
+        && Math.Abs(_options.InitialMomentum) == 0.0;
+
     /// <summary>
     /// Performs the optimization process to find the best solution for the given input data.
     /// </summary>
@@ -162,10 +167,6 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
     /// Set these options via GradientBasedOptimizerOptions.DataSampler, ShuffleData, DropLastBatch, and RandomSeed.
     /// </para>
     /// </remarks>
-    protected override bool SupportsModelOwnStep =>
-        !_options.UseAdaptiveMomentum
-        && Math.Abs(_options.InitialMomentum) == 0.0;
-
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
         // Initialize with random solution
