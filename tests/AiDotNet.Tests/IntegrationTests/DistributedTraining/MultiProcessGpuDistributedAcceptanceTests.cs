@@ -2614,30 +2614,36 @@ public static class Program
         Assert.Equal(uninterrupted.FinalLearningRate, resumed0.FinalLearningRate, 9);
     }
 
-    [Fact(Timeout = 240000)]
-    public async Task TwoProcessCpu_RankKilledMidRun_ResumesFromTheLastCheckpoint()
+    [Theory(Timeout = 240000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TwoProcessCpu_RankKilledMidRun_ResumesFromTheLastCheckpoint(bool rankInvariant)
     {
         ArmWorkerBudget(CpuTestWorkerBudget);
         const int dataSeed = 7171;
         const int initSeed = 444;
 
+        WorkerSpec Spec(int rank, string session, string? checkpoint = null, int saveFrequency = 0, bool resume = false)
+        {
+            var worker = CpuSpec(rank, 2, "SharedMemory", session, 0, 4, 10, dataSeed, initSeed,
+                sampleCount: 40, checkpointDir: checkpoint, saveFrequency: saveFrequency, resume: resume);
+            worker.RankInvariantGradients = rankInvariant;
+            return worker;
+        }
         string referenceSession = "mp_cpu_kill_ref_" + Guid.NewGuid().ToString("N");
         var (reference, _) = await RunTwoCpuProcessesAsync(
-            CpuSpec(0, 2, "SharedMemory", referenceSession, 0, 4, maxSteps: 10, dataSeed, initSeed, sampleCount: 40),
-            CpuSpec(1, 2, "SharedMemory", referenceSession, 0, 4, maxSteps: 10, dataSeed, initSeed, sampleCount: 40),
+            Spec(0, referenceSession), Spec(1, referenceSession),
             "Uninterrupted two-process CPU");
 
         string checkpointDir = Path.Combine(_tempRoot, "cpu_kill_ckpt");
         string killSession = "mp_cpu_kill_" + Guid.NewGuid().ToString("N");
         string holdMarker = Path.Combine(_tempRoot, "cpu_kill_hold");
-        var rank1Spec = CpuSpec(1, 2, "SharedMemory", killSession, 0, 4, maxSteps: 10, dataSeed, initSeed,
-            sampleCount: 40, checkpointDir: checkpointDir, saveFrequency: 2);
+        var rank1Spec = Spec(1, killSession, checkpointDir, saveFrequency: 2);
 
         // Rank 1 stops reading samples once the first checkpoint (step 2 of 10) is on disk and stays stopped, so
         // the run cannot finish and the kill below cannot come too late, however slow this machine is.
         rank1Spec.HoldAfterFirstCheckpointMarker = holdMarker;
-        using (var rank0 = StartWorkerProcess(CpuSpec(0, 2, "SharedMemory", killSession, 0, 4, maxSteps: 10, dataSeed, initSeed,
-            sampleCount: 40, checkpointDir: checkpointDir, saveFrequency: 2)))
+        using (var rank0 = StartWorkerProcess(Spec(0, killSession, checkpointDir, saveFrequency: 2)))
         using (var rank1 = StartWorkerProcess(rank1Spec))
         {
             TimeSpan holdLimit = PhaseTimeout(CpuPhaseLimit);
@@ -2665,10 +2671,8 @@ public static class Program
 
         string resumeSession = "mp_cpu_kill_resume_" + Guid.NewGuid().ToString("N");
         var (recovered0, recovered1) = await RunTwoCpuProcessesAsync(
-            CpuSpec(0, 2, "SharedMemory", resumeSession, 0, 4, maxSteps: 10, dataSeed, initSeed,
-                sampleCount: 40, checkpointDir: checkpointDir, saveFrequency: 100, resume: true),
-            CpuSpec(1, 2, "SharedMemory", resumeSession, 0, 4, maxSteps: 10, dataSeed, initSeed,
-                sampleCount: 40, checkpointDir: checkpointDir, saveFrequency: 100, resume: true),
+            Spec(0, resumeSession, checkpointDir, saveFrequency: 100, resume: true),
+            Spec(1, resumeSession, checkpointDir, saveFrequency: 100, resume: true),
             "Resumed two-process CPU");
 
         Assert.Equal(0.0, MaxAbsDiff(recovered0.FinalWeights, recovered1.FinalWeights));
