@@ -79,7 +79,7 @@ By default the build uses the AiDotNet.Tensors NuGet package pinned in `Director
 | `gcn` | GNN, graph convolution | 64 | 1, 8, 16 | 20 | 100 |
 | `gat` | GNN, graph attention (Cora-sized graph) | 1 | 1 | 20 | 100 |
 
-Every row's table entry carries both parameter counts and the median first and last training loss of both sides. The summary flags `parameters-differ` and `loss-not-falling`. One family twin differs by design: faster-rcnn's RPN objectness is Ren et al.'s 2k-way softmax in AiDotNet and torchvision's k sigmoid scores (771 parameters).
+Every row's table entry carries both parameter counts and the median first and last training loss of both sides. The summary flags `parameters-differ` and `loss-not-falling`. Both faster-rcnn models use two objectness logits per anchor. The PyTorch twin feeds their foreground-minus-background logit to torchvision’s sigmoid and binary cross-entropy. Each model has 41,809,177 trainable parameters.
 
 ### Locked GPU clocks
 
@@ -95,7 +95,7 @@ python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models all --devices cu
 
 ### A-6 CPU results (2026-11-25)
 
-Intel Core i7-13850HX, 8 threads, PyTorch 2.14.1 with `torch.compile`. Nine launches each, unlocked laptop (no CI job during any launch). Most rows carry the `unstable` flag, which either side triggers when its slowest launch is over 1.5x its fastest. On most flagged rows the spread is AiDotNet's (for example ddpm, decoder-lm and whisper-tiny, where PyTorch's quartiles stay within a few percent), but PyTorch triggers it too: gcn batch-1 and batch-8 inference have PyTorch quartiles of 0.062–0.14 ms and 0.083–0.161 ms, so PyTorch's slowest launch there was at least 2.26x and 1.9x its fastest. `summary.csv` gives both sides' minimum and maximum for every row. faster-rcnn's `parameters-differ` is the RPN objectness difference above. The CUDA table waits for a locked-clock run.
+...ts fastest. `summary.csv` gives both sides' minimum and maximum for every row. The faster-rcnn measurements below predate the two-logit PyTorch head. The original torchvision detector had 771 fewer trainable parameters, as recorded in the table. The CUDA table waits for a locked-clock run.
 
 **CPU**: milliseconds per training update or inference call, median (interquartile range) over 9 launches. The ratio is PyTorch time ÷ AiDotNet time (IQR of the per-launch ratios); above 1 means AiDotNet took less time. PyTorch is the fastest configuration for each row. ⚑ marks a row with a flag in summary.csv.
 
