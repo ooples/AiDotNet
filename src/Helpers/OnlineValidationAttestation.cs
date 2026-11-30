@@ -149,6 +149,28 @@ internal static class OnlineValidationAttestation
         }
     }
 
+    /// <summary>Invalidates this key's prior-success receipt without deleting another license's receipt.</summary>
+    internal static bool TryInvalidate(string licenseKey)
+    {
+        try
+        {
+            lock (FileLock)
+            {
+                string path = GetPath();
+                if (File.ReadAllText(path).StartsWith(KeyHash(licenseKey) + "|", StringComparison.Ordinal))
+                    File.Delete(path);
+                return true;
+            }
+        }
+        catch (FileNotFoundException) { return true; }
+        catch (DirectoryNotFoundException) { return true; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("Unable to invalidate the license attestation: " + ex.Message);
+            return false;
+        }
+    }
+
     /// <summary>SHA-256 hash of the key (domain-separated) so the plaintext key never touches disk.</summary>
     private static string KeyHash(string key)
     {

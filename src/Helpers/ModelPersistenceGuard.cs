@@ -172,7 +172,8 @@ internal static class ModelPersistenceGuard
     /// then reused for subsequent validations (the validator caches its server response internally).
     /// </summary>
     private static LicenseValidator? _validator;
-    private static string? _validatorKey;
+    private static AiDotNetLicenseKey? _validatorConfig;
+    private static bool _usesBuilderConfig;
     private static readonly object _validatorLock = new();
 
     /// <summary>
@@ -277,11 +278,12 @@ internal static class ModelPersistenceGuard
         // 1. Builder's configured key (thread-static, set during BuildAsync)
         // 2. Environment variable (AIDOTNET_LICENSE_KEY)
         // 3. File (~/.aidotnet-license)
-        string? resolvedKey = LicenseKeyResolver.Resolve(_activeBuilderLicenseKey.Value);
+        var builderKey = _activeBuilderLicenseKey.Value;
+        string? resolvedKey = LicenseKeyResolver.Resolve(builderKey);
         if (resolvedKey is not null && resolvedKey.Trim().Length > 0)
         {
             string licenseKey = resolvedKey.Trim();
-            var result = ValidateLicenseKey(licenseKey);
+            var result = ValidateLicenseKey(licenseKey, builderKey);
 
             switch (result.Status)
             {
@@ -373,20 +375,29 @@ internal static class ModelPersistenceGuard
     /// </summary>
     /// <param name="licenseKey">The license key string to validate.</param>
     /// <param name="keyObject">The explicit license key object, or null if resolved from env/file.</param>
-    private static LicenseValidationResult ValidateLicenseKey(string licenseKey, AiDotNetLicenseKey? keyObject = null)
+    private static LicenseValidationResult ValidateLicenseKey(string licenseKey, AiDotNetLicenseKey? keyObject)
     {
         LicenseValidator validator;
 
         lock (_validatorLock)
         {
-            // Create a new validator if the key changed or no validator exists
-            if (_validator is null || !string.Equals(_validatorKey, licenseKey, StringComparison.Ordinal))
+            // A cached answer belongs to the configured validation endpoint and policy as well as the key.
+            if (_validator is null || _validatorConfig?.Key != licenseKey || _usesBuilderConfig != (keyObject is not null)
+                || (keyObject is not null && (_validatorConfig.ServerUrl != keyObject.ServerUrl
+                    || _validatorConfig.OfflineGracePeriod != keyObject.OfflineGracePeriod
+                    || _validatorConfig.EnableTelemetry != keyObject.EnableTelemetry
+                    || _validatorConfig.Environment != keyObject.Environment)))
             {
                 AiDotNetLicenseKey keyConfig;
                 if (keyObject is not null)
                 {
-                    // User-provided key object — respect their ServerUrl setting
-                    keyConfig = keyObject;
+                    keyConfig = new AiDotNetLicenseKey(licenseKey)
+                    {
+                        ServerUrl = keyObject.ServerUrl,
+                        OfflineGracePeriod = keyObject.OfflineGracePeriod,
+                        EnableTelemetry = keyObject.EnableTelemetry,
+                        Environment = keyObject.Environment
+                    };
                 }
                 else
                 {
@@ -417,7 +428,8 @@ internal static class ModelPersistenceGuard
                 }
 
                 _validator = new LicenseValidator(keyConfig);
-                _validatorKey = licenseKey;
+                _validatorConfig = keyConfig;
+                _usesBuilderConfig = keyObject is not null;
             }
 
             validator = _validator;
