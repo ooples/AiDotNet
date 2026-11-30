@@ -303,6 +303,9 @@ internal sealed class VerifiedInferenceGate<T>
 
         // |x - y| > abs + rel * max(|x|, |y|) fails; NaN differences never compare greater
         var diff = engine.TensorAbs(engine.TensorSubtract(a, b));
+        // A finite/infinite pair or opposite infinities have infinite distance. The
+        // relative tolerance is also infinite there, so "distance > tolerance" misses them.
+        if (engine.TensorCountNonzero(engine.TensorIsInf(diff)) > 0) return false;
         var scale = engine.TensorMax(engine.TensorAbs(a), engine.TensorAbs(b));
         var tol = engine.TensorAddScalar(
             engine.TensorMultiplyScalar(scale, _numOps.FromDouble(rel)), _numOps.FromDouble(abs));
