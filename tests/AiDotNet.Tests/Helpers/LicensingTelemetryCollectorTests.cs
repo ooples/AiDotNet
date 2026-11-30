@@ -20,8 +20,8 @@ public class LicensingTelemetryCollectorTests : IDisposable
         _handler = new FakeHttpMessageHandler();
         var httpClient = new HttpClient(_handler);
         _collector = new LicensingTelemetryCollector(httpClient, flushIntervalMs: 60_000, enabled: true);
-        _collector.EndpointUrl = "https://example.com/telemetry";
-        _collector.AnonKey = "test-anon-key";
+        _collector.PrimaryAnonKey = "test-primary-anon-key";
+        _collector.LegacyAnonKey = "test-legacy-anon-key";
     }
 
     public void Dispose()
@@ -127,7 +127,7 @@ public class LicensingTelemetryCollectorTests : IDisposable
 
         Assert.NotNull(_handler.LastRequest);
         Assert.True(_handler.LastRequest.Headers.Contains("apikey"));
-        Assert.Contains("test-anon-key", _handler.LastRequest.Headers.GetValues("apikey"));
+        Assert.Contains("test-primary-anon-key", _handler.LastRequest.Headers.GetValues("apikey"));
         Assert.True(_handler.LastRequest.Headers.Contains("Prefer"));
     }
 
@@ -164,24 +164,56 @@ public class LicensingTelemetryCollectorTests : IDisposable
     }
 
     [Fact(Timeout = 60000)]
-    public async Task FlushAsync_NoEndpoint_DoesNotThrow()
+    public async Task FlushAsync_NoAnonKeys_DoesNotSend()
     {
-        _collector.EndpointUrl = "";
+        _collector.PrimaryAnonKey = "";
+        _collector.LegacyAnonKey = "";
         _collector.RecordTrialOperation(1, 9, 0);
 
-        int flushed = await _collector.FlushAsync();
-        // Events are dequeued but not sent (no endpoint)
+        await _collector.FlushAsync();
+        // Events are dequeued but not sent (no host has a key)
         Assert.Equal(0, _collector.QueueCount);
+        Assert.Equal(0, _handler.RequestCount);
     }
 
     [Fact(Timeout = 60000)]
-    public async Task FlushAsync_NoAnonKey_DoesNotThrow()
+    public async Task FlushAsync_PostsToPrimaryWithPrimaryKey()
     {
-        _collector.AnonKey = "";
         _collector.RecordTrialOperation(1, 9, 0);
 
-        int flushed = await _collector.FlushAsync();
-        Assert.Equal(0, _collector.QueueCount);
+        await _collector.FlushAsync();
+
+        Assert.Equal(1, _handler.RequestCount);
+        Assert.Equal(new Uri("https://api.aidotnet.dev/rest/v1/telemetry_events"), _handler.LastRequest?.RequestUri);
+        Assert.Equal(new[] { "test-primary-anon-key" }, _handler.LastRequest?.Headers.GetValues("apikey"));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task FlushAsync_NoPrimaryKey_PostsDirectlyToLegacyWithLegacyKey()
+    {
+        _collector.PrimaryAnonKey = "";
+        _collector.RecordTrialOperation(1, 9, 0);
+
+        await _collector.FlushAsync();
+
+        Assert.Equal(1, _handler.RequestCount);
+        Assert.Equal(
+            new Uri(LicensingEndpoints.LegacyBaseUrl + "/rest/v1/telemetry_events"), _handler.LastRequest?.RequestUri);
+        Assert.Equal(new[] { "test-legacy-anon-key" }, _handler.LastRequest?.Headers.GetValues("apikey"));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task FlushAsync_Primary5xx_RetriesLegacyWithLegacyKey()
+    {
+        _handler.ResponseStatusCode = HttpStatusCode.BadGateway;
+        _collector.RecordTrialOperation(1, 9, 0);
+
+        await _collector.FlushAsync();
+
+        Assert.Equal(2, _handler.RequestCount);
+        Assert.Equal(
+            new Uri(LicensingEndpoints.LegacyBaseUrl + "/rest/v1/telemetry_events"), _handler.LastRequest?.RequestUri);
+        Assert.Equal(new[] { "test-legacy-anon-key" }, _handler.LastRequest?.Headers.GetValues("apikey"));
     }
 
     [Fact(Timeout = 60000)]

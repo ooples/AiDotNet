@@ -13,7 +13,8 @@ namespace AiDotNet.Models;
 /// <para><b>Usage:</b></para>
 /// <code>
 /// // Default: validate against the built-in AiDotNet license server.
-/// // (ServerUrl defaults to null, which routes to LicenseValidator.DefaultServerUrl —
+/// // (ServerUrl defaults to null, which routes to the built-in license host (api.aidotnet.dev, with the
+/// // legacy Supabase host as transport-failure fallback; AIDOTNET_LICENSE_ENDPOINT overrides it) —
 /// // it does NOT mean "offline." If the server is unreachable, validation falls back
 /// // through the OfflineGracePeriod cache window.)
 /// var license = new AiDotNetLicenseKey("aidn.abc123.secretXYZ");
@@ -50,12 +51,14 @@ public sealed class AiDotNetLicenseKey
     /// </summary>
     /// <remarks>
     /// <list type="bullet">
-    ///   <item><c>null</c> (default) — the validator uses the built-in
-    ///         <see cref="Helpers.LicenseValidator.DefaultServerUrl"/> for online validation.</item>
+    ///   <item><c>null</c> (default) — the validator calls the built-in license host
+    ///         (<c>https://api.aidotnet.dev/functions/v1/validate-license</c>), retrying once against the legacy
+    ///         Supabase host only when that host is unreachable or answers with a 5xx. The
+    ///         <c>AIDOTNET_LICENSE_ENDPOINT</c> environment variable replaces the host (base URL, no fallback).</item>
     ///   <item><c>""</c> (explicit empty) — opt into offline-only mode. Only HMAC-signed
     ///         <c>aidn.{id}.{sig}</c> keys are accepted; <c>AIDN-PROD-*</c> server-validated
     ///         keys are rejected since the SDK can't cryptographically verify them.</item>
-    ///   <item>Custom URL — online validation against your own license endpoint.</item>
+    ///   <item>Custom URL — online validation against your own license endpoint, with no fallback.</item>
     /// </list>
     /// </remarks>
     public string? ServerUrl { get; set; }

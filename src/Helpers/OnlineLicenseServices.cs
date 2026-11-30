@@ -70,7 +70,11 @@ internal static class OnlineLicenseServices
     /// (for a server <c>AIDN-*</c> key) mints + caches a fresh offline token. Never blocks the caller and never
     /// throws. Throttled by <see cref="RefreshInterval"/>.
     /// </summary>
-    internal static void RefreshInBackground(string validateUrl, string licenseKey, string machineIdHash)
+    /// <param name="validateUrls">The validate-license URLs the validator tried, in order. Sibling functions are
+    /// derived from each and called with the same primary-to-legacy fallback rule (<see cref="LicensingHttp"/>).</param>
+    /// <param name="licenseKey">The license key that was just validated online.</param>
+    /// <param name="machineIdHash">The machine hash sent with the validation.</param>
+    internal static void RefreshInBackground(IReadOnlyList<string> validateUrls, string licenseKey, string machineIdHash)
     {
         if (!ShouldRefresh())
         {
@@ -80,14 +84,14 @@ internal static class OnlineLicenseServices
         try
         {
 #if AIDN_LEGACY_TFM
-            var thread = new System.Threading.Thread(() => RefreshCore(validateUrl, licenseKey, machineIdHash))
+            var thread = new System.Threading.Thread(() => RefreshCore(validateUrls, licenseKey, machineIdHash))
             {
                 IsBackground = true,
                 Name = "aidotnet-license-refresh"
             };
             thread.Start();
 #else
-            _ = System.Threading.Tasks.Task.Run(() => RefreshCore(validateUrl, licenseKey, machineIdHash));
+            _ = System.Threading.Tasks.Task.Run(() => RefreshCore(validateUrls, licenseKey, machineIdHash));
 #endif
         }
         catch (Exception ex)
@@ -98,17 +102,18 @@ internal static class OnlineLicenseServices
         }
     }
 
-    private static void RefreshCore(string validateUrl, string licenseKey, string machineIdHash)
+    private static void RefreshCore(IReadOnlyList<string> validateUrls, string licenseKey, string machineIdHash)
     {
         // CRL first: cheapest, benefits every key type (revocation enforcement offline).
         try
         {
-            string? crlUrl = DeriveFunctionUrl(validateUrl, "get-revocations");
-            if (crlUrl is not null)
+            var crlUrls = DeriveFunctionUrls(validateUrls, "get-revocations");
+            if (crlUrls.Count > 0)
             {
-                string? crl = HttpGet(crlUrl);
-                if (!string.IsNullOrWhiteSpace(crl) &&
-                    LicenseRevocationProvider.TryInstallFetched((crl ?? throw new InvalidOperationException("crl is null where it is required.")), DateTimeOffset.UtcNow))
+                // The CRL is signature-verified by TryInstallFetched, so the host it came from does not matter.
+                string crl = LicensingHttp.SendWithFallback(crlUrls, url => Send(url, null)).Body;
+                if (crl.Trim().Length > 0 &&
+                    LicenseRevocationProvider.TryInstallFetched(crl, DateTimeOffset.UtcNow))
                 {
                     WriteAtomic(CrlPath, crl);
                 }
@@ -125,8 +130,8 @@ internal static class OnlineLicenseServices
         {
             if (LicenseValidator.IsServerValidatedKeyFormat(licenseKey))
             {
-                string? issueUrl = DeriveFunctionUrl(validateUrl, "issue-license");
-                if (issueUrl is not null)
+                var issueUrls = DeriveFunctionUrls(validateUrls, "issue-license");
+                if (issueUrls.Count > 0)
                 {
                     string body = JsonConvert.SerializeObject(new
                     {
@@ -134,7 +139,7 @@ internal static class OnlineLicenseServices
                         machine_id_hash = machineIdHash,
                         package = "AiDotNet"
                     });
-                    string? resp = HttpPost(issueUrl, body);
+                    string resp = LicensingHttp.SendWithFallback(issueUrls, url => Send(url, body)).Body;
                     string? token = ExtractOfflineToken(resp);
                     // Only cache a token that actually verifies against THIS build's embedded public key — a
                     // token we can't verify is useless offline, and caching it would just fail later.
@@ -239,16 +244,32 @@ internal static class OnlineLicenseServices
         return validateUrl[..i] + "/" + functionName + tail;
     }
 
-    private static string? ExtractOfflineToken(string? responseJson)
+    /// <summary>Derives <paramref name="functionName"/> from each validate URL, skipping ones of another shape.</summary>
+    internal static IReadOnlyList<string> DeriveFunctionUrls(IReadOnlyList<string> validateUrls, string functionName)
     {
-        if (string.IsNullOrWhiteSpace(responseJson))
+        var urls = new List<string>(validateUrls.Count);
+        foreach (string validateUrl in validateUrls)
+        {
+            string? derived = DeriveFunctionUrl(validateUrl, functionName);
+            if (derived is not null)
+            {
+                urls.Add(derived);
+            }
+        }
+
+        return urls;
+    }
+
+    private static string? ExtractOfflineToken(string responseJson)
+    {
+        if (responseJson.Trim().Length == 0)
         {
             return null;
         }
 
         try
         {
-            var obj = JsonConvert.DeserializeAnonymousType((responseJson ?? throw new InvalidOperationException("responseJson is null where it is required.")), new { valid = false, offline_token = (string?)null });
+            var obj = JsonConvert.DeserializeAnonymousType(responseJson, new { valid = false, offline_token = (string?)null });
             return obj is { valid: true } && !string.IsNullOrWhiteSpace(obj.offline_token) ? obj.offline_token : null;
         }
         catch (JsonException)
@@ -333,37 +354,21 @@ internal static class OnlineLicenseServices
         return sb.ToString();
     }
 
-    private static string? HttpGet(string url)
+    /// <summary>GET when <paramref name="json"/> is null, else POST it. HTTP error responses come back with
+    /// their status so the fallback rule can inspect them; transport failures throw.</summary>
+    private static LicensingHttpResponse Send(string url, string? json)
     {
+        var client = LicensingHttp.OverrideClient;
 #if AIDN_LEGACY_TFM
-        using var client = new TimedWebClient(TimeSpan.FromSeconds(10));   // as Http
-        return client.DownloadString(url);
-#else
-        using var resp = Http.GetAsync(url).ConfigureAwait(false).GetAwaiter().GetResult();
-        return resp.Content.ReadAsStringAsync().ConfigureAwait(false).GetAwaiter().GetResult();
-#endif
-    }
-
-    private static string? HttpPost(string url, string json)
-    {
-#if AIDN_LEGACY_TFM
-        using var client = new TimedWebClient(TimeSpan.FromSeconds(10));   // as Http
-        client.Headers[System.Net.HttpRequestHeader.ContentType] = "application/json";
-        try
+        if (client is null)
         {
-            return client.UploadString(url, "POST", json);
-        }
-        catch (System.Net.WebException ex) when (ex.Response is System.Net.HttpWebResponse http)
-        {
-            // A 403 (e.g. invalid_key) still carries a JSON body we want to inspect/ignore cleanly.
-            using var reader = new System.IO.StreamReader(http.GetResponseStream()!);
-            return reader.ReadToEnd();
+            return LicensingHttp.SendWebClient(TimeSpan.FromSeconds(10), "POST", url, json);
         }
 #else
-        using var content = new System.Net.Http.StringContent(json, Encoding.UTF8, "application/json");
-        using var resp = Http.PostAsync(url, content).ConfigureAwait(false).GetAwaiter().GetResult();
-        return resp.Content.ReadAsStringAsync().ConfigureAwait(false).GetAwaiter().GetResult();
+        client ??= Http;
 #endif
+        var method = json is null ? System.Net.Http.HttpMethod.Get : System.Net.Http.HttpMethod.Post;
+        return LicensingHttp.Send(client, method, url, json);
     }
 
     private sealed class CacheDirScope : IDisposable
