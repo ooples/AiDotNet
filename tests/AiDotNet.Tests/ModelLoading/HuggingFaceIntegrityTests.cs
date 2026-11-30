@@ -71,7 +71,7 @@ public sealed class HuggingFaceIntegrityTests : IDisposable
         for (int load = 0; load < 2; load++)
         {
             var model = Assert.IsType<NeuralNetwork<float>>(
-                await PretrainedLoader<float>.FromPretrainedAsync("test-org/tiny-llama", hub));
+                await AiModelBuilder<float, Tensor<float>, Tensor<float>>.FromPretrainedAsync("test-org/tiny-llama", hub));
             foreach (var name in names)
                 Assert.Equal(files[name], File.ReadAllBytes(Path.Combine(hub.GetCachePath("test-org/tiny-llama"), name)));
             var actual = model.Predict(tokens).ToArray();

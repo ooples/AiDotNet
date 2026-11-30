@@ -21598,49 +21598,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             byte[] data = File.ReadAllBytes(filePath);
 
-            // Before AIMF, SaveModel wrote the versioned AIDN neural-network payload directly.
-            // The caller supplies its concrete network and architecture on this typed load path.
-            if (data.Length < sizeof(int) ||
-                System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data) != SerializationMagic)
-            {
-                data = ModelFileHeader.ExtractPayload(data);
-            }
-
-            Deserialize(data);
+            Deserialize(ModelFileHeader.ExtractPayload(data));
         }
     }
 
     private const int SerializationMagic = 0x4E444941; // "AIDN" (little-endian int)
-    // v5 records each layer's parameter SHAPES alongside the flat values. Restore then allocates
-    // exactly what was saved instead of inferring arity from vector length -- inference that was
-    // impossible for a layer whose parameter set depends on the data it saw (EmbeddingLayer's
-    // input projection). Reading v1-v4 still works and restores exactly as it did before; those
-    // payloads simply carry no layout, so nothing can be mis-applied from one.
-    // v6 persists every generated off-chain layer returned by GetExtraTrainableLayers. These
-    // layers participate in parameter counting, optimization and cloning already; omitting them
-    // from Save/Load made auxiliary GAN heads and multimodal encoder streams come back freshly
-    // initialized even though the shared parameter surface claimed to own them.
-    // v7 adds partition sizes for nested layer lists so a fitted topology can be rebuilt without
-    // flattening distinct blocks, teacher networks or encoder streams into one unusable collection.
-    // v8 records the width parameters are stored at, right after the version. Every earlier version
-    // wrote each value as an 8-byte double whatever T was, so a float model's file was twice its
-    // parameters, and Serialize, which builds one byte array, overflowed it for any float model above
-    // ~268M parameters (UnifiedMultimodalNetwork's GetModelMetadata did, #2087). A float model now
-    // stores 4-byte floats, exactly; every other T keeps 8-byte doubles.
-    // v9 writes each layer's input-sized buffers after its extras. They are kept out of the parameter vector by design
-    // (a graph layer's adjacency is sized by the graph, not the layer), and the vector plus extras was all this format
-    // stored, so a saved graph network, and every clone that fell back to this round trip, lost its graph.
-    // v10 records the architecture descriptor right after the encoding, followed by how many of the
-    // network's leading layers the architecture's own layer list held. Until v10 a payload restored into an
-    // instance built with any other architecture -- AiModelResult.Deserialize's JSON skeleton, which a
-    // parameterless constructor gives a default 128-wide input -- came back with the saved layers and the
-    // skeleton's descriptor, and the loaded model rejected the inputs it was trained on.
+    // The reader and writer use the same version for the complete neural-network state.
     private const int SerializationVersion = 10;
 
-    /// <summary>How the parameter values of a serialized network are stored (format v8 and later).</summary>
+    /// <summary>How the parameter values of a serialized network are stored.</summary>
     private enum SerializedParameterEncoding : byte
     {
-        /// <summary>8-byte IEEE doubles: every format before v8, and every T other than float.</summary>
+        /// <summary>8-byte IEEE doubles, used for every T other than float.</summary>
         Float64 = 0,
 
         /// <summary>4-byte IEEE floats, exact for a float network.</summary>
@@ -21870,10 +21839,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             throw new ArgumentException("Serialized data cannot be empty.", nameof(data));
 
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        byte[] declaredStateEnvelope = data;
-        byte[] inner = AiDotNet.Models.ModelStateEnvelope.ExtractBeforeParameters(DeclaredState, data);
-        DeserializeInternalUnchecked(inner);
-        _ = AiDotNet.Models.ModelStateEnvelope.ExtractAfterParameters(DeclaredState, declaredStateEnvelope);
+        DeserializeInternalUnchecked(data);
+        _ = ModelStateEnvelope.ExtractAfterParameters(DeclaredState, data);
         OnMutableConstructorConfigurationRestored();
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
     }
@@ -21885,54 +21852,31 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     private void DeserializeInternalUnchecked(byte[] data)
     {
-        using var ms = new MemoryStream(data);
+        const int headerLength = 2 * sizeof(int);
+        if (data.Length < headerLength || System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data) != SerializationMagic)
+            throw new InvalidDataException("Expected a versioned AIDN neural-network payload.");
+        int version = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(sizeof(int)));
+        if (version != SerializationVersion)
+            throw new InvalidDataException($"Serialized network format version {version} is unsupported. Expected {SerializationVersion}.");
+
+        // Declared state can change the live model. Check its payload version before installing any state.
+        byte[] inner = ModelStateEnvelope.ExtractBeforeParameters(DeclaredState, data);
+        using var ms = new MemoryStream(inner) { Position = headerLength };
         using var reader = new BinaryReader(ms);
+        var encoding = (SerializedParameterEncoding)reader.ReadByte();
+        if (encoding != SerializedParameterEncoding.Float64 && encoding != SerializedParameterEncoding.Float32)
+            throw new InvalidDataException($"Serialized network declares unknown parameter encoding {(byte)encoding}.");
 
-        // Preserve the constructor graph long enough for generated named-layer views to be rebound
-        // to the deserialized graph. The references are intentionally captured, not cloned.
+        // Only skeletons adopt the saved descriptor. Lazy layers use it when resolving symbolic shapes.
+        bool adopt = SerializedArchitectureAdoption.IsActive;
+        Architecture.ReadAndRestoreDescriptor(reader, apply: adopt);
+        int mirrorCount = reader.ReadInt32();
+        int architectureLayerMirrorCount = adopt ? mirrorCount : -1;
+        int layerCount = reader.ReadInt32();
+        if (layerCount < 0) throw new InvalidDataException("Serialized network declares a negative layer count.");
+
         var previousLayers = _layers.ToArray();
-
-        // Clear existing layers
         ClearLayers();
-
-        // Read format header (versioned). If absent, fall back to legacy format.
-        int version = 1;
-        int first = reader.ReadInt32();
-        int layerCount;
-
-        var encoding = SerializedParameterEncoding.Float64;
-        int architectureLayerMirrorCount = -1;
-        if (first == SerializationMagic)
-        {
-            version = reader.ReadInt32();
-            // A later format adds fields this reader does not know; reading on would misparse every field after them.
-            if (version > SerializationVersion)
-                throw new InvalidDataException(
-                    $"Serialized network format version {version} is newer than this library supports ({SerializationVersion}); " +
-                    "load it with the AiDotNet version that saved it or a later one.");
-            if (version >= 8)
-            {
-                encoding = (SerializedParameterEncoding)reader.ReadByte();
-                if (encoding != SerializedParameterEncoding.Float64 && encoding != SerializedParameterEncoding.Float32)
-                    throw new InvalidDataException($"Serialized network declares unknown parameter encoding {(byte)encoding}.");
-            }
-            if (version >= 10)
-            {
-                // Restore the descriptor BEFORE the layers are rebuilt: lazy-layer resolution below reads
-                // Architecture.GetInputShape() when a saved shape is still symbolic. Only a skeleton adopts it
-                // (SerializedArchitectureAdoption); an instance the caller built keeps its own architecture, so
-                // DeserializeNetworkSpecificData can still report a payload written for a different one.
-                bool adopt = SerializedArchitectureAdoption.IsActive;
-                Architecture.ReadAndRestoreDescriptor(reader, apply: adopt);
-                int mirrorCount = reader.ReadInt32();
-                if (adopt) architectureLayerMirrorCount = mirrorCount;
-            }
-            layerCount = reader.ReadInt32();
-        }
-        else
-        {
-            layerCount = first;
-        }
 
         // Read and recreate each layer
         for (int i = 0; i < layerCount; i++)
@@ -21957,25 +21901,21 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
 
             Dictionary<string, object>? additionalParams = null;
-            if (version >= 3)
+            int metadataCount = reader.ReadInt32();
+            if (metadataCount > 0)
             {
-                int metadataCount = reader.ReadInt32();
-                if (metadataCount > 0)
+                additionalParams = new Dictionary<string, object>(metadataCount, StringComparer.Ordinal);
+                for (int m = 0; m < metadataCount; m++)
                 {
-                    additionalParams = new Dictionary<string, object>(metadataCount, StringComparer.Ordinal);
-                    for (int m = 0; m < metadataCount; m++)
-                    {
-                        string key = reader.ReadString();
-                        string value = reader.ReadString();
-                        additionalParams[key] = value;
-                    }
+                    string key = reader.ReadString();
+                    string value = reader.ReadString();
+                    additionalParams[key] = value;
                 }
             }
 
-            // Read parameters. v5 precedes them with a shape manifest; apply it first so the
-            // layer is materialized to exactly the saved layout before values are poured in.
+            // Materialize the saved layout before restoring parameter values.
             AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode? parameterLayout = null;
-            if (version >= 5 && reader.ReadBoolean())
+            if (reader.ReadBoolean())
             {
                 parameterLayout = AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode.Read(reader);
             }
@@ -21991,33 +21931,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 }
             }
 
-            // Legacy v2 stored metadata after parameters; read it now.
-            if (version == 2)
-            {
-                int metadataCount = reader.ReadInt32();
-                if (metadataCount > 0)
-                {
-                    additionalParams = new Dictionary<string, object>(metadataCount, StringComparer.Ordinal);
-                    for (int m = 0; m < metadataCount; m++)
-                    {
-                        string key = reader.ReadString();
-                        string value = reader.ReadString();
-                        additionalParams[key] = value;
-                    }
-                }
-            }
-
             Vector<T>? extraParametersVector = null;
-            if (version >= 4)
+            int extraCount = reader.ReadInt32();
+            if (extraCount > 0)
             {
-                int extraCount = reader.ReadInt32();
-                if (extraCount > 0)
+                extraParametersVector = new Vector<T>(extraCount);
+                for (int j = 0; j < extraCount; j++)
                 {
-                    extraParametersVector = new Vector<T>(extraCount);
-                    for (int j = 0; j < extraCount; j++)
-                    {
-                        extraParametersVector[j] = ReadParameterValue(reader, encoding);
-                    }
+                    extraParametersVector[j] = ReadParameterValue(reader, encoding);
                 }
             }
 
@@ -22079,14 +22000,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 extrasLayer.SetExtraParameters(extraParametersVector);
             }
 
-            if (version >= 9)
-            {
-                if (layer is AiDotNet.NeuralNetworks.Layers.LayerBase<T> bufferedLayer)
-                    bufferedLayer.ReadInputSizedBuffers(reader);
-                else if (reader.ReadInt32() != 0)
-                    throw new InvalidDataException(
-                        $"Layer '{layerType}' carries input-sized buffers but was reconstructed outside LayerBase<{typeof(T).Name}>.");
-            }
+            if (layer is AiDotNet.NeuralNetworks.Layers.LayerBase<T> bufferedLayer)
+                bufferedLayer.ReadInputSizedBuffers(reader);
+            else if (reader.ReadInt32() != 0)
+                throw new InvalidDataException(
+                    $"Layer '{layerType}' carries input-sized buffers but was reconstructed outside LayerBase<{typeof(T).Name}>.");
 
             // Prefer restoring into the constructor-created layer at the same canonical slot when
             // the full layer persistence contract accepts it. This preserves readonly model fields
@@ -22120,7 +22038,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         BindLayerGraphReferences();
         RestoreArchitectureLayerMirror(architectureLayerMirrorCount);
 
-        if (version >= 6) RestoreGeneratedAdditionalLayerState(reader, version);
+        RestoreGeneratedAdditionalLayerState(reader);
 
         // Deserialized models should be in inference mode by default.
         // This ensures BatchNorm uses running statistics (not batch statistics)
@@ -22372,7 +22290,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
     }
 
-    private void RestoreGeneratedAdditionalLayerState(BinaryReader reader, int version)
+    private void RestoreGeneratedAdditionalLayerState(BinaryReader reader)
     {
         var groups = CaptureAdditionalLayerGroups();
         var byId = new Dictionary<string, GeneratedAdditionalLayerGroup>(StringComparer.Ordinal);
@@ -22388,7 +22306,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             string stableId = reader.ReadString();
             IReadOnlyList<int>? savedPartitionSizes = null;
-            if (version >= 7 && reader.ReadBoolean())
+            if (reader.ReadBoolean())
             {
                 int partitionCount = reader.ReadInt32();
                 if (partitionCount < 0)
@@ -23180,11 +23098,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // "unknown handle"). A transient in-memory clone keeps its weights resident — see the
             // matching guard in the large/custom-layer copy path above.
             copyBase.DisableAutoStreaming();
-            byte[] inner = ModelStateEnvelope.ExtractBeforeParameters(copyBase.DeclaredState, serialized);
             copyBase._protectedCloneSourceLayers = _layers;
             try
             {
-                copyBase.DeserializeInternalUnchecked(inner);
+                copyBase.DeserializeInternalUnchecked(serialized);
             }
             finally
             {
