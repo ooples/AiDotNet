@@ -472,12 +472,13 @@ def clock_lock_path(gpu_id):
     return HERE / f".run_matrix.clocks-{name}.lock"
 
 
-def row_arguments(model, smoke):
+def row_arguments(model, smoke, batch_size=None, inference_batches=None):
     """The benchmark arguments for one row: the core rows' shared schedule, or a family row's own shape."""
     spec = FAMILIES.get(model, {})
-    inference = spec.get("inference", BATCHES)
+    batch = spec.get("batch", 64) if batch_size is None else batch_size
+    inference = spec.get("inference", BATCHES) if inference_batches is None else inference_batches
     epochs, batches, iters, warm = (2, 2, 3, 1) if smoke else (3, spec.get("train_batches", 20), spec.get("iterations", 100), 10)
-    return ["--epochs", str(epochs), "--train-batches", str(batches), "--batch-size", str(spec.get("batch", 64)),
+    return ["--epochs", str(epochs), "--train-batches", str(batches), "--batch-size", str(batch),
             "--inference-batches", ",".join(map(str, inference)), "--inference-iterations", str(iters),
             "--warmup-iterations", str(warm), "--warmup-min-ms", "1000", "--seed", "1234"]
 
@@ -965,12 +966,15 @@ def require_cpp_tools(parser, classical):
         parser.error("Use Developer PowerShell for Visual Studio with the x64 C++ build tools.")
 
 
-def main():
+def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--devices", nargs="+", choices=["cuda", "cpu"], default=["cuda", "cpu"])
     parser.add_argument("--models", nargs="+", choices=MODELS + list(GROUPS), default=["core"],
                         help="Rows or groups: core (the 11 original rows, the default), families (the A-6 rows: "
                              + ", ".join(FAMILIES) + ") or all")
+    parser.add_argument("--batch-size", type=int, help="Training batch size for a single explicitly selected model")
+    parser.add_argument("--inference-batches", metavar="B1,B2,...",
+                        help="Comma-separated inference batch sizes for a single explicitly selected model")
     parser.add_argument("--torch-configurations", nargs="+", choices=list(ARMS), default=list(ARMS),
                         help="PyTorch configurations to run (each device runs those that apply to it)")
     parser.add_argument("--launches", type=int,
@@ -1004,8 +1008,27 @@ def main():
                              "summary.csv (default: every configuration)")
     parser.add_argument("--resume", type=Path, metavar="RUN_DIR",
                         help="Continue an interrupted run with its recorded settings and binaries; completed processes are kept")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.batch_size is not None or args.inference_batches is not None:
+        if args.resume or args.summarize or args.scale or args.classical:
+            parser.error("Batch overrides apply only to a new model matrix run.")
+        if len(args.models) != 1 or args.models[0] in GROUPS:
+            parser.error("Batch overrides require one explicit model name with --models.")
+        if args.batch_size is not None and args.batch_size < 1:
+            parser.error("--batch-size must be positive.")
+        if args.inference_batches is not None:
+            try:
+                args.inference_batches = [int(value) for value in args.inference_batches.split(",")]
+            except ValueError:
+                parser.error("--inference-batches requires comma-separated integers.")
+            if min(args.inference_batches) < 1 or len(set(args.inference_batches)) != len(args.inference_batches):
+                parser.error("--inference-batches requires distinct positive sizes.")
     args.models = list(dict.fromkeys(m for name in args.models for m in GROUPS.get(name, [name])))
+    return parser, args
+
+
+def main():
+    parser, args = parse_arguments()
     if args.summarize:
         sys.exit(regenerate(args.summarize.resolve()))
     import torch
@@ -1063,7 +1086,7 @@ def main():
         dest = Path(tempfile.mkdtemp(dir=args.output.resolve(), prefix=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-")))
         print(f"Results: {dest}", flush=True)
         info = dict(started=now(), models=args.models, devices=args.devices, launches=launches, smoke=args.smoke, common=common,
-                    rowArguments={m: row_arguments(m, args.smoke) for m in args.models},
+                    rowArguments={m: row_arguments(m, args.smoke, args.batch_size, args.inference_batches) for m in args.models},
                     families={m: FAMILIES[m]["family"] for m in args.models if m in FAMILIES},
                     scale=scale, gpuClockLock=args.gpu_clock_lock,
                     threads=THREADS, referenceModels=[m for m in REFERENCE if m in args.models],

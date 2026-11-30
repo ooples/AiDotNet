@@ -1,5 +1,6 @@
 """Tests for run_matrix.py's per-row schedules, median/IQR summary, loss evidence and classical summary."""
 import json
+import io
 import sys
 import tempfile
 import unittest
@@ -91,6 +92,34 @@ class ClockSampleTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_overrides_survive_protocol_roundtrip_and_preserve_other_row_defaults(self):
+        cases = [
+            ("mobilenetv2", ["--batch-size", "32"], [("train", 32), ("inference", 1), ("inference", 8), ("inference", 16)]),
+            ("vit", ["--inference-batches", "1,128"], [("train", 64), ("inference", 1), ("inference", 128)]),
+            ("ddpm", ["--batch-size", "2", "--inference-batches", "4,1"], [("train", 2), ("inference", 4), ("inference", 1)]),
+        ]
+        for model, flags, expected in cases:
+            with self.subTest(model=model):
+                _, options = rm.parse_arguments(["--models", model, *flags])
+                args = rm.row_arguments(model, options.smoke, options.batch_size, options.inference_batches)
+                saved = json.dumps(dict(common=rm.row_arguments("mlp", False), rowArguments={model: args}))
+                self.assertEqual(rm.schedule(rm.row_common(json.loads(saved), model))[2], expected)
+
+    def test_cli_rejects_invalid_overrides_before_starting_a_run(self):
+        cases = [
+            ["--batch-size", "32"], ["--models", "families", "--batch-size", "32"],
+            ["--models", "cnn", "vit", "--batch-size", "32"], ["--models", "vit", "--batch-size", "0"],
+            *[["--models", "vit", "--inference-batches", value] for value in ("1,1", "1,0", "1,x", "")],
+            *[["--models", "cnn", "--batch-size", "32", mode, "."] for mode in ("--resume", "--summarize", "--scale")],
+            ["--models", "cnn", "--batch-size", "32", "--classical"],
+        ]
+        for argv in cases:
+            with self.subTest(argv=argv), mock.patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+                with self.assertRaises(SystemExit) as stopped:
+                    rm.parse_arguments(argv)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertNotIn("unrecognized arguments", stderr.getvalue())
+
     def test_core_rows_keep_the_shared_schedule(self):
         epochs, batches, operations = rm.schedule(rm.row_arguments("resnet18", smoke=False))
         self.assertEqual((epochs, batches), (3, 20))

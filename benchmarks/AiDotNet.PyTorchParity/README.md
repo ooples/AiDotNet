@@ -21,6 +21,8 @@ The full run takes several hours on a laptop. For a quick execution check, run `
 
 ### What it measures
 
+For one explicitly named model, set the training batch with `--batch-size` and the inference batches with `--inference-batches`. For example, `python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models mobilenetv2 --devices cuda --batch-size 32 --inference-batches 1,8,32` measures both frameworks with those sizes. Each omitted option keeps the model's usual sizes. Resuming or summarizing uses the sizes saved in `protocol.json`.
+
 - **Separate processes.** Each model, device and launch runs AiDotNet and every PyTorch configuration in a new process. The default is nine launches, and every row reports the median and interquartile range (IQR) over them. The order rotates each launch, so no framework always runs first or last.
 - **The fastest PyTorch configuration.** PyTorch runs in every configuration below that applies to the device and model. Every configuration uses `torch.compile` with static shapes, so each inference batch size gets its own specialized graph. Each training row and each inference batch size is compared with the PyTorch configuration that has the lowest median time for that row.
 
