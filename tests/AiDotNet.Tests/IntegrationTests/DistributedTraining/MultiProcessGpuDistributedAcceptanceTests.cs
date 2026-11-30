@@ -553,6 +553,14 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
         }
     }
 
+    private static FileStream? OpenBenchmarkFixture(string name)
+    {
+        string? directory = Environment.GetEnvironmentVariable("AIDOTNET_DIST_BENCH_FIXTURES");
+        if (string.IsNullOrWhiteSpace(directory)) return null;
+        Directory.CreateDirectory(directory);
+        return File.Create(Path.Combine(directory, name));
+    }
+
     private static void RunFourLayerMlpBenchmarkWorker(WorkerSpec spec, WorkerResult result)
     {
         // Exact same 4-layer architecture as bench_pytorch_ddp_gloo.py:
@@ -623,6 +631,12 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                     initArr[i] = (float)(initRng.NextDouble() * 2.0 - 1.0) * scale;
                 }
 
+                if (spec.Rank == 0)
+                {
+                    using var weights = OpenBenchmarkFixture($"weights-{seed}.f32");
+                    weights?.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(initArr.AsSpan()));
+                }
+
                 model.SetParameters(new Vector<float>(initArr));
                 model.SetBaseTrainOptimizer(optimizer);
                 model.FusedSession.IsDisabled = spec.DisableFusedSession; // Set after Predict/SetParameters so InvalidateParameterCountCache cannot reset it
@@ -644,6 +658,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                 var dataRng = RandomHelper.CreateSeededRandom(seed * 1000 + spec.Rank * 97 + 17);
                 var xBatches = new Tensor<float>[totalIters];
                 var yBatches = new Tensor<float>[totalIters];
+                using var inputs = OpenBenchmarkFixture($"batches-{seed}-{spec.Rank}-{localBs}.f32");
                 for (int s = 0; s < totalIters; s++)
                 {
                     var xArr = new float[localBs * inputDim];
@@ -658,9 +673,13 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                         yArr[i] = (float)(dataRng.NextDouble() * 2.0 - 1.0);
                     }
 
+                    inputs?.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(xArr.AsSpan()));
+                    inputs?.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(yArr.AsSpan()));
                     xBatches[s] = new Tensor<float>(new[] { localBs, inputDim }, new Vector<float>(xArr));
                     yBatches[s] = new Tensor<float>(new[] { localBs, outputDim }, new Vector<float>(yArr));
                 }
+
+                inputs?.Flush();
 
                 var stepMs = new double[spec.TimedSteps];
                 var commMs = new double[spec.TimedSteps];

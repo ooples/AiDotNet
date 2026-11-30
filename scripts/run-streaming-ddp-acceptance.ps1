@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$OutputDirectory)
+param([string]$OutputDirectory, [string]$Python = 'python')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -29,13 +29,15 @@ $vars = @{
     AIDOTNET_DDP_ACCEPTANCE_OUT = $out
     AIDOTNET_DIST_BENCH_FULL = '1'
     AIDOTNET_DIST_BENCH_OUT = (Join-Path $out 'aidotnet-benchmark.json')
+    AIDOTNET_DIST_BENCH_FIXTURES = (Join-Path $out 'benchmark-fixtures')
     AIDOTNET_DIST_BENCH_CONTROL_ONLY = '0'
     AIDOTNET_DIST_BENCH_DISABLE_FUSED = '0'
 }
 $old = @{}
 $ledger = [ordered]@{
     status = 'failed'; commit = $null; devices = @(); methods = $methods
-    scope = 'AiDotNet worker acceptance'; pytorchComparison = 'separate run required'
+    scope = 'AiDotNet worker acceptance and PyTorch DDP/Gloo comparison'
+    pytorchComparison = 'pending'
     startedUtc = [DateTime]::UtcNow.ToString('o'); results = @(); error = $null
 }
 try {
@@ -92,6 +94,13 @@ try {
             }
         }
     }
+    $comparator = Join-Path $root 'benchmarks/AiDotNet.PyTorchParity/pytorch/bench_pytorch_ddp_gloo.py'
+    $pytorchOut = Join-Path $out 'pytorch-benchmark.json'
+    $old['CUDA_VISIBLE_DEVICES'] = [Environment]::GetEnvironmentVariable('CUDA_VISIBLE_DEVICES')
+    $env:CUDA_VISIBLE_DEVICES = $gpus[0].Uuid.Trim() + ',' + $gpus[1].Uuid.Trim()
+    & $Python $comparator --device cuda --fixtures $vars.AIDOTNET_DIST_BENCH_FIXTURES --aidotnet-ledger $vars.AIDOTNET_DIST_BENCH_OUT --out $pytorchOut
+    if ($LASTEXITCODE -ne 0) { throw "PyTorch DDP/Gloo comparison failed. Inspect $pytorchOut." }
+    $ledger.pytorchComparison = 'measured'
     $ledger.status = 'passed'
 }
 catch {
