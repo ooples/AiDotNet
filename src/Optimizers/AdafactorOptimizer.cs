@@ -303,6 +303,7 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
     private Vector<T> _flatState = new Vector<T>(0);
     private Vector<T> _flatMomentum = new Vector<T>(0);
 
+    /// <inheritdoc />
     protected override bool SupportsModelOwnStep => true;
 
     /// <inheritdoc />
