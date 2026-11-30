@@ -31,7 +31,11 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 /// </para>
 /// <example>
 /// <code>
-/// var strategy = new SparseTopKTailBucketDistillationStrategy&lt;float&gt;(topK: 64, temperature: 2.0, alpha: 0.5);
+/// // One token, three classes. Keep the teacher's top two classes and group the third in the tail.
+/// var studentLogits = new Matrix&lt;float&gt;(new float[,] { { 0.5f, 1.2f, -0.3f } });
+/// var teacherLogits = new Matrix&lt;float&gt;(new float[,] { { 0.1f, 2.0f, -0.8f } });
+/// var trueLabels = new Matrix&lt;float&gt;(new float[,] { { 0f, 1f, 0f } });
+/// var strategy = new SparseTopKTailBucketDistillationStrategy&lt;float&gt;(topK: 2, temperature: 2.0, alpha: 0.5);
 /// float loss = strategy.ComputeLoss(studentLogits, teacherLogits, trueLabels);
 /// Matrix&lt;float&gt; grad = strategy.ComputeGradient(studentLogits, teacherLogits, trueLabels);
 /// </code>
