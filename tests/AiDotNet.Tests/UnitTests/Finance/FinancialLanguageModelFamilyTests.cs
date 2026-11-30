@@ -344,7 +344,9 @@ public sealed class FinancialLanguageModelFamilyTests
                 Assert.Equal(stored.Data[o * cols + i], actual[i, o], 6);
     }
 
-    private static Dictionary<string, (int[] Shape, float[] Data)> WriteTinyBertCheckpoint(string dir, int numLayers)
+    internal static Dictionary<string, (int[] Shape, float[] Data)> WriteTinyBertCheckpoint(
+        string dir, int numLayers, int vocab = 30522, int hidden = Hidden, int positions = Sequence,
+        int classes = Classes, int intermediate = 16, int tokenTypes = 2)
     {
         int seed = 1;
         (int[], float[]) Tensor(params int[] shape)
@@ -360,36 +362,35 @@ public sealed class FinancialLanguageModelFamilyTests
             return (shape, data);
         }
 
-        const int vocab = 30522;
         var tensors = new Dictionary<string, (int[] Shape, float[] Data)>
         {
-            ["bert.embeddings.word_embeddings.weight"] = Tensor(vocab, Hidden),
-            ["bert.embeddings.position_embeddings.weight"] = Tensor(Sequence, Hidden),
-            ["bert.embeddings.token_type_embeddings.weight"] = Tensor(2, Hidden),
-            ["bert.embeddings.LayerNorm.weight"] = Tensor(Hidden),
-            ["bert.embeddings.LayerNorm.bias"] = Tensor(Hidden),
-            ["bert.pooler.dense.weight"] = Tensor(Hidden, Hidden),
-            ["bert.pooler.dense.bias"] = Tensor(Hidden),
-            ["classifier.weight"] = Tensor(Classes, Hidden),
-            ["classifier.bias"] = Tensor(Classes),
+            ["bert.embeddings.word_embeddings.weight"] = Tensor(vocab, hidden),
+            ["bert.embeddings.position_embeddings.weight"] = Tensor(positions, hidden),
+            ["bert.embeddings.token_type_embeddings.weight"] = Tensor(tokenTypes, hidden),
+            ["bert.embeddings.LayerNorm.weight"] = Tensor(hidden),
+            ["bert.embeddings.LayerNorm.bias"] = Tensor(hidden),
+            ["bert.pooler.dense.weight"] = Tensor(hidden, hidden),
+            ["bert.pooler.dense.bias"] = Tensor(hidden),
+            ["classifier.weight"] = Tensor(classes, hidden),
+            ["classifier.bias"] = Tensor(classes),
         };
         for (int l = 0; l < numLayers; l++)
         {
             string n = $"bert.encoder.layer.{l}";
             foreach (var proj in new[] { "attention.self.query", "attention.self.key", "attention.self.value", "attention.output.dense" })
             {
-                tensors[$"{n}.{proj}.weight"] = Tensor(Hidden, Hidden);
-                tensors[$"{n}.{proj}.bias"] = Tensor(Hidden);
+                tensors[$"{n}.{proj}.weight"] = Tensor(hidden, hidden);
+                tensors[$"{n}.{proj}.bias"] = Tensor(hidden);
             }
 
-            tensors[$"{n}.attention.output.LayerNorm.weight"] = Tensor(Hidden);
-            tensors[$"{n}.attention.output.LayerNorm.bias"] = Tensor(Hidden);
-            tensors[$"{n}.intermediate.dense.weight"] = Tensor(16, Hidden);
-            tensors[$"{n}.intermediate.dense.bias"] = Tensor(16);
-            tensors[$"{n}.output.dense.weight"] = Tensor(Hidden, 16);
-            tensors[$"{n}.output.dense.bias"] = Tensor(Hidden);
-            tensors[$"{n}.output.LayerNorm.weight"] = Tensor(Hidden);
-            tensors[$"{n}.output.LayerNorm.bias"] = Tensor(Hidden);
+            tensors[$"{n}.attention.output.LayerNorm.weight"] = Tensor(hidden);
+            tensors[$"{n}.attention.output.LayerNorm.bias"] = Tensor(hidden);
+            tensors[$"{n}.intermediate.dense.weight"] = Tensor(intermediate, hidden);
+            tensors[$"{n}.intermediate.dense.bias"] = Tensor(intermediate);
+            tensors[$"{n}.output.dense.weight"] = Tensor(hidden, intermediate);
+            tensors[$"{n}.output.dense.bias"] = Tensor(hidden);
+            tensors[$"{n}.output.LayerNorm.weight"] = Tensor(hidden);
+            tensors[$"{n}.output.LayerNorm.bias"] = Tensor(hidden);
         }
 
         WriteSafetensors(Path.Combine(dir, "model.safetensors"), tensors);

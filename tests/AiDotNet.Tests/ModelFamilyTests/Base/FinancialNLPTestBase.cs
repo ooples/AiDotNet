@@ -1,4 +1,8 @@
+using AiDotNet.Finance.Base;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tests.UnitTests.Finance;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -37,6 +41,74 @@ public abstract class FinancialNLPTestBase<T> : FinancialModelTestBase<T>
     protected override int MoreDataShortIterations => 1;
     protected override int MoreDataLongIterations => 2;
     protected override double MoreDataTolerance => 0.5;
+
+    protected override void AssertOptionChangesObservableBehaviour(string option)
+    {
+        bool customEncoder = option == nameof(FinancialLanguageModelOptions<T>.UseDefaultClassificationHead);
+        if (!customEncoder && option != nameof(FinancialBertEncoderOptions<T>.UsePretrainedWeights))
+        {
+            base.AssertOptionChangesObservableBehaviour(option);
+            return;
+        }
+
+        using var source = (FinancialNLPModelBase<T>)CreateNetwork();
+        var tokens = new Tensor<T>(new[] { 1, Math.Min(4, source.MaxSequenceLength) });
+        for (int i = 0; i < tokens.Length; i++)
+            tokens[i] = NumOps.FromDouble((i + 1) % source.VocabularySize);
+
+        FinancialNLPModelBase<T> CreateShell()
+        {
+            var model = (FinancialNLPModelBase<T>)CreateNetwork();
+            if (customEncoder)
+            {
+                // The head switch only applies to a caller-supplied encoder. Match the declared
+                // output width so both the encoder alone and the classifier are legal architectures.
+                model.Architecture.Layers.Add(new EmbeddingLayer<T>(model.VocabularySize, model.NumSentimentClasses));
+                model.Architecture.Layers.Add(new SequenceTokenSliceLayer<T>(SequenceTokenSliceLayer<T>.Position.Last));
+            }
+            return model;
+        }
+
+        string? checkpoint = null;
+        try
+        {
+            if (!customEncoder)
+            {
+                var embedding = source.Layers.OfType<BertEmbeddingLayer<T>>().Single();
+                var blocks = source.Layers.OfType<TransformerEncoderBlock<T>>().ToList();
+                checkpoint = Path.Combine(Path.GetTempPath(), "finance-fidelity-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(checkpoint);
+                FinancialLanguageModelFamilyTests.WriteTinyBertCheckpoint(checkpoint, blocks.Count, source.VocabularySize,
+                    source.HiddenDimension, embedding.PositionEmbedding.VocabularySize, source.NumSentimentClasses,
+                    blocks.First().FfnDim, embedding.TokenTypeEmbedding.VocabularySize);
+            }
+
+            var probe = new OptionSensitivityProbe<FinancialNLPModelBase<T>>(
+                CreateShell,
+                model =>
+                {
+                    // These switches preserve the token input contract. Require an actual prediction on both
+                    // sides: the generic harness also accepts an input-contract rejection as an observable change.
+                    Tensor<T>? prediction = null;
+                    var failure = Record.Exception(() => { prediction = model.Predict(tokens); });
+                    Assert.Null(failure);
+                    return OptionSensitivityHarness.Fingerprint(prediction!.ToArray().Select(ConvertToDouble));
+                },
+                train: null,
+                prepareOptions: options =>
+                {
+                    if (checkpoint is not null)
+                        ((FinancialBertEncoderOptions<T>)options).PretrainedModelPath = checkpoint;
+                },
+                controlGroup: option);
+            OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
+        }
+        finally
+        {
+            if (checkpoint is not null && Directory.Exists(checkpoint))
+                Directory.Delete(checkpoint, recursive: true);
+        }
+    }
 
     [Fact(Timeout = 60000)]
     public async Task DifferentText_DifferentSentiment()

@@ -7926,7 +7926,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// network's observable behaviour. See <see cref="OptionSensitivityHarness"/>.
     /// </summary>
     /// <param name="option">The options property to perturb.</param>
-    protected void AssertOptionChangesObservableBehaviour(string option)
+    protected virtual void AssertOptionChangesObservableBehaviour(string option)
     {
         // No TensorArena: it pins every buffer until disposal, and this check builds, observes and trains a
         // control plus every candidate. Under one arena OpenSora held ~10 GB of attention tiles that gradient
