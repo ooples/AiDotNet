@@ -21598,28 +21598,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             byte[] data = File.ReadAllBytes(filePath);
 
-            // Before AIMF, SaveModel wrote the versioned AIDN neural-network payload directly.
-            // The caller supplies its concrete network and architecture on this typed load path.
-            if (data.Length < sizeof(int) ||
-                System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data) != SerializationMagic)
-            {
-                data = ModelFileHeader.ExtractPayload(data);
-            }
-            else
-            {
-                // Raw AIDN has no enclosing file header. Parsing also restores named layer
-                // aliases and model-specific state, so validate the entire payload on an
-                // independent graph before allowing the decoder to write to this network.
-                var validation = DeepCopy();
-                if (ReferenceEquals(validation, this))
-                    throw new InvalidOperationException("Legacy model validation requires an independent network.");
-                using (validation as IDisposable)
-                {
-                    validation.Deserialize(data);
-                }
-            }
-
-            Deserialize(data);
+            Deserialize(ModelFileHeader.ExtractPayload(data));
         }
     }
 

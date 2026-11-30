@@ -14,99 +14,34 @@ using Xunit;
 public class ModelLoaderTests
 {
     [Fact]
-    public void TypedNetworkLoadsPreAimfWeightsAndResavesAsAimf()
-    {
-        // The pre-AIMF v4 file format stored layer shapes, metadata, parameters and extras.
-        // Construct it independently of today's writer so this also tests the old decoder.
-        string legacy = Path.GetTempFileName();
-        string current = Path.GetTempFileName();
-        try
-        {
-            using (var writer = new BinaryWriter(File.Create(legacy)))
-            {
-                writer.Write(0x4E444941); // AIDN
-                writer.Write(4);
-                writer.Write(1); // one dense layer with input/output shape [1]
-                WriteLegacyDenseLayer(writer, 2.5);
-            }
-
-            Assert.False(ModelLoader.IsSelfDescribing(legacy));
-            var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
-                taskType: NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
-            var restored = new FeedForwardNeuralNetwork<double>(architecture);
-            restored.LoadModel(legacy);
-            Assert.Equal(new[] { 2.5, 0.75 }, restored.GetParameters().ToArray());
-
-            restored.SaveModel(current);
-            Assert.True(ModelLoader.IsSelfDescribing(current));
-            var loaded = Assert.IsType<FeedForwardNeuralNetwork<double>>(ModelLoader.Load<double>(current));
-            Assert.Equal(restored.GetParameters().ToArray(), loaded.GetParameters().ToArray());
-        }
-        finally
-        {
-            File.Delete(legacy);
-            File.Delete(current);
-        }
-    }
-
-    private static void WriteLegacyDenseLayer(BinaryWriter writer, double weight)
-    {
-        writer.Write("DenseLayer`1");
-        writer.Write(1); // input rank and size
-        writer.Write(1);
-        writer.Write(1); // output rank and size
-        writer.Write(1);
-        writer.Write(0); // metadata entries
-        writer.Write(2);
-        writer.Write(weight);
-        writer.Write(0.75); // bias
-        writer.Write(0); // extra parameters
-    }
-
-    [Theory]
-    [InlineData("truncated-header")]
-    [InlineData("future-version")]
-    [InlineData("truncated-second-layer")]
-    public void InvalidPreAimfFilePreservesLiveModel(string corruption)
+    public void TypedNetworkRequiresAnAimfEnvelopeBeforeChangingLiveState()
     {
         string path = Path.GetTempFileName();
         try
         {
-            using (var writer = new BinaryWriter(File.Create(path)))
-            {
-                writer.Write(0x4E444941);
-                writer.Write(4);
-                writer.Write(1);
-                WriteLegacyDenseLayer(writer, 2.5);
-            }
             var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
                 taskType: NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
             using var model = new FeedForwardNeuralNetwork<double>(architecture);
-            model.LoadModel(path);
-            var layer = Assert.Single(model.Layers);
             var input = new Tensor<double>(new[] { 1 });
             input[0] = 2;
-            var expected = model.Predict(input).ToArray();
+            var prediction = model.Predict(input).ToArray();
+            var parameters = model.GetParameters().ToArray();
+            model.SaveModel(path);
+            byte[] file = File.ReadAllBytes(path);
+            model.LoadModel(path);
+            Assert.Equal(parameters, model.GetParameters().ToArray());
+            Assert.Equal(prediction, model.Predict(input).ToArray());
+
             model.SetTrainingMode(true);
-            using (var writer = new BinaryWriter(File.Create(path)))
-            {
-                writer.Write(0x4E444941);
-                if (corruption == "future-version") writer.Write(int.MaxValue);
-                if (corruption == "truncated-second-layer")
-                {
-                    writer.Write(4);
-                    writer.Write(2);
-                    WriteLegacyDenseLayer(writer, -5);
-                }
-            }
-            if (corruption == "future-version")
-                Assert.Throws<InvalidDataException>(() => model.LoadModel(path));
-            else
-                Assert.Throws<EndOfStreamException>(() => model.LoadModel(path));
+            var layers = model.Layers.ToArray();
+            File.WriteAllBytes(path, ModelFileHeader.ExtractPayload(file));
+            var error = Assert.Throws<InvalidOperationException>(() => model.LoadModel(path));
+            Assert.Contains("AIMF", error.Message);
             Assert.True(model.IsTrainingMode);
-            Assert.Same(layer, Assert.Single(model.Layers));
-            Assert.Equal(new[] { 2.5, 0.75 }, model.GetParameters().ToArray());
-            Assert.Equal(expected, model.Predict(input).ToArray());
+            Assert.Equal(layers.Length, model.LayerCount);
+            for (int i = 0; i < layers.Length; ++i) Assert.Same(layers[i], model.Layers[i]);
+            Assert.Equal(parameters, model.GetParameters().ToArray());
+            Assert.Equal(prediction, model.Predict(input).ToArray());
         }
         finally
         {
