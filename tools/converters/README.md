@@ -23,3 +23,6 @@ using AiDotNet.ModelLoading.Pretrained;
 var source = PretrainedSource.Safetensors("./model-package");
 var model = await PretrainedLoader<float>.LoadAsync(source);
 ```
+
+After publishing the package in a Hugging Face repository, load it by ID with
+`await PretrainedLoader<float>.FromPretrainedAsync("org/model-name")`.
