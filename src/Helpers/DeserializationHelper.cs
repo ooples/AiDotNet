@@ -1,4 +1,5 @@
 global using System.Reflection;
+using System.Collections.Concurrent;
 using AiDotNet.NeuralNetworks.Layers.SSM;
 
 namespace AiDotNet.Helpers;
@@ -38,9 +39,11 @@ public static class DeserializationHelper
             && message.Contains("constructor", StringComparison.Ordinal);
     }
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Type> LayerTypes = new();
+    // Reading the lightweight construction flags during normal inference must not discover every layer type.
+    private static readonly Lazy<ConcurrentDictionary<string, Type>> LayerTypeRegistry = new(DiscoverLayerTypes);
+    private static ConcurrentDictionary<string, Type> LayerTypes => LayerTypeRegistry.Value;
 
-    static DeserializationHelper()
+    private static ConcurrentDictionary<string, Type> DiscoverLayerTypes()
     {
         // Automatically discover and register all ILayer<T> implementations.
         //
@@ -77,6 +80,7 @@ public static class DeserializationHelper
             .Where(t => !t.IsAbstract && t.GetInterfaces()
                 .Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(ILayer<>)));
 
+        var registry = new ConcurrentDictionary<string, Type>();
         foreach (var type in layerTypes)
         {
             // Key by the full, namespace-qualified name so layers that share a
@@ -89,15 +93,16 @@ public static class DeserializationHelper
             // cloud layer was rebuilt as the image one).
             if (type.FullName is { } fullName)
             {
-                LayerTypes[fullName] = type;
+                registry[fullName] = type;
             }
 
             // The short name is still registered for backward compatibility with
             // models serialized before full names were written. For a colliding
             // short name this entry stays ambiguous (last registration wins, as
             // before) — full names are what resolve it going forward.
-            LayerTypes[type.Name] = type;
+            registry[type.Name] = type;
         }
+        return registry;
     }
 
     /// <summary>
