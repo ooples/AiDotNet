@@ -91,7 +91,12 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
     /// approaches zero.</para>
     /// </remarks>
     /// <inheritdoc />
-    public override bool SupportsTensorExecution => true;
+    /// <remarks>
+    /// Only this type's own tensor objective is known to match its matrix <c>ComputeLoss</c>/<c>ComputeGradient</c>. A
+    /// derived strategy that overrides those would otherwise be trained against this type's objective instead, so a
+    /// subclass opts in by overriding this property once its tensor path matches its matrix overrides.
+    /// </remarks>
+    public override bool SupportsTensorExecution => GetType() == typeof(DistillationLoss<T>);
 
     /// <inheritdoc />
     public override Tensor<T> ComputeLossTensor(
@@ -113,7 +118,9 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
 
     public override T ComputeLoss(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null)
     {
-        if (typeof(T) != typeof(float) && typeof(T) != typeof(double))
+        // Non-float/double types, and float temperatures whose scale float cannot carry, compute in double.
+        if ((typeof(T) != typeof(float) && typeof(T) != typeof(double))
+            || Strategies.DistillationHelper<T>.TemperatureNeedsWidePrecision(Temperature))
             return NumOps.FromDouble(new DistillationLoss<double>(Temperature, Alpha).ComputeLoss(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
@@ -181,7 +188,9 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
     /// </remarks>
     public override Matrix<T> ComputeGradient(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null)
     {
-        if (typeof(T) != typeof(float) && typeof(T) != typeof(double))
+        // Non-float/double types, and float temperatures whose scale float cannot carry, compute in double.
+        if ((typeof(T) != typeof(float) && typeof(T) != typeof(double))
+            || Strategies.DistillationHelper<T>.TemperatureNeedsWidePrecision(Temperature))
             return Tensor<double>.FromMatrix(new DistillationLoss<double>(Temperature, Alpha).ComputeGradient(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),

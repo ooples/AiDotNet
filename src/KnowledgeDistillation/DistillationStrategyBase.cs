@@ -150,6 +150,20 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
             : Math.Max(1, studentBatchOutput.Shape[studentBatchOutput.Rank - 1]);
         int rows = Math.Max(1, studentBatchOutput.Length / cols);
 
+        // The teacher must share the student's class axis and row count; equivalent layouts ([2,4,3] vs [8,3]) are fine.
+        int teacherCols = teacherBatchOutput.Rank <= 1
+            ? Math.Max(1, teacherBatchOutput.Length)
+            : Math.Max(1, teacherBatchOutput.Shape[teacherBatchOutput.Rank - 1]);
+        if (teacherCols != cols || teacherBatchOutput.Length != rows * cols)
+        {
+            throw new ArgumentException(
+                $"Teacher logits [{string.Join(",", teacherBatchOutput.Shape.ToArray())}] do not match the student's "
+                + $"{rows} rows of {cols} classes [{string.Join(",", studentBatchOutput.Shape.ToArray())}].",
+                nameof(teacherBatchOutput));
+        }
+
+        // Supplied labels are either dense [rows, cols] targets or one class index per row; anything else is rejected
+        // rather than dropped, which would silently train against the teacher alone.
         Matrix<T>? labelsMat = null;
         if (trueLabelsBatch is not null && trueLabelsBatch.Length > 0)
         {
@@ -160,13 +174,26 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
             else if (cols > 1 && trueLabelsBatch.Length == rows)
             {
                 var flatIdx = Engine.Reshape(trueLabelsBatch, new[] { rows }).Cast<int>();
-                labelsMat = Engine.TensorOneHot<T>(flatIdx, cols).ToMatrix();
+                labelsMat = OneHotLabels(flatIdx, rows, cols);
+            }
+            else
+            {
+                throw new ArgumentException(
+                    $"Labels of {trueLabelsBatch.Length} values match neither {rows}x{cols} dense targets nor {rows} class indices.",
+                    nameof(trueLabelsBatch));
             }
         }
-        else if (trueLabelIndices is not null && trueLabelIndices.Length == rows && cols > 1)
+        else if (trueLabelIndices is not null && trueLabelIndices.Length > 0)
         {
+            if (cols <= 1 || trueLabelIndices.Length != rows)
+            {
+                throw new ArgumentException(
+                    $"{trueLabelIndices.Length} label indices do not give one class index for each of {rows} rows of {cols} classes.",
+                    nameof(trueLabelIndices));
+            }
+
             var flatIdx = trueLabelIndices.Rank == 1 ? trueLabelIndices : trueLabelIndices.Reshape(new[] { rows });
-            labelsMat = Engine.TensorOneHot<T>(flatIdx, cols).ToMatrix();
+            labelsMat = OneHotLabels(flatIdx, rows, cols);
         }
 
         // Preserve full backward-compatibility for custom Matrix<T>-only strategies via differentiable cotangent dot product.
@@ -185,12 +212,30 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
             Engine.TensorMultiply(gConst, studentBatchOutput),
             System.Linq.Enumerable.Range(0, studentBatchOutput.Rank).ToArray(),
             keepDims: false);
-        Tensor<T> detachedSurrogate;
+        Tensor<T> detachedNegSurrogate;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            detachedSurrogate = Engine.TensorAddScalar(Engine.TensorNegate(surrogate), scalarLoss);
+            detachedNegSurrogate = Engine.TensorNegate(surrogate);
         }
-        return Engine.TensorAdd(surrogate, detachedSurrogate);
+
+        // Cancel the surrogate first, then add the loss: adding the loss to the detached negative first would round it
+        // away when the surrogate is large (1e20f + 1f == 1e20f), reporting 0 for a loss of 1.
+        return Engine.TensorAddScalar(Engine.TensorAdd(surrogate, detachedNegSurrogate), scalarLoss);
+    }
+
+    private static Matrix<T> OneHotLabels(Tensor<int> classIndices, int rows, int cols)
+    {
+        var span = (classIndices.IsContiguous ? classIndices : classIndices.Contiguous()).AsSpan();
+        for (int r = 0; r < rows; r++)
+        {
+            if ((uint)span[r] >= (uint)cols)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(classIndices), $"Label index {span[r]} at row {r} is outside [0, {cols}).");
+            }
+        }
+
+        return Engine.TensorOneHot<T>(classIndices, cols).ToMatrix();
     }
 
     private static Matrix<T> ToBatchMatrix2D(Tensor<T> tensor, int rows, int cols)

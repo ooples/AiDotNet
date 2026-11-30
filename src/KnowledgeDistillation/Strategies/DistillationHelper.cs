@@ -16,11 +16,28 @@ internal static class DistillationHelper<T>
     private const double Epsilon = 1e-10;
 
     /// <summary>
+    /// True when native arithmetic in <typeparamref name="T"/> cannot carry the temperature's scales: for float, a
+    /// temperature whose value, square or reciprocal narrows to zero or infinity (1e-50, 2e19). Those use the double path.
+    /// </summary>
+    internal static bool TemperatureNeedsWidePrecision(double temperature)
+    {
+        if (typeof(T) != typeof(float))
+            return false;
+        return !IsNormalFloat(temperature) || !IsNormalFloat(temperature * temperature) || !IsNormalFloat(1.0 / temperature);
+
+        static bool IsNormalFloat(double value)
+        {
+            float narrowed = (float)value;
+            return !float.IsInfinity(narrowed) && !float.IsNaN(narrowed) && narrowed != 0f;
+        }
+    }
+
+    /// <summary>
     /// Applies temperature-scaled softmax to logits.
     /// </summary>
     public static Vector<T> Softmax(Vector<T> logits, double temperature)
     {
-        if (NeedsDoublePrecision)
+        if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
         {
             return Engine.Softmax(
                 Engine.TensorDivideScalar(Tensor<T>.FromVector(logits).Cast<double>(), temperature), -1).Cast<T>().ToVector();
@@ -72,7 +89,7 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Matrix<T> SoftmaxRows(Matrix<T> logits, double temperature)
     {
-        if (NeedsDoublePrecision)
+        if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
         {
             return Engine.Softmax(
                 Engine.TensorDivideScalar(Tensor<T>.FromMatrix(logits).Cast<double>(), temperature), 1).Cast<T>().ToMatrix();
@@ -128,7 +145,7 @@ internal static class DistillationHelper<T>
     public static Vector<T> StandardSampleLosses(
         Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch, double temperature, double alpha)
     {
-        if (NeedsDoublePrecision)
+        if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
             return Tensor<double>.FromVector(DistillationHelper<double>.StandardSampleLosses(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
@@ -159,7 +176,7 @@ internal static class DistillationHelper<T>
     public static Matrix<T> StandardSampleGradients(
         Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch, double temperature, double alpha)
     {
-        if (NeedsDoublePrecision)
+        if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
             return Tensor<double>.FromMatrix(DistillationHelper<double>.StandardSampleGradients(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
@@ -216,7 +233,15 @@ internal static class DistillationHelper<T>
         var dot = Engine.TensorMatMul(a, Engine.TensorTranspose(b));
         var normsA = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(a, a), [1], keepDims: true));
         var normsB = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(b, b), [1], keepDims: true));
-        return GuardedCosineNative(dot, Engine.TensorMatMul(normsA, Engine.TensorTranspose(normsB)));
+        var normProduct = Engine.TensorMatMul(normsA, Engine.TensorTranspose(normsB));
+
+        // Squaring large finite rows (1e20f) overflows the norms while the dot product stays finite, which would turn a
+        // cosine of 1 into 0. The dot product cannot overflow unless the norm product does (Cauchy-Schwarz), so a finite
+        // norm product means the native result is exact; otherwise recompute in double.
+        if (NumOps.IsInfinity(Engine.TensorMaxValue(normProduct)))
+            return CosineSimilarityMatrixWide(a, b).Cast<T>();
+
+        return GuardedCosineNative(dot, normProduct);
     }
 
     /// <summary>
