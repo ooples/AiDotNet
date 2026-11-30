@@ -8232,7 +8232,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _trainMutationStarted = false;
         using var __reentrancyGuard = AcquireTrainSentinel();
 
-        TrainWithTapeAccumulatedCore(microBatches, learningRate, optimizer, normalizeAndPrepareInputs: true);
+        RunWithOptimizerStepHooks(() => TrainWithTapeAccumulatedCore(microBatches, learningRate, optimizer, normalizeAndPrepareInputs: true));
     }
 
     private struct AccumulationStepState
@@ -9656,6 +9656,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     public virtual void TrainWithGradientAccumulation(
         Tensor<T> input, Tensor<T> target, int batchSize)
     {
+        // TrainCore delegates through this virtual entry point with its optimizer-step scope already open.
+        bool reuseHooks = _reuseHooksForMicroBatch;
+        _reuseHooksForMicroBatch = false;
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (target is null) throw new ArgumentNullException(nameof(target));
         if (batchSize < 1) batchSize = 1;
@@ -9679,6 +9682,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             return;
         }
 
+        if (reuseHooks)
+            TrainWithGradientAccumulationStep(input, target, batchSize);
+        else
+            RunWithOptimizerStepHooks(() => TrainWithGradientAccumulationStep(input, target, batchSize));
+    }
+
+    private void TrainWithGradientAccumulationStep(Tensor<T> input, Tensor<T> target, int batchSize)
+    {
         var accumulatedPair = PrepareTrainingPair(input, target, _trainingPairDraws++);
         input = accumulatedPair.Input;
         target = accumulatedPair.Target ?? throw new InvalidOperationException(
@@ -14406,6 +14417,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// models' declared objectives run.
     /// </summary>
     protected bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target)
+        => TryTrainDeclaredObjectives(input, target, runStandardStep: false);
+
+    private bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target, bool runStandardStep)
     {
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(true);
@@ -14417,24 +14431,25 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 stepArena.Dispose();
                 stepArena = null;
-                if (_applyingLearningRule) return false;
-                _applyingLearningRule = true;
-                try
+                if (!runStandardStep)
+                    return TryRunLearningRule(input, target);
+
+                RunWithOptimizerStepHooks(() =>
                 {
-                    return TryApplyLearningRule(input, target);
-                }
-                finally
-                {
-                    _applyingLearningRule = false;
-                }
+                    if (TryRunLearningRule(input, target)) return;
+                    SetTrainingMode(wasTraining);
+                    RunTrainStep(input, target, optimizerOverride: null);
+                });
+                return true;
             }
             foreach (var objective in objectives)
             {
                 Guard.NotNull(objective);
-                T loss;
+                var owner = objective.Network ?? this;
+                T loss = default!;
                 try
                 {
-                    loss = (objective.Network ?? this).TrainDeclaredObjective(objective);
+                    owner.RunWithOptimizerStepHooks(() => loss = owner.TrainDeclaredObjective(objective));
                 }
                 finally
                 {
@@ -14450,6 +14465,20 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             stepArena?.Dispose();
             SetTrainingMode(wasTraining);
+        }
+    }
+
+    private bool TryRunLearningRule(Tensor<T> input, Tensor<T> target)
+    {
+        if (_applyingLearningRule) return false;
+        _applyingLearningRule = true;
+        try
+        {
+            return TryApplyLearningRule(input, target);
+        }
+        finally
+        {
+            _applyingLearningRule = false;
         }
     }
 
@@ -14550,6 +14579,40 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
     }
 
+    /// <summary>
+    /// Runs once before every optimizer step, on every training path: each step of <see cref="Train(Tensor{T}, Tensor{T})"/>,
+    /// and each accumulated step (<see cref="TrainWithGradientAccumulation"/> and the streaming builder's gradient
+    /// accumulation, which update the parameters once for several micro-batches without calling
+    /// <see cref="Train(Tensor{T}, Tensor{T})"/>). Use it for per-update state such as a step counter or a schedule.
+    /// </summary>
+    protected virtual void OnOptimizerStepStarting()
+    {
+    }
+
+    /// <summary>
+    /// Runs once after every optimizer step that <see cref="OnOptimizerStepStarting"/> opened, whether it succeeded or not.
+    /// </summary>
+    /// <param name="succeeded">Whether the step completed.</param>
+    protected virtual void OnOptimizerStepEnded(bool succeeded)
+    {
+    }
+
+    /// <summary>Runs <paramref name="step"/> between <see cref="OnOptimizerStepStarting"/> and <see cref="OnOptimizerStepEnded"/>.</summary>
+    private void RunWithOptimizerStepHooks(Action step)
+    {
+        OnOptimizerStepStarting();
+        bool succeeded = false;
+        try
+        {
+            step();
+            succeeded = true;
+        }
+        finally
+        {
+            OnOptimizerStepEnded(succeeded);
+        }
+    }
+
     /// <summary>Runs <paramref name="step"/> between <see cref="OnTrainingStepStarting"/> and <see cref="OnTrainingStepEnded"/>.</summary>
     protected void RunWithTrainingStepHooks(Tensor<T> input, Tensor<T> target, Action step)
     {
@@ -14591,11 +14654,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 if (_distributedCoordinator is not null && (input.Length == 0 || expectedOutput.Length == 0))
                 {
-                    RunTrainStep(input, expectedOutput, optimizerOverride: null);
+                    RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizerOverride: null));
                     return;
                 }
-                if (!TryTrainDeclaredObjectives(input, expectedOutput))
-                    RunTrainStep(input, expectedOutput, optimizerOverride: null);
+                TryTrainDeclaredObjectives(input, expectedOutput, runStandardStep: true);
             });
         }
     }
@@ -14713,7 +14775,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // (TryTrainStepWithOptimizer declines those batches before getting here).
         if (optimizerOverride is null && ShouldMicroBatch(input))
         {
-            TrainWithGradientAccumulation(input, expectedOutput, MicroBatchChunkSize);
+            _reuseHooksForMicroBatch = true;
+            try
+            {
+                TrainWithGradientAccumulation(input, expectedOutput, MicroBatchChunkSize);
+            }
+            finally
+            {
+                _reuseHooksForMicroBatch = false;
+            }
             return;
         }
 
@@ -19800,7 +19870,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _externalStepOptimizer = optimizer;
         try
         {
-            RunTrainStep(input, expectedOutput, optimizer);
+            RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizer));
         }
         finally
         {
@@ -20004,6 +20074,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// optimizer) and G8 (micro-batch accumulation) memory levers ON for all subsequent steps of this model.
     /// </summary>
     private bool _memoryLeversForced;
+
+    private bool _reuseHooksForMicroBatch;
 
     /// <summary>
     /// True once the current <see cref="Train(Tensor{T}, Tensor{T})"/> step has begun an in-place parameter
