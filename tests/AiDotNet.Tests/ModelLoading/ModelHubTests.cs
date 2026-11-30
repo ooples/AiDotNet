@@ -30,12 +30,22 @@ public sealed class ModelHubTests
         => new(client, now, () => embedded ?? ShippedIndex());
 
     [Fact]
-    public async Task PublicSearchRejectsNullBeforeDownloading()
+    public async Task BuilderSearchRejectsNullBeforeDownloading()
     {
-        Assert.True(typeof(ModelHub).IsVisible);
+        Assert.False(typeof(ModelHub).IsVisible);
         Assert.True(typeof(ModelInfo).IsVisible);
-        var error = await Assert.ThrowsAsync<ArgumentNullException>(() => ModelHub.SearchAsync(TestNull.Of<string>()));
+        var error = await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            AiModelBuilder<float, Tensor<float>, Tensor<float>>.SearchPretrainedModelsAsync(TestNull.Of<string>()));
         Assert.Equal("query", error.ParamName);
+    }
+
+    [Fact]
+    public async Task BuilderSearchHonorsCallerCancellationBeforeDownloading()
+    {
+        var token = new CancellationToken(canceled: true);
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            AiModelBuilder<float, Tensor<float>, Tensor<float>>.SearchPretrainedModelsAsync("", token));
+        Assert.Equal(token, error.CancellationToken);
     }
 
     [Fact]

@@ -11,7 +11,7 @@ namespace AiDotNet.ModelLoading;
 /// <para>Searches read the published index (refreshed every five minutes); when it cannot be reached in time, they use
 /// the index shipped with this library, so search also works offline.</para>
 /// </remarks>
-public static class ModelHub
+internal static class ModelHub
 {
     private static readonly Catalog Shared = new(
         new HttpClient { Timeout = Catalog.RequestTimeout }, () => DateTimeOffset.UtcNow, Catalog.LoadEmbeddedIndex);
@@ -20,7 +20,7 @@ public static class ModelHub
     /// <param name="query">Text to find. An empty string returns the entire catalog.</param>
     /// <param name="cancellationToken">Cancels the search.</param>
     /// <returns>Matching checkpoints in catalog order, each with an immutable Hugging Face revision.</returns>
-    public static Task<IReadOnlyList<ModelInfo>> SearchAsync(string query, CancellationToken cancellationToken = default)
+    internal static Task<IReadOnlyList<ModelInfo>> SearchAsync(string query, CancellationToken cancellationToken)
         => Shared.SearchAsync(query, cancellationToken);
 
     internal sealed class Catalog

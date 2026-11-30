@@ -1,15 +1,15 @@
 # Pretrained model catalog
 
-`ModelHub.SearchAsync` searches repository IDs and descriptions without regard to case. Pass an empty string to list every entry. Searches share a five-minute in-process cache of the [v1 index](index.json). Each download times out after 10 seconds. When the index can't be downloaded or parsed, the search falls back to the copy embedded in the library and tries again after a minute. Cancelling the token you pass ends the search instead of falling back.
+`AiModelBuilder<T, TInput, TOutput>.SearchPretrainedModelsAsync` searches repository IDs and descriptions without regard to case. Pass an empty string to list every entry. Searches share a five-minute in-process cache of the [v1 index](index.json). Each download times out after 10 seconds. When the index can't be downloaded or parsed, the search falls back to the copy embedded in the library and tries again after a minute. Cancelling the token you pass ends the search instead of falling back.
 
 ```csharp
 using System.Linq;
 using AiDotNet;
-using AiDotNet.ModelLoading;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Tensors.LinearAlgebra;
 
-var checkpoint = (await ModelHub.SearchAsync("SmolLM2-360M-Instruct")).Single();
+var checkpoint = (await AiModelBuilder<float, Tensor<float>, Tensor<float>>
+    .SearchPretrainedModelsAsync("SmolLM2-360M-Instruct")).Single();
 var source = PretrainedSource.HuggingFace(checkpoint.ModelId).WithRevision(checkpoint.Revision);
 var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>().ConfigureModel(source);
 ```
