@@ -1287,6 +1287,22 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             ApplyGlobalNormGradientClipping(context, GradientOptions.MaxGradientNorm, globalNormSq);
         }
 
+        if (ReferenceEquals(context, _rankInvariantContext))
+        {
+            try
+            {
+                ApplyRankInvariantUpdate(context, (float)b1, (float)b2, (float)oneMinusB1, (float)oneMinusB2,
+                    (float)(1.0 / bc1), (float)(1.0 / bc2), (float)lr, (float)eps);
+            }
+            catch
+            {
+                _tapeStep--;
+                throw;
+            }
+            ReportRetainedOutputUpdateAccepted();
+            return;
+        }
+
         // PyTorch GradScaler-style anomaly guard is already enforced at the
         // top of Step() via ShouldRunAnomalyGuard() + AnyGradientIsAnomalous().
         // That single gate respects AnomalyGuardMode and runs BEFORE

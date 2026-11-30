@@ -17,12 +17,12 @@ public abstract partial class NeuralNetworkBase<T>
         bool supported = LossFunction?.GetType() == typeof(MeanSquaredErrorLoss<T>)
             && _mixedPrecisionContext is null && _creditRule is null
             && AiDotNet.Tensors.Engines.AiDotNetEngine.DeterministicMode
-            && optimizer is AdamOptimizer<T, Tensor<T>, Tensor<T>>
+            && optimizer is AdamOptimizer<T, Tensor<T>, Tensor<T>> { SupportsRankInvariantUpdate: true }
             && !Layers.Any(layer => layer.GetType() != typeof(InputLayer<T>) &&
                 (layer.GetType() != typeof(DenseLayer<T>) || layer is not DenseLayer<T> dense ||
                  !IsRankInvariantActivation(dense.ScalarActivation) || !IsRankInvariantActivation(dense.VectorActivation)));
         if (!(coordinator?.AllRanks(supported) ?? supported))
-            throw new NotSupportedException("RankInvariantGradients requires deterministic FP32 dense ReLU/identity layers, MSE and Adam.");
+            throw new NotSupportedException("RankInvariantGradients requires deterministic FP32 dense ReLU/identity layers, MSE and standard Adam. A GPU must support FP64 square root and division.");
         var loss = LossFunction as MeanSquaredErrorLoss<T>
             ?? throw new InvalidOperationException("The agreed rank-invariant MSE objective is unavailable.");
 
@@ -107,7 +107,8 @@ public abstract partial class NeuralNetworkBase<T>
                     : null);
             PublishParameterGradients(gradients);
             MarkTrainMutationStarted();
-            optimizer.Step(new TapeStepContext<T>(parameters, gradients, LastLoss));
+            var adam = (AdamOptimizer<T, Tensor<T>, Tensor<T>>)optimizer;
+            adam.StepRankInvariant(new TapeStepContext<T>(parameters, gradients, LastLoss));
             InvalidateResidentGpuBuffersForHostStep(parameters);
             InvalidateWeightCachesAfterSuccessfulWeightUpdate();
             StepSchedulerIfSupported(optimizer);
