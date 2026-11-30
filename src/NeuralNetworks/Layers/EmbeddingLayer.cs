@@ -576,9 +576,16 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         int embeddingDim = _embeddingTensor.Shape[1];
         int vocabularySize = _embeddingTensor.Shape[0];
 
-        // The layer is an index lookup by construction. Continuous feature projection belongs in
-        // DenseLayer, so invalid values cannot silently change this layer's output rank or parameters.
-        input = ValidateIndicesForLookup(input, vocabularySize);
+        // LayerBase.Forward has already checked every eager token against this layer's declared
+        // integer domain. A subclass may declare a different contract, and graph inputs still
+        // require the checked identity node on replay.
+        bool indicesAlreadyChecked = GetType() == typeof(EmbeddingLayer<T>)
+            && Engine.GetType() == typeof(CpuEngine)
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && input.LazySource is null && input.IsContiguous
+            && vocabularySize == _vocabularySize;
+        if (!indicesAlreadyChecked)
+            input = ValidateIndicesForLookup(input, vocabularySize);
 
         Tensor<T> flatOutput;
         // Standard embedding lookup for integer token indices.
@@ -616,7 +623,8 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
             Tensor<int> flatIndices;
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             {
-                flatIndices = Engine.Reshape(Engine.TensorTrunc(input), [totalIndices]).Cast<int>();
+                var integerInput = indicesAlreadyChecked ? input : Engine.TensorTrunc(input);
+                flatIndices = Engine.Reshape(integerInput, [totalIndices]).Cast<int>();
             }
             flatOutput = Engine.TensorEmbeddingLookup<T, int>(_embeddingTensor, flatIndices);
         }
