@@ -9321,7 +9321,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         bool useStreamingDefaults)
     {
         bool fullPrecisionStreaming =
-            StreamingTraining == StreamingTrainingMode.ForceOn
+            (StreamingTraining == StreamingTrainingMode.ForceOn
+                || (!useStreamingDefaults && Training.StreamingOptimizerResolver<T>.SupportsMemoryBoundedNativeAdapter(resolvedOptimizer)))
             && Training.StreamingOptimizerResolver<T>.SupportsFullPrecision(resolvedOptimizer, useStreamingDefaults);
 
         var streamingOptimizer = GetOrCreateStreamingOptimizer(
@@ -9342,6 +9343,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             stagedFullStep.RegisterStepParameterOrder(parameters);
         }
         streamingOptimizer.BeginStep();
+        bool stepCommitted = false;
         try
         {
             for (int i = 0; i < parameters.Count; i++)
@@ -9357,13 +9359,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     sg.InvalidateResidentWeightBuffer(source);
             }
             streamingOptimizer.EndStep();
+            stepCommitted = true;
         }
-        catch
+        finally
         {
-            (streamingOptimizer as Training.IStagedClippingStreamingOptimizer<T>)?.AbortStep();
-            throw;
+            if (!stepCommitted)
+            {
+                (streamingOptimizer as Training.IStagedClippingStreamingOptimizer<T>)?.AbortStep();
+            }
         }
-        streamingOptimizer.EndStep();
     }
 
     private void TrainWithTapeStreamingDistributed(
@@ -9709,7 +9713,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             T outsideClipSetScale = NumOps.FromDouble(optimizerScale);
 
             bool fullPrecisionStreaming =
-                StreamingTraining == StreamingTrainingMode.ForceOn
+                (StreamingTraining == StreamingTrainingMode.ForceOn
+                    || (!useStreamingDefaults && Training.StreamingOptimizerResolver<T>.SupportsMemoryBoundedNativeAdapter(resolvedOptimizer)))
                 && Training.StreamingOptimizerResolver<T>.SupportsFullPrecision(resolvedOptimizer, useStreamingDefaults);
             var streamingOptimizer = GetOrCreateStreamingOptimizer(
                 resolvedOptimizer,
@@ -16168,6 +16173,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                             regularizeAfterClip && regularization is not null ? Regularize : null,
                             currentStepLoss);
                         stagedOpt.RegisterStepParameterOrder(sources);
+                    }
+                    else
+                    {
+                        throw new NotSupportedException(
+                            $"Streaming optimizer '{streamingOptimizer.GetType().Name}' does not implement IStagedClippingStreamingOptimizer<T> " +
+                            $"and cannot execute '{effectiveClipMode}' gradient clipping.");
                     }
                     activeStreamingOptForAbort = streamingOptimizer;
                     streamingOptimizer.BeginStep();

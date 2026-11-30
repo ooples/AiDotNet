@@ -236,6 +236,19 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets how global gradient-norm clipping is computed during streaming training steps.
     /// </summary>
     /// <value>Defaults to <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/>.</value>
+    /// <remarks>
+    /// <para>Selects the memory-vs-compute trade-off used to enforce the global L2 gradient norm ceiling during
+    /// streaming backward passes. <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/> stages compact
+    /// per-parameter gradients while releasing segment activations immediately and clips by the exact current-step
+    /// global norm before updating weights; <see cref="StreamingGradientClipMode.ExactTwoPassCheckpointed"/> avoids
+    /// staging full parameter gradients via a two-pass norm-then-apply replay; and
+    /// <see cref="StreamingGradientClipMode.AdaptiveEmaClamped"/> uses a single-pass EMA norm estimate paired with a
+    /// strict per-segment safety ceiling.</para>
+    /// <para><b>For Beginners:</b> Gradient clipping prevents sudden large updates from destabilizing training. Leave
+    /// this at the default (<see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/>) for exact PyTorch-style
+    /// clipping, or switch to <see cref="StreamingGradientClipMode.ExactTwoPassCheckpointed"/> when parameter-gradient
+    /// memory itself is the bottleneck.</para>
+    /// </remarks>
     public StreamingGradientClipMode GradientClipMode
     {
         get => _gradientClipMode;
@@ -249,12 +262,29 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
     /// <summary>
     /// Gets or sets an optional global gradient L2 norm clipping threshold (<c>0</c> disables network clipping; <c>null</c> keeps the model/optimizer configuration).
     /// </summary>
+    /// <value>A finite non-negative threshold, or <c>null</c> (the default) to inherit the model or optimizer setting.</value>
+    /// <remarks>
+    /// <para>When set to a positive value, all layer-owned parameter gradients in each step are scaled down together
+    /// whenever their combined L2 norm exceeds <see cref="MaxGradientNorm"/>. Setting <c>0</c> explicitly disables the
+    /// network-level clip override for the run while preserving any explicit optimizer-level clip configuration; leaving
+    /// it <c>null</c> defers to <see cref="AiDotNet.Training.Memory.TrainingMemoryConfig.MaxGradientNorm"/> or the model's default.</para>
+    /// <para><b>For Beginners:</b> Think of this as a speed limit on how far a single batch can push the model's weights.
+    /// Typical values like <c>1.0</c> keep training steady when a noisy batch produces unusually steep gradients; leave
+    /// it <c>null</c> to use the model's built-in limit.</para>
+    /// </remarks>
     public double? MaxGradientNorm { get; set; }
 
     /// <summary>
     /// Gets or sets whether streaming steps retain a shadow snapshot of per-parameter gradients for post-step inspection via <c>GetParameterGradients()</c>.
     /// </summary>
     /// <value>Defaults to <c>false</c> so streaming steps avoid allocating unscoped shadow copies.</value>
+    /// <remarks>
+    /// <para>Streaming training consumes and releases per-parameter gradients during the backward pass to keep peak memory
+    /// bounded. Enabling this option snapshots the most recent step's gradients (up to the model's scalar safety cap) so
+    /// diagnostic callers can inspect <c>GetParameterGradients()</c> after a step completes.</para>
+    /// <para><b>For Beginners:</b> Keep this <c>false</c> during normal training to save memory. Turn it <c>true</c> only
+    /// when debugging or logging raw gradient vectors after each training step.</para>
+    /// </remarks>
     public bool RetainLastStepGradients
     {
         get => _retainLastStepGradients;
@@ -269,6 +299,14 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets whether the GPU activation cache is dropped at the end of each streaming step when graph capture is not active.
     /// </summary>
     /// <value>Defaults to <c>true</c>.</value>
+    /// <remarks>
+    /// <para>Releasing cached intermediate device activation buffers at step boundaries prevents variable-shape batches
+    /// or multi-segment checkpointing from accumulating unused pooled GPU allocations across steps, while automatically
+    /// staying a no-op whenever static GPU graph capture requires stable buffer addresses.</para>
+    /// <para><b>For Beginners:</b> Leave this <c>true</c> so GPU memory stays lean between batches, especially with
+    /// variable sequence lengths or tight VRAM budgets. Set it to <c>false</c> only if every step uses identical tensor
+    /// shapes and you want maximum buffer reuse at the cost of higher reserved VRAM.</para>
+    /// </remarks>
     public bool DropGpuActivationCacheEachStep
     {
         get => _dropGpuActivationCacheEachStep;

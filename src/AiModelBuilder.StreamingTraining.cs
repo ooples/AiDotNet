@@ -286,6 +286,33 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        options?.Validate();
+
+        var effectiveOptions = options ?? _streamingTrainingOptions;
+        NeuralNetworks.NeuralNetworkBase<T>? targetNet = _model as NeuralNetworks.NeuralNetworkBase<T>;
+        bool compiledDistributedRequested =
+            effectiveOptions?.DataParallelUpdateInCompiledPlan == true
+            && ResolveStreamingDistributedBackend() is { WorldSize: > 1 };
+
+        if (compiledDistributedRequested)
+        {
+            if (targetNet is not null && targetNet.StreamingTraining == StreamingTrainingMode.ForceOn)
+            {
+                throw new InvalidOperationException(
+                    "DataParallelUpdateInCompiledPlan requires executing the distributed update inside the compiled training plan, " +
+                    "which is incompatible with StreamingTrainingMode.ForceOn. Use StreamingTrainingMode.Auto or disable DataParallelUpdateInCompiledPlan.");
+            }
+
+            if (effectiveOptions is not null
+                && effectiveOptions.HasExplicitGradientClipMode
+                && effectiveOptions.GradientClipMode != StreamingGradientClipMode.ExactStagedGlobalNorm)
+            {
+                throw new InvalidOperationException(
+                    $"DataParallelUpdateInCompiledPlan cannot be combined with streaming-only GradientClipMode '{effectiveOptions.GradientClipMode}'. " +
+                    "Leave GradientClipMode at ExactStagedGlobalNorm or disable DataParallelUpdateInCompiledPlan.");
+            }
+        }
+
         if (options is not null)
         {
             ConfigureStreamingTraining(options);
@@ -294,18 +321,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ConfigureDataLoader(dataLoader);
 
         bool switchedFromAuto = false;
-        NeuralNetworks.NeuralNetworkBase<T>? targetNet = _model as NeuralNetworks.NeuralNetworkBase<T>;
-        bool compiledDistributedRequested =
-            _streamingTrainingOptions?.DataParallelUpdateInCompiledPlan == true
-            && ResolveStreamingDistributedBackend() is { WorldSize: > 1 };
-
-        if (targetNet is not null && compiledDistributedRequested && targetNet.StreamingTraining == StreamingTrainingMode.ForceOn)
-        {
-            throw new InvalidOperationException(
-                "DataParallelUpdateInCompiledPlan requires executing the distributed update inside the compiled training plan, " +
-                "which is incompatible with StreamingTrainingMode.ForceOn. Use StreamingTrainingMode.Auto or disable DataParallelUpdateInCompiledPlan.");
-        }
-
         if (targetNet is not null
             && targetNet.StreamingTraining == StreamingTrainingMode.Auto
             && !compiledDistributedRequested)
@@ -2104,8 +2119,8 @@ public static class AiModelBuilderStreamingExtensions
         {
             throw new ArgumentNullException(nameof(dataLoader));
         }
-
         cancellationToken.ThrowIfCancellationRequested();
+        options?.Validate();
         if (options is not null)
         {
             builder.ConfigureStreamingTraining(options);

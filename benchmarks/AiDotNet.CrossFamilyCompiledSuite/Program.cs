@@ -1196,6 +1196,7 @@ public static class Program
                 {
                     if (epoch == cli.WarmupSteps - 1)
                     {
+                        AiDotNet.Configuration.TrainingDiagnosticsConfig.ResetFusedOptimizerCounters();
                         allocBefore = GC.GetAllocatedBytesForCurrentThread();
                         lastTick = Stopwatch.GetTimestamp();
                     }

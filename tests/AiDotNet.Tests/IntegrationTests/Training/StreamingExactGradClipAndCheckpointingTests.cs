@@ -1145,6 +1145,10 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         var sharedWeightSlice = views[0];
         var biasSliceA = views[1];
         var biasSliceB = views[2];
+        for (int i = 0; i < sharedWeightSlice.Length; i++)
+        {
+            sharedWeightSlice[i] = i + 1f;
+        }
 
         // Installing the exact same non-COW slice on two layers must preserve reference identity (weight tying)
         // while normalizing to standalone contiguous storage.
@@ -1163,6 +1167,29 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         var originalWeightRef = paramsA[0];
         Assert.Throws<ArgumentException>(() => ((LayerBase<float>)layerA).SetTrainableParameters(new[] { sharedWeightSlice }));
         Assert.True(ReferenceEquals(originalWeightRef, ((LayerBase<float>)layerA).GetTrainableParameters()[0]));
+
+        // Training layerA mutates the standalone weight tensor in place; re-installing sharedWeightSlice on a new layer
+        // must NOT alias the mutated standalone tensor and must preserve sharedWeightSlice's original values [1, 2, ...].
+        var trainX = new Tensor<float>(new[] { 1, 4 });
+        for (int i = 0; i < trainX.Length; i++) trainX[i] = 1f;
+        var trainY = new Tensor<float>(new[] { 1, 3 });
+        for (int i = 0; i < trainY.Length; i++) trainY[i] = -5f;
+        _ = AiDotNet.Training.TapeTrainingStep<float>.Step(
+            new ITrainableLayer<float>[] { layerA },
+            trainX,
+            trainY,
+            0.25f,
+            layerA.Forward,
+            (pred, tgt) => new MeanSquaredErrorLoss<float>().ComputeTapeLoss(pred, tgt));
+        Assert.NotEqual(1f, paramsA[0][0]);
+
+        var layerC = CreateSeededDense(4, 3, new IdentityActivation<float>(), rng);
+        ((LayerBase<float>)layerC).SetTrainableParameters(new[] { sharedWeightSlice, biasSliceB });
+        var paramsC = ((LayerBase<float>)layerC).GetTrainableParameters();
+        Assert.False(ReferenceEquals(paramsA[0], paramsC[0]),
+            "Re-installing an un-mutated slice after the previously normalized standalone tensor mutated must allocate a fresh standalone copy.");
+        Assert.Equal(1f, paramsC[0][0], precision: 6);
+        Assert.Equal(2f, paramsC[0][1], precision: 6);
     }
 
     [Fact]
@@ -1400,12 +1427,9 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         beginMethod?.Invoke(net, null);
         retainMethod?.Invoke(net, new object[] { destination, source });
         var retainedDict = retainedField?.GetValue(net) as Dictionary<Tensor<float>, Tensor<float>>;
-        Assert.NotNull(retainedDict);
-        Assert.True(retainedDict?.ContainsKey(destination) == true);
-        if (retainedDict is not null)
-        {
-            Assert.All(retainedDict[destination].ToArray(), v => Assert.Equal(2f, v));
-        }
+        var verifiedDict = retainedDict ?? throw new InvalidOperationException("Expected _retainedStreamingGrads to be non-null.");
+        Assert.True(verifiedDict.ContainsKey(destination));
+        Assert.All(verifiedDict[destination].ToArray(), v => Assert.Equal(2f, v));
 
         // 2. SpikingLayer: reject mismatched compact length (Thread #31) and keep cross-step state valid across
         //    multiple TapeTrainingStep<float>.Step scopes (Thread #46).
@@ -1472,6 +1496,102 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         Assert.Single(roLayer.GetTrainableParameters());
         roLayer.SetTrainableParameters(roLayer.GetTrainableParameters());
         Assert.True(ReferenceEquals(roLayer.DirectReadonlyField, roLayer.GetTrainableParameters()[0]));
+    }
+
+    [Fact]
+    public async Task BfgsStreamingStagedClipping_IdempotentEndStep_AndPreflightSideEffectFree_WorkCleanly()
+    {
+        // 1. BFGSOptimizer maps to StreamingLBFGS<float>, which implements IStagedClippingStreamingOptimizer<float>:
+        //    under ExactStagedGlobalNorm with a 250x spike batch, step 1 direction (-lr * g_clipped) must have
+        //    parameter delta L2 norm strictly bounded by lr * maxNorm.
+        const double maxNorm = 0.25;
+        const double lr = 0.05;
+        var rng = RandomHelper.CreateSeededRandom(7373);
+        var spikeInput = new Tensor<float>(new[] { BatchSize, InputDim });
+        var spikeTarget = new Tensor<float>(new[] { BatchSize, OutputDim });
+        for (int i = 0; i < spikeInput.Length; i++) spikeInput[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
+        for (int i = 0; i < spikeTarget.Length; i++) spikeTarget[i] = 250.0f;
+
+        using var bfgsModel = CreateMultiSegmentMlp(seed: 8080, maxGradNorm: maxNorm);
+        bfgsModel.StreamingTraining = StreamingTrainingMode.ForceOn;
+        bfgsModel.StreamingGradientClipMode = StreamingGradientClipMode.ExactStagedGlobalNorm;
+        bfgsModel.EnableGradientCheckpointing(segmentSize: 1);
+        var bfgsOpt = new BFGSOptimizer<float, Tensor<float>, Tensor<float>>(
+            null,
+            new BFGSOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = lr,
+                MaxIterations = 1,
+                EnableGradientClipping = false,
+            });
+        bfgsModel.SetBaseTrainOptimizer(bfgsOpt);
+
+        var beforeBfgs = bfgsModel.GetParameters().ToArray();
+        bfgsModel.Train(spikeInput, spikeTarget);
+        var afterBfgs = bfgsModel.GetParameters().ToArray();
+
+        double deltaSq = 0.0;
+        for (int i = 0; i < beforeBfgs.Length; i++)
+        {
+            Assert.False(float.IsNaN(afterBfgs[i]) || float.IsInfinity(afterBfgs[i]));
+            double d = afterBfgs[i] - beforeBfgs[i];
+            deltaSq += d * d;
+        }
+        double deltaNorm = Math.Sqrt(deltaSq);
+        Assert.True(deltaNorm > 1e-4, "BFGS streaming step should make a non-trivial clipped update.");
+        Assert.True(deltaNorm <= lr * maxNorm * 1.02,
+            $"BFGS streaming step under ExactStagedGlobalNorm exceeded lr * maxNorm ({lr * maxNorm:F6}): actual deltaNorm = {deltaNorm:F6}.");
+
+        // 2. Direct idempotent EndStep() verification on StreamingLBFGS and StreamingConjugateGradient.
+        using var lbfgs = new AiDotNet.Training.StreamingLBFGS<float>(learningRate: 0.1);
+        var pLbfgs = new Tensor<float>(new[] { 2 }); pLbfgs[0] = 1f; pLbfgs[1] = 2f;
+        var gLbfgs = new Tensor<float>(new[] { 2 }); gLbfgs[0] = 30f; gLbfgs[1] = 40f; // ||g|| = 50
+        lbfgs.ConfigureStagedClipping(StreamingGradientClipMode.ExactStagedGlobalNorm, maxGradNorm: 5.0);
+        lbfgs.BeginStep();
+        lbfgs.Apply(pLbfgs, gLbfgs);
+        lbfgs.EndStep();
+        float afterFirstEnd0 = pLbfgs[0];
+        float afterFirstEnd1 = pLbfgs[1];
+        lbfgs.EndStep(); // Must be a strict no-op!
+        Assert.Equal(afterFirstEnd0, pLbfgs[0], precision: 6);
+        Assert.Equal(afterFirstEnd1, pLbfgs[1], precision: 6);
+        Assert.Equal(1f - 0.1f * 3f, pLbfgs[0], precision: 4);
+        Assert.Equal(2f - 0.1f * 4f, pLbfgs[1], precision: 4);
+
+        using var cg = new AiDotNet.Training.StreamingConjugateGradient<float>(learningRate: 0.1);
+        var pCg = new Tensor<float>(new[] { 2 }); pCg[0] = 1f; pCg[1] = 2f;
+        var gCg = new Tensor<float>(new[] { 2 }); gCg[0] = 30f; gCg[1] = 40f;
+        cg.ConfigureStagedClipping(StreamingGradientClipMode.ExactStagedGlobalNorm, maxGradNorm: 5.0);
+        cg.BeginStep();
+        cg.Apply(pCg, gCg);
+        cg.EndStep();
+        float cgFirst0 = pCg[0];
+        cg.EndStep(); // Must be a strict no-op!
+        Assert.Equal(cgFirst0, pCg[0], precision: 6);
+        Assert.Equal(1f - 0.1f * 3f, pCg[0], precision: 4);
+
+        // 3. FitStreamingAsync preflight rejection leaves builder state 100% untouched.
+        var (sampleX, sampleY, _, _) = CreateCalmThen50xSpikeDataset(seed: 5151);
+        var loader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
+            sampleX.Length,
+            (idx, _) => Task.FromResult((sampleX[idx], sampleY[idx])),
+            BatchSize);
+        using var preflightNet = CreateMultiSegmentMlp(seed: 6161, maxGradNorm: 5.0);
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(preflightNet)
+            .ConfigureOptimizer(CreateOptimizerByName("SGD", epochs: 1))
+            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            {
+                MaxSteps = 1,
+                MaxGradientNorm = 0.35,
+            });
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => builder.FitStreamingAsync(
+            loader,
+            new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { MaxGradientNorm = -2.0 }));
+
+        // Subsequent FitStreamingAsync with options: null must still use the prior valid MaxGradientNorm = 0.35!
+        _ = await builder.FitStreamingAsync(loader);
+        Assert.Equal(0.35, preflightNet.EffectiveMaxGradNormValue, precision: 6);
     }
 }
 

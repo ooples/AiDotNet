@@ -9901,11 +9901,13 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     {
         public readonly Tensor<T> Standalone;
         public readonly int SourceVersion;
+        public readonly int StandaloneVersion;
 
-        public NormalizedSliceEntry(Tensor<T> standalone, int sourceVersion)
+        public NormalizedSliceEntry(Tensor<T> standalone, int sourceVersion, int standaloneVersion)
         {
             Standalone = standalone;
             SourceVersion = sourceVersion;
+            StandaloneVersion = standaloneVersion;
         }
     }
 
@@ -9956,18 +9958,33 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         return true;
     }
 
+    private static bool SameSpanValues(ReadOnlySpan<T> left, ReadOnlySpan<T> right)
+    {
+        if (left.Length != right.Length) return false;
+        var comparer = EqualityComparer<T>.Default;
+        for (int i = 0; i < left.Length; i++)
+        {
+            if (!comparer.Equals(left[i], right[i]))
+                return false;
+        }
+        return true;
+    }
+
     private static Tensor<T> NormalizeSingleSlicedTensor(Tensor<T> tensor)
     {
         lock (s_normalizedSlices)
         {
+            var contiguous = tensor.IsContiguous ? tensor : tensor.Contiguous();
+            var sourceSpan = contiguous.AsSpan().Slice(0, tensor.Length);
             if (s_normalizedSlices.TryGetValue(tensor, out var cached)
                 && cached.SourceVersion == tensor.Version
-                && SameParameterShape(cached.Standalone._shape, tensor._shape))
+                && cached.StandaloneVersion == cached.Standalone.Version
+                && SameParameterShape(cached.Standalone._shape, tensor._shape)
+                && SameSpanValues(cached.Standalone.AsSpan().Slice(0, cached.Standalone.Length), sourceSpan))
             {
                 return cached.Standalone;
             }
 
-            var contiguous = tensor.IsContiguous ? tensor : tensor.Contiguous();
             Tensor<T> standalone;
             if (contiguous._storageOffset == 0 && contiguous.DataVector.Length == contiguous.Length && !ReferenceEquals(contiguous, tensor))
             {
@@ -9976,11 +9993,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             else
             {
                 standalone = new Tensor<T>((int[])tensor._shape.Clone());
-                contiguous.AsSpan().Slice(0, standalone.Length).CopyTo(standalone.AsWritableSpan());
+                sourceSpan.CopyTo(standalone.AsWritableSpan());
             }
 
             s_normalizedSlices.Remove(tensor);
-            s_normalizedSlices.Add(tensor, new NormalizedSliceEntry(standalone, tensor.Version));
+            s_normalizedSlices.Add(tensor, new NormalizedSliceEntry(standalone, tensor.Version, standalone.Version));
             return standalone;
         }
     }
