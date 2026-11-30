@@ -13,7 +13,9 @@ from transformers import AutoModelForCausalLM
 
 
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
-                   "tokenizer.model", "vocab.json", "vocab.txt", "merges.txt", "added_tokens.json")
+                   "tokenizer.model", "vocab.json", "vocab.txt", "merges.txt", "added_tokens.json",
+                   "chat_template.json", "chat_template.jinja")
+NAMED_CHAT_TEMPLATES = "chat_templates/*.jinja"
 
 
 def convert(source: str, destination: Path, revision: str | None = None) -> None:
@@ -25,7 +27,8 @@ def convert(source: str, destination: Path, revision: str | None = None) -> None
     if not local:
         source_dir = Path(snapshot_download(
             source, revision=revision,
-            allow_patterns=["config.json", "preprocessor_config.json", *TOKENIZER_FILES, "README.md", "LICENSE*"],
+            allow_patterns=["config.json", "preprocessor_config.json", *TOKENIZER_FILES,
+                            NAMED_CHAT_TEMPLATES, "README.md", "LICENSE*"],
         ))
         # Fetch the matching weights even if the requested branch advances during conversion.
         revision = source_dir.name
@@ -44,6 +47,11 @@ def convert(source: str, destination: Path, revision: str | None = None) -> None
         for name in ("preprocessor_config.json", *TOKENIZER_FILES, "README.md"):
             if (source_dir / name).is_file():
                 shutil.copyfile(source_dir / name, package / name)
+        for template in source_dir.glob(NAMED_CHAT_TEMPLATES):
+            if template.is_file():
+                template_dir = package / "chat_templates"
+                template_dir.mkdir(exist_ok=True)
+                shutil.copyfile(template, template_dir / template.name)
         for license_file in source_dir.glob("LICENSE*"):
             if license_file.is_file():
                 shutil.copyfile(license_file, package / license_file.name)
