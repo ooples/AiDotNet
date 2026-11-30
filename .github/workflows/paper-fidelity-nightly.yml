@@ -219,7 +219,7 @@ jobs:
   # it. A manual dispatch never touches the issue.
   notify:
     name: Report the nightly result
-    needs: [sweep, report]
+    needs: [build, sweep, report]
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -229,7 +229,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.sweep.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          SWEEP_RESULT: ${{ needs.sweep.result }}
+          REPORT_RESULT: ${{ needs.report.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
         run: |
@@ -237,15 +239,18 @@ jobs:
           title='Paper Fidelity (nightly) is failing'
           existing=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
             --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
-          if [ "$RESULT" = "success" ]; then
+          if [ "$BUILD_RESULT/$SWEEP_RESULT/$REPORT_RESULT" = "success/success/success" ]; then
             if [ -n "$existing" ]; then
               gh issue close "$existing" --comment "The nightly passed: $RUN_URL"
             fi
             exit 0
           fi
-          body="The nightly run ended **$RESULT**: $RUN_URL
+          body="Build: **$BUILD_RESULT**. Sweep: **$SWEEP_RESULT**. Report: **$REPORT_RESULT**. $RUN_URL"
+          if [ "$REPORT_RESULT" = "success" ]; then
+            body="$body
 
-          The paper-fidelity-report artifact lists every case by outcome and carries the regenerated RuntimeFidelityBaseline.cs."
+          The paper-fidelity-report artifact lists the recorded cases by outcome and carries the regenerated RuntimeFidelityBaseline.cs."
+          fi
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else
