@@ -48,6 +48,20 @@ internal static class OnlineLicenseServices
     private static string TokenPath(string licenseKey) =>
         Path.Combine(CacheDir, "offline-" + ShortHash(licenseKey) + ".token");
 
+    internal static bool HasRecordedRevocation(string licenseKey) => File.Exists(TokenPath(licenseKey) + ".revoked");
+
+    internal static string? ReadRevocationVersion(string licenseKey)
+    {
+        string marker = TokenPath(licenseKey) + ".revoked";
+        if (!File.Exists(marker)) return null;
+        try { return File.ReadAllText(marker); }
+        catch (IOException) { return "unreadable"; }
+        catch (UnauthorizedAccessException) { return "unreadable"; }
+    }
+
+    internal static LicenseValidationResult RecordedRevocation() =>
+        new(LicenseKeyStatus.Revoked, message: "License was revoked by the server.");
+
     // An authoritative server revocation also takes precedence over the older machine attestation
     // used by the persistence guard on a fresh process. Reactivation requires a successful online check.
     internal static void RecordRevocation(string licenseKey)
@@ -55,12 +69,14 @@ internal static class OnlineLicenseServices
         try
         {
             string path = TokenPath(licenseKey);
-            lock (FileLock)
+            using var mutex = AcquireRevocationMutex(licenseKey);
+            try
             {
                 Directory.CreateDirectory(CacheDir);
-                File.WriteAllText(path + ".revoked", string.Empty);
+                File.WriteAllText(path + ".revoked", Guid.NewGuid().ToString("N"));
                 File.Delete(path);
             }
+            finally { mutex.ReleaseMutex(); }
         }
         catch (Exception ex)
         {
@@ -68,20 +84,42 @@ internal static class OnlineLicenseServices
         }
     }
 
-    internal static void ClearRevocation(string licenseKey)
+    // Only a validation begun after observing the current denial may reactivate the key. The
+    // version and per-key mutex keep overlapping validators and SDK processes from clearing a newer denial.
+    internal static bool TryClearRevocation(string licenseKey, string? observed)
     {
+        if (!HasRecordedRevocation(licenseKey)) return true;
+        if (observed is null) return false;
         try
         {
             string marker = TokenPath(licenseKey) + ".revoked";
-            lock (FileLock)
+            using var mutex = AcquireRevocationMutex(licenseKey);
+            try
             {
-                if (File.Exists(marker)) File.Delete(marker);
+                if (!File.Exists(marker)) return true;
+                if (!string.Equals(File.ReadAllText(marker), observed, StringComparison.Ordinal)) return false;
+                File.Delete(marker);
+                return true;
             }
+            finally { mutex.ReleaseMutex(); }
         }
         catch (Exception ex)
         {
             System.Diagnostics.Trace.TraceWarning("Unable to clear previous license revocation: " + ex.Message);
+            return false;
         }
+    }
+
+    private static System.Threading.Mutex AcquireRevocationMutex(string licenseKey)
+    {
+        var mutex = new System.Threading.Mutex(false, "AiDotNet-license-revocation-" + ShortHash(licenseKey));
+        try
+        {
+            mutex.WaitOne();
+            return mutex;
+        }
+        catch (System.Threading.AbandonedMutexException) { return mutex; }
+        catch { mutex.Dispose(); throw; }
     }
 
     /// <summary>TEST-ONLY: redirects the cache directory so tests don't touch the real user profile.</summary>
@@ -209,7 +247,7 @@ internal static class OnlineLicenseServices
             lock (FileLock)
             {
                 if (File.Exists(path + ".revoked"))
-                    return new LicenseValidationResult(LicenseKeyStatus.Revoked, message: "License was revoked by the server.");
+                    return RecordedRevocation();
 
                 if (!File.Exists(path))
                 {

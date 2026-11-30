@@ -87,6 +87,7 @@ internal sealed class LicenseValidator
             if (local is not null) return local;
 
             string endpoint = serverUrl ?? DefaultServerUrl;
+            string? observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
             LicenseValidationResult response;
             try
             {
@@ -98,7 +99,7 @@ internal sealed class LicenseValidator
                 return AfterUnavailable();
             }
 
-            return AfterOnline(response, endpoint);
+            return AfterOnline(response, endpoint, observedRevocation);
         }
         finally
         {
@@ -124,6 +125,11 @@ internal sealed class LicenseValidator
                     && LicensePublicKeyProvider.TryGetPublicKey(kid, out _));
         if (offline)
         {
+            if (OnlineLicenseServices.HasRecordedRevocation(_licenseKey.Key))
+            {
+                _hasLocalResult = false;
+                return _cached = OnlineLicenseServices.RecordedRevocation();
+            }
             // A signed v2 token's expiry, scope and signed revocation list can change between calls.
             if (!asymmetric && _hasLocalResult) return _cached;
             _hasLocalResult = true;
@@ -147,28 +153,37 @@ internal sealed class LicenseValidator
         var age = now - _onlineCheckedAt;
         if (age < TimeSpan.Zero || age >= window) return null;
 
+        if (OnlineLicenseServices.HasRecordedRevocation(_licenseKey.Key))
+            return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
+        return _cached = GetSignedDenial(now) ?? _lastOnline;
+    }
+
+    private LicenseValidationResult? GetSignedDenial(DateTimeOffset now)
+    {
         // An explicit endpoint can validate a signed token online. Its cached answer is still
         // subject to any expiry or signed revocation that this build can independently verify.
         if (AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(_licenseKey.Key))
         {
             var signed = AsymmetricLicenseVerifier.Verify(_licenseKey.Key, now);
             if (signed.Status is LicenseKeyStatus.Revoked or LicenseKeyStatus.Expired)
-                return _cached = signed;
+                return signed;
         }
 
-        return _cached = _lastOnline;
+        return null;
     }
 
-    private LicenseValidationResult AfterOnline(LicenseValidationResult result, string endpoint)
+    private LicenseValidationResult AfterOnline(LicenseValidationResult result, string endpoint, string? observedRevocation)
     {
         if (result.Status == LicenseKeyStatus.ValidationPending)
             return AfterUnavailable(result);
 
-        _lastOnline = result;
         _onlineCheckedAt = _utcNow();
         if (result.Status == LicenseKeyStatus.Active)
         {
-            OnlineLicenseServices.ClearRevocation(_licenseKey.Key);
+            var signedDenial = GetSignedDenial(_onlineCheckedAt);
+            if (signedDenial is not null) return _cached = _lastOnline = signedDenial;
+            if (!OnlineLicenseServices.TryClearRevocation(_licenseKey.Key, observedRevocation))
+                return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
             OnlineValidationAttestation.Record(_licenseKey.Key);
             OnlineLicenseServices.RefreshInBackground(endpoint, _licenseKey.Key, GetMachineIdHash());
         }
@@ -177,7 +192,7 @@ internal sealed class LicenseValidator
             OnlineLicenseServices.RecordRevocation(_licenseKey.Key);
         }
 
-        return _cached = result;
+        return _cached = _lastOnline = result;
     }
 
     private LicenseValidationResult AfterUnavailable(LicenseValidationResult? pending = null)
@@ -544,6 +559,7 @@ internal sealed class LicenseValidator
             if (local is not null) return local;
 
             string endpoint = serverUrl ?? DefaultServerUrl;
+            string? observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
             LicenseValidationResult response;
             try
             {
@@ -555,7 +571,7 @@ internal sealed class LicenseValidator
                 return AfterUnavailable();
             }
 
-            return AfterOnline(response, endpoint);
+            return AfterOnline(response, endpoint, observedRevocation);
         }
         finally
         {
