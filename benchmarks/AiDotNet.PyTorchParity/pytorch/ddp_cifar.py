@@ -249,7 +249,7 @@ def compare(out, dll):
         raise ValueError("Use a fresh output directory to preserve preceding training evidence.")
     env = dict(os.environ, AIDOTNET_DISABLE_GPU="1", AIDOTNET_CPU_THREADS="1", OMP_NUM_THREADS="1",
                OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
-    artifacts = (dll, dll.with_name("AiDotNet.dll"))
+    artifacts = (dll, dll.with_name("AiDotNet.dll"), dll.with_name("AiDotNet.Tensors.dll"))
     pinned_hashes = tuple(digest(p) for p in artifacts)
     def verify_binaries():
         if tuple(digest(p) for p in artifacts) != pinned_hashes:
@@ -529,7 +529,8 @@ def verify_results(out, pinned_hashes, cold, fixture, fixture_hash, states, refe
         failures["fixture"] = "Prepared fixture changed during the paired run."
     receipt = dict(qualified=not failures, failed_gates=failures, dataset_source=SOURCE, dataset_archive_sha256=fixture["ArchiveSha256"], fixture_sha256=fixture_hash,
                    initial_sha256=initial_sha, schedule_sha256=digest(out / "schedule.json"), benchmark_sha256=pinned_hashes[0],
-                   aidotnet_sha256=pinned_hashes[1], torchvision_model="resnet18", torch_version=torch.__version__,
+                   aidotnet_sha256=pinned_hashes[1], tensors_sha256=pinned_hashes[2],
+                   torchvision_model="resnet18", torch_version=torch.__version__,
                    ranks=2, threads_per_rank=1, train_images=total, held_out=fixture["HeldOut"], local_batch=fixture["LocalBatch"],
                    updates=fixture["Steps"], initial_cross_entropy=initial_ce, held_out_quality=quality,
                    relative_error_from_fp64=errors, step_accuracy=accuracy, trajectory_envelope=TRAJECTORY_ENVELOPE,
