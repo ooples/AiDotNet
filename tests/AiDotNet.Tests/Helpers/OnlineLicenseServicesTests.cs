@@ -37,6 +37,7 @@ public class OnlineLicenseServicesTests
     [Fact(Timeout = 60000)]
     public async Task OnlineCache_RefreshesAfterOneHour_AndRemembersRevocationAcrossOutages()
     {
+        await Task.Yield();
         using var dir = new TempCacheDir();
         using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
         using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
@@ -70,6 +71,7 @@ public class OnlineLicenseServicesTests
     [Fact(Timeout = 60000)]
     public async Task OnlineCache_OutagePreservesOriginalGraceDeadline()
     {
+        await Task.Yield();
         using var dir = new TempCacheDir();
         using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
         using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
@@ -115,6 +117,7 @@ public class OnlineLicenseServicesTests
     [InlineData(true)]
     public async Task ConcurrentRevocation_RejectsCachedOfflineAndOlderInflightGrants(bool alreadyRevoked)
     {
+        await Task.Yield();
         using var dir = new TempCacheDir();
         using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
         using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
@@ -155,6 +158,7 @@ public class OnlineLicenseServicesTests
     [InlineData(7)]
     public async Task Outage_QueuedRefreshesShareFailure_IndependentCallRetries(int graceDays)
     {
+        await Task.Yield();
         using var dir = new TempCacheDir();
         using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
         using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
@@ -185,6 +189,7 @@ public class OnlineLicenseServicesTests
     [InlineData(true)]
     public async Task RestartDuringOutage_SignedDenialPrecedesPriorSuccess(bool revoke)
     {
+        await Task.Yield();
         using var dir = new TempCacheDir();
         using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
         using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
@@ -214,6 +219,7 @@ public class OnlineLicenseServicesTests
     [InlineData(true)]
     public async Task MarkerWriteFailure_InvalidatesBothGrantsAndReportsIncompleteCleanup(bool blockReceipt)
     {
+        await Task.Yield();
         using var dir = new TempCacheDir();
         using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
         string receipt = Path.Combine(dir.Path, "att");
@@ -233,10 +239,61 @@ public class OnlineLicenseServicesTests
         var key = new AiDotNetLicenseKey(ServerKey) { ServerUrl = "https://provider.invalid/check" };
         var result = await new LicenseValidator(key, () => DateTimeOffset.UtcNow, http).ValidateAsync();
         Assert.Equal(LicenseKeyStatus.Revoked, result.Status);
-        if (blockReceipt) Assert.Contains("incomplete", result.Message);
+        Assert.Equal(blockReceipt, result.Message?.IndexOf("incomplete", StringComparison.Ordinal) >= 0);
         Assert.False(File.Exists(token));
         Assert.False(OnlineValidationAttestation.HasValidWithin(ServerKey, TimeSpan.FromDays(30)));
         Assert.Equal(LicenseKeyStatus.Revoked, OnlineLicenseServices.TryValidateCachedOfflineToken(ServerKey)?.Status);
+
+        var memory = OnlineLicenseServices.ReadRevocationVersion(ServerKey);
+        Assert.NotNull(memory.Memory);
+        Assert.Null(memory.Durable);
+        Directory.Delete(token + ".revoked");
+        string durable = Guid.NewGuid().ToString("N");
+        File.WriteAllText(token + ".revoked", durable);
+        var both = OnlineLicenseServices.ReadRevocationVersion(ServerKey);
+        Assert.Equal((memory.Memory, durable), both);
+        Assert.False(OnlineLicenseServices.TryClearRevocation(ServerKey, memory));
+        Assert.True(OnlineLicenseServices.TryClearRevocation(ServerKey, both));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task CacheMutex_TimesOutAndCanBeAcquiredAfterRelease()
+    {
+        await Task.Yield();
+        string name = "AiDotNet-test-" + Guid.NewGuid().ToString("N");
+        var acquired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new System.Threading.ManualResetEventSlim();
+        var owner = Task.Factory.StartNew(() =>
+        {
+            using var held = LicenseCacheMutex.Acquire(name);
+            acquired.SetResult(true);
+            release.Wait(TimeSpan.FromSeconds(30));
+        }, System.Threading.CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            await acquired.Task;
+            Assert.Throws<TimeoutException>(() => { using var held = LicenseCacheMutex.Acquire(name); });
+        }
+        finally
+        {
+            release.Set();
+            await owner;
+        }
+        using var reacquired = LicenseCacheMutex.Acquire(name);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task ReceiptInvalidation_PreservesAnotherKeysReceipt()
+    {
+        await Task.Yield();
+        using var dir = new TempCacheDir();
+        using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
+        const string otherKey = "other-receipt";
+        OnlineValidationAttestation.Record(otherKey);
+        Assert.True(OnlineValidationAttestation.TryInvalidate(ServerKey));
+        Assert.True(OnlineValidationAttestation.HasValidWithin(otherKey, TimeSpan.FromDays(30)));
+        Assert.True(OnlineValidationAttestation.TryInvalidate(otherKey));
+        Assert.False(OnlineValidationAttestation.HasValidWithin(otherKey, TimeSpan.FromDays(30)));
     }
 
     [Fact(Timeout = 60000)]
@@ -250,7 +307,7 @@ public class OnlineLicenseServicesTests
         File.Delete(token);
         Directory.CreateDirectory(token); // token deletion now fails, while marker creation still succeeds
         Assert.True(OnlineLicenseServices.RecordRevocation(ServerKey));
-        string? version = OnlineLicenseServices.ReadRevocationVersion(ServerKey);
+        var version = OnlineLicenseServices.ReadRevocationVersion(ServerKey);
         Assert.False(OnlineLicenseServices.TryClearRevocation(ServerKey, version));
         Assert.True(OnlineLicenseServices.HasRecordedRevocation(ServerKey));
         Directory.Delete(token);
@@ -263,6 +320,7 @@ public class OnlineLicenseServicesTests
     [Fact(Timeout = 60000)]
     public async Task SignedRevocation_OverridesEarlierOnlineSuccess()
     {
+        await Task.Yield();
         using var dir = new TempCacheDir();
         using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
         using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));

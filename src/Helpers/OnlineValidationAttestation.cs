@@ -60,6 +60,7 @@ internal static class OnlineValidationAttestation
             string payload = data + "\n" + Sign(data);
             string path = GetPath();
             string? dir = Path.GetDirectoryName(path);
+            using var mutex = AcquireReceiptMutex(path);
             lock (FileLock)
             {
                 if (!string.IsNullOrEmpty(dir))
@@ -154,9 +155,10 @@ internal static class OnlineValidationAttestation
     {
         try
         {
+            string path = GetPath();
+            using var mutex = AcquireReceiptMutex(path);
             lock (FileLock)
             {
-                string path = GetPath();
                 if (File.ReadAllText(path).StartsWith(KeyHash(licenseKey) + "|", StringComparison.Ordinal))
                     File.Delete(path);
                 return true;
@@ -169,6 +171,14 @@ internal static class OnlineValidationAttestation
             System.Diagnostics.Trace.TraceWarning("Unable to invalidate the license attestation: " + ex.Message);
             return false;
         }
+    }
+
+    private static LicenseCacheMutex AcquireReceiptMutex(string path)
+    {
+        string fullPath = Path.GetFullPath(path);
+        bool windows = Path.DirectorySeparatorChar == '\\';
+        string hash = KeyHash(windows ? fullPath.ToUpperInvariant() : fullPath).Replace('/', '-');
+        return LicenseCacheMutex.Acquire((windows ? "Global\\" : "") + "AiDotNet-license-receipt-" + hash);
     }
 
     /// <summary>SHA-256 hash of the key (domain-separated) so the plaintext key never touches disk.</summary>

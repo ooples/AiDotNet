@@ -2916,7 +2916,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     $"DataParallelUpdateInCompiledPlan runs one micro-batch per step and cannot be combined with "
                     + $"GradientAccumulationSteps = {gradientAccumulationSteps}; turn one of them off.");
 
-            ApplyStreamingTrainingOptionsToModel();
             await InitializeStreamingLazyAndDistributedStateAsync(
                 rawLoader,
                 distBackend,
@@ -3827,9 +3826,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _mixedPrecisionConfig is not null
             || (_memoryConfig is not null && (
                 _memoryConfig.UseGradientCheckpointing
-                || _memoryConfig.MaxGradientNorm.HasValue
-                || _memoryConfig.RetainLastStepGradients
-                || _memoryConfig.GradientClipMode != StreamingGradientClipMode.ExactStagedGlobalNorm));
+                || _memoryConfig.RetainLastStepGradients));
         if (requiresDirectGradientLoop)
         {
             throw new InvalidOperationException(

@@ -1341,24 +1341,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     public AiModelResult<T, TInput, TOutput> Build(TInput features, TOutput labels) =>
         BuildAsync(features, labels, CancellationToken.None).GetAwaiter().GetResult();
 
-    private sealed class PriorModelMemorySettings
-    {
-        public int SegmentSize { get; set; }
-        public bool AutoWhenZero { get; set; }
-        public StreamingGradientClipMode ClipMode { get; set; }
-        public bool RetainLastStepGradients { get; set; }
-        public bool DropGpuActivationCacheEachStep { get; set; }
-    }
-
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<NeuralNetworks.NeuralNetworkBase<T>, PriorModelMemorySettings>
-        _priorModelMemorySettings = new();
-
     /// <summary>
     /// Pushes the configured gradient-checkpointing segment size onto the
     /// current model. Called from <c>BuildAsync</c> at the top of the build
     /// flow AND after any code path that reassigns <c>_model</c> (e.g., the
     /// AutoML path that selects the best candidate).
     /// </summary>
+    // The model this builder last installed a memory configuration on, and that model's own settings from before.
+    private (NeuralNetworks.NeuralNetworkBase<T> Model, NeuralNetworks.NeuralNetworkBase<T>.MemorySettingsSnapshot Settings)?
+        _memorySettingsBeforeBuilder;
+
     private void ApplyGradientCheckpointingFromMemoryConfig()
     {
         if (_model is not NeuralNetworks.NeuralNetworkBase<T> checkpointingTarget)
@@ -1366,47 +1358,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (_memoryConfig is null)
         {
-            checkpointingTarget.SetFacadeMaxGradNormOverride(_streamingTrainingOptions?.MaxGradientNorm);
-            if (_priorModelMemorySettings.TryGetValue(checkpointingTarget, out var prior))
+            // The caller removed the memory configuration: put back what this model had before an earlier build
+            // installed one. A model the builder never configured keeps its own settings.
+            if (_memorySettingsBeforeBuilder is { } installed && ReferenceEquals(installed.Model, checkpointingTarget))
             {
-                checkpointingTarget.SetGradientCheckpointingSegmentSize(prior.SegmentSize, prior.AutoWhenZero);
-                if (_streamingTrainingOptions is null || !_streamingTrainingOptions.HasExplicitGradientClipMode)
-                {
-                    checkpointingTarget.StreamingGradientClipMode = prior.ClipMode;
-                }
-                if (_streamingTrainingOptions is null || !_streamingTrainingOptions.HasExplicitRetainLastStepGradients)
-                {
-                    checkpointingTarget.RetainLastStepGradients = prior.RetainLastStepGradients;
-                }
-                if (_streamingTrainingOptions is null || !_streamingTrainingOptions.HasExplicitDropGpuActivationCacheEachStep)
-                {
-                    checkpointingTarget.DropGpuActivationCacheEachStep = prior.DropGpuActivationCacheEachStep;
-                }
-                _priorModelMemorySettings.Remove(checkpointingTarget);
+                checkpointingTarget.RestoreMemorySettings(installed.Settings);
             }
+
+            _memorySettingsBeforeBuilder = null;
             return;
         }
 
+        // The configuration object stays the caller's, so it may have changed since ConfigureMemoryManagement validated
+        // it: validate what this build applies, before anything is written to the model.
         _memoryConfig.Validate();
 
-        if (!_priorModelMemorySettings.TryGetValue(checkpointingTarget, out _))
+        if (_memorySettingsBeforeBuilder is not { } captured || !ReferenceEquals(captured.Model, checkpointingTarget))
         {
-            var (priorSegSize, priorAutoWhenZero) = checkpointingTarget.GetGradientCheckpointingSegmentState();
-            _priorModelMemorySettings.Add(checkpointingTarget, new PriorModelMemorySettings
-            {
-                SegmentSize = priorSegSize,
-                AutoWhenZero = priorAutoWhenZero,
-                ClipMode = checkpointingTarget.StreamingGradientClipMode,
-                RetainLastStepGradients = checkpointingTarget.RetainLastStepGradients,
-                DropGpuActivationCacheEachStep = checkpointingTarget.DropGpuActivationCacheEachStep,
-            });
+            _memorySettingsBeforeBuilder = (checkpointingTarget, checkpointingTarget.CaptureMemorySettings());
         }
 
-        checkpointingTarget.StreamingGradientClipMode = _memoryConfig.GradientClipMode;
         checkpointingTarget.RetainLastStepGradients = _memoryConfig.RetainLastStepGradients;
         checkpointingTarget.DropGpuActivationCacheEachStep = _memoryConfig.DropGpuActivationCacheEachStep;
-        double? effectiveMaxGradNorm = _streamingTrainingOptions?.MaxGradientNorm ?? _memoryConfig.MaxGradientNorm;
-        checkpointingTarget.SetFacadeMaxGradNormOverride(effectiveMaxGradNorm);
 
         if (_memoryConfig.UseGradientCheckpointing)
         {

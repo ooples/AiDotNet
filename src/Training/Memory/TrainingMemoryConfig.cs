@@ -1,7 +1,6 @@
 using AiDotNet.Diffusion.Memory;
 using AiDotNet.Initialization;
 using AiDotNet.Memory;
-using AiDotNet.Models.Options;
 
 namespace AiDotNet.Training.Memory;
 
@@ -95,65 +94,24 @@ public class TrainingMemoryConfig
     public long HighActivationMemoryThresholdBytes { get; set; } = 1_048_576;
 
     /// <summary>
-    /// Gets or sets how global gradient-norm clipping is computed during checkpointed and streaming backward passes.
-    /// </summary>
-    /// <value>Defaults to <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/>.</value>
-    /// <remarks>
-    /// <para>Selects the gradient-clipping strategy used when checkpointed or streaming backward execution is active:
-    /// <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/> stages compact parameter gradients for exact single-backward
-    /// global-norm clipping, <see cref="StreamingGradientClipMode.ExactTwoPassCheckpointed"/> avoids parameter-gradient staging
-    /// via a two-pass replay, and <see cref="StreamingGradientClipMode.AdaptiveEmaClamped"/> uses a bounded single-pass EMA estimate.</para>
-    /// <para><b>For Beginners:</b> Leave this at <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/> for exact
-    /// gradient clipping with low memory overhead, or switch to <see cref="StreamingGradientClipMode.ExactTwoPassCheckpointed"/>
-    /// on very large models where storing one gradient copy per parameter is too expensive.</para>
-    /// </remarks>
-    public StreamingGradientClipMode GradientClipMode { get; set; } = StreamingGradientClipMode.ExactStagedGlobalNorm;
-
-    /// <summary>
-    /// Gets or sets an optional global gradient L2 norm clipping threshold (<c>0</c> disables network clipping; <c>null</c> keeps the model/optimizer configuration).
-    /// </summary>
-    /// <value>A finite non-negative threshold, or <c>null</c> (the default) to inherit the model or optimizer setting.</value>
-    /// <remarks>
-    /// <para>When positive, scales layer-owned parameter gradients jointly whenever their combined L2 norm exceeds
-    /// <see cref="MaxGradientNorm"/>. Setting <c>0</c> explicitly disables network-level clipping while preserving any
-    /// explicit optimizer clip setting; leaving it <c>null</c> defers to the model's configured threshold.</para>
-    /// <para><b>For Beginners:</b> Acts as a safety cap on gradient size so unstable batches cannot cause exploding weight
-    /// updates. Use <c>1.0</c> as a standard threshold for deep models, or leave <c>null</c> to keep the default limit.</para>
-    /// </remarks>
-    public double? MaxGradientNorm { get; set; }
-
-    /// <summary>
     /// Gets or sets whether streaming steps retain a shadow snapshot of per-parameter gradients for post-step inspection via <c>GetParameterGradients()</c>.
     /// </summary>
+    /// <remarks>An expert override; the default keeps streaming steps free of unscoped gradient copies. Gradient clipping
+    /// needs nothing here: its threshold is the optimizer's <c>MaxGradientNorm</c>, and the exact clipping strategy is
+    /// chosen automatically.</remarks>
     /// <value>Defaults to <c>false</c>.</value>
-    /// <remarks>
-    /// <para>Streaming and checkpointed steps release per-parameter gradient buffers immediately after optimizer consumption
-    /// by default. Set to <c>true</c> to snapshot the last step's gradients (within the model's scalar safety cap) for
-    /// diagnostic calls to <c>GetParameterGradients()</c>.</para>
-    /// <para><b>For Beginners:</b> Keep this <c>false</c> to save memory during training; turn it <c>true</c> only when
-    /// inspecting raw gradient values after a step for debugging or visualization.</para>
-    /// </remarks>
     public bool RetainLastStepGradients { get; set; } = false;
 
     /// <summary>
     /// Gets or sets whether the GPU activation cache is dropped at the end of each checkpointed/streaming step when graph capture is not active.
     /// </summary>
     /// <value>Defaults to <c>true</c>.</value>
-    /// <remarks>
-    /// <para>Clears pooled device activation buffers at step completion (outside static GPU graph capture) so variable-shape
-    /// inputs and checkpointed segment recomputations do not retain unused device allocations across steps.</para>
-    /// <para><b>For Beginners:</b> Leave this <c>true</c> to keep GPU memory usage predictable from step to step; set it to
-    /// <c>false</c> only when all batches have identical shapes and extra reserved VRAM is acceptable.</para>
-    /// </remarks>
     public bool DropGpuActivationCacheEachStep { get; set; } = true;
 
     /// <summary>
-    /// Validates <see cref="CheckpointEveryNLayers"/>, <see cref="GradientClipMode"/>, and <see cref="MaxGradientNorm"/>.
+    /// Validates the memory and checkpointing configuration values.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// <see cref="CheckpointEveryNLayers"/> is negative, <see cref="GradientClipMode"/> is not a defined
-    /// <see cref="StreamingGradientClipMode"/> value, or <see cref="MaxGradientNorm"/> is negative or non-finite.
-    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">Any configuration value is out of range.</exception>
     public void Validate()
     {
         if (CheckpointEveryNLayers < 0)
@@ -162,22 +120,6 @@ public class TrainingMemoryConfig
                 nameof(CheckpointEveryNLayers),
                 CheckpointEveryNLayers,
                 "CheckpointEveryNLayers must be non-negative (0 selects sqrt(layerCount) automatically).");
-        }
-
-        if (!Enum.IsDefined(typeof(StreamingGradientClipMode), GradientClipMode))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(GradientClipMode),
-                GradientClipMode,
-                "GradientClipMode must be a defined StreamingGradientClipMode value.");
-        }
-
-        if (MaxGradientNorm is double maxNorm && (maxNorm < 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm)))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(MaxGradientNorm),
-                maxNorm,
-                "MaxGradientNorm must be a finite, non-negative value when set (0 disables network gradient clipping).");
         }
     }
 

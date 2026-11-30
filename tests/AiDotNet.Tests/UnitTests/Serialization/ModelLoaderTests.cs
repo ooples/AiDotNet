@@ -8,52 +8,44 @@ using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 public class ModelLoaderTests
 {
     [Fact]
-    public void TypedNetworkLoadsPreAimfWeightsAndResavesAsAimf()
+    public void TypedNetworkRequiresAnAimfEnvelopeBeforeChangingLiveState()
     {
-        // The pre-AIMF v4 file format stored layer shapes, metadata, parameters and extras.
-        // Construct it independently of today's writer so this also tests the old decoder.
-        string legacy = Path.GetTempFileName();
-        string current = Path.GetTempFileName();
+        string path = Path.GetTempFileName();
         try
         {
-            using (var writer = new BinaryWriter(File.Create(legacy)))
-            {
-                writer.Write(0x4E444941); // AIDN
-                writer.Write(4);
-                writer.Write(1); // one dense layer with input/output shape [1]
-                writer.Write("DenseLayer`1");
-                writer.Write(1);
-                writer.Write(1);
-                writer.Write(1);
-                writer.Write(1);
-                writer.Write(0); // metadata entries
-                writer.Write(2);
-                writer.Write(2.5); // weight
-                writer.Write(0.75); // bias
-                writer.Write(0); // extra parameters
-            }
-
-            Assert.False(ModelLoader.IsSelfDescribing(legacy));
             var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
                 taskType: NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
-            var restored = new FeedForwardNeuralNetwork<double>(architecture);
-            restored.LoadModel(legacy);
-            Assert.Equal(new[] { 2.5, 0.75 }, restored.GetParameters().ToArray());
+            using var model = new FeedForwardNeuralNetwork<double>(architecture);
+            var input = new Tensor<double>(new[] { 1 });
+            input[0] = 2;
+            var prediction = model.Predict(input).ToArray();
+            var parameters = model.GetParameters().ToArray();
+            model.SaveModel(path);
+            byte[] file = File.ReadAllBytes(path);
+            model.LoadModel(path);
+            Assert.Equal(parameters, model.GetParameters().ToArray());
+            Assert.Equal(prediction, model.Predict(input).ToArray());
 
-            restored.SaveModel(current);
-            Assert.True(ModelLoader.IsSelfDescribing(current));
-            var loaded = Assert.IsType<FeedForwardNeuralNetwork<double>>(ModelLoader.Load<double>(current));
-            Assert.Equal(restored.GetParameters().ToArray(), loaded.GetParameters().ToArray());
+            model.SetTrainingMode(true);
+            var layers = model.Layers.ToArray();
+            File.WriteAllBytes(path, ModelFileHeader.ExtractPayload(file));
+            var error = Assert.Throws<InvalidOperationException>(() => model.LoadModel(path));
+            Assert.Contains("AIMF", error.Message);
+            Assert.True(model.IsTrainingMode);
+            Assert.Equal(layers.Length, model.LayerCount);
+            for (int i = 0; i < layers.Length; ++i) Assert.Same(layers[i], model.Layers[i]);
+            Assert.Equal(parameters, model.GetParameters().ToArray());
+            Assert.Equal(prediction, model.Predict(input).ToArray());
         }
         finally
         {
-            File.Delete(legacy);
-            File.Delete(current);
+            File.Delete(path);
         }
     }
 

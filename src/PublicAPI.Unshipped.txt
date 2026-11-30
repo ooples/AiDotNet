@@ -27034,41 +27034,11 @@ override AiDotNet.NeuralNetworks.Layers.PoolingLayer<T>.ReconcileShapeOnlyResolu
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepEnded(bool succeeded) -> void
 static AiDotNet.ModelLoading.Pretrained.PretrainedLoader<T>.FromPretrainedAsync(string! modelId, AiDotNet.ModelLoading.HuggingFaceModelLoader<T>? hub = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepStarting() -> void
-AiDotNet.Models.Options.StreamingGradientClipMode
-AiDotNet.Models.Options.StreamingGradientClipMode.ExactStagedGlobalNorm = 0 -> AiDotNet.Models.Options.StreamingGradientClipMode
-AiDotNet.Models.Options.StreamingGradientClipMode.ExactHostStagedGlobalNorm = 1 -> AiDotNet.Models.Options.StreamingGradientClipMode
-AiDotNet.Models.Options.StreamingGradientClipMode.ExactTwoPassCheckpointed = 2 -> AiDotNet.Models.Options.StreamingGradientClipMode
-AiDotNet.Models.Options.StreamingGradientClipMode.AdaptiveEmaClamped = 3 -> AiDotNet.Models.Options.StreamingGradientClipMode
-AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.GradientClipMode.get -> AiDotNet.Models.Options.StreamingGradientClipMode
-AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.GradientClipMode.set -> void
-AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MaxGradientNorm.get -> double?
-AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MaxGradientNorm.set -> void
-AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.RetainLastStepGradients.get -> bool
-AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.RetainLastStepGradients.set -> void
-AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.DropGpuActivationCacheEachStep.get -> bool
-AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.DropGpuActivationCacheEachStep.set -> void
-AiDotNet.Models.Options.GradientCheckpointingOptions.GradientClipMode.get -> AiDotNet.Models.Options.StreamingGradientClipMode
-AiDotNet.Models.Options.GradientCheckpointingOptions.GradientClipMode.set -> void
-AiDotNet.Models.Options.GradientCheckpointingOptions.MaxGradientNorm.get -> double?
-AiDotNet.Models.Options.GradientCheckpointingOptions.MaxGradientNorm.set -> void
-AiDotNet.Models.Options.GradientCheckpointingOptions.RetainLastStepGradients.get -> bool
-AiDotNet.Models.Options.GradientCheckpointingOptions.RetainLastStepGradients.set -> void
-AiDotNet.Models.Options.GradientCheckpointingOptions.DropGpuActivationCacheEachStep.get -> bool
-AiDotNet.Models.Options.GradientCheckpointingOptions.DropGpuActivationCacheEachStep.set -> void
-AiDotNet.Training.Memory.TrainingMemoryConfig.GradientClipMode.get -> AiDotNet.Models.Options.StreamingGradientClipMode
-AiDotNet.Training.Memory.TrainingMemoryConfig.GradientClipMode.set -> void
-AiDotNet.Training.Memory.TrainingMemoryConfig.MaxGradientNorm.get -> double?
-AiDotNet.Training.Memory.TrainingMemoryConfig.MaxGradientNorm.set -> void
 AiDotNet.Training.Memory.TrainingMemoryConfig.RetainLastStepGradients.get -> bool
 AiDotNet.Training.Memory.TrainingMemoryConfig.RetainLastStepGradients.set -> void
 AiDotNet.Training.Memory.TrainingMemoryConfig.DropGpuActivationCacheEachStep.get -> bool
 AiDotNet.Training.Memory.TrainingMemoryConfig.DropGpuActivationCacheEachStep.set -> void
 AiDotNet.Training.Memory.TrainingMemoryConfig.Validate() -> void
-AiDotNet.AiModelBuilderStreamingExtensions
-static AiDotNet.AiModelBuilderStreamingExtensions.FitStreamingAsync<T, TInput, TOutput>(this AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>! builder, AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
-static AiDotNet.AiModelBuilderStreamingExtensions.FitStreaming<T, TInput, TOutput>(this AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>! builder, AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
-AiDotNet.AiModelBuilder<T, TInput, TOutput>.FitStreamingAsync(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
-AiDotNet.AiModelBuilder<T, TInput, TOutput>.FitStreaming(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
 AiDotNet.Interfaces.ITensorDistillationStrategy<T>
 AiDotNet.Interfaces.ITensorDistillationStrategy<T>.SupportsTensorExecution.get -> bool
 AiDotNet.Interfaces.ITensorDistillationStrategy<T>.SupportsCompiledTrainingPlan.get -> bool
