@@ -136,7 +136,7 @@ def format_markdown_report(summary: Dict[str, Any]) -> str:
         lines.append(f"  - trial {entry['trial']} (seed `{entry['seed']}`): `{' -> '.join(entry['arms'])}`")
     lines.append("")
     lines.append(
-        "| Workload | Arm | Actual Mode (infer / train) | Params | B=1 Med (ms) | Batch Infer Med (ms) | Train Step Med (ms) | Train Tok/s Med [IQR, p95] | Train Mean ± SD (ms) | Train [Min, Max] (ms) | Alloc/Step (KB) | Final Loss | Overlap |"
+        "| Workload | Arm | Actual Mode (infer / train) | Params | B=1 Med (ms) | Batch Infer Med (ms) | Train Step Med of Pass Medians (ms) | Train Tok/s Med of Pooled Steps [IQR, p95] | Train Mean ± SD (ms) | Train [Min, Max] (ms) | Alloc/Step (KB) | Final Loss | Overlap |"
     )
     lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
 
@@ -151,6 +151,8 @@ def format_markdown_report(summary: Dict[str, Any]) -> str:
                 if stats_obj.get("tokens_per_step", 0) > 0 and tok
                 else "n/a"
             )
+            if tok_cell != "n/a" and stats_obj.get("tokens_per_sec_population") == "pass_medians":
+                tok_cell += " †"
             alloc_kb = stats_obj.get("managed_alloc_kb_median", 0.0)
             floss = stats_obj.get("final_loss_median", 0.0)
             b1_cell = f"{b1['median']:.3f}" if stats_obj.get("b1_available", True) else "n/a"
@@ -164,13 +166,34 @@ def format_markdown_report(summary: Dict[str, Any]) -> str:
             )
 
     lines.append("")
+    lines.append(
+        "Latency columns are medians of per-pass medians. Throughput pools every raw training step across passes; "
+        "† marks rows where some pass reported no raw steps, so throughput is the median of per-pass medians instead. "
+        "A non-positive step duration counts as 0 tok/s, matching both producers."
+    )
+    lines.append("")
     return "\n".join(lines)
 
 
 def resolve_torch_python(explicit_exe: Optional[str]) -> str:
-    candidates: List[str] = []
     if explicit_exe:
-        candidates.append(explicit_exe)
+        # An explicit --python-exe is authoritative: use it whenever it can import torch, even without Triton,
+        # and fail loudly instead of silently benchmarking a different interpreter.
+        try:
+            res = subprocess.run(
+                [explicit_exe, "-c", "import torch"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=60,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"--python-exe {explicit_exe!r} could not be run: {exc}") from exc
+        if res.returncode != 0:
+            raise RuntimeError(f"--python-exe {explicit_exe!r} cannot import torch: {(res.stderr or '').strip()[-400:]}")
+        return explicit_exe
+
+    candidates: List[str] = []
     env_exe = os.environ.get("AIDOTNET_TORCH_PYTHON", "")
     if env_exe:
         candidates.append(env_exe)
@@ -507,10 +530,12 @@ def main(argv: List[str]) -> int:
             tokens_per_step = int(recs[0].get("tokens_per_step", 0))
             tok_meds: List[float] = []
             all_raw_tok_samples: List[float] = []
+            passes_with_raw = 0
             if tokens_per_step > 0:
                 for r in recs:
                     raw_ms = r.get("batched_train_step_latency", {}).get("samples_ms", [])
                     if raw_ms:
+                        passes_with_raw += 1
                         pass_tok_samples = [
                             (tokens_per_step * 1000.0 / float(ms)) if float(ms) > 0.0 else 0.0
                             for ms in raw_ms
@@ -540,7 +565,14 @@ def main(argv: List[str]) -> int:
                 "b1_median_ms": aggregate_metric(b1_meds),
                 "batch_infer_median_ms": aggregate_metric(bi_meds),
                 "train_step_median_ms": aggregate_metric(tr_meds),
-                "tokens_per_sec": aggregate_metric(all_raw_tok_samples if all_raw_tok_samples else tok_meds),
+                # Pool raw steps only when every pass supplied them; otherwise every pass contributes its median, so
+                # the statistic never mixes the two populations.
+                "tokens_per_sec": aggregate_metric(
+                    all_raw_tok_samples if passes_with_raw == len(recs) and all_raw_tok_samples else tok_meds
+                ),
+                "tokens_per_sec_population": (
+                    "pooled_steps" if passes_with_raw == len(recs) and all_raw_tok_samples else "pass_medians"
+                ),
                 "tokens_per_sec_pass_medians": aggregate_metric(tok_meds),
                 "managed_alloc_kb_median": aggregate_metric(alloc_kbs)["median"],
                 "final_loss_median": aggregate_metric(final_losses)["median"],

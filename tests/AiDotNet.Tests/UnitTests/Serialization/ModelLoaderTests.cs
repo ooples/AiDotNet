@@ -28,6 +28,15 @@ public class ModelLoaderTests
             var parameters = model.GetParameters().ToArray();
             model.SaveModel(path);
             byte[] file = File.ReadAllBytes(path);
+
+            // Change the live state after saving so a loader that validates the file but never restores the model
+            // fails the equality checks below.
+            var perturbed = new double[parameters.Length];
+            for (int i = 0; i < perturbed.Length; i++) perturbed[i] = parameters[i] + 0.5;
+            model.SetParameters(new Vector<double>(perturbed));
+            Assert.NotEqual(parameters, model.GetParameters().ToArray());
+            Assert.NotEqual(prediction, model.Predict(input).ToArray());
+
             model.LoadModel(path);
             Assert.Equal(parameters, model.GetParameters().ToArray());
             Assert.Equal(prediction, model.Predict(input).ToArray());

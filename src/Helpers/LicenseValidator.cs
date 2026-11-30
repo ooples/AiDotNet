@@ -190,7 +190,9 @@ internal sealed class LicenseValidator
             if (signedDenial is not null) return _cached = _lastOnline = signedDenial;
             if (!OnlineLicenseServices.TryClearRevocation(_licenseKey.Key, observedRevocation))
                 return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
-            OnlineValidationAttestation.Record(_licenseKey.Key);
+            // A revocation recorded after the clear above (for example by a concurrent validation) wins.
+            if (!OnlineValidationAttestation.RecordUnlessRevoked(_licenseKey.Key))
+                return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
             OnlineLicenseServices.RefreshInBackground(endpoint, _licenseKey.Key, GetMachineIdHash());
         }
         else if (result.Status == LicenseKeyStatus.Revoked)

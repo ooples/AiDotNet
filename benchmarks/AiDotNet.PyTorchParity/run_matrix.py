@@ -1050,8 +1050,8 @@ def parse_arguments(argv=None):
                 parser.error("--inference-batches requires comma-separated integers.")
             if min(args.inference_batches) < 1 or len(set(args.inference_batches)) != len(args.inference_batches):
                 parser.error("--inference-batches requires distinct positive sizes.")
-            if model == "faster-rcnn" and max(args.inference_batches) > 1:
-                parser.error("faster-rcnn supports inference only at batch size 1.")
+            if model in ("gat", "faster-rcnn") and max(args.inference_batches) > 1:
+                parser.error(f"{model} supports inference only at batch size 1.")
     args.models = list(dict.fromkeys(m for name in args.models for m in GROUPS.get(name, [name])))
     return parser, args
 

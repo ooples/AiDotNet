@@ -60,6 +60,14 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
     /// <summary>The steps taken.</summary>
     public int StepCount => _step;
 
+    /// <summary>
+    /// Incremental streaming calls <c>Step</c> once per parameter batch of a logical step. With accumulation over several
+    /// calls, each batch would advance the call counter and the firing batch would clear the others' pending sums, so
+    /// accumulation runs one <c>Step</c> per logical step instead; a period of 1 applies each batch correctly.
+    /// </summary>
+    internal override bool SupportsIncrementalStreamingStep
+        => Math.Max(1, _options.GradientAccumulationPeriod) == 1 && base.SupportsIncrementalStreamingStep;
+
     /// <inheritdoc />
     public override OptimizationAlgorithmOptions<T, TInput, TOutput> GetOptions() => _options;
 

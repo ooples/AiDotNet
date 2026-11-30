@@ -27034,7 +27034,7 @@ override AiDotNet.NeuralNetworks.Layers.PoolingLayer<T>.ReconcileShapeOnlyResolu
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepEnded(bool succeeded) -> void
 static AiDotNet.AiModelBuilder<T, TInput, TOutput>.FromPretrainedAsync(string! modelId, AiDotNet.ModelLoading.HuggingFaceModelLoader<T>? hub = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepStarting() -> void
-AiDotNet.Training.Memory.TrainingMemoryConfig.RetainLastStepGradients.get -> bool
+AiDotNet.Training.Memory.TrainingMemoryConfig.RetainLastStepGradients.get -> bool?
 AiDotNet.Training.Memory.TrainingMemoryConfig.RetainLastStepGradients.set -> void
 AiDotNet.Training.Memory.TrainingMemoryConfig.DropGpuActivationCacheEachStep.get -> bool
 AiDotNet.Training.Memory.TrainingMemoryConfig.DropGpuActivationCacheEachStep.set -> void

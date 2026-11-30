@@ -739,17 +739,9 @@ internal static class DerivedTensorCacheGeneration
 
     internal static void NoteModelMutated<T>(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? model)
     {
-        if (model is not null)
-        {
-            foreach (var chunk in model.GetParameterStateChunks())
-            {
-                var t = chunk.Tensor;
-                if (t is not null)
-                {
-                    GetBox(t.StorageIdentity ?? t).Advance();
-                }
-            }
-        }
+        // Non-materializing: enumerating parameter chunks would resolve lazy shapes and allocate every weight before
+        // training has configured streaming storage.
+        model?.VisitExistingParameterTensors(static t => GetBox(t.StorageIdentity ?? t).Advance());
 
         Interlocked.Increment(ref s_generation);
     }
@@ -771,8 +763,11 @@ internal static class DerivedTensorCacheGeneration
         }
 
         var subs = layer.GetSubLayers();
+        var parent = layer as LayerBase<T>;
         for (int i = 0; i < subs.Count; i++)
         {
+            // A frozen child is never updated by the optimizer, so its derived caches stay valid.
+            if (parent is not null && parent.IsSubLayerParameterFrozen(subs[i])) continue;
             NoteLayerTreeMutated(subs[i]);
         }
     }

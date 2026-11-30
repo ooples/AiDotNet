@@ -42,6 +42,7 @@ internal sealed class StreamingConjugateGradient<T> : IStagedClippingStreamingOp
 
     // Stable per-step layout of the parameter tensors + their slices in the flat gradient buffer.
     private readonly List<(Tensor<T> Param, int Offset, int Length)> _layout = new();
+    private readonly StreamingFlatLayout<T> _flatLayout = new();
     private double[] _gradFlat = Array.Empty<double>();
     private int _writeOffset;
 
@@ -89,9 +90,7 @@ internal sealed class StreamingConjugateGradient<T> : IStagedClippingStreamingOp
     }
 
     public void RegisterStepParameterOrder(IReadOnlyList<Tensor<T>>? modelParameters)
-    {
-        _ = modelParameters;
-    }
+        => _flatLayout.Register(modelParameters);
 
     public void BeginStep()
     {
@@ -164,6 +163,13 @@ internal sealed class StreamingConjugateGradient<T> : IStagedClippingStreamingOp
                     ApplyBatch(parameters, gradients);
                 }
             }
+            catch
+            {
+                // A partial flush must not survive into a later EndStep as if it were a whole gradient.
+                _writeOffset = 0;
+                _layout.Clear();
+                throw;
+            }
             finally
             {
                 _flushingStagedEndStep = false;
@@ -181,6 +187,14 @@ internal sealed class StreamingConjugateGradient<T> : IStagedClippingStreamingOp
         try
         {
             EnsureScratch(n);
+
+            // Pack the gradient in registered parameter order, and reuse history only for the identical layout.
+            _flatLayout.Canonicalize(_layout, n, _gradFlat);
+            if (!_flatLayout.HistoryMatches(_layout))
+            {
+                _prevGrad = null;
+                _prevDir = null;
+            }
 
             if (_prevGrad is null || _prevDir is null)
             {
@@ -215,6 +229,7 @@ internal sealed class StreamingConjugateGradient<T> : IStagedClippingStreamingOp
             // Roll history forward, 8-bit quantized.
             _prevGrad = QuantizedVector.Quantize(_gradFlat, n, _blockSize);
             _prevDir = QuantizedVector.Quantize(_dir, n, _blockSize);
+            _flatLayout.CommitHistoryLayout(_layout);
         }
         finally
         {

@@ -778,7 +778,9 @@ public class StreamingExactGradClipAndCheckpointingTests
 
         Assert.Equal(9, deferredNet.Layers.Count);
         Assert.Equal(3, deferredNet.GradientCheckpointingSegmentSize);
-        Assert.False(deferredNet.RetainLastStepGradients);
+        // No retention setting was configured, so the size-capped default (retain within MaxRetainedGradientScalars)
+        // is kept rather than silently disabled.
+        Assert.True(deferredNet.RetainLastStepGradients);
     }
 
     [Fact]

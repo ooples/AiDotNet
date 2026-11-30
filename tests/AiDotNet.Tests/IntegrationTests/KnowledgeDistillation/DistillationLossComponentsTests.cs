@@ -24,6 +24,9 @@ namespace AiDotNet.Tests.IntegrationTests.KnowledgeDistillation;
 /// </summary>
 public sealed class DistillationLossComponentsTests
 {
+    // float.IsFinite does not exist on .NET Framework 4.7.1.
+    private static bool IsFiniteSingle(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
     private const int C = DistillationComponentSlots.Count;
 
     private static double[] ReferenceFull(double[] s, double[] t, int[]? idx, int rows, int cols, double temp, double alpha)
@@ -279,7 +282,7 @@ public sealed class DistillationLossComponentsTests
         builder.ConfigureTrainingMonitor(monitor);
         builder.ConfigureTrainingCallback(progress =>
         {
-            epochMetrics.Add(new Dictionary<string, float>(progress.Metrics!));
+            epochMetrics.Add(progress.Metrics!.ToDictionary(pair => pair.Key, pair => pair.Value));
             return true;
         });
         // The default 70/15/15 split trains on 28 of these 40 rows: 7 full batches of 4 an epoch, so the epoch loss (the
@@ -294,7 +297,7 @@ public sealed class DistillationLossComponentsTests
         foreach (var m in epochMetrics)
         {
             foreach (var key in new[] { "loss", "kd_soft_kl", "kd_hard_ce", "kd_teacher_entropy", "kd_top1_agreement" })
-                Assert.True(m.ContainsKey(key) && float.IsFinite(m[key]), $"epoch metrics lack a finite '{key}'");
+                Assert.True(m.ContainsKey(key) && IsFiniteSingle(m[key]), $"epoch metrics lack a finite '{key}'");
             Assert.InRange(m["kd_top1_agreement"], 0f, 1f);
             Assert.True(m["kd_teacher_entropy"] > 0f);
             Assert.True(m["kd_soft_kl"] >= 0f);

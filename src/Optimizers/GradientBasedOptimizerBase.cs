@@ -724,6 +724,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             var gradDict = new Dictionary<Tensor<T>, Tensor<T>>(parameters.Count, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
             List<Tensor<T>>? ownedMergedBuffers = null;
             var numOps = _owner.NumOps;
+            // The finally below owns every merged clone from the moment the first is made, so a later validation or
+            // norm failure cannot leak one.
+            try
+            {
             for (int i = 0; i < parameters.Count; i++)
             {
                 var p = parameters[i];
@@ -764,8 +768,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             }
             double coalescedNormSq = normAcc.NormSquaredOrPosInf;
 
-            try
-            {
                 if (_incrementalBatchesInStep > 0)
                 {
                     for (int i = 0; i < _stepFields.Length; i++)
@@ -817,7 +819,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                     _staged.ClipInPlaceAndMaterialize(monitorPreClipNorm: _owner.ComputeGradientNormEveryStep);
                 var gradDict = _staged.BuildGradientDictionary();
                 _owner.MarkGradientsClippedAhead(gradDict, postClipNormSq: postClipNormSq, preClipNormSq: preClipNormSq);
-                _owner.EndIncrementalStreamingStep();
+                // Still inside the incremental step (AbortStep in the finally ends it): the flush binds each parameter
+                // to the canonical index BeginStep registered, whatever order the gradients were staged in. Ending it
+                // first would rebuild the index from the staged order, and a checkpoint would then store one
+                // parameter's moments under another's index.
                 _owner.Step(new TapeStepContext<T>(parameters, gradDict, _staged.StepLoss));
 
                 if (_owner.Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine sg)

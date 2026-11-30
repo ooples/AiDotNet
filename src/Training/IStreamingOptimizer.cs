@@ -507,7 +507,9 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
         }
 
         var combinedPreClipAcc = ScaledNormAccumulator.Combine(inSetAcc, outsideAcc);
-        bool nonFinite = inSetAcc.IsNonFinite || (!omittedUpdatedParameterFromNorm && outsideAcc.IsNonFinite);
+        // Outside gradients take part in a clip decision only through the optimizer's own bound. Measuring them for
+        // monitoring must not change that decision: a non-finite outside gradient is reported, never acted on here.
+        bool nonFinite = inSetAcc.IsNonFinite || (OptimizerClipNorm > 0.0 && outsideAcc.IsNonFinite);
 
         double networkScale = 1.0;
         bool networkClips = false;
@@ -530,6 +532,7 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
             }
         }
 
+        bool appliedEveryScaleExactly = true;
         if (networkClips || optimizerClips)
         {
             double inSetScale = networkScale * optimizerScale;
@@ -541,7 +544,7 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
                 double factor = inClipSet ? inSetScale : optimizerScale;
                 if (Math.Abs(factor - 1.0) > 0.0)
                 {
-                    ScaleInPlace(g, factor);
+                    appliedEveryScaleExactly &= ScaleInPlace(g, factor);
                 }
             }
         }
@@ -586,7 +589,10 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
             : null;
 
         double? postClipNormSq = null;
-        if (!ranPostClipRegularizer && OptimizerClipValue <= 0.0 && needClipNorm && !omittedUpdatedParameterFromNorm)
+        // The post-clip norm describes what the optimizer receives, so it is published only when every coefficient was
+        // applied in the precision the estimate assumes.
+        if (!ranPostClipRegularizer && OptimizerClipValue <= 0.0 && needClipNorm && !omittedUpdatedParameterFromNorm
+            && appliedEveryScaleExactly)
         {
             if (combinedPreClipAcc.IsNonFinite)
             {
@@ -615,10 +621,23 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
         return dict;
     }
 
-    private void ScaleInPlace(Tensor<T> grad, double scale)
+    /// <summary>Scales <paramref name="grad"/> in place. Returns false when the coefficient could only be applied rounded
+    /// to <typeparamref name="T"/> with a material error (for example a float coefficient that underflows to zero), so
+    /// the caller does not publish a norm for a scale it did not apply.</summary>
+    private bool ScaleInPlace(Tensor<T> grad, double scale)
     {
+        // Host float and double multiply in double precision, so tiny coefficients are applied exactly.
+        if (!grad.HasPendingGpuData
+            && AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>.TryScaleHostSimd(grad, scale))
+        {
+            return true;
+        }
+
+        T rounded = _ops.FromDouble(scale);
         IEngine eng = grad.HasPendingGpuData ? AiDotNetEngine.Current : s_cpuEngine;
-        eng.TensorMultiplyScalarInPlace(grad, _ops.FromDouble(scale));
+        eng.TensorMultiplyScalarInPlace(grad, rounded);
+        double applied = _ops.ToDouble(rounded);
+        return Math.Abs(applied - scale) <= 1e-6 * Math.Abs(scale);
     }
 
     private void ClampInPlace(Tensor<T> grad, double maxValue)

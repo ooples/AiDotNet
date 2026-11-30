@@ -41,6 +41,7 @@ internal sealed class StreamingLBFGS<T> : IStagedClippingStreamingOptimizer<T>, 
 
     // Stable per-step layout of the parameter tensors + their slices in the flat buffers.
     private readonly List<(Tensor<T> Param, int Offset, int Length)> _layout = new();
+    private readonly StreamingFlatLayout<T> _flatLayout = new();
     private double[] _gradFlat = Array.Empty<double>();
     private double[] _paramFlat = Array.Empty<double>();
     private int _writeOffset;
@@ -91,9 +92,7 @@ internal sealed class StreamingLBFGS<T> : IStagedClippingStreamingOptimizer<T>, 
     }
 
     public void RegisterStepParameterOrder(IReadOnlyList<Tensor<T>>? modelParameters)
-    {
-        _ = modelParameters;
-    }
+        => _flatLayout.Register(modelParameters);
 
     public void BeginStep()
     {
@@ -169,6 +168,13 @@ internal sealed class StreamingLBFGS<T> : IStagedClippingStreamingOptimizer<T>, 
                     ApplyBatch(parameters, gradients);
                 }
             }
+            catch
+            {
+                // A partial flush must not survive into a later EndStep as if it were a whole gradient.
+                _writeOffset = 0;
+                _layout.Clear();
+                throw;
+            }
             finally
             {
                 _flushingStagedEndStep = false;
@@ -186,6 +192,15 @@ internal sealed class StreamingLBFGS<T> : IStagedClippingStreamingOptimizer<T>, 
         try
         {
             EnsureScratch(n);
+
+            // Pack gradient and parameters in registered order, and reuse curvature history only for the identical layout.
+            _flatLayout.Canonicalize(_layout, n, _gradFlat, _paramFlat);
+            if (!_flatLayout.HistoryMatches(_layout))
+            {
+                _sHist.Clear();
+                _yHist.Clear();
+                _prevGrad = null;
+            }
 
             // Search direction d = H_k * g (gradient descent on the first step, before any history).
             var d = TwoLoopDirection(n);
@@ -219,6 +234,7 @@ internal sealed class StreamingLBFGS<T> : IStagedClippingStreamingOptimizer<T>, 
 
             if (_prevGrad is null || _prevGrad.Length < n) _prevGrad = new double[n];
             Array.Copy(_gradFlat, _prevGrad, n);
+            _flatLayout.CommitHistoryLayout(_layout);
         }
         finally
         {

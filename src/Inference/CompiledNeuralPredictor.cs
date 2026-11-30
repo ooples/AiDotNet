@@ -698,21 +698,8 @@ internal sealed class CompiledNeuralPredictor<T>
         if (!_graphSlotsByShape.TryGetValue(input.Shape, out var slot) || !slot.Stability.IsVerified || slot.Stability.IsPermanentlyDisabled)
             return false;
 
-        lock (_graphGate)
-        {
-            if (_model.LayerStructureVersion != _graphStructureVersion
-                || AiDotNet.NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch != _graphParameterEpoch
-                || _model.CompiledBindingVersion != _graphBinding)
-            {
-                return false;
-            }
-
-            if (_graphDerivedStamp is { } graphStamp
-                && (!AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheSettings.IsEnabled || !graphStamp.IsCurrent()))
-            {
-                return false;
-            }
-        }
+        if (!IsBorrowedSlotCurrent(input.Shape, slot))
+            return false;
 
         bool consumerEntered = false;
         try
@@ -720,6 +707,11 @@ internal sealed class CompiledNeuralPredictor<T>
             lock (slot.Gate)
             {
                 if (!slot.Stability.IsVerified || slot.Stability.IsPermanentlyDisabled || slot.StagedInput is not { } staged)
+                    return false;
+                // Invalidation can retire this slot between the check above and taking slot.Gate; replaying a retired
+                // slot would compile a plan whose value stability was never verified for the current epoch.
+                // Lock order slot.Gate -> _graphGate matches the capture path.
+                if (!IsBorrowedSlotCurrent(input.Shape, slot))
                     return false;
                 Tensor<T> planOutput;
                 using (new NoGradScope<T>())
@@ -740,6 +732,25 @@ internal sealed class CompiledNeuralPredictor<T>
                 $"JIT borrowed fallback for {_model.GetType().FullName} with input shape [{string.Join(", ", input.Shape)}]: " +
                 $"{ex.GetType().Name}: {ex.Message}");
             return false;
+        }
+    }
+
+    private bool IsBorrowedSlotCurrent(TensorShape shape, GraphShapeSlot slot)
+    {
+        lock (_graphGate)
+        {
+            if (!_graphSlotsByShape.TryGetValue(shape, out var current) || !ReferenceEquals(current, slot))
+                return false;
+
+            if (_model.LayerStructureVersion != _graphStructureVersion
+                || AiDotNet.NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch != _graphParameterEpoch
+                || _model.CompiledBindingVersion != _graphBinding)
+            {
+                return false;
+            }
+
+            return _graphDerivedStamp is not { } graphStamp
+                || (AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheSettings.IsEnabled && graphStamp.IsCurrent());
         }
     }
 

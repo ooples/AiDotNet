@@ -7894,6 +7894,34 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             yield return chunk;
     }
 
+    /// <summary>
+    /// Visits the parameter and buffer tensors this layer (and its non-frozen children) holds right now, without
+    /// resolving lazy shapes or allocating weights. Unallocated (zero-length) slots are skipped.
+    /// </summary>
+    /// <remarks>
+    /// Used for mutation notification, which must not allocate a foundation-scale weight set before training has
+    /// configured streaming storage. Frozen children are skipped: the optimizer never updates them, so their
+    /// derived caches stay valid. Non-<see cref="LayerBase{T}"/> children surface only detached flat copies, which
+    /// carry no derived caches, so they are skipped too.
+    /// </remarks>
+    internal void VisitExistingParameterTensors(Action<Tensor<T>> visit)
+    {
+        var components = GetOrderedParameterComponents();
+        for (int i = 0; i < components.Length; i++)
+        {
+            var component = components[i];
+            if (component.Kind is DeclaredParameterComponentKind.Trainable
+                or DeclaredParameterComponentKind.Buffer)
+            {
+                if (component.Tensor is { Length: > 0 } tensor) visit(tensor);
+                continue;
+            }
+
+            if (component.Layer is LayerBase<T> child && !IsSubLayerParameterFrozen(child))
+                child.VisitExistingParameterTensors(visit);
+        }
+    }
+
     private IEnumerable<ParameterChunk<T>> EnumerateParameterStateChunks(
         string stablePrefix,
         bool includeChildren)
@@ -9291,7 +9319,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// True when <paramref name="subLayer"/> has been frozen via
     /// <see cref="FreezeSubLayerParameters"/> and so contributes nothing to this layer's parameters.
     /// </summary>
-    protected bool IsSubLayerParameterFrozen(ILayer<T>? subLayer)
+    protected internal bool IsSubLayerParameterFrozen(ILayer<T>? subLayer)
     {
         if (subLayer is null || _frozenSubLayers is null) return false;
         for (int i = 0; i < _frozenSubLayers.Count; i++)

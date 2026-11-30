@@ -705,7 +705,13 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                     DisposeInternalCoordinatorTensor(slot, invalidateResidentWeight: true);
                 }
 
-                slot = new Tensor<T>(parameter._shape);
+                // The slot persists across steps, so it must not be owned by whatever TensorScope is active
+                // (the last micro-batch scope would free it at the end of this step while the map still holds it).
+                using (AiDotNet.Tensors.Engines.TensorScope.Suspend())
+                {
+                    slot = new Tensor<T>(parameter._shape);
+                }
+
                 _persistentGradSlots[parameter] = slot;
             }
 

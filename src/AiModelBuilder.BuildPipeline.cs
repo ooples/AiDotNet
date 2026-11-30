@@ -903,7 +903,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 if (fallbackPerRow)
                 {
-                    consumer(StackSingleRowTeacher(input, rows));
+                    // The stacked tensor is created here and only borrowed by the consumer (the dense path clones it,
+                    // the sparse path extracts its own top-K tensors), so release it once the consumer returns.
+                    var stacked = StackSingleRowTeacher(input, rows);
+                    try
+                    {
+                        consumer(stacked);
+                    }
+                    finally
+                    {
+                        stacked.Dispose();
+                    }
                 }
             };
 
@@ -5905,6 +5915,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     int epochs = finalOptimizer.GetOptions()?.MaxIterations ?? 100;
                     optimizationResult = TrainTensorNeuralNetworkRows(model, neuralNetwork, neuralX, neuralY, epochs, epochBridge, finalOptimizer);
+                    // Direct training reports no evaluation, so configured regression/classification metrics would
+                    // have nothing to score: evaluate the trained model on the existing train/validation/test splits.
+                    int featureCount = InputHelper<T, TInput>.GetInputSize(XTrain);
+                    var trainEval = BuildDirectBranchDatasetResult(model, XTrain, yTrain, featureCount);
+                    if (trainEval is not null)
+                    {
+                        optimizationResult.TrainingResult = trainEval;
+                        optimizationResult.ValidationResult =
+                            BuildDirectBranchDatasetResult(model, XVal, yVal, featureCount) ?? trainEval;
+                        optimizationResult.TestResult =
+                            BuildDirectBranchDatasetResult(model, XTest, yTest, featureCount) ?? trainEval;
+                    }
                 }
                 // Register the per-epoch driver so the optimizer's internal epoch loop streams
                 // metrics to the monitor and consults user callbacks. Scoped to this Optimize

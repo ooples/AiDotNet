@@ -46,11 +46,20 @@ internal static class OnlineValidationAttestation
 
     /// <summary>Records a successful ONLINE validation of <paramref name="licenseKey"/>. Best-effort: an IO failure
     /// never breaks the validation that just succeeded.</summary>
-    public static void Record(string licenseKey)
+    public static void Record(string licenseKey) => RecordUnlessRevoked(licenseKey);
+
+    /// <summary>
+    /// Records a successful online validation unless a revocation for the key has been recorded in the meantime.
+    /// The revocation check runs under the receipt lock, and a revocation always records its denial before it
+    /// invalidates the receipt, so a validation that passed its revocation check earlier can never write a receipt
+    /// after a concurrent revocation has invalidated it.
+    /// </summary>
+    /// <returns>False only when a recorded revocation blocked the receipt; IO failures stay best-effort (true).</returns>
+    internal static bool RecordUnlessRevoked(string licenseKey)
     {
         if (string.IsNullOrWhiteSpace(licenseKey))
         {
-            return;
+            return true;
         }
 
         try
@@ -63,6 +72,11 @@ internal static class OnlineValidationAttestation
             using var mutex = AcquireReceiptMutex(path);
             lock (FileLock)
             {
+                if (OnlineLicenseServices.HasRecordedRevocation(licenseKey))
+                {
+                    return false;
+                }
+
                 if (!string.IsNullOrEmpty(dir))
                 {
                     Directory.CreateDirectory(dir);
@@ -76,6 +90,8 @@ internal static class OnlineValidationAttestation
             System.Diagnostics.Trace.TraceWarning(
                 "OnlineValidationAttestation: failed to record: " + ex.GetType().Name + ": " + ex.Message);
         }
+
+        return true;
     }
 
     /// <summary>Returns true when a valid, machine-matched, key-matched attestation exists whose timestamp is within

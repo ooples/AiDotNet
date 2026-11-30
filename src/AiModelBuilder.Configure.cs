@@ -1378,7 +1378,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _memorySettingsBeforeBuilder = (checkpointingTarget, checkpointingTarget.CaptureMemorySettings());
         }
 
-        checkpointingTarget.RetainLastStepGradients = _memoryConfig.RetainLastStepGradients;
+        // Null keeps the model's size-capped default; only an explicit value overrides it.
+        checkpointingTarget.RetainLastStepGradients = _memoryConfig.RetainLastStepGradients ?? true;
         checkpointingTarget.DropGpuActivationCacheEachStep = _memoryConfig.DropGpuActivationCacheEachStep;
 
         if (_memoryConfig.UseGradientCheckpointing)

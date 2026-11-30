@@ -1325,22 +1325,29 @@ def execute_kd_workload(
 
         compiled_kd_fn, student_train_mode = maybe_compile_module(_student_resp_kd_step, args.mode, device)
 
-    def run_train_step(apply_update: bool = True) -> None:
+    def run_forward_backward() -> None:
         optimizer.zero_grad(set_to_none=True)
         _mark_cudagraph_step()
         with build_autocast_ctx(device, args.precision):
             loss = compiled_kd_fn(train_x, train_y)
-
         loss.backward()
+
+    def finish_train_step(apply_update: bool) -> None:
         torch.nn.utils.clip_grad_norm_(params_list, max_norm=1.0, foreach=True)
         if apply_update:
             optimizer.step()
         else:
             optimizer.zero_grad(set_to_none=True)
 
+    def run_train_step(apply_update: bool = True) -> None:
+        run_forward_backward()
+        finish_train_step(apply_update)
+
     probe_commits_update = args.warmup > 0
+    # Only a failure before any optimizer write (compilation, forward or backward) falls back to eager and retries.
+    # An exception from clipping or optimizer.step() propagates: retrying it could apply a second partial update.
     try:
-        run_train_step(apply_update=probe_commits_update)
+        run_forward_backward()
         sync_device(device)
     except Exception as exc:
         if device.type == "cuda":
@@ -1363,8 +1370,10 @@ def execute_kd_workload(
                 return compute_response_kd_loss(student(x), tl, y, temperature, alpha)
             compiled_kd_fn = _eager_resp_fallback
         student_train_mode = f"cpu-train-fallback({type(exc).__name__})"
-        run_train_step(apply_update=probe_commits_update)
+        run_forward_backward()
         sync_device(device)
+    finish_train_step(probe_commits_update)
+    sync_device(device)
 
     remaining_warmup = args.warmup - 1 if probe_commits_update else 0
     train_summary = measure_raw_action(device, remaining_warmup, args.steps, run_train_step)
@@ -1374,11 +1383,9 @@ def execute_kd_workload(
     if not math.isfinite(final_eval_loss):
         raise RuntimeError(f"Adversarial Gate 10 violation in '{workload_id}': non-finite final eval loss.")
 
-    train_mode = (
-        student_train_mode
-        if student_train_mode == teacher_compile_tag
-        else f"{student_train_mode}+teacher={teacher_compile_tag}"
-    )
+    # The timed step is the jointly compiled KD function, which calls the teacher itself; its compilation result is
+    # the training route. teacher_compile_tag describes only the separate teacher inference probe (a diagnostic).
+    train_mode = student_train_mode
     compile_tag = infer_mode if infer_mode == train_mode else f"infer={infer_mode};train={train_mode}"
     arch_label = (
         f"CausalTransformerLM-KD-SparseTopK{sparse_k}({teacher_blocks}L->{student_blocks}L)"
@@ -1424,7 +1431,7 @@ def execute_kd_workload(
         "final_eval_loss": final_eval_loss,
         "managed_alloc_bytes_per_step": 0.0,
         "notes": (
-            f"TeacherParams={teacher_params}; teacher_compile={teacher_compile_tag}; compile={compile_tag}; "
+            f"TeacherParams={teacher_params}; teacher_inference_probe={teacher_compile_tag}; compile={compile_tag}; "
             f"triton={HAS_TRITON}; fused_adamw={use_fused_adamw}; foreach_clip=True; T={temperature}; alpha={alpha}"
         ),
     }
