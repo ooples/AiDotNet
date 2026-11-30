@@ -147,8 +147,11 @@ public class TrainingMonitorDashboardWebServerTests
         {
             rebound.Headers.Host = "attacker.example:" + port.ToString(System.Globalization.CultureInfo.InvariantCulture);
             using var response = await Http.SendAsync(rebound);
-            // Refused by the server (403) or, on Windows, by http.sys before it (400 invalid host name).
-            Assert.Contains(response.StatusCode, new[] { HttpStatusCode.Forbidden, HttpStatusCode.BadRequest });
+            // The dashboard returns 403 if it receives the request. The listener can reject it earlier:
+            // HTTP.sys rejects an invalid host with 400, and the Unix listener returns 404 for an unmatched prefix.
+            var listenerRejection = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(
+                System.Runtime.InteropServices.OSPlatform.Windows) ? HttpStatusCode.BadRequest : HttpStatusCode.NotFound;
+            Assert.Contains(response.StatusCode, new[] { HttpStatusCode.Forbidden, listenerRejection });
         }
         using (var local = await Http.GetAsync(url + "api/sessions"))
             Assert.Equal(HttpStatusCode.OK, local.StatusCode);

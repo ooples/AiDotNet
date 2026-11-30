@@ -32,7 +32,7 @@
 | Neural network architectures | **1,400+** |
 | Classical ML algorithms | **390+** |
 | Computer vision models | **650+** |
-| Language models | **430+** |
+| Language models | **440+** |
 | Audio models | **340+** |
 | Video models | **180+** |
 | Time-series models | **130+** |
