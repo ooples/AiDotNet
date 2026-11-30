@@ -37,6 +37,27 @@ internal static class DistillationTensorEngineBridge<T>
         double temperature,
         double alpha);
 
+    internal delegate Tensor<T> DistillationKlCeComponentsDelegate(
+        IEngine engine,
+        Tensor<T> studentLogits,
+        Tensor<T> teacherLogits,
+        Tensor<T>? trueTargets,
+        Tensor<int>? trueTargetIndices,
+        double temperature,
+        double alpha,
+        Tensor<T>? componentAccumulator);
+
+    internal delegate Tensor<T> SparseTopKTailLossComponentsDelegate(
+        IEngine engine,
+        Tensor<T> studentLogits,
+        Tensor<T> teacherTopProbs,
+        Tensor<int> teacherTopIndices,
+        Tensor<T>? trueTargets,
+        Tensor<int>? trueTargetIndices,
+        double temperature,
+        double alpha,
+        Tensor<T>? componentAccumulator);
+
     internal delegate ValueTuple<Tensor<T>, Tensor<int>> TemperatureSoftmaxTopKDelegate(
         IEngine engine,
         Tensor<T> logits,
@@ -57,6 +78,10 @@ internal static class DistillationTensorEngineBridge<T>
     private static readonly DistillationKlCeDelegate? s_interfaceKlCe;
     private static readonly SparseTopKTailLossDelegate? s_interfaceSparseTopK;
     private static readonly TemperatureSoftmaxTopKDelegate? s_interfaceTempSoftmaxTopK;
+    // The engine overloads that also report the loss components from the fused kernel (AiDotNet.Tensors with
+    // DistillationLossComponents); absent on older packages, where the components are composed from engine ops.
+    private static readonly DistillationKlCeComponentsDelegate? s_interfaceKlCeComponents;
+    private static readonly SparseTopKTailLossComponentsDelegate? s_interfaceSparseTopKComponents;
 
     private static readonly Type s_cpuEngineType = typeof(CpuEngine);
     private static readonly Type s_gpuEngineType = typeof(DirectGpuTensorEngine);
@@ -78,7 +103,20 @@ internal static class DistillationTensorEngineBridge<T>
             typeof(IEngine),
             "TensorTemperatureSoftmaxTopK",
             parameterCount: 3);
+
+        s_interfaceKlCeComponents = TryBindDelegate<DistillationKlCeComponentsDelegate>(
+            typeof(IEngine),
+            "TensorDistillationKlCrossEntropy",
+            parameterCount: 7);
+
+        s_interfaceSparseTopKComponents = TryBindDelegate<SparseTopKTailLossComponentsDelegate>(
+            typeof(IEngine),
+            "TensorSparseTopKTailDistillationLoss",
+            parameterCount: 8);
     }
+
+    /// <summary>Whether the engine computes the loss components inside its fused distillation kernels.</summary>
+    internal static bool HasFusedLossComponents => s_interfaceKlCeComponents is not null && s_interfaceSparseTopKComponents is not null;
 
     internal static bool HasEngineKlCrossEntropy => s_interfaceKlCe is not null;
     internal static bool HasEngineSparseTopKTail => s_interfaceSparseTopK is not null;
@@ -95,13 +133,15 @@ internal static class DistillationTensorEngineBridge<T>
         Tensor<T>? trueTargets = null,
         Tensor<int>? trueTargetIndices = null,
         double temperature = 1.0,
-        double alpha = 0.0)
+        double alpha = 0.0,
+        Tensor<T>? componentAccumulator = null)
     {
         if (engine is null) throw new ArgumentNullException(nameof(engine));
         if (studentLogits is null) throw new ArgumentNullException(nameof(studentLogits));
         if (teacherLogits is null) throw new ArgumentNullException(nameof(teacherLogits));
         ValidateHyperparameters(temperature, alpha);
         ValidateMatchingLogitShapes(studentLogits, teacherLogits, out int rows, out int cols);
+        ValidateComponentAccumulator(componentAccumulator);
 
         bool hasDenseOrFloatTargets = trueTargets is not null && trueTargets.Length > 0;
         bool hasIntIndices = trueTargetIndices is not null && trueTargetIndices.Length > 0;
@@ -134,10 +174,20 @@ internal static class DistillationTensorEngineBridge<T>
                     }
                 }
             }
-            return klCe(engine, stu2D, tea2D, forwardedTargets, forwardedIndices, temperature, effectiveAlpha);
+            if (componentAccumulator is not null && s_interfaceKlCeComponents is { } klCeComponents)
+                return klCeComponents(engine, stu2D, tea2D, forwardedTargets, forwardedIndices, temperature, effectiveAlpha, componentAccumulator);
+            var fusedLoss = klCe(engine, stu2D, tea2D, forwardedTargets, forwardedIndices, temperature, effectiveAlpha);
+            if (componentAccumulator is not null)
+            {
+                AccumulateFullComponentsComposed(
+                    engine, stu2D, tea2D, fusedLoss, rows, cols, temperature, effectiveAlpha,
+                    labeled: effectiveAlpha > 0.0 && (forwardedTargets is not null || forwardedIndices is not null),
+                    componentAccumulator);
+            }
+            return fusedLoss;
         }
 
-        return DistillationKlCrossEntropyFallback(
+        var loss = DistillationKlCrossEntropyFallback(
             engine,
             studentLogits,
             teacherLogits,
@@ -148,6 +198,13 @@ internal static class DistillationTensorEngineBridge<T>
             temperature,
             effectiveAlpha,
             hasLabels);
+        if (componentAccumulator is not null)
+        {
+            AccumulateFullComponentsComposed(
+                engine, ReshapeTo2D(engine, studentLogits, rows, cols), ReshapeTo2D(engine, teacherLogits, rows, cols),
+                loss, rows, cols, temperature, effectiveAlpha, labeled: effectiveAlpha > 0.0, componentAccumulator);
+        }
+        return loss;
     }
 
     /// <summary>
@@ -162,7 +219,8 @@ internal static class DistillationTensorEngineBridge<T>
         Tensor<int>? trueTargetIndices = null,
         double temperature = 1.0,
         double alpha = 0.0,
-        Tensor<int>? precomputedFlatTopIndices = null)
+        Tensor<int>? precomputedFlatTopIndices = null,
+        Tensor<T>? componentAccumulator = null)
     {
         if (engine is null) throw new ArgumentNullException(nameof(engine));
         if (studentLogits is null) throw new ArgumentNullException(nameof(studentLogits));
@@ -186,6 +244,7 @@ internal static class DistillationTensorEngineBridge<T>
                 nameof(teacherTopProbs));
         }
 
+        ValidateComponentAccumulator(componentAccumulator);
         bool hasDenseOrFloatTargets = trueTargets is not null && trueTargets.Length > 0;
         bool hasIntIndices = trueTargetIndices is not null && trueTargetIndices.Length > 0;
         bool hasLabels = hasDenseOrFloatTargets || hasIntIndices;
@@ -220,7 +279,13 @@ internal static class DistillationTensorEngineBridge<T>
                     }
                 }
             }
-            return sparseFn(
+            if (componentAccumulator is not null && s_interfaceSparseTopKComponents is { } sparseComponents)
+            {
+                return sparseComponents(
+                    engine, stu2D, probs2D, idx2D, forwardedTargets, forwardedIndices, temperature, effectiveAlpha,
+                    componentAccumulator);
+            }
+            var fusedLoss = sparseFn(
                 engine,
                 stu2D,
                 probs2D,
@@ -229,9 +294,17 @@ internal static class DistillationTensorEngineBridge<T>
                 forwardedIndices,
                 temperature,
                 effectiveAlpha);
+            if (componentAccumulator is not null)
+            {
+                AccumulateSparseComponentsComposed(
+                    engine, stu2D, probs2D, idx2D, fusedLoss, rows, cols, k, temperature, effectiveAlpha,
+                    labeled: effectiveAlpha > 0.0 && (forwardedTargets is not null || forwardedIndices is not null),
+                    componentAccumulator);
+            }
+            return fusedLoss;
         }
 
-        return SparseTopKTailDistillationLossFallback(
+        var sparseLoss = SparseTopKTailDistillationLossFallback(
             engine,
             studentLogits,
             teacherTopProbs,
@@ -245,6 +318,16 @@ internal static class DistillationTensorEngineBridge<T>
             temperature,
             effectiveAlpha,
             hasLabels);
+        if (componentAccumulator is not null)
+        {
+            var idxRows = teacherTopIndices.Rank == 2 && teacherTopIndices.Shape[0] == rows && teacherTopIndices.Shape[1] == k
+                ? teacherTopIndices
+                : teacherTopIndices.Reshape(new[] { rows, k });
+            AccumulateSparseComponentsComposed(
+                engine, ReshapeTo2D(engine, studentLogits, rows, cols), ReshapeTo2D(engine, teacherTopProbs, rows, k), idxRows,
+                sparseLoss, rows, cols, k, temperature, effectiveAlpha, labeled: effectiveAlpha > 0.0, componentAccumulator);
+        }
+        return sparseLoss;
     }
 
     /// <summary>
@@ -622,6 +705,132 @@ internal static class DistillationTensorEngineBridge<T>
 
         throw new ArgumentException(
             $"Distillation hard targets must have shape [{rows}, {cols}] (dense/one-hot) or length {rows} (class indices).");
+    }
+
+    private static void ValidateComponentAccumulator(Tensor<T>? componentAccumulator)
+    {
+        if (componentAccumulator is not null
+            && (componentAccumulator.Rank != 1 || componentAccumulator.Length != DistillationComponentSlots.Count))
+        {
+            throw new ArgumentException(
+                $"The distillation component accumulator must be a rank-1 tensor of length {DistillationComponentSlots.Count}.",
+                nameof(componentAccumulator));
+        }
+    }
+
+    // The loss blends (1 - alpha) * soft + alpha * hard, so with the soft sum known the hard sum follows from the loss
+    // itself: hardSum = (rows * loss - (1 - alpha) * softSum) / alpha.
+    private static Tensor<T> HardSumFromBlend(IEngine engine, Tensor<T> loss, Tensor<T> softSum, int rows, double alpha)
+        => engine.TensorMultiplyScalar(
+            engine.TensorSubtract(
+                engine.TensorMultiplyScalar(engine.Reshape(loss, new[] { 1 }), NumOps.FromDouble(rows)),
+                engine.TensorMultiplyScalar(softSum, NumOps.FromDouble(1.0 - alpha))),
+            NumOps.FromDouble(1.0 / alpha));
+
+    // Components composed from engine ops for an engine without the fused component overload. Every op stays on the
+    // engine (device-resident on a GPU engine, recorded under GraphMode), so no host read happens per step either.
+    private static void AccumulateFullComponentsComposed(
+        IEngine engine,
+        Tensor<T> stu2D,
+        Tensor<T> tea2D,
+        Tensor<T> loss,
+        int rows,
+        int cols,
+        double temperature,
+        double alpha,
+        bool labeled,
+        Tensor<T> accumulator)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var softLoss = labeled ? DistillationKlCrossEntropy(engine, stu2D, tea2D, null, null, temperature, 0.0) : loss;
+        var softSum = engine.TensorMultiplyScalar(engine.Reshape(softLoss, new[] { 1 }), NumOps.FromDouble(rows));
+        var hardSum = labeled ? HardSumFromBlend(engine, loss, softSum, rows, alpha) : null;
+
+        var teacherLogProbs = engine.TensorLogSoftmax(engine.TensorMultiplyScalar(tea2D, NumOps.FromDouble(1.0 / temperature)), 1);
+        var entropy = engine.TensorNegate(engine.ReduceSum(
+            engine.TensorMultiply(engine.TensorExp(teacherLogProbs), teacherLogProbs), new[] { 0, 1 }, keepDims: false));
+
+        var shape = new[] { rows, cols };
+        var studentAtMax = engine.TensorEquals(stu2D, engine.TensorBroadcastTo(engine.ReduceMax(stu2D, new[] { 1 }, keepDims: true), shape));
+        var teacherAtMax = engine.TensorEquals(tea2D, engine.TensorBroadcastTo(engine.ReduceMax(tea2D, new[] { 1 }, keepDims: true), shape));
+        var agreeRows = engine.ReduceMax(engine.TensorMultiply(studentAtMax, teacherAtMax), new[] { 1 }, keepDims: false);
+        var agreement = engine.ReduceSum(engine.Reshape(agreeRows, new[] { rows }), new[] { 0 }, keepDims: false);
+
+        AddComposedComponents(engine, softSum, hardSum, entropy, agreement, rows, accumulator);
+    }
+
+    private static void AccumulateSparseComponentsComposed(
+        IEngine engine,
+        Tensor<T> stu2D,
+        Tensor<T> probs2D,
+        Tensor<int> idx2D,
+        Tensor<T> loss,
+        int rows,
+        int cols,
+        int k,
+        double temperature,
+        double alpha,
+        bool labeled,
+        Tensor<T> accumulator)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var softLoss = labeled
+            ? SparseTopKTailDistillationLoss(engine, stu2D, probs2D, idx2D, null, null, temperature, 0.0)
+            : loss;
+        var softSum = engine.TensorMultiplyScalar(engine.Reshape(softLoss, new[] { 1 }), NumOps.FromDouble(rows));
+        var hardSum = labeled ? HardSumFromBlend(engine, loss, softSum, rows, alpha) : null;
+
+        // Entropy of the (K + 1)-outcome teacher distribution: the top-K probabilities plus the remaining tail mass.
+        var zeroTop = Tensor<T>.CreateDefault(new[] { rows, k }, NumOps.Zero);
+        var oneTop = Tensor<T>.CreateDefault(new[] { rows, k }, NumOps.One);
+        var safeTop = engine.TensorWhere(engine.TensorGreaterThan(probs2D, zeroTop), probs2D, oneTop);
+        var entropy = engine.TensorNegate(engine.ReduceSum(
+            engine.TensorMultiply(probs2D, engine.TensorLog(safeTop)), new[] { 0, 1 }, keepDims: false));
+        if (k < cols)
+        {
+            var zeroRow = Tensor<T>.CreateDefault(new[] { rows, 1 }, NumOps.Zero);
+            var oneRow = Tensor<T>.CreateDefault(new[] { rows, 1 }, NumOps.One);
+            var tail = engine.TensorMax(
+                engine.TensorAddScalar(engine.TensorNegate(engine.ReduceSum(probs2D, new[] { 1 }, keepDims: true)), NumOps.One),
+                zeroRow);
+            var safeTail = engine.TensorWhere(engine.TensorGreaterThan(tail, zeroRow), tail, oneRow);
+            entropy = engine.TensorSubtract(entropy, engine.ReduceSum(
+                engine.TensorMultiply(tail, engine.TensorLog(safeTail)), new[] { 0, 1 }, keepDims: false));
+        }
+
+        // Teacher top-1 = the first top-K column with the row's largest probability; the student agrees when its logit
+        // at that class equals its row maximum.
+        var bestColumn = engine.Reshape(engine.TensorArgMax(probs2D, 1), new[] { rows });
+        var topRowBase = engine.TensorArange<int>(0.0, (double)rows * k, k);
+        var bestClass = engine.TensorGather(engine.Reshape(idx2D, new[] { rows * k }), engine.TensorAdd(topRowBase, bestColumn), 0);
+        var studentRowBase = engine.TensorArange<int>(0.0, (double)rows * cols, cols);
+        var studentAtBest = engine.TensorGather(engine.Reshape(stu2D, new[] { rows * cols }), engine.TensorAdd(studentRowBase, bestClass), 0);
+        var studentMax = engine.Reshape(engine.ReduceMax(stu2D, new[] { 1 }, keepDims: false), new[] { rows });
+        var agreement = engine.ReduceSum(engine.TensorEquals(studentAtBest, studentMax), new[] { 0 }, keepDims: false);
+
+        AddComposedComponents(engine, softSum, hardSum, entropy, agreement, rows, accumulator);
+    }
+
+    private static void AddComposedComponents(
+        IEngine engine,
+        Tensor<T> softSum,
+        Tensor<T>? hardSum,
+        Tensor<T> entropy,
+        Tensor<T> agreement,
+        int rows,
+        Tensor<T> accumulator)
+    {
+        var one = new[] { 1 };
+        var parts = new[]
+        {
+            engine.Reshape(softSum, one),
+            hardSum is null ? new Tensor<T>(new[] { NumOps.Zero }, one) : engine.Reshape(hardSum, one),
+            engine.Reshape(entropy, one),
+            engine.Reshape(agreement, one),
+            new Tensor<T>(new[] { NumOps.FromDouble(rows) }, one),
+            new Tensor<T>(new[] { hardSum is null ? NumOps.Zero : NumOps.FromDouble(rows) }, one),
+        };
+        engine.TensorAddInPlace(accumulator, engine.TensorConcatenate(parts, 0));
     }
 
     private static Tensor<T> ReshapeTo2D(IEngine engine, Tensor<T> tensor, int rows, int cols)

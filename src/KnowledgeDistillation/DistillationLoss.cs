@@ -107,7 +107,8 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
             trueTargets: trueLabelsBatch,
             trueTargetIndices: trueLabelIndices,
             temperature: Temperature,
-            alpha: Alpha);
+            alpha: Alpha,
+            componentAccumulator: ComponentAccumulator);
     }
 
     public override T ComputeLoss(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null)
