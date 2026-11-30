@@ -97,6 +97,7 @@ class ScheduleTests(unittest.TestCase):
             ("mobilenetv2", ["--batch-size", "32"], [("train", 32), ("inference", 1), ("inference", 8), ("inference", 16)]),
             ("vit", ["--inference-batches", "1,128"], [("train", 64), ("inference", 1), ("inference", 128)]),
             ("ddpm", ["--batch-size", "2", "--inference-batches", "4,1"], [("train", 2), ("inference", 4), ("inference", 1)]),
+            ("faster-rcnn", ["--batch-size", "1", "--inference-batches", "1"], [("train", 1), ("inference", 1)]),
         ]
         for model, flags, expected in cases:
             with self.subTest(model=model):
@@ -109,6 +110,8 @@ class ScheduleTests(unittest.TestCase):
         cases = [
             ["--batch-size", "32"], ["--models", "families", "--batch-size", "32"],
             ["--models", "cnn", "vit", "--batch-size", "32"], ["--models", "vit", "--batch-size", "0"],
+            *[["--models", model, "--batch-size", "2"] for model in ("hifigan-v1", "gat", "faster-rcnn")],
+            ["--models", "faster-rcnn", "--inference-batches", "1,2"],
             *[["--models", "vit", "--inference-batches", value] for value in ("1,1", "1,0", "1,x", "")],
             *[["--models", "cnn", "--batch-size", "32", mode, "."] for mode in ("--resume", "--summarize", "--scale")],
             ["--models", "cnn", "--batch-size", "32", "--classical"],
