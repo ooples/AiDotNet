@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Validation;
+#if !AIDN_LEGACY_TFM
+using TensorPrimitives = System.Numerics.Tensors.TensorPrimitives;
+#endif
 
 namespace AiDotNet.DistributedTraining;
 
@@ -1002,6 +1005,20 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
                     $"All vectors must have the same length. Vector 0 has length {length}, but vector {i} has length {vectors[i].Length}.");
             }
         }
+#if !AIDN_LEGACY_TFM
+        if (typeof(T) == typeof(float) && vectors.Count >= 2 && operation is ReductionOperation.Sum or ReductionOperation.Average)
+        {
+            // Inputs are per-rank snapshots. Vectorize across elements while preserving the scalar rank order.
+            var reduced = new Vector<float>(length);
+            var output = reduced.AsWritableSpan();
+            TensorPrimitives.Add(((Vector<float>)(object)vectors[0]).AsSpan(), ((Vector<float>)(object)vectors[1]).AsSpan(), output);
+            for (int rank = 2; rank < vectors.Count; rank++)
+                TensorPrimitives.Add(output, ((Vector<float>)(object)vectors[rank]).AsSpan(), output);
+            if (operation == ReductionOperation.Average)
+                TensorPrimitives.Divide(output, (float)vectors.Count, output);
+            return (Vector<T>)(object)reduced;
+        }
+#endif
         var result = new T[length];
 
         for (int i = 0; i < length; i++)
