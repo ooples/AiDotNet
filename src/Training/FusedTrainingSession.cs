@@ -543,6 +543,9 @@ internal sealed class FusedTrainingSession<T>
 
         bool verifyPersistence = !isDistributed && ((!_persistenceVerified && !IsCommitted)
             || ++_stepsSincePersistenceCheck >= PersistenceRecheckInterval);
+        // A layer that rebound a parameter field without advancing the parameter-surface epoch is invisible to the
+        // step's cached parameter list; collecting afresh here rebinds it before this step updates the dead tensor.
+        if (verifyPersistence) CompiledTapeTrainingStep<T>.RequireFreshParameterCollection();
         // Once a replay has been seen to update the live tensors, every later replay runs the same plan, so a
         // periodic re-check only has to confirm the plan still trains the model's live tensors -- a host-side
         // comparison (ConfiguredPlanTrainsLiveParameters). The numeric probe below costs a slice, a copy and a

@@ -3720,7 +3720,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         ILayer<T> Reconstruct(LayerBase<T> sourceLayer)
         {
             var metadata = CaptureLayerConstructionValuesForClone(sourceLayer);
-            return DeserializationHelper.CreateLayerFromType<T>(
+            // The clone shares the source's trained tensors next, so build structure only.
+            return DeserializationHelper.CreateLayerStructureFromType<T>(
                 GetPersistentLayerTypeName(sourceLayer),
                 sourceLayer.GetInputShape(),
                 sourceLayer.GetOutputShape(),
@@ -7893,7 +7894,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // so the recycling fires ONLY for the arena THIS Predict created for THIS inference
         // forward — never an outer training/composite arena (whose live tape/step tensors a
         // mid-forward Reset would corrupt). Save/restore makes it nesting-safe.
-        using var arena = TensorArena.Create();
+        // Nested inside another arena (training and the optimizer's per-epoch evaluation both run under one), an arena
+        // does not pool its buffers on Dispose unless told to, so every call re-allocated its intermediates fresh and
+        // left them to the collector. The output is detached below, so the only arena tensors that outlive this call
+        // are ones a layer keeps for a later call; a model whose layers keep none (ReleasesPredictResults) pools.
+        using var arena = TensorArena.Create(poolWhenNested: ReleasesPredictResults);
         var prevRecycle = ExchangeRecycleArena(InferenceArenaSettings.RecycleLayerScratch ? arena : null);
         Tensor<T> output;
         try
@@ -8106,16 +8111,85 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // (e.g. by eagerly releasing intermediate buffers between
         // Executes) is the prerequisite for safely re-enabling compile-
         // by-default on chunked dispatch.
-        for (int chunkIdx = 0; chunkIdx < nChunks; chunkIdx++)
+        // A model whose Predict keeps nothing from its input (ReleasesPredictResults) takes its chunks through two
+        // buffers the network keeps between calls, one for full-size chunks and one for the tail: a fresh contiguous
+        // copy per chunk was a whole extra copy of the input on every call, and evaluation calls this every iteration.
+        // Each chunk's output is copied straight into the result, so no per-chunk outputs are held for a concatenate.
+        // Host engines only: a GPU engine caches device copies of host data by array, and may still be reading the
+        // previous chunk's upload, so rewriting one array in place is not safe there. The buffers are per thread, not
+        // per network (each evaluated snapshot is its own network, and a clone would copy a network's tensor fields),
+        // and are taken out for the call, so a nested call allocates its own.
+        bool reuseChunkBuffers = ReleasesPredictResults && input.IsContiguous && !input.HasPendingGpuData
+            && Engine is not DirectGpuTensorEngine;
+        if (!reuseChunkBuffers)
         {
-            int start = chunkIdx * batchSize;
-            int end = Math.Min(start + batchSize, n);
-            var chunk = SliceAlongAxis0(input, start, end);
-            perChunkOutputs[chunkIdx] = Predict(chunk);
+            for (int chunkIdx = 0; chunkIdx < nChunks; chunkIdx++)
+            {
+                int start = chunkIdx * batchSize;
+                int end = Math.Min(start + batchSize, n);
+                perChunkOutputs[chunkIdx] = Predict(SliceAlongAxis0(input, start, end));
+            }
+            return Tensor<T>.Concatenate(perChunkOutputs, axis: 0);
         }
 
-        return Tensor<T>.Concatenate(perChunkOutputs, axis: 0);
+        var fullBuffer = t_predictChunkBuffer; t_predictChunkBuffer = null;
+        var tailBuffer = t_predictTailBuffer; t_predictTailBuffer = null;
+        try
+        {
+            Tensor<T>? result = null;
+            int resultRowSize = 0;
+            for (int chunkIdx = 0; chunkIdx < nChunks; chunkIdx++)
+            {
+                int start = chunkIdx * batchSize;
+                int end = Math.Min(start + batchSize, n);
+                var chunk = end - start == batchSize
+                    ? CopyRowsInto(ref fullBuffer, input, start, end)
+                    : CopyRowsInto(ref tailBuffer, input, start, end);
+                var output = Predict(chunk);
+                if (result is null)
+                {
+                    if (output.Rank == 0 || output.Shape[0] != end - start || !output.IsContiguous
+                        || output.HasPendingGpuData)
+                    {
+                        // An output not laid out one row per sample: collect the chunks and concatenate them.
+                        perChunkOutputs[chunkIdx] = output.Clone();
+                        for (int rest = chunkIdx + 1; rest < nChunks; rest++)
+                        {
+                            int restStart = rest * batchSize;
+                            perChunkOutputs[rest] = Predict(SliceAlongAxis0(input, restStart, Math.Min(restStart + batchSize, n)));
+                        }
+                        return Tensor<T>.Concatenate(perChunkOutputs, axis: 0);
+                    }
+                    var resultShape = output.Shape.ToArray();
+                    resultShape[0] = n;
+                    result = new Tensor<T>(resultShape);
+                    resultRowSize = output.Length / output.Shape[0];
+                }
+                else if (output.Rank != result.Rank || output.Length != (end - start) * resultRowSize || !output.IsContiguous
+                    || output.HasPendingGpuData)
+                {
+                    throw new InvalidOperationException(
+                        "PredictInBatches: a chunk's output is not laid out like the first chunk's.");
+                }
+                using (var outputKeep = new KeepAliveScope(output))
+                using (var resultKeep = new KeepAliveScope(result))
+                {
+                    output.AsSpanUnmarked().Slice(0, (end - start) * resultRowSize)
+                        .CopyTo(result.AsWritableSpanUnmarked().Slice(start * resultRowSize, (end - start) * resultRowSize));
+                }
+            }
+            return result ?? Tensor<T>.Concatenate(perChunkOutputs, axis: 0);
+        }
+        finally
+        {
+            t_predictChunkBuffer = fullBuffer;
+            t_predictTailBuffer = tailBuffer;
+        }
     }
+
+    // Input chunk buffers PredictInBatches reuses between calls on this thread (see there).
+    [ThreadStatic] private static Tensor<T>? t_predictChunkBuffer;
+    [ThreadStatic] private static Tensor<T>? t_predictTailBuffer;
 
     /// <summary>
     /// Streaming chunked inference: splits <paramref name="input"/> along axis 0 into
@@ -9894,6 +9968,39 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// storage observe a strict copy of the slice, not a strided view into
     /// the parent.
     /// </summary>
+    // Copies rows [start, end) of a contiguous host tensor into a buffer of that shape, allocating it on first use.
+    private static Tensor<T> CopyRowsInto(ref Tensor<T>? buffer, Tensor<T> input, int start, int end)
+    {
+        if (buffer is null || !HasRowsShape(buffer, input, end - start))
+        {
+            var shape = input.Shape.ToArray();
+            shape[0] = end - start;
+            // The buffer outlives the caller's TensorScope (it is kept for the next call), so the scope must not own it.
+            using (TensorScope.Suspend())
+            {
+                buffer = new Tensor<T>(shape);
+            }
+        }
+
+        int rowSize = input.Length / input.Shape[0];
+        using (var inputKeep = new KeepAliveScope(input))
+        using (var bufferKeep = new KeepAliveScope(buffer))
+        {
+            input.AsSpanUnmarked().Slice(start * rowSize, (end - start) * rowSize).CopyTo(buffer.AsWritableSpanUnmarked());
+        }
+        InferenceWeightCache.Invalidate(buffer.GetLiveBackingArrayOrNull());
+        return buffer;
+    }
+
+    // Whether buffer is shaped [rows, input's trailing dims...].
+    private static bool HasRowsShape(Tensor<T> buffer, Tensor<T> input, int rows)
+    {
+        if (buffer.Rank != input.Rank || buffer.Shape[0] != rows) return false;
+        for (int d = 1; d < input.Rank; d++)
+            if (buffer.Shape[d] != input.Shape[d]) return false;
+        return true;
+    }
+
     private static Tensor<T> SliceAlongAxis0(Tensor<T> input, int start, int end)
     {
         return input.Slice(axis: 0, start: start, end: end).Contiguous();
@@ -22982,7 +23089,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // crossed its readiness boundary. Normalize that generated alias view before creating the
         // destination or comparing either graph, so cloning follows the graph inference executes.
         ReconcileCanonicalNestedNetworkLayerViews();
-        var copy = CreateNewInstance();
+        IFullModel<T, Tensor<T>, Tensor<T>> copy;
+        using (Helpers.DeserializationHelper.StructureOnlyLayers())
+        {
+            copy = CreateNewInstance();
+        }
         result = copy;
         if (copy is not NeuralNetworkBase<T> copyBase)
         {
@@ -23379,6 +23490,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 {
                     if (!sp[p]._shape.SequenceEqual(dp[p]._shape))
                     {
+                        // A destination built structure-only (StructureOnlyLayers, below CreateNewInstance) has
+                        // resolved its shapes but holds empty placeholders where its weights will go: it never
+                        // allocated or initialized a set only to have the source's shared tensors replace it.
+                        // Adopting the source tensor is exactly what fills it.
+                        if (dp[p].Length == 0 && sp[p].Length > 0
+                            && dst is LayerBase<T> placeholderDestination && placeholderDestination.IsShapeResolved)
+                            continue;
+
                         // A layer may adapt a construction-sized tensor to the real runtime input
                         // (Dense after a concatenating feature extractor is the common case). The
                         // fresh clone then has a complete but stale layout, so ResolveFromShape is
@@ -23434,7 +23553,26 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     // ones. The own-node boundary avoids recursively materializing foundation-scale
                     // descendants before their corresponding COW slots are installed.
                     if (dst is LayerBase<T> reboundDestination)
+                    {
                         reboundDestination.CommitTrainableParameterAdoption();
+
+                        // A structure-only destination was let through the preflight holding empty placeholders,
+                        // on the promise that adoption fills them. A layer whose setter copies into its existing
+                        // tensors instead of rebinding them (or rebinds only some) leaves a placeholder empty:
+                        // that clone would run with no weights, so it takes the full-fidelity copy instead.
+                        var adopted = reboundDestination.GetTrainableParametersWithoutMaterialization();
+                        if (adopted.Count != sp.Count)
+                            return RejectCandidate(
+                                $"trainable layer {i} ({src.GetType().Name}) exposes {adopted.Count} tensors after adoption, {sp.Count} in the source");
+                        for (int p = 0; p < sp.Count; p++)
+                        {
+                            if (!adopted[p]._shape.SequenceEqual(sp[p]._shape))
+                                return RejectCandidate(
+                                    $"trainable layer {i} ({src.GetType().Name}) tensor {p} has shape " +
+                                    $"[{string.Join(",", adopted[p]._shape)}] after adoption, " +
+                                    $"[{string.Join(",", sp[p]._shape)}] in the source");
+                        }
+                    }
                 }
                 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
                 {

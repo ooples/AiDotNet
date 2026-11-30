@@ -238,6 +238,10 @@ public class OptimizationDataBatcher<T, TInput, TOutput>
     /// <summary>
     /// Extracts a batch of data given the indices.
     /// </summary>
+    // Each batch is a fresh tensor, deliberately not a buffer reused across batches. Reuse would save one batch-sized
+    // allocation per step, but a GPU engine caches device copies of host data keyed by the host array (the resident
+    // weight buffers, InferenceWeightCache): rewriting the same array in place can leave the device reading the previous
+    // batch. A caller may also hold a batch past the next one (GetBatches is public, and DataPipeline can buffer it).
     private (TInput XBatch, TOutput YBatch) ExtractBatch(int[] batchIndices)
     {
         var xBatch = SelectRows(_inputData.XTrain, batchIndices);
