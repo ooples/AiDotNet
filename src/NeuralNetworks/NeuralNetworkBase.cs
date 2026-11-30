@@ -761,6 +761,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     private readonly object _parameterLayoutCacheLock = new();
+    private readonly object _gradientUpdateLock = new();
     private ParameterLayoutCacheEntry? _parameterLayoutCache;
 
     /// <summary>
@@ -25455,7 +25456,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <param name="learningRate">The learning rate to scale updates.</param>
     /// <remarks>
     /// <para>
-    /// This method slices the provided gradient vector per layer, updates each layer's parameters, and writes them back.
+    /// Concurrent calls on this instance serialize their stateless SGD updates. Compute gradients on independent
+    /// model replicas. Concurrent forward, backward, direct parameter replacement, and stateful optimizer
+    /// calls still require coordination by the caller. Dense training normally uses synchronous data parallelism.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> The learning rate controls how big each update step is. Smaller values are safer but slower.
@@ -25482,21 +25485,20 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         //
         // Parameters the training hook excludes are safe: ComputeGradients emits an explicit zero
         // for them, so a frozen backbone is subtracted by zero rather than skipped by position.
-        var parameters = GetParameters();
-
-        if (parameters.Length != gradients.Length)
+        lock (_gradientUpdateLock)
         {
-            throw new ArgumentException(
-                $"Gradient vector length {gradients.Length} does not match the parameter vector length {parameters.Length}.",
-                nameof(gradients));
+            var parameters = GetParameters();
+            if (parameters.Length != gradients.Length)
+            {
+                throw new ArgumentException(
+                    $"Gradient vector length {gradients.Length} does not match the parameter vector length {parameters.Length}.",
+                    nameof(gradients));
+            }
+
+            var updated = Engine.Subtract(parameters, Engine.Multiply(gradients, learningRate));
+            SetParameters(updated);
+            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
         }
-
-        // theta' = theta - lr * g, as one engine update over the flat vectors.
-        var updated = Engine.Subtract(parameters, Engine.Multiply(gradients, learningRate));
-
-        SetParameters(updated);
-
-        InvalidateWeightCachesAfterSuccessfulWeightUpdate();
     }
     /// <summary>
     /// Saves the model's current state to a stream.
