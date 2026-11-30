@@ -45,6 +45,26 @@ public class AcceleratedInferenceTests : IDisposable
         NeuralNetworkBase<float>.SetAutoCompiledInferenceEnabledForTesting(_originalAutoCompileOptIn);
     }
 
+    [Fact]
+    public void ValueMemo_MatchesStridedInputByLogicalValues()
+    {
+        var shape = new[] { 2, 2 };
+        var backing = new Tensor<float>(new[] { 1f, 2f, 3f, 4f }, shape);
+        var transposed = backing.Transpose(new[] { 1, 0 });
+        Assert.False(transposed.IsContiguous);
+        var dense = new Tensor<float>(new[] { 1f, 3f, 2f, 4f }, shape);
+        var gate = new VerifiedInferenceGate<float>();
+        Tensor<float> Evaluate(Tensor<float> input) =>
+            gate.Run(input, 1, () => input, () => input);
+
+        Assert.Equal(dense.ToArray(), Evaluate(transposed).ToArray());
+        Assert.Equal(dense.ToArray(), Evaluate(dense).ToArray());
+        Assert.Equal(dense.ToArray(), Evaluate(transposed).ToArray());
+        Assert.Equal(2, gate.MemoHits);
+        Assert.Equal(backing.ToArray(), Evaluate(backing).ToArray());
+        Assert.Equal(2, gate.MemoHits);
+    }
+
     private const int InputDim = 64;
     private const int OutputDim = 8;
 
