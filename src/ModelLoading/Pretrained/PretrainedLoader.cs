@@ -49,10 +49,9 @@ public static class PretrainedLoader<T>
             case PretrainedModelKind.HuggingFace:
             {
                 using var loader = new HuggingFaceModelLoader<T>(cacheDir: source.CacheDirectory);
-                var files = await loader.DownloadModelAsync(source.Locator, source.Revision, cancellationToken: cancellationToken)
+                var files = await loader.DownloadModelAsync(source.Locator, source.Revision,
+                    new[] { "*.safetensors", "*.json", "model_weights.bin" }, cancellationToken)
                     .ConfigureAwait(false);
-                if (!files.ContainsKey("config.json"))
-                    throw new InvalidDataException("The hub listing contains no config.json for this model.");
                 return LoadFromDirectory(loader.GetCachePath(source.Locator, source.Revision), source, files);
             }
 
@@ -74,7 +73,28 @@ public static class PretrainedLoader<T>
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
             throw new DirectoryNotFoundException($"Model directory not found: {directory}");
 
-        string configPath = Path.Combine(directory, "config.json");
+        string? FindFile(string name)
+        {
+            if (verifiedFiles is not null)
+                return verifiedFiles.TryGetValue(name, out var verified) ? verified : null;
+            string local = Path.Combine(directory, name);
+            return File.Exists(local) ? local : null;
+        }
+
+        string? configPath = FindFile("config.json");
+        string? packageWeights = null;
+        if (configPath is null)
+        {
+            configPath = FindFile("model_config.json");
+            if (configPath is null)
+            {
+                if (verifiedFiles is not null)
+                    throw new InvalidDataException("The hub listing contains neither config.json nor model_config.json.");
+                throw new FileNotFoundException("Model configuration not found.", Path.Combine(directory, "config.json"));
+            }
+            packageWeights = FindFile("model_weights.bin")
+                ?? throw new FileNotFoundException("Model package weights not found.", Path.Combine(directory, "model_weights.bin"));
+        }
         var config = HuggingFaceConfig.FromFile(configPath);
 
         if (!PretrainedArchitectures<T>.TryResolve(config, source.ArchitectureOverride, out var factory))
@@ -89,7 +109,7 @@ public static class PretrainedLoader<T>
 
         // The tensor source is only needed during construction (Build copies every weight into the
         // model's own tensors), so it is safe to dispose immediately afterwards.
-        using var weights = ShardedSafetensorsSource.Open(directory, verifiedFiles);
+        using var weights = ShardedSafetensorsSource.Open(directory, verifiedFiles, packageWeights);
         return factory(config, weights);
     }
 

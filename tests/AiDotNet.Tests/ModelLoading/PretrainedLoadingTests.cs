@@ -86,12 +86,14 @@ namespace AiDotNet.Tests.ModelLoading
 
         // ---- LlamaModelBuilder ----
 
-        private static HuggingFaceConfig TinyConfig(bool tie) => HuggingFaceConfig.Parse($@"{{
+        private static HuggingFaceConfig TinyConfig(bool tie) => HuggingFaceConfig.Parse(TinyConfigJson(tie));
+
+        private static string TinyConfigJson(bool tie) => $@"{{
             ""architectures"": [""LlamaForCausalLM""], ""model_type"": ""llama"",
             ""hidden_size"": 8, ""intermediate_size"": 16, ""num_hidden_layers"": 2,
             ""num_attention_heads"": 2, ""num_key_value_heads"": 1, ""vocab_size"": 10,
             ""rms_norm_eps"": 1e-5, ""rope_theta"": 10000.0, ""max_position_embeddings"": 64,
-            ""tie_word_embeddings"": {(tie ? "true" : "false")} }}");
+            ""tie_word_embeddings"": {(tie ? "true" : "false")} }}";
 
         // Builds an in-memory tensor source with every tensor a tiny Llama needs, filled deterministically.
         private static InMemorySource TinyWeights(HuggingFaceConfig c, bool includeLmHead)
@@ -1239,6 +1241,32 @@ namespace AiDotNet.Tests.ModelLoading
                 using var src = ShardedSafetensorsSource.Open(dir);
                 Assert.Equal(new[] { 10.0, 20.0 }, src.ReadAsDouble("a"));
                 Assert.Equal(new[] { 30.0, 40.0 }, src.ReadAsDouble("b"));
+            }
+            finally { Directory.Delete(dir, recursive: true); }
+        }
+
+        [Fact]
+        public void ModelPackage_UsesTheNamedWeightsAndMatchesNativeLogits()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "adn_package_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var source = PretrainedSource.Safetensors(dir);
+                var weights = TinyWeights(TinyConfig(tie: true), includeLmHead: false);
+                string config = Path.Combine(dir, "config.json"), file = Path.Combine(dir, "model.safetensors");
+                File.WriteAllText(config, TinyConfigJson(tie: true));
+                WriteSafetensors(file, weights.TensorNames.ToDictionary(name => name, name =>
+                {
+                    var values = weights.ReadAsDouble(name).Select(value => (float)value).ToArray();
+                    return (new[] { values.Length }, values);
+                }));
+                var input = new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 1.0, 2.0, 3.0 }));
+                var native = PretrainedLoader<double>.Load(source).Predict(input).ToArray();
+                File.Move(config, Path.Combine(dir, "model_config.json"));
+                Assert.Throws<FileNotFoundException>(() => PretrainedLoader<double>.Load(source));
+                File.Move(file, Path.Combine(dir, "model_weights.bin"));
+                Assert.Equal(native, PretrainedLoader<double>.Load(source).Predict(input).ToArray());
             }
             finally { Directory.Delete(dir, recursive: true); }
         }
