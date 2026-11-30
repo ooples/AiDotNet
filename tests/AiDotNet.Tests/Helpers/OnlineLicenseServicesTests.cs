@@ -18,6 +18,164 @@ public class OnlineLicenseServicesTests
 {
     private const string ServerKey = "AIDN-PROD-COMMUNITY-0123456789abcdef0123456789abcdef";
 
+    [Fact(Timeout = 60000)]
+    public async Task PersistenceGuard_RevalidatesWhenBuilderChangesEndpointForSameKey()
+    {
+        await Task.Yield();
+        using var dir = new TempCacheDir();
+        using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
+        using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
+        var key = new AiDotNetLicenseKey(LicenseTestSupport.SignedKeyV2()) { ServerUrl = string.Empty };
+        using var scope = ModelPersistenceGuard.SetActiveLicenseKey(key);
+        ModelPersistenceGuard.EnforceBeforeLoad();
+        key.ServerUrl = "http://127.0.0.1:1/check";
+        Assert.Throws<AiDotNet.Exceptions.LicenseRequiredException>(ModelPersistenceGuard.EnforceBeforeLoad);
+    }
+
+#if !NET471
+    [Fact(Timeout = 60000)]
+    public async Task OnlineCache_RefreshesAfterOneHour_AndRemembersRevocationAcrossOutages()
+    {
+        using var dir = new TempCacheDir();
+        using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
+        using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
+        var clock = DateTimeOffset.UtcNow;
+        using var server = new SimulatedProvider();
+        using var http = new System.Net.Http.HttpClient(server);
+        var key = new AiDotNetLicenseKey(ServerKey) { ServerUrl = "https://provider.invalid/check" };
+        var validator = new LicenseValidator(key, () => clock, http);
+
+        var active = validator.Validate();
+        Assert.Equal(LicenseKeyStatus.Active, active.Status);
+        server.Response = """{"valid":false,"error":"license_revoked"}""";
+        clock = clock.AddMinutes(59);
+        Assert.Same(active, await validator.ValidateAsync());
+        Assert.Equal(1, server.Calls);
+
+        string token = LicenseTestSupport.SignedKeyV2(mach: LicenseValidator.GetMachineIdHash());
+        OnlineLicenseServices.CacheOfflineTokenForTesting(ServerKey, token);
+        clock = clock.AddMinutes(1);
+        Assert.Equal(LicenseKeyStatus.Revoked, (await validator.ValidateAsync()).Status);
+        Assert.Equal(2, server.Calls);
+
+        server.Response = null;
+        var restarted = new LicenseValidator(key, () => clock, http);
+        Assert.Equal(LicenseKeyStatus.Revoked, restarted.Validate().Status);
+        server.Response = """{"valid":true}""";
+        Assert.Equal(LicenseKeyStatus.Active, (await restarted.ValidateAsync()).Status);
+        Assert.Null(OnlineLicenseServices.TryValidateCachedOfflineToken(ServerKey));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task OnlineCache_OutagePreservesOriginalGraceDeadline()
+    {
+        using var dir = new TempCacheDir();
+        using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
+        using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
+        var start = DateTimeOffset.UtcNow;
+        var clock = start;
+        using var server = new SimulatedProvider();
+        using var http = new System.Net.Http.HttpClient(server);
+        var validator = new LicenseValidator(new AiDotNetLicenseKey(ServerKey) { ServerUrl = "https://provider.invalid/check" },
+            () => clock, http);
+        var active = await validator.ValidateAsync();
+        Assert.Equal(LicenseKeyStatus.Active, active.Status);
+
+        server.Response = null;
+        clock = start.AddHours(2);
+        Assert.Same(active, validator.Validate());
+        Assert.Equal(2, server.Calls);
+        clock = start.AddDays(7);
+        Assert.Equal(LicenseKeyStatus.Expired, (await validator.ValidateAsync()).Status);
+        Assert.Equal(3, server.Calls);
+    }
+
+    private sealed class SimulatedProvider : System.Net.Http.HttpMessageHandler
+    {
+        internal string? Response { get; set; } = """{"valid":true}""";
+        internal int Calls { get; private set; }
+
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            Calls++;
+            if (Response is null) throw new System.Net.Http.HttpRequestException("Simulated outage");
+            return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(Response)
+            });
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task SignedRevocation_OverridesEarlierOnlineSuccess()
+    {
+        using var dir = new TempCacheDir();
+        using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
+        using var attestation = OnlineValidationAttestation.OverridePathForTesting(Path.Combine(dir.Path, "validation.att"));
+        using var http = new System.Net.Http.HttpClient(new SimulatedProvider());
+        var now = DateTimeOffset.UtcNow;
+        var key = new AiDotNetLicenseKey(LicenseTestSupport.SignedKeyV2(jti: "online-token"))
+        {
+            ServerUrl = "https://provider.invalid/check"
+        };
+        var validator = new LicenseValidator(key, () => now, http);
+        LicenseRevocationProvider.OverrideForTesting(null, now);
+        try
+        {
+            Assert.Equal(LicenseKeyStatus.Active, validator.Validate().Status);
+            Assert.True(LicenseRevocationProvider.TryInstallFetched(
+                LicenseTestSupport.SignedCrlV2(revokedJti: new[] { "online-token" }), now));
+            Assert.Equal(LicenseKeyStatus.Revoked, (await validator.ValidateAsync()).Status);
+        }
+        finally
+        {
+            LicenseRevocationProvider.OverrideForTesting(null, now);
+        }
+    }
+#endif
+
+    [Theory(Timeout = 60000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SignedRevocation_ReachesAnAlreadyActiveValidator(bool diskFallback)
+    {
+        await Task.Yield();
+        using var dir = new TempCacheDir();
+        using var cache = OnlineLicenseServices.OverrideCacheDirForTesting(dir.Path);
+        var now = DateTimeOffset.UtcNow;
+        string token = LicenseTestSupport.SignedKeyV2(jti: "previously-active", mach: LicenseValidator.GetMachineIdHash());
+        OnlineLicenseServices.CacheOfflineTokenForTesting(ServerKey, token);
+        var key = diskFallback
+            ? new AiDotNetLicenseKey(ServerKey) { ServerUrl = "http://127.0.0.1:1/check" }
+            : new AiDotNetLicenseKey(token) { ServerUrl = string.Empty };
+        var validator = new LicenseValidator(key);
+        LicenseRevocationProvider.OverrideForTesting(null, now);
+        try
+        {
+            Assert.Equal(LicenseKeyStatus.Active, validator.Validate().Status);
+            Assert.True(LicenseRevocationProvider.TryInstallFetched(
+                LicenseTestSupport.SignedCrlV2(revokedJti: new[] { "previously-active" }), now));
+            Assert.Equal(LicenseKeyStatus.Revoked, validator.Validate().Status);
+        }
+        finally
+        {
+            LicenseRevocationProvider.OverrideForTesting(null, now);
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task SignedOfflineToken_ExpiresOnAnAlreadyActiveValidator()
+    {
+        await Task.Yield();
+        var clock = DateTimeOffset.UtcNow;
+        string token = LicenseTestSupport.SignedKeyV2(exp: clock.AddHours(1));
+        var validator = new LicenseValidator(new AiDotNetLicenseKey(token) { ServerUrl = string.Empty }, () => clock);
+        Assert.Equal(LicenseKeyStatus.Active, validator.Validate().Status);
+        clock = clock.AddHours(2);
+        Assert.Equal(LicenseKeyStatus.Expired, validator.Validate().Status);
+    }
+
     // ───────────── sibling URL derivation ─────────────
 
     [Fact(Timeout = 60000)]
