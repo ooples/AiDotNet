@@ -12,6 +12,8 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Training;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.NeuralNetworks;
@@ -21,6 +23,7 @@ namespace AiDotNet.Tests.IntegrationTests.NeuralNetworks;
 /// accumulated paths (TrainWithGradientAccumulation, and the streaming builder with GradientAccumulationSteps &gt; 1) update
 /// the parameters without calling Train, so a subclass that keeps per-update state in a Train override never saw them.
 /// </summary>
+[Collection("CpuOnly")]
 public class OptimizerStepHookTests
 {
     private const int InDim = 6;
@@ -34,9 +37,13 @@ public class OptimizerStepHookTests
         }
 
         public int Started { get; private set; }
-        public int Ended { get; private set; }
+        public List<bool> Outcomes { get; } = new();
+        public IReadOnlyList<TrainingObjective<float>>? Objectives { get; set; }
         public int Open { get; private set; }
         public int MaxOpen { get; private set; }
+
+        protected override IReadOnlyList<TrainingObjective<float>>? DefineTrainingObjectives(Tensor<float> input, Tensor<float> target)
+            => Objectives;
 
         protected override void OnOptimizerStepStarting()
         {
@@ -48,15 +55,23 @@ public class OptimizerStepHookTests
 
         protected override void OnOptimizerStepEnded(bool succeeded)
         {
-            Ended++;
+            Outcomes.Add(succeeded);
             Open--;
             base.OnOptimizerStepEnded(succeeded);
         }
     }
 
-    private static CountingNetwork CreateNetwork()
+    private sealed class ThrowingAdam : AdamOptimizer<float, Tensor<float>, Tensor<float>>, IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>
     {
-        var optimizer = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(
+        public ThrowingAdam() : base(null) { }
+
+        void IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>.Step(TapeStepContext<float> context)
+            => throw new InvalidOperationException("Optimizer failed");
+    }
+
+    private static CountingNetwork CreateNetwork(IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>? optimizer = null)
+    {
+        optimizer ??= new AdamOptimizer<float, Tensor<float>, Tensor<float>>(
             null,
             new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
             {
@@ -125,7 +140,7 @@ public class OptimizerStepHookTests
         for (int i = 0; i < 3; i++) network.Train(x, y);
 
         Assert.Equal(3, network.Started);
-        Assert.Equal(3, network.Ended);
+        Assert.Equal(new[] { true, true, true }, network.Outcomes);
         Assert.Equal(1, network.MaxOpen);
     }
 
@@ -140,8 +155,78 @@ public class OptimizerStepHookTests
         network.TrainWithGradientAccumulation(Stack(inputs, InDim), Stack(targets, OutDim), batchSize: 4);
 
         Assert.Equal(1, network.Started);
-        Assert.Equal(1, network.Ended);
+        Assert.Equal(new[] { true }, network.Outcomes);
         Assert.Equal(1, network.MaxOpen);
+    }
+
+    [Fact]
+    public void AccumulatedStep_ReportsOptimizerFailureAndRethrows()
+    {
+        var network = CreateNetwork(new ThrowingAdam());
+        var (inputs, targets) = CreateSamples(4, seed: 9);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            network.TrainWithGradientAccumulation(Stack(inputs, InDim), Stack(targets, OutDim), batchSize: 2));
+        Assert.Equal("Optimizer failed", error.Message);
+        Assert.Equal(1, network.Started);
+        Assert.Equal(new[] { false }, network.Outcomes);
+        Assert.Equal(0, network.Open);
+    }
+
+    [Fact]
+    public void Train_MicroBatchDelegationReusesTheStepHooks()
+    {
+        string? previous = Environment.GetEnvironmentVariable("AIDOTNET_MICROBATCH");
+        try
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_MICROBATCH", "1");
+            var network = CreateNetwork();
+            var (inputs, targets) = CreateSamples(16, seed: 5);
+            network.Train(Stack(inputs, InDim), Stack(targets, OutDim));
+            Assert.Equal(1, network.Started);
+            Assert.Equal(1, network.MaxOpen);
+            Assert.Equal(new[] { true }, network.Outcomes);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_MICROBATCH", previous);
+        }
+    }
+
+    [Fact]
+    public void FacadeOptimizerStep_RunsOneHookPair()
+    {
+        var network = CreateNetwork();
+        var (inputs, targets) = CreateSamples(4, seed: 6);
+        var optimizer = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null);
+        Assert.True(network.TryTrainStepWithOptimizer(Stack(inputs, InDim), Stack(targets, OutDim), optimizer, out var reason), reason);
+        Assert.Equal(1, network.Started);
+        Assert.Equal(new[] { true }, network.Outcomes);
+    }
+
+    [Fact]
+    public void DeclaredObjectives_ReportEachOwnersOutcome()
+    {
+        var parent = CreateNetwork();
+        var child = CreateNetwork();
+        var (inputs, targets) = CreateSamples(4, seed: 8);
+        var x = Stack(inputs, InDim);
+        var y = Stack(targets, OutDim);
+        var mse = new MeanSquaredErrorLoss<float>();
+        parent.Objectives = new[]
+        {
+            new TrainingObjective<float>(new[] { x, y }, views => mse.ComputeTapeLoss(child.ForwardForTraining(views[0]), views[1]))
+            {
+                Network = child,
+            },
+            new TrainingObjective<float>(() => throw new InvalidOperationException("Second objective failed"), views => views[0]),
+        };
+
+        var error = Assert.Throws<InvalidOperationException>(() => parent.Train(x, y));
+        Assert.Equal("Second objective failed", error.Message);
+        Assert.Equal(new[] { true }, child.Outcomes);
+        Assert.Equal(new[] { false }, parent.Outcomes);
+        Assert.Equal(0, child.Open);
+        Assert.Equal(0, parent.Open);
     }
 
     [Theory(Timeout = 90000)]
@@ -183,7 +268,8 @@ public class OptimizerStepHookTests
             .BuildAsync();
 
         Assert.Equal((int)steps, network.Started);
-        Assert.Equal((int)steps, network.Ended);
+        Assert.Equal((int)steps, network.Outcomes.Count);
+        Assert.All(network.Outcomes, outcome => Assert.True(outcome));
         Assert.Equal(1, network.MaxOpen);
     }
 }
