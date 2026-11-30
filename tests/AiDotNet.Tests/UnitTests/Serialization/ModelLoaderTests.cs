@@ -7,10 +7,56 @@ using System.Text;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
 using Xunit;
 
 public class ModelLoaderTests
 {
+    [Fact]
+    public void TypedNetworkLoadsPreAimfWeightsAndResavesAsAimf()
+    {
+        // The pre-AIMF v4 file format stored layer shapes, metadata, parameters and extras.
+        // Construct it independently of today's writer so this also tests the old decoder.
+        string legacy = Path.GetTempFileName();
+        string current = Path.GetTempFileName();
+        try
+        {
+            using (var writer = new BinaryWriter(File.Create(legacy)))
+            {
+                writer.Write(0x4E444941); // AIDN
+                writer.Write(4);
+                writer.Write(1); // one dense layer with input/output shape [1]
+                writer.Write("DenseLayer`1");
+                writer.Write(1);
+                writer.Write(1);
+                writer.Write(1);
+                writer.Write(1);
+                writer.Write(0); // metadata entries
+                writer.Write(2);
+                writer.Write(2.5); // weight
+                writer.Write(0.75); // bias
+                writer.Write(0); // extra parameters
+            }
+
+            Assert.False(ModelLoader.IsSelfDescribing(legacy));
+            var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
+            var restored = new FeedForwardNeuralNetwork<double>(architecture);
+            restored.LoadModel(legacy);
+            Assert.Equal(new[] { 2.5, 0.75 }, restored.GetParameters().ToArray());
+
+            restored.SaveModel(current);
+            Assert.True(ModelLoader.IsSelfDescribing(current));
+            var loaded = Assert.IsType<FeedForwardNeuralNetwork<double>>(ModelLoader.Load<double>(current));
+            Assert.Equal(restored.GetParameters().ToArray(), loaded.GetParameters().ToArray());
+        }
+        finally
+        {
+            File.Delete(legacy);
+            File.Delete(current);
+        }
+    }
+
     [Fact(Timeout = 60000)]
     public async Task IsSelfDescribing_ReturnsFalseForMissingFile()
     {
