@@ -2035,7 +2035,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Graph.TemporalGCN`1::UseEarlyStopping", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Graph.TemporalGCN`1::UseIntercept", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Graph.TemporalGCN`1::UseResidualConnections", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.NLP.BloombergGPT`1::DropoutRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.NLP.FinGPT`1::DropoutRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.NLP.FinMA`1::NumAgents", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Portfolio.BlackLittermanNeural`1::DropoutRate", OptionSensitivityOutcome.Insensitive },
