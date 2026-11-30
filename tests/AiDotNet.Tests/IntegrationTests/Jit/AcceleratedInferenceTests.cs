@@ -45,6 +45,28 @@ public class AcceleratedInferenceTests : IDisposable
         NeuralNetworkBase<float>.SetAutoCompiledInferenceEnabledForTesting(_originalAutoCompileOptIn);
     }
 
+    [Theory]
+    [InlineData(1f, float.PositiveInfinity, false)]
+    [InlineData(float.NegativeInfinity, 1f, false)]
+    [InlineData(float.PositiveInfinity, float.NegativeInfinity, false)]
+    [InlineData(float.PositiveInfinity, float.PositiveInfinity, true)]
+    [InlineData(float.NegativeInfinity, float.NegativeInfinity, true)]
+    [InlineData(float.NaN, float.NaN, true)]
+    [InlineData(float.NaN, float.PositiveInfinity, false)]
+    public void VerifyCompiledOutput_RequiresMatchingNonFiniteValues(float reference, float candidate, bool expectedTrust)
+    {
+        var gate = new VerifiedInferenceGate<float>();
+        var input = new Tensor<float>(new[] { 0f }, new[] { 1 });
+        var eager = new Tensor<float>(new[] { reference }, new[] { 1 });
+        var compiled = new Tensor<float>(new[] { candidate }, new[] { 1 });
+        bool? trusted = null;
+
+        var actual = gate.Run(input, 1, () => eager, () => compiled, (accepted, _) => trusted = accepted);
+
+        Assert.Equal(expectedTrust, trusted);
+        Assert.Equal(reference, actual.ToArray()[0]);
+    }
+
     private const int InputDim = 64;
     private const int OutputDim = 8;
 
