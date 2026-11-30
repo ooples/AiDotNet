@@ -70,6 +70,10 @@ internal sealed class VerifiedInferenceGate<T>
         System.Func<Tensor<T>> compiled,
         System.Action<bool, string>? onDecision = null)
     {
+        // A strided view has no contiguous span. Normalize it once for the value hash,
+        // equality check and memo snapshot. The forward delegates still use the original input.
+        if (!input.IsContiguous) input = input.Contiguous();
+
         long shapeKey = ComputeShapeKey(input._shape);
 
         long valueHash = ComputeValueHash(input);
