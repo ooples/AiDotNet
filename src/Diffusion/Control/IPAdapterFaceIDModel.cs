@@ -150,8 +150,10 @@ public partial class IPAdapterFaceIDModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.00085,
-                BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.ScaledLinear
             },
             scheduler ?? new EulerDiscreteScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
@@ -208,9 +210,11 @@ public partial class IPAdapterFaceIDModel<T> : LatentDiffusionModelBase<T>
     {
         var metadata = new ModelMetadata<T>
         {
-            Name = "IP-Adapter FaceID", Version = "1.0",
+            Name = "IP-Adapter FaceID",
+            Version = "1.0",
             Description = "IP-Adapter FaceID face-specific identity preservation with ArcFace embeddings",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         metadata.SetProperty("architecture", "ip-adapter-arcface");
         metadata.SetProperty("face_encoder", "ArcFace/InsightFace");

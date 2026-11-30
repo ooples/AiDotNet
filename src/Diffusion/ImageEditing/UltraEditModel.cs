@@ -116,9 +116,11 @@ public partial class UltraEditModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "UltraEdit", Version = "1.0",
+            Name = "UltraEdit",
+            Version = "1.0",
             Description = "Fine-grained region-aware instruction-based image editing at scale",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "region-aware-sd15-editing");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

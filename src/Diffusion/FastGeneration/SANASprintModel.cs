@@ -94,8 +94,10 @@ public partial class SANASprintModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001,
-                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear,
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear,
                 // SANA-Sprint paper (Xie et al. 2025) generates in a single step.
                 DefaultInferenceSteps = 1
             },
@@ -130,9 +132,11 @@ public partial class SANASprintModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "SANA Sprint", Version = "1.0",
+            Name = "SANA Sprint",
+            Version = "1.0",
             Description = "Ultra-fast single-step 1024x1024 generation via SANA architecture with hybrid distillation",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "sana-distilled-linear-dit");
         m.SetProperty("base_model", "SANA");

@@ -114,9 +114,11 @@ public partial class SeedEdit3Model<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "SeedEdit 3", Version = "3.0",
+            Name = "SeedEdit 3",
+            Version = "3.0",
             Description = "Structure-preserving instruction-based editing with layout-aware conditioning",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "structure-aware-dit-editing");
         m.SetProperty("latent_channels", LATENT_CHANNELS);

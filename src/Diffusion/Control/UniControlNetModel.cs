@@ -147,8 +147,10 @@ public partial class UniControlNetModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.00085,
-                BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.ScaledLinear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
@@ -205,9 +207,11 @@ public partial class UniControlNetModel<T> : LatentDiffusionModelBase<T>
     {
         var metadata = new ModelMetadata<T>
         {
-            Name = "Uni-ControlNet", Version = "1.0",
+            Name = "Uni-ControlNet",
+            Version = "1.0",
             Description = "Uni-ControlNet multi-condition simultaneous control with learned mixing",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         metadata.SetProperty("architecture", "multi-adapter-controlnet");
         metadata.SetProperty("cross_attention_dim", CROSS_ATTENTION_DIM);

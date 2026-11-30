@@ -167,8 +167,10 @@ public partial class UdioModel<T> : AudioDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001,
-                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear
             },
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
             sampleRate: SAMPLE_RATE, defaultDurationSeconds: DEFAULT_DURATION,
@@ -221,9 +223,11 @@ public partial class UdioModel<T> : AudioDiffusionModelBase<T>
     {
         var metadata = new ModelMetadata<T>
         {
-            Name = "Udio-Suno", Version = "1.0",
+            Name = "Udio-Suno",
+            Version = "1.0",
             Description = "Udio/Suno-class full-song music generation with structural awareness",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         metadata.SetProperty("architecture", "dit-structural-conditioning");
         metadata.SetProperty("hidden_dim", HIDDEN_DIM);

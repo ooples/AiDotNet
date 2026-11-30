@@ -50,7 +50,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Masked Diffusion Transformer is a Strong Image Synthesizer", "https://arxiv.org/abs/2303.14389")]
+[ResearchPaper("Masked Diffusion Transformer is a Strong Image Synthesizer", "https://arxiv.org/abs/2303.14389")]
 public partial class AutoRegressiveMaskedDiffusion<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -90,8 +90,10 @@ public partial class AutoRegressiveMaskedDiffusion<T> : LatentDiffusionModelBase
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001,
-                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
@@ -124,9 +126,11 @@ public partial class AutoRegressiveMaskedDiffusion<T> : LatentDiffusionModelBase
     {
         var m = new ModelMetadata<T>
         {
-            Name = "Autoregressive Masked Diffusion", Version = "1.0",
+            Name = "Autoregressive Masked Diffusion",
+            Version = "1.0",
             Description = "Hybrid discrete-continuous generation via interleaved masking and diffusion",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "masked-diffusion-dit");
         m.SetProperty("generation_method", "alternating-mask-diffuse");

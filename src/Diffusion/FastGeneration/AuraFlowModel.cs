@@ -187,9 +187,11 @@ public partial class AuraFlowModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "AuraFlow", Version = "0.3",
+            Name = "AuraFlow",
+            Version = "0.3",
             Description = "AuraFlow open-source flow-matching text-to-image model",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "dit-flow-matching");
         m.SetProperty("text_encoder", "T5-XXL");

@@ -123,9 +123,11 @@ public partial class FluxInpaintingModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "FLUX Fill", Version = "1.0",
+            Name = "FLUX Fill",
+            Version = "1.0",
             Description = "FLUX rectified flow transformer for high-quality mask-guided inpainting",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "flux-double-stream-inpainting");
         m.SetProperty("hidden_size", FLUX_HIDDEN_SIZE);

@@ -1683,26 +1683,26 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateTrainingOptimizer()
     {
-            return _trainingOptimizer ??= _options.OptimizerFactory?.Invoke() ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                model: null,
-                options: new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    // NumOps.ToDouble (not Convert.ToDouble) — the project's numeric abstraction converts any T
-                    // consistently, whereas Convert.ToDouble only works for IConvertible T and boxes.
-                    InitialLearningRate = NumOps.ToDouble(LearningRate),
-                    Beta1 = 0.9,
-                    Beta2 = 0.999,
-                    Epsilon = 1e-8,
-                    UseAdaptiveBetas = false,
-                    UseAdaptiveLearningRate = false,
-                    UseAMSGrad = false,
-                    // DDPM does no NaN-skipping; disabling the guard also drops the O(total-gradient)
-                    // pre-scan the lean Step kernel would otherwise run every step.
-                    AnomalyGuardMode = AdamAnomalyGuardMode.Never,
-                    EnableGradientClipping = true,
-                    GradientClippingMethod = GradientClippingMethod.ByNorm,
-                    MaxGradientNorm = 1.0,
-                });
+        return _trainingOptimizer ??= _options.OptimizerFactory?.Invoke() ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+            model: null,
+            options: new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                // NumOps.ToDouble (not Convert.ToDouble) — the project's numeric abstraction converts any T
+                // consistently, whereas Convert.ToDouble only works for IConvertible T and boxes.
+                InitialLearningRate = NumOps.ToDouble(LearningRate),
+                Beta1 = 0.9,
+                Beta2 = 0.999,
+                Epsilon = 1e-8,
+                UseAdaptiveBetas = false,
+                UseAdaptiveLearningRate = false,
+                UseAMSGrad = false,
+                // DDPM does no NaN-skipping; disabling the guard also drops the O(total-gradient)
+                // pre-scan the lean Step kernel would otherwise run every step.
+                AnomalyGuardMode = AdamAnomalyGuardMode.Never,
+                EnableGradientClipping = true,
+                GradientClippingMethod = GradientClippingMethod.ByNorm,
+                MaxGradientNorm = 1.0,
+            });
     }
 
     /// <summary>Runs one optimizer update against a caller-built differentiable objective.</summary>

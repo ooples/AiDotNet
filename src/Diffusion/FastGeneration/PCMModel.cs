@@ -100,8 +100,10 @@ public partial class PCMModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.00085,
-                BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear,
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.ScaledLinear,
                 // Wang et al. 2024, Sec. 5.1 (Implementation): "For models based on SDXL, we used
                 // a learning rate of 5e-6" for the multi-step models this default configures
                 // (single-step SDXL uses 1e-6). The base class's default (Adam at 1e-3) diverges
@@ -145,9 +147,11 @@ public partial class PCMModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "Phased Consistency Model (PCM)", Version = "1.0",
+            Name = "Phased Consistency Model (PCM)",
+            Version = "1.0",
             Description = "Phase-based consistency training for flexible 1-16 step generation without quality degradation",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "phased-consistency-unet");
         m.SetProperty("base_model", _isXLVariant ? "Stable Diffusion XL" : "Stable Diffusion 1.5");

@@ -504,9 +504,11 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "IP-Adapter", Version = "1.0",
+            Name = "IP-Adapter",
+            Version = "1.0",
             Description = "Image prompt adapter for reference image-guided diffusion generation",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "unet-decoupled-cross-attention");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

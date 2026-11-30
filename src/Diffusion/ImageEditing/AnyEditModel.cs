@@ -117,9 +117,11 @@ public partial class AnyEditModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "AnyEdit", Version = "1.0",
+            Name = "AnyEdit",
+            Version = "1.0",
             Description = "Unified instruction-based editing for diverse edit types on SD1.5",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "instructpix2pix-sd15-editing");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

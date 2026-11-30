@@ -53,7 +53,7 @@ namespace AiDotNet.Diffusion.Control;
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("ControlNet++: Improving Conditional Controls with Efficient Consistency Feedback", "https://arxiv.org/abs/2404.07987", Year = 2024, Authors = "Li et al.")]
+[ResearchPaper("ControlNet++: Improving Conditional Controls with Efficient Consistency Feedback", "https://arxiv.org/abs/2404.07987", Year = 2024, Authors = "Li et al.")]
 public partial class ControlNetPlusPlusFluxModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -99,7 +99,10 @@ public partial class ControlNetPlusPlusFluxModel<T> : LatentDiffusionModelBase<T
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001, BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear
             },
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
             architecture)
@@ -129,9 +132,11 @@ public partial class ControlNetPlusPlusFluxModel<T> : LatentDiffusionModelBase<T
     {
         var metadata = new ModelMetadata<T>
         {
-            Name = "ControlNet++-FLUX", Version = "1.0",
+            Name = "ControlNet++-FLUX",
+            Version = "1.0",
             Description = "ControlNet++ with reward-guided training for FLUX flow-matching architecture",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         metadata.SetProperty("architecture", "flux-controlnet-plus-plus");
         metadata.SetProperty("base_model", "FLUX.1");

@@ -76,7 +76,7 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Scalable Diffusion Models with Transformers", "https://arxiv.org/abs/2212.09748")]
+[ResearchPaper("Scalable Diffusion Models with Transformers", "https://arxiv.org/abs/2212.09748")]
 public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
 {
 
@@ -925,10 +925,10 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
 
         var shift1 = Engine.TensorSliceAxis(modReshaped, axis: 1, index: 0);
         var scale1 = Engine.TensorSliceAxis(modReshaped, axis: 1, index: 1);
-        var gate1  = Engine.TensorSliceAxis(modReshaped, axis: 1, index: 2);
+        var gate1 = Engine.TensorSliceAxis(modReshaped, axis: 1, index: 2);
         var shift2 = Engine.TensorSliceAxis(modReshaped, axis: 1, index: 3);
         var scale2 = Engine.TensorSliceAxis(modReshaped, axis: 1, index: 4);
-        var gate2  = Engine.TensorSliceAxis(modReshaped, axis: 1, index: 5);
+        var gate2 = Engine.TensorSliceAxis(modReshaped, axis: 1, index: 5);
 
         // Self-attention with AdaLN
         var normed = block.Norm1.Forward(x);

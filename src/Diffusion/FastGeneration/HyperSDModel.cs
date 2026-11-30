@@ -105,8 +105,10 @@ public partial class HyperSDModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.00085,
-                BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear,
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.ScaledLinear,
                 // Ren et al. 2024, Sec. 4.1 (Training Setting): TSCD runs "512 batch size and
                 // learning rate 1e-6 across 32 NVIDIA A100 80GB GPUs". The base class's default
                 // (Adam at 1e-3) diverges on an SDXL-scale UNet: the nightly heavy lane measured
@@ -151,9 +153,11 @@ public partial class HyperSDModel<T> : LatentDiffusionModelBase<T>
         var variant = _isXLVariant ? "SDXL" : "SD 1.5";
         var m = new ModelMetadata<T>
         {
-            Name = $"Hyper-SD ({variant})", Version = "1.0",
+            Name = $"Hyper-SD ({variant})",
+            Version = "1.0",
             Description = $"Trajectory-segmented consistency model for unified 1-8 step {variant} generation",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "trajectory-segmented-consistency");
         m.SetProperty("base_model", _isXLVariant ? "Stable Diffusion XL" : "Stable Diffusion 1.5");

@@ -120,9 +120,11 @@ public partial class SD3InpaintingModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "SD3 Inpainting", Version = "3.0",
+            Name = "SD3 Inpainting",
+            Version = "3.0",
             Description = "SD3 MMDiT-based inpainting with triple text encoders and rectified flow",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "mmdit-x-inpainting");
         m.SetProperty("hidden_size", SD3_HIDDEN_SIZE);

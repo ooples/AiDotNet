@@ -118,9 +118,11 @@ public partial class Pix2PixZeroModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "Pix2Pix-Zero", Version = "1.0",
+            Name = "Pix2Pix-Zero",
+            Version = "1.0",
             Description = "Zero-shot image-to-image translation via text embedding direction discovery",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "sd15-ddim-inversion-editing");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

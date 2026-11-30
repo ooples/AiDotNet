@@ -91,8 +91,10 @@ public partial class Flux2SchnellModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001,
-                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear,
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear,
                 // FLUX.1-schnell ("schnell" = German for "fast"; Black Forest
                 // Labs 2024) is a Latent Adversarial Diffusion Distillation
                 // (LADD) student distilled to 1-4 sampling steps. The
@@ -135,9 +137,11 @@ public partial class Flux2SchnellModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "FLUX.2 Schnell", Version = "2.0",
+            Name = "FLUX.2 Schnell",
+            Version = "2.0",
             Description = "Next-gen ultra-fast FLUX generation in 1-4 steps with improved quality",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "flux2-double-stream-distilled");
         m.SetProperty("base_model", "FLUX.2");

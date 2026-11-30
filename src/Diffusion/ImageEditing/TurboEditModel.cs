@@ -119,9 +119,11 @@ public partial class TurboEditModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "TurboEdit", Version = "1.0",
+            Name = "TurboEdit",
+            Version = "1.0",
             Description = "Fast 3-5 step image editing with distilled SDXL Turbo inversion",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "sdxl-turbo-editing");
         m.SetProperty("base_model", "SDXL Turbo");

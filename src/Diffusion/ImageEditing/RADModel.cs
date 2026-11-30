@@ -55,7 +55,7 @@ namespace AiDotNet.Diffusion.ImageEditing;
 [ModelTask(ModelTask.Editing)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Region-Aware Diffusion for Zero-shot Text-driven Image Editing", "https://arxiv.org/abs/2302.11797")]
+[ResearchPaper("Region-Aware Diffusion for Zero-shot Text-driven Image Editing", "https://arxiv.org/abs/2302.11797")]
 public partial class RADModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -115,9 +115,11 @@ public partial class RADModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "RAD", Version = "1.0",
+            Name = "RAD",
+            Version = "1.0",
             Description = "Region-aware diffusion for multi-region spatially controlled editing",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "region-aware-sd15-inpainting");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

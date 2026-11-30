@@ -92,8 +92,10 @@ public partial class PixArtDeltaLCMModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001,
-                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear
             },
             scheduler ?? new LCMScheduler<T>(SchedulerConfig<T>.CreateLCM()),
             architecture)
@@ -126,9 +128,11 @@ public partial class PixArtDeltaLCMModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "PixArt-Delta LCM", Version = "1.0",
+            Name = "PixArt-Delta LCM",
+            Version = "1.0",
             Description = "Latent Consistency Model distillation of PixArt-Delta for 2-8 step generation",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "pixart-delta-lcm-dit");
         m.SetProperty("base_model", "PixArt-delta");

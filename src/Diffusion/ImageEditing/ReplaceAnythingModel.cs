@@ -56,7 +56,7 @@ namespace AiDotNet.Diffusion.ImageEditing;
 [ModelTask(ModelTask.Segmentation)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Instruct-Pix2Pix: Learning to Follow Image Editing Instructions", "https://arxiv.org/abs/2211.09800")]
+[ResearchPaper("Instruct-Pix2Pix: Learning to Follow Image Editing Instructions", "https://arxiv.org/abs/2211.09800")]
 public partial class ReplaceAnythingModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -116,9 +116,11 @@ public partial class ReplaceAnythingModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "ReplaceAnything", Version = "1.0",
+            Name = "ReplaceAnything",
+            Version = "1.0",
             Description = "SAM-based interactive segmentation with text-guided object replacement",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "sam-sd15-inpainting-pipeline");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

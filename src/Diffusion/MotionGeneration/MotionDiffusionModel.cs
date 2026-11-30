@@ -108,9 +108,14 @@ public partial class MotionDiffusionModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "MDM", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "MDM",
+            Version = "1.0",
             Description = "Text-to-motion generation for human body animation sequences",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "transformer-motion-diffusion");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");
         m.SetProperty("motion_dimensions", LATENT_CHANNELS);

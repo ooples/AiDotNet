@@ -120,9 +120,11 @@ public partial class CycleGANTurboModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "CycleGAN-Turbo", Version = "1.0",
+            Name = "CycleGAN-Turbo",
+            Version = "1.0",
             Description = "Single-step unpaired image translation with SDXL backbone and cycle consistency",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "cyclegan-sdxl-turbo");
         m.SetProperty("base_model", "Stable Diffusion XL");

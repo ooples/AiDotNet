@@ -94,8 +94,10 @@ public partial class SenseFlowModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001,
-                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear,
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear,
                 DefaultInferenceSteps = 4 // SenseFlow is distilled for 4-8 step generation
             },
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
@@ -128,9 +130,11 @@ public partial class SenseFlowModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "SenseFlow", Version = "1.0",
+            Name = "SenseFlow",
+            Version = "1.0",
             Description = "Accelerated flow-matching generation via progressive distillation and feature alignment",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "distilled-flux-flow-matching");
         m.SetProperty("base_model", "FLUX.1");

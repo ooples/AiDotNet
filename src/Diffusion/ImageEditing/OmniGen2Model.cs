@@ -122,9 +122,11 @@ public partial class OmniGen2Model<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "OmniGen-2", Version = "2.0",
+            Name = "OmniGen-2",
+            Version = "2.0",
             Description = "Unified multi-task generation and editing with Phi-3 backbone and interleaved text-image input",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "unified-sit-phi3-multitask");
         m.SetProperty("hidden_size", OMNIGEN_HIDDEN_SIZE);

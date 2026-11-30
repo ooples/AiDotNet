@@ -83,7 +83,7 @@ namespace AiDotNet.Diffusion.Audio;
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Riffusion: Stable Diffusion for Real-Time Music Generation", "https://riffusion.com/about")]
+[ResearchPaper("Riffusion: Stable Diffusion for Real-Time Music Generation", "https://riffusion.com/about")]
 public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />

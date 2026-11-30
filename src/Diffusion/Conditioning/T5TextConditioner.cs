@@ -66,7 +66,7 @@ public class T5TextConditioner<T> : TextConditioningBase<T>
         _hiddenSizeOverride = hiddenSize;
         _numLayersOverride = numLayers;
         _numHeadsOverride = numHeads;
-    
+
         // Build the layer stack here, where this subclass's own fields are set. The base cannot do
         // it: CreateDefaultLayers is abstract and reads subclass state (CLIP reads _variant), so a
         // call from the base constructor would run before those fields exist - which is why the
@@ -94,10 +94,10 @@ public class T5TextConditioner<T> : TextConditioningBase<T>
         string modelName = huggingFaceModelName ?? variant switch
         {
             T5Variant.Small => "google/t5-v1_1-small",
-            T5Variant.Base  => "google/t5-v1_1-base",
+            T5Variant.Base => "google/t5-v1_1-base",
             T5Variant.Large => "google/t5-v1_1-large",
-            T5Variant.XL    => "google/t5-v1_1-xl",
-            T5Variant.XXL   => "google/t5-v1_1-xxl",
+            T5Variant.XL => "google/t5-v1_1-xl",
+            T5Variant.XXL => "google/t5-v1_1-xxl",
             _ => "google/t5-v1_1-base",
         };
         var tokenizer = AutoTokenizer.FromPretrained(modelName, cacheDir);

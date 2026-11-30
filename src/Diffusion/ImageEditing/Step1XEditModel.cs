@@ -101,9 +101,14 @@ public partial class Step1XEditModel<T> : LatentDiffusionModelBase<T>
         NeuralNetworkArchitecture<T>? architecture = null, DiffusionModelOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null, SiTPredictor<T>? predictor = null,
         StandardVAE<T>? vae = null, IConditioningModule<T>? conditioner = null, int? seed = null)
-        : base(options ?? new DiffusionModelOptions<T> {
-                TrainTimesteps = 1000, BetaStart = 0.0001, BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear,
-                DefaultInferenceSteps = DEFAULT_STEPS },
+        : base(options ?? new DiffusionModelOptions<T>
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.0001,
+            BetaEnd = 0.02,
+            BetaSchedule = BetaSchedule.Linear,
+            DefaultInferenceSteps = DEFAULT_STEPS
+        },
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()), architecture)
     {
         _conditioner = conditioner;
@@ -133,9 +138,11 @@ public partial class Step1XEditModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "Step1X-Edit", Version = "1.0",
+            Name = "Step1X-Edit",
+            Version = "1.0",
             Description = "Single-step image editing via consistency distillation from rectified flow teacher",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "consistency-distilled-dit-editing");
         m.SetProperty("latent_channels", LATENT_CHANNELS);
