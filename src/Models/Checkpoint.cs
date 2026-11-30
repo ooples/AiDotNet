@@ -84,18 +84,37 @@ public class Checkpoint<T, TInput, TOutput>
     public bool ShouldSerializeOptimizerData() => !OptimizerDataInSidecar;
 
     /// <summary>
-    /// The key in <see cref="OptimizerState"/> recording the length of a fused-plan optimizer state carried beside
-    /// <see cref="OptimizerData"/> instead of inside it.
+    /// The key in <see cref="OptimizerState"/> recording the total length of the optimizer state blocks carried beside
+    /// <see cref="OptimizerData"/> instead of inside it (the length of the sidecar file that holds them).
     /// </summary>
     internal const string OutOfBandFusedStateLengthKey = "OutOfBandFusedStateLengthBytes";
 
     /// <summary>
-    /// A compiled plan's fused optimizer state too large to sit inside <see cref="OptimizerData"/> (one array holds at
-    /// most 2 GB, which the moments of a few hundred million parameters exceed), held in chunks; <c>null</c> when the
-    /// state, if any, is inside <see cref="OptimizerData"/>. The checkpoint manager stores it in its own file.
+    /// The key in <see cref="OptimizerState"/> listing each out-of-band block's length, comma-separated in block order.
+    /// Written only when there is more than one block; without it the sidecar is one block (as earlier versions wrote).
+    /// </summary>
+    internal const string OutOfBandBlockLengthsKey = "OutOfBandStateBlockLengthsBytes";
+
+    /// <summary>
+    /// Optimizer state blocks too large to sit inside <see cref="OptimizerData"/> (one array holds at most 2 GB, which
+    /// the moments of a few hundred million parameters exceed) — a compiled plan's fused state, the eager moment tensors,
+    /// or both — each held in chunks, in block order; <c>null</c> when everything is inside <see cref="OptimizerData"/>.
+    /// The checkpoint manager stores them, concatenated, in their own file.
     /// </summary>
     [Newtonsoft.Json.JsonIgnore]
-    internal AiDotNet.Optimizers.FusedPlanStateBuffer? OutOfBandFusedOptimizerState { get; set; }
+    internal IReadOnlyList<AiDotNet.Optimizers.FusedPlanStateBuffer>? OutOfBandOptimizerBlocks { get; set; }
+
+    /// <summary>The total length of <see cref="OutOfBandOptimizerBlocks"/>, or 0 when there are none.</summary>
+    internal long OutOfBandOptimizerBytes
+    {
+        get
+        {
+            long total = 0;
+            if (OutOfBandOptimizerBlocks is { } blocks)
+                foreach (var block in blocks) total += block.Length;
+            return total;
+        }
+    }
 
     /// <summary>
     /// Gets or sets the optimizer type name for reconstruction.
@@ -200,11 +219,16 @@ public class Checkpoint<T, TInput, TOutput>
         using (var capture = AiDotNet.Optimizers.OutOfBandFusedPlanState.BeginCapture())
         {
             OptimizerData = optimizer?.Serialize() ?? Array.Empty<byte>();
-            OutOfBandFusedOptimizerState = capture.Captured;
+            OutOfBandOptimizerBlocks = capture.CapturedBlocks.Count > 0 ? capture.CapturedBlocks.ToArray() : null;
         }
         OptimizerState["SerializedStateLengthBytes"] = OptimizerData.Length;
-        if (OutOfBandFusedOptimizerState is { } outOfBand)
-            OptimizerState[OutOfBandFusedStateLengthKey] = outOfBand.Length;
+        if (OutOfBandOptimizerBlocks is { Count: > 0 } outOfBand)
+        {
+            OptimizerState[OutOfBandFusedStateLengthKey] = OutOfBandOptimizerBytes;
+            if (outOfBand.Count > 1)
+                OptimizerState[OutOfBandBlockLengthsKey] = string.Join(",",
+                    outOfBand.Select(block => block.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
         OptimizerTypeName = optimizer?.GetType().AssemblyQualifiedName;
         Epoch = epoch;
         Step = step;
@@ -278,7 +302,7 @@ public class Checkpoint<T, TInput, TOutput>
             }
         }
 
-        using (AiDotNet.Optimizers.OutOfBandFusedPlanState.BeginSupply(OutOfBandFusedOptimizerState))
+        using (AiDotNet.Optimizers.OutOfBandFusedPlanState.BeginSupplyBlocks(OutOfBandOptimizerBlocks))
             optimizer.Deserialize(OptimizerData);
         return true;
     }

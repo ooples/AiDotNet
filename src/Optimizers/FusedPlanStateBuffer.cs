@@ -103,9 +103,10 @@ internal sealed class FusedPlanStateBuffer
         }
     }
 
-    /// <summary>An append-only stream that grows by whole chunks.</summary>
+    /// <summary>An append-only stream of full-size chunks plus one growing last chunk.</summary>
     private sealed class ChunkedWriteStream : Stream
     {
+        private const int MinFirstChunkBytes = 4096;
         private readonly List<byte[]> _chunks = new();
         private long _length;
 
@@ -122,10 +123,19 @@ internal sealed class FusedPlanStateBuffer
             while (count > 0)
             {
                 int within = (int)(_length % ChunkSize);
-                if (within == 0 && _length / ChunkSize == _chunks.Count)
-                    _chunks.Add(new byte[ChunkSize]);
-                var chunk = _chunks[(int)(_length / ChunkSize)];
+                int index = (int)(_length / ChunkSize);
                 int take = Math.Min(count, ChunkSize - within);
+                // The last chunk starts small and doubles up to ChunkSize, so a small payload does not hold a whole
+                // chunk; every earlier chunk is full size, which the readers' offset arithmetic relies on.
+                if (index == _chunks.Count)
+                    _chunks.Add(new byte[Math.Min(ChunkSize, Math.Max(MinFirstChunkBytes, take))]);
+                var chunk = _chunks[index];
+                if (chunk.Length < within + take)
+                {
+                    var grown = new byte[(int)Math.Min(ChunkSize, Math.Max(2L * chunk.Length, within + take))];
+                    Buffer.BlockCopy(chunk, 0, grown, 0, within);
+                    _chunks[index] = chunk = grown;
+                }
                 Buffer.BlockCopy(buffer, offset, chunk, within, take);
                 offset += take;
                 count -= take;
@@ -210,10 +220,12 @@ internal sealed class FusedPlanStateBuffer
 }
 
 /// <summary>
-/// Carries a fused-plan optimizer state too large for the optimizer's <c>byte[]</c> payload beside that payload rather
-/// than inside it. Scoped to one thread and one save or restore: <see cref="Models.Checkpoint{T, TInput, TOutput}"/>
-/// opens a capture scope around <c>Serialize</c> and a supply scope around <c>Deserialize</c>, and the checkpoint
-/// manager stores the captured state in its own file.
+/// Carries optimizer state blocks too large for the optimizer's <c>byte[]</c> payload beside that payload rather than
+/// inside it: a compiled plan's fused optimizer state, and the eager (tape) moment tensors. Scoped to one thread and one
+/// save or restore: <see cref="Models.Checkpoint{T, TInput, TOutput}"/> opens a capture scope around <c>Serialize</c> and
+/// a supply scope around <c>Deserialize</c>, and the checkpoint manager stores the captured blocks in their own file.
+/// One payload may divert several blocks; each is addressed by the index
+/// <see cref="TryDivert(FusedPlanStateBuffer, out int)"/> returns, in capture order.
 /// </summary>
 internal static class OutOfBandFusedPlanState
 {
@@ -223,8 +235,8 @@ internal static class OutOfBandFusedPlanState
     private static readonly AsyncLocal<long?> s_inlineLimitOverride = new();
 
     /// <summary>
-    /// A state longer than this goes out of band when a capture scope is open. Smaller states stay inline, so their
-    /// checkpoints are byte-for-byte what earlier versions wrote.
+    /// A block longer than this goes out of band when a capture scope is open. Smaller blocks stay inline, so their
+    /// checkpoints keep everything inside the optimizer payload.
     /// </summary>
     internal static long InlineLimitBytes => s_inlineLimitOverride.Value ?? DefaultInlineLimitBytes;
 
@@ -252,13 +264,17 @@ internal static class OutOfBandFusedPlanState
 
     [ThreadStatic] private static Scope? t_scope;
 
-    /// <summary>Opens a scope in which <see cref="TryDivert"/> takes a large state instead of inlining it.</summary>
+    /// <summary>Opens a scope in which <see cref="TryDivert(FusedPlanStateBuffer, out int)"/> takes large blocks.</summary>
     public static Scope BeginCapture() => Open(capturing: true, supplied: null);
 
-    /// <summary>Opens a scope in which <see cref="TakeSupplied"/> returns <paramref name="supplied"/>.</summary>
-    public static Scope BeginSupply(FusedPlanStateBuffer? supplied) => Open(capturing: false, supplied);
+    /// <summary>Opens a scope in which <see cref="TakeSupplied()"/> returns <paramref name="supplied"/> as block 0.</summary>
+    public static Scope BeginSupply(FusedPlanStateBuffer? supplied)
+        => Open(capturing: false, supplied is null ? null : new[] { supplied });
 
-    private static Scope Open(bool capturing, FusedPlanStateBuffer? supplied)
+    /// <summary>Opens a scope in which <see cref="TakeSupplied(int)"/> returns the blocks of <paramref name="supplied"/>.</summary>
+    public static Scope BeginSupplyBlocks(IReadOnlyList<FusedPlanStateBuffer>? supplied) => Open(capturing: false, supplied);
+
+    private static Scope Open(bool capturing, IReadOnlyList<FusedPlanStateBuffer>? supplied)
     {
         var scope = new Scope(t_scope, capturing, supplied);
         t_scope = scope;
@@ -269,18 +285,32 @@ internal static class OutOfBandFusedPlanState
     /// Takes <paramref name="state"/> into the open capture scope when it is over <see cref="InlineLimitBytes"/>.
     /// </summary>
     /// <returns><c>true</c> when the caller must write the out-of-band marker instead of the bytes.</returns>
-    public static bool TryDivert(FusedPlanStateBuffer state)
+    public static bool TryDivert(FusedPlanStateBuffer state) => TryDivert(state, out _);
+
+    /// <summary>
+    /// Takes <paramref name="state"/> into the open capture scope when it is over <see cref="InlineLimitBytes"/>,
+    /// reporting the index it is stored under (blocks are numbered from 0 in capture order).
+    /// </summary>
+    /// <returns><c>true</c> when the caller must write the out-of-band marker instead of the bytes.</returns>
+    public static bool TryDivert(FusedPlanStateBuffer state, out int blockIndex)
     {
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        blockIndex = -1;
         var scope = t_scope;
         if (scope is null || !scope.Capturing || state.Length <= InlineLimitBytes) return false;
-        if (scope.Captured is not null)
-            throw new InvalidOperationException("One optimizer payload carries at most one out-of-band fused-plan state.");
-        scope.Captured = state;
+        blockIndex = scope.CapturedList.Count;
+        scope.CapturedList.Add(state);
         return true;
     }
 
-    /// <summary>The state supplied for the restore in progress, or <c>null</c> when none was.</summary>
-    public static FusedPlanStateBuffer? TakeSupplied() => t_scope is { Capturing: false } scope ? scope.Supplied : null;
+    /// <summary>Block 0 supplied for the restore in progress, or <c>null</c> when none was.</summary>
+    public static FusedPlanStateBuffer? TakeSupplied() => TakeSupplied(0);
+
+    /// <summary>The block supplied under <paramref name="blockIndex"/> for the restore in progress, or <c>null</c>.</summary>
+    public static FusedPlanStateBuffer? TakeSupplied(int blockIndex)
+        => t_scope is { Capturing: false, Supplied: { } supplied } && blockIndex >= 0 && blockIndex < supplied.Count
+            ? supplied[blockIndex]
+            : null;
 
     /// <summary>One capture or supply scope; disposing it restores the enclosing one.</summary>
     internal sealed class Scope : IDisposable
@@ -288,7 +318,7 @@ internal static class OutOfBandFusedPlanState
         private readonly Scope? _outer;
         private bool _disposed;
 
-        internal Scope(Scope? outer, bool capturing, FusedPlanStateBuffer? supplied)
+        internal Scope(Scope? outer, bool capturing, IReadOnlyList<FusedPlanStateBuffer>? supplied)
         {
             _outer = outer;
             Capturing = capturing;
@@ -297,10 +327,12 @@ internal static class OutOfBandFusedPlanState
 
         internal bool Capturing { get; }
 
-        internal FusedPlanStateBuffer? Supplied { get; }
+        internal IReadOnlyList<FusedPlanStateBuffer>? Supplied { get; }
 
-        /// <summary>The state diverted during this capture, or <c>null</c> when every state fitted inline.</summary>
-        public FusedPlanStateBuffer? Captured { get; internal set; }
+        internal List<FusedPlanStateBuffer> CapturedList { get; } = new();
+
+        /// <summary>The blocks diverted during this capture, by index; empty when every block fitted inline.</summary>
+        public IReadOnlyList<FusedPlanStateBuffer> CapturedBlocks => CapturedList;
 
         public void Dispose()
         {

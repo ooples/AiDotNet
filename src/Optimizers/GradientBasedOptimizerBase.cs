@@ -231,6 +231,27 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     protected Vector<T> _lastComputedGradients;
 
     private const string TapeStateExtensionMarker = "AiDotNet.GradientTapeOptimizerState.v1";
+
+    /// <summary>
+    /// The tape-state section written since moments are stored at <typeparamref name="T"/>'s native width (4 bytes for
+    /// <c>float</c>, 8 for <c>double</c>, 8-byte doubles for any other type) and the tensor table is length-prefixed so it
+    /// can travel outside the payload (<see cref="OutOfBandFusedPlanState"/>). Readers accept this and
+    /// <see cref="TapeStateExtensionMarker"/> (8-byte doubles, always inline); earlier readers reject it as unknown.
+    /// </summary>
+    private const string TapeStateExtensionMarkerV2 = "AiDotNet.GradientTapeOptimizerState.v2";
+
+    /// <summary>
+    /// A block length written in place of the bytes when the block travels outside the payload under an explicit index,
+    /// which follows as an <see cref="int"/>. Used by the v2 tape section always, and by the fused-plan section when its
+    /// block is not block 0 (block 0 keeps <see cref="OutOfBandFusedPlanStateLength"/>, as earlier versions wrote it).
+    /// </summary>
+    private const int OutOfBandIndexedBlockLength = -3;
+
+    /// <summary>The largest tape-tensor table written inline: the rest of the payload has to fit in the same array.</summary>
+    private const long MaxInlineTapeStateBytes = int.MaxValue - 64L * 1024 * 1024;
+
+    /// <summary>Elements converted per bulk copy when writing or reading tape tensors.</summary>
+    private const int TapeTensorScratchElements = 16 * 1024;
     private const string SchedulerStateExtensionMarker = "AiDotNet.LearningRateSchedulerState.v1";
     private const string FusedPlanStateExtensionMarker = "AiDotNet.FusedPlanOptimizerState.v1";
 
@@ -4372,7 +4393,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <inheritdoc />
     private protected override void SerializeExtensionData(BinaryWriter writer)
     {
-        writer.Write(TapeStateExtensionMarker);
+        writer.Write(TapeStateExtensionMarkerV2);
 
         var tapeStepFields = EnumerateOptimizerFields()
             .Where(field => field.Name == "_tapeStep" && field.FieldType == typeof(int))
@@ -4399,12 +4420,41 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             writer.Write((int)(field.GetValue(this) ?? 0));
         }
 
+        // The moment tensors, at T's native width, as one length-prefixed table. Written to a chunked buffer first: for a
+        // few hundred million parameters the table passes what one array (and so the MemoryStream behind this writer)
+        // can hold, and then it goes beside the payload instead of inside it.
+        int elementWidth = TapeTensorElementWidth;
+        writer.Write(elementWidth);
         var tensorStateFields = EnumerateTapeTensorStateFields().ToList();
-        writer.Write(tensorStateFields.Count);
-        foreach (var field in tensorStateFields)
+        var tensorTable = FusedPlanStateBuffer.Capture(stream =>
         {
-            writer.Write(field.Name);
-            WriteTapeTensorStateDictionary(writer, field);
+            using var tableWriter = new BinaryWriter(stream, new UTF8Encoding(false, true), leaveOpen: true);
+            tableWriter.Write(tensorStateFields.Count);
+            foreach (var field in tensorStateFields)
+            {
+                tableWriter.Write(field.Name);
+                WriteTapeTensorStateDictionary(tableWriter, field, elementWidth);
+            }
+            tableWriter.Flush();
+            return true;
+        }) ?? throw new InvalidOperationException("The tape-state table capture produced no buffer.");
+        if (OutOfBandFusedPlanState.TryDivert(tensorTable, out int tensorTableBlock))
+        {
+            writer.Write(OutOfBandIndexedBlockLength);
+            writer.Write(tensorTableBlock);
+        }
+        else
+        {
+            if (tensorTable.Length > MaxInlineTapeStateBytes)
+            {
+                throw new InvalidOperationException(
+                    $"The moment state of {GetType().Name} is {tensorTable.Length:N0} bytes, more than one serialized " +
+                    "optimizer payload can hold. Save it through a CheckpointManager, which stores state this large in " +
+                    "its own file.");
+            }
+            writer.Write((int)tensorTable.Length);
+            writer.Flush();
+            tensorTable.CopyTo(writer.BaseStream);
         }
         writer.Write(SchedulerStateExtensionMarker);
         writer.Write(_learningRateScheduler is not null);
@@ -4431,10 +4481,19 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         writer.Write(fusedState is not null);
         if (fusedState is not null)
         {
-            if (OutOfBandFusedPlanState.TryDivert(fusedState))
+            if (OutOfBandFusedPlanState.TryDivert(fusedState, out int fusedBlock))
             {
-                // Too large for this byte[] payload: the checkpoint carries it beside the payload.
-                writer.Write(OutOfBandFusedPlanStateLength);
+                // Too large for this byte[] payload: the checkpoint carries it beside the payload. Block 0 keeps the
+                // marker earlier versions wrote; a later block (the tape table went first) names its index.
+                if (fusedBlock == 0)
+                {
+                    writer.Write(OutOfBandFusedPlanStateLength);
+                }
+                else
+                {
+                    writer.Write(OutOfBandIndexedBlockLength);
+                    writer.Write(fusedBlock);
+                }
             }
             else
             {
@@ -4540,7 +4599,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         var parsed = new ParsedExtensionPayload();
         string marker = reader.ReadString();
-        if (!string.Equals(marker, TapeStateExtensionMarker, StringComparison.Ordinal))
+        bool nativeWidthTable = string.Equals(marker, TapeStateExtensionMarkerV2, StringComparison.Ordinal);
+        if (!nativeWidthTable && !string.Equals(marker, TapeStateExtensionMarker, StringComparison.Ordinal))
         {
             throw new InvalidOperationException($"Unknown optimizer extension payload '{marker}'.");
         }
@@ -4564,18 +4624,56 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             parsed.TapeStep = (fieldName, value);
         }
 
-        int tensorStateFieldCount = reader.ReadInt32();
-        if (tensorStateFieldCount < 0)
+        if (!nativeWidthTable)
         {
-            throw new InvalidOperationException(
-                $"Optimizer checkpoint declares a negative tensor-state field count {tensorStateFieldCount}.");
+            // v1: the table follows inline, every element an 8-byte double.
+            ReadTapeTensorTable(reader, sizeof(double), parsed);
         }
-        for (int i = 0; i < tensorStateFieldCount; i++)
+        else
         {
-            string fieldName = reader.ReadString();
-            var entries = ReadTapeTensorStateDictionary(reader);
-            parsed.RestoredEagerMoments |= entries.Count > 0;
-            parsed.TensorStates.Add((fieldName, entries));
+            int elementWidth = reader.ReadInt32();
+            if (elementWidth != sizeof(float) && elementWidth != sizeof(double))
+            {
+                throw new InvalidOperationException(
+                    $"Optimizer checkpoint declares an invalid tape-tensor element width {elementWidth} (expected 4 or 8).");
+            }
+
+            int tableLength = reader.ReadInt32();
+            if (tableLength == OutOfBandIndexedBlockLength)
+            {
+                int block = reader.ReadInt32();
+                var table = OutOfBandFusedPlanState.TakeSupplied(block)
+                    ?? throw new InvalidOperationException(
+                        $"Optimizer checkpoint keeps its moment state outside this payload (block {block}), and none was " +
+                        "supplied. Restore it through the Checkpoint it was saved with.");
+                using var tableStream = table.OpenRead();
+                using var tableReader = new BinaryReader(tableStream, new UTF8Encoding(false, true), leaveOpen: true);
+                ReadTapeTensorTable(tableReader, elementWidth, parsed);
+                if (tableStream.Position != tableStream.Length)
+                {
+                    throw new InvalidOperationException(
+                        $"Optimizer checkpoint moment state block {block} has {tableStream.Length - tableStream.Position} " +
+                        "bytes after its last tensor.");
+                }
+            }
+            else
+            {
+                long remaining = reader.BaseStream.Length - reader.BaseStream.Position;
+                if (tableLength < 0 || tableLength > remaining)
+                {
+                    throw new InvalidOperationException(
+                        $"Optimizer checkpoint declares a moment table of {tableLength} bytes but only {remaining} remain.");
+                }
+
+                long tableEnd = reader.BaseStream.Position + tableLength;
+                ReadTapeTensorTable(reader, elementWidth, parsed);
+                if (reader.BaseStream.Position != tableEnd)
+                {
+                    throw new InvalidOperationException(
+                        $"Optimizer checkpoint moment table ends at byte {reader.BaseStream.Position}, not at its declared " +
+                        $"end {tableEnd}.");
+                }
+            }
         }
 
         if (reader.BaseStream.Position < reader.BaseStream.Length)
@@ -4621,9 +4719,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             if (reader.ReadBoolean())
             {
                 int length = reader.ReadInt32();
-                if (length == OutOfBandFusedPlanStateLength)
+                if (length == OutOfBandFusedPlanStateLength || length == OutOfBandIndexedBlockLength)
                 {
-                    parsed.FusedPlanState = OutOfBandFusedPlanState.TakeSupplied()
+                    int block = length == OutOfBandFusedPlanStateLength ? 0 : reader.ReadInt32();
+                    parsed.FusedPlanState = OutOfBandFusedPlanState.TakeSupplied(block)
                         ?? throw new InvalidOperationException(
                             "Optimizer checkpoint keeps its fused-plan state outside this payload, and none was supplied. " +
                             "Restore it through the Checkpoint it was saved with.");
@@ -4774,7 +4873,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private protected virtual IEnumerable<(Tensor<T> Parameter, Func<Tensor<T>> Create)> TransientTapeTensorStates(string fieldName)
         => Enumerable.Empty<(Tensor<T>, Func<Tensor<T>>)>();
 
-    private void WriteTapeTensorStateDictionary(BinaryWriter writer, FieldInfo field)
+    private void WriteTapeTensorStateDictionary(BinaryWriter writer, FieldInfo field, int elementWidth)
     {
         var entries = new SortedDictionary<int, (Tensor<T>? Existing, Func<Tensor<T>>? Create)>();
         lock (_tapeStateSync)
@@ -4798,11 +4897,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             if (entry.Value.Create is { } create)
             {
                 using var temporary = create();
-                WriteTapeTensor(writer, temporary);
+                WriteTapeTensor(writer, temporary, elementWidth);
             }
             else if (entry.Value.Existing is { } existing)
             {
-                WriteTapeTensor(writer, existing);
+                WriteTapeTensor(writer, existing, elementWidth);
             }
         }
     }
@@ -5026,7 +5125,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
 
-    private Dictionary<int, Tensor<T>> ReadTapeTensorStateDictionary(BinaryReader reader)
+    private Dictionary<int, Tensor<T>> ReadTapeTensorStateDictionary(BinaryReader reader, int elementWidth)
     {
         int count = reader.ReadInt32();
         if (count < 0)
@@ -5065,13 +5164,37 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 throw new InvalidOperationException(
                     $"Optimizer checkpoint contains a duplicate tape-tensor parameter index {parameterIndex}.");
             }
-            entries[parameterIndex] = ReadTapeTensor(reader);
+            entries[parameterIndex] = ReadTapeTensor(reader, elementWidth);
         }
 
         return entries;
     }
 
-    private void WriteTapeTensor(BinaryWriter writer, Tensor<T> tensor)
+    /// <summary>
+    /// The width, in bytes, each tape-tensor element is written at: <typeparamref name="T"/>'s own width for <c>float</c>
+    /// and <c>double</c>, and an 8-byte double for every other type (as all elements were before).
+    /// </summary>
+    private static int TapeTensorElementWidth => typeof(T) == typeof(float) ? sizeof(float) : sizeof(double);
+
+    /// <summary>Reads a tape-tensor table (field count, then each field's name and entries) into <paramref name="parsed"/>.</summary>
+    private void ReadTapeTensorTable(BinaryReader reader, int elementWidth, ParsedExtensionPayload parsed)
+    {
+        int tensorStateFieldCount = reader.ReadInt32();
+        if (tensorStateFieldCount < 0)
+        {
+            throw new InvalidOperationException(
+                $"Optimizer checkpoint declares a negative tensor-state field count {tensorStateFieldCount}.");
+        }
+        for (int i = 0; i < tensorStateFieldCount; i++)
+        {
+            string fieldName = reader.ReadString();
+            var entries = ReadTapeTensorStateDictionary(reader, elementWidth);
+            parsed.RestoredEagerMoments |= entries.Count > 0;
+            parsed.TensorStates.Add((fieldName, entries));
+        }
+    }
+
+    private void WriteTapeTensor(BinaryWriter writer, Tensor<T> tensor, int elementWidth)
     {
         writer.Write(tensor._shape.Length);
         foreach (int dimension in tensor._shape)
@@ -5079,15 +5202,63 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             writer.Write(dimension);
         }
 
-        var span = tensor.AsSpan();
+        ReadOnlySpan<T> span = tensor.AsSpan();
         writer.Write(span.Length);
-        for (int i = 0; i < span.Length; i++)
+        if (!IsNativeTapeTensorWidth(elementWidth))
         {
-            writer.Write(NumOps.ToDouble(span[i]));
+            WriteConvertedTapeTensorElements(writer, span, elementWidth);
+            return;
+        }
+
+        // T is float or double at its own width on a little-endian host, which is BinaryWriter's byte order: the
+        // elements' bytes are the wire bytes, copied a block at a time.
+        int batch = Math.Min(span.Length, TapeTensorScratchElements);
+        var elements = new T[batch];
+        var bytes = new byte[batch * elementWidth];
+        for (int start = 0; start < span.Length; start += batch)
+        {
+            int count = Math.Min(batch, span.Length - start);
+            span.Slice(start, count).CopyTo(elements);
+            Buffer.BlockCopy(elements, 0, bytes, 0, count * elementWidth);
+            writer.Write(bytes, 0, count * elementWidth);
         }
     }
 
-    private Tensor<T> ReadTapeTensor(BinaryReader reader)
+    /// <summary>
+    /// Whether <paramref name="elementWidth"/> is <typeparamref name="T"/>'s own width (float at 4 bytes, double at 8)
+    /// on a little-endian host, so elements move between tensor and wire as raw bytes.
+    /// </summary>
+    private static bool IsNativeTapeTensorWidth(int elementWidth)
+        => BitConverter.IsLittleEndian
+           && ((typeof(T) == typeof(float) && elementWidth == sizeof(float))
+               || (typeof(T) == typeof(double) && elementWidth == sizeof(double)));
+
+    /// <summary>Writes each element converted to a 4-byte float or 8-byte double, for a width that is not T's own.</summary>
+    [AiDotNet.Attributes.ScalarKernel("checkpoint serialization of a type with no raw wire form (or a big-endian host): " +
+        "one conversion per element into the BinaryWriter, I/O-bound and off the training path")]
+    private void WriteConvertedTapeTensorElements(BinaryWriter writer, ReadOnlySpan<T> span, int elementWidth)
+    {
+        for (int i = 0; i < span.Length; i++)
+        {
+            if (elementWidth == sizeof(float)) writer.Write(NumOps.ToFloat(span[i]));
+            else writer.Write(NumOps.ToDouble(span[i]));
+        }
+    }
+
+    /// <summary>Reads each element from a 4-byte float or 8-byte double, for a width that is not T's own.</summary>
+    [AiDotNet.Attributes.ScalarKernel("checkpoint restore of a payload whose element width is not T's own (an earlier " +
+        "8-byte format, another element type, or a big-endian host): one conversion per element, off the training path")]
+    private void ReadConvertedTapeTensorElements(BinaryReader reader, Span<T> span, int elementWidth)
+    {
+        for (int i = 0; i < span.Length; i++)
+        {
+            span[i] = elementWidth == sizeof(float)
+                ? NumOps.FromFloat(reader.ReadSingle())
+                : NumOps.FromDouble(reader.ReadDouble());
+        }
+    }
+
+    private Tensor<T> ReadTapeTensor(BinaryReader reader, int elementWidth)
     {
         var stream = reader.BaseStream;
         long Remaining() => stream.CanSeek ? stream.Length - stream.Position : long.MaxValue;
@@ -5131,9 +5302,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 $"Optimizer tensor shape declares {declaredElements} elements, exceeding the maximum supported tensor size.");
         }
 
-        // Bound the element count (8-byte doubles on the wire) against the remaining bytes BEFORE
+        // Bound the element count (elementWidth bytes each on the wire) against the remaining bytes BEFORE
         // allocating the tensor, so a malformed shape can't force a huge allocation / OOM on restore.
-        if (declaredElements * sizeof(double) > Remaining())
+        if (elementWidth != sizeof(float) && elementWidth != sizeof(double))
+        {
+            throw new InvalidOperationException($"Invalid optimizer tensor element width {elementWidth}.");
+        }
+        if (declaredElements * elementWidth > Remaining())
         {
             throw new InvalidOperationException(
                 $"Optimizer tensor shape declares {declaredElements} elements but only {Remaining()} bytes remain in the checkpoint stream.");
@@ -5148,9 +5323,31 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         var span = tensor.AsWritableSpan();
-        for (int i = 0; i < length; i++)
+        if (!IsNativeTapeTensorWidth(elementWidth))
         {
-            span[i] = NumOps.FromDouble(reader.ReadDouble());
+            ReadConvertedTapeTensorElements(reader, span, elementWidth);
+            return tensor;
+        }
+
+        int batch = Math.Min(length, TapeTensorScratchElements);
+        var elements = new T[batch];
+        var bytes = new byte[batch * elementWidth];
+        for (int start = 0; start < length; start += batch)
+        {
+            int count = Math.Min(batch, length - start);
+            int byteCount = count * elementWidth;
+            for (int read = 0; read < byteCount;)
+            {
+                int got = reader.Read(bytes, read, byteCount - read);
+                if (got <= 0)
+                {
+                    throw new EndOfStreamException("The optimizer checkpoint ends inside a moment tensor.");
+                }
+                read += got;
+            }
+
+            Buffer.BlockCopy(bytes, 0, elements, 0, byteCount);
+            elements.AsSpan(0, count).CopyTo(span.Slice(start, count));
         }
 
         return tensor;
