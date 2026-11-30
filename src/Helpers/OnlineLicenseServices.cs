@@ -32,6 +32,7 @@ internal static class OnlineLicenseServices
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromHours(12);
 
     private static readonly object FileLock = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> VolatileRevocations = new();
     private static string? _cacheDirOverrideForTests;
 
 #if !AIDN_LEGACY_TFM
@@ -48,11 +49,15 @@ internal static class OnlineLicenseServices
     private static string TokenPath(string licenseKey) =>
         Path.Combine(CacheDir, "offline-" + ShortHash(licenseKey) + ".token");
 
-    internal static bool HasRecordedRevocation(string licenseKey) => File.Exists(TokenPath(licenseKey) + ".revoked");
+    private static bool IsRevokedAt(string path) => VolatileRevocations.ContainsKey(path) || File.Exists(path + ".revoked");
+
+    internal static bool HasRecordedRevocation(string licenseKey) => IsRevokedAt(TokenPath(licenseKey));
 
     internal static string? ReadRevocationVersion(string licenseKey)
     {
-        string marker = TokenPath(licenseKey) + ".revoked";
+        string path = TokenPath(licenseKey);
+        if (VolatileRevocations.TryGetValue(path, out string? version)) return version;
+        string marker = path + ".revoked";
         if (!File.Exists(marker)) return null;
         try { return File.ReadAllText(marker); }
         catch (IOException) { return "unreadable"; }
@@ -64,23 +69,50 @@ internal static class OnlineLicenseServices
 
     // An authoritative server revocation also takes precedence over the older machine attestation
     // used by the persistence guard on a fresh process. Reactivation requires a successful online check.
-    internal static void RecordRevocation(string licenseKey)
+    internal static bool RecordRevocation(string licenseKey)
     {
+        string path = TokenPath(licenseKey);
+        string version = Guid.NewGuid().ToString("N");
         try
         {
-            string path = TokenPath(licenseKey);
             using var mutex = AcquireRevocationMutex(licenseKey);
             try
             {
-                Directory.CreateDirectory(CacheDir);
-                File.WriteAllText(path + ".revoked", Guid.NewGuid().ToString("N"));
-                File.Delete(path);
+                lock (FileLock)
+                {
+                    Directory.CreateDirectory(CacheDir);
+                    File.WriteAllText(path + ".revoked", version);
+                    VolatileRevocations.TryRemove(path, out _);
+                    TryDeleteToken(path);
+                }
+                return true;
             }
             finally { mutex.ReleaseMutex(); }
         }
         catch (Exception ex)
         {
             System.Diagnostics.Trace.TraceWarning("Unable to persist license revocation: " + ex.Message);
+            // Preserve the denial in this process even if the credential cache has become read-only.
+            // Attempt both independent invalidations: either surviving grant can authorize offline use.
+            lock (FileLock)
+            {
+                VolatileRevocations[path] = version;
+                bool tokenRemoved = TryDeleteToken(path);
+                bool receiptRemoved = OnlineValidationAttestation.TryInvalidate(licenseKey);
+                // A self-contained signed key can still be presented after restart without either file.
+                return tokenRemoved && receiptRemoved && !LicenseValidator.IsOfflineVerifiableKeyFormat(licenseKey);
+            }
+        }
+    }
+
+    private static bool TryDeleteToken(string path)
+    {
+        try { File.Delete(path); return true; }
+        catch (DirectoryNotFoundException) { return true; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("Unable to invalidate the offline license token: " + ex.Message);
+            return false;
         }
     }
 
@@ -92,14 +124,19 @@ internal static class OnlineLicenseServices
         if (observed is null) return false;
         try
         {
-            string marker = TokenPath(licenseKey) + ".revoked";
+            string path = TokenPath(licenseKey);
             using var mutex = AcquireRevocationMutex(licenseKey);
             try
             {
-                if (!File.Exists(marker)) return true;
-                if (!string.Equals(File.ReadAllText(marker), observed, StringComparison.Ordinal)) return false;
-                File.Delete(marker);
-                return true;
+                lock (FileLock)
+                {
+                    if (!IsRevokedAt(path)) return true;
+                    if (!string.Equals(ReadRevocationVersion(licenseKey), observed, StringComparison.Ordinal)) return false;
+                    if (!TryDeleteToken(path)) return false;
+                    if (File.Exists(path + ".revoked")) File.Delete(path + ".revoked");
+                    VolatileRevocations.TryRemove(path, out _);
+                    return true;
+                }
             }
             finally { mutex.ReleaseMutex(); }
         }
@@ -218,7 +255,7 @@ internal static class OnlineLicenseServices
                         string path = TokenPath(licenseKey);
                         lock (FileLock)
                         {
-                            if (!File.Exists(path + ".revoked")) WriteAtomic(path, token);
+                            if (!IsRevokedAt(path)) WriteAtomic(path, token);
                         }
                     }
                 }
@@ -246,7 +283,7 @@ internal static class OnlineLicenseServices
             string token;
             lock (FileLock)
             {
-                if (File.Exists(path + ".revoked"))
+                if (IsRevokedAt(path))
                     return RecordedRevocation();
 
                 if (!File.Exists(path))

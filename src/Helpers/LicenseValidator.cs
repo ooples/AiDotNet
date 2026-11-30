@@ -41,6 +41,8 @@ internal sealed class LicenseValidator
     private DateTimeOffset _onlineCheckedAt;
     private string? _lastServerUrl;
     private bool _hasLocalResult;
+    private int _outageGeneration;
+    private string? _lastUnavailableEndpoint;
 
 #if !AIDN_LEGACY_TFM
     private static readonly System.Net.Http.HttpClient SharedHttpClient = new()
@@ -79,6 +81,7 @@ internal sealed class LicenseValidator
     /// <returns>A <see cref="LicenseValidationResult"/> describing the current key status.</returns>
     public LicenseValidationResult Validate()
     {
+        int previousOutage = System.Threading.Volatile.Read(ref _outageGeneration);
         _validationGate.Wait();
         try
         {
@@ -87,6 +90,8 @@ internal sealed class LicenseValidator
             if (local is not null) return local;
 
             string endpoint = serverUrl ?? DefaultServerUrl;
+            if (previousOutage != _outageGeneration && _lastUnavailableEndpoint == endpoint)
+                return AfterUnavailable();
             string? observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
             LicenseValidationResult response;
             try
@@ -96,7 +101,7 @@ internal sealed class LicenseValidator
             catch (Exception ex)
             {
                 System.Diagnostics.Trace.TraceWarning("LicenseValidator: online validation failed: " + ex.Message);
-                return AfterUnavailable();
+                return RecordOutage(endpoint);
             }
 
             return AfterOnline(response, endpoint, observedRevocation);
@@ -175,7 +180,7 @@ internal sealed class LicenseValidator
     private LicenseValidationResult AfterOnline(LicenseValidationResult result, string endpoint, string? observedRevocation)
     {
         if (result.Status == LicenseKeyStatus.ValidationPending)
-            return AfterUnavailable(result);
+            return RecordOutage(endpoint, result);
 
         _onlineCheckedAt = _utcNow();
         if (result.Status == LicenseKeyStatus.Active)
@@ -189,14 +194,25 @@ internal sealed class LicenseValidator
         }
         else if (result.Status == LicenseKeyStatus.Revoked)
         {
-            OnlineLicenseServices.RecordRevocation(_licenseKey.Key);
+            if (!OnlineLicenseServices.RecordRevocation(_licenseKey.Key))
+                result = new LicenseValidationResult(LicenseKeyStatus.Revoked,
+                    message: "License revoked; durable offline revocation is incomplete. Check license-cache permissions.");
         }
 
         return _cached = _lastOnline = result;
     }
 
+    private LicenseValidationResult RecordOutage(string endpoint, LicenseValidationResult? pending = null)
+    {
+        _lastUnavailableEndpoint = endpoint;
+        System.Threading.Interlocked.Increment(ref _outageGeneration);
+        return AfterUnavailable(pending);
+    }
+
     private LicenseValidationResult AfterUnavailable(LicenseValidationResult? pending = null)
     {
+        var signedDenial = GetSignedDenial(_utcNow());
+        if (signedDenial is not null) return _cached = signedDenial;
         if (_lastOnline is not null && _lastOnline.Status != LicenseKeyStatus.Active)
             return _cached = _lastOnline;
 
@@ -551,6 +567,7 @@ internal sealed class LicenseValidator
     public async System.Threading.Tasks.Task<LicenseValidationResult> ValidateAsync(
         System.Threading.CancellationToken cancellationToken = default)
     {
+        int previousOutage = System.Threading.Volatile.Read(ref _outageGeneration);
         await _validationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -559,6 +576,8 @@ internal sealed class LicenseValidator
             if (local is not null) return local;
 
             string endpoint = serverUrl ?? DefaultServerUrl;
+            if (previousOutage != _outageGeneration && _lastUnavailableEndpoint == endpoint)
+                return AfterUnavailable();
             string? observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
             LicenseValidationResult response;
             try
@@ -568,7 +587,7 @@ internal sealed class LicenseValidator
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 System.Diagnostics.Trace.TraceWarning("LicenseValidator: online validation failed: " + ex.Message);
-                return AfterUnavailable();
+                return RecordOutage(endpoint);
             }
 
             return AfterOnline(response, endpoint, observedRevocation);
