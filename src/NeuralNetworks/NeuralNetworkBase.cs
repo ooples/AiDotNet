@@ -8232,7 +8232,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _trainMutationStarted = false;
         using var __reentrancyGuard = AcquireTrainSentinel();
 
-        TrainWithTapeAccumulatedCore(microBatches, learningRate, optimizer, normalizeAndPrepareInputs: true);
+        RunWithOptimizerStepHooks(() => TrainWithTapeAccumulatedCore(microBatches, learningRate, optimizer, normalizeAndPrepareInputs: true));
     }
 
     private struct AccumulationStepState
@@ -9679,6 +9679,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             return;
         }
 
+        // One optimizer step for all the chunks; Train is not called, so the step hooks run here.
+        RunWithOptimizerStepHooks(() => TrainWithGradientAccumulationStep(input, target, batchSize));
+    }
+
+    private void TrainWithGradientAccumulationStep(Tensor<T> input, Tensor<T> target, int batchSize)
+    {
         var accumulatedPair = PrepareTrainingPair(input, target, _trainingPairDraws++);
         input = accumulatedPair.Input;
         target = accumulatedPair.Target ?? throw new InvalidOperationException(
@@ -14550,6 +14556,40 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
     }
 
+    /// <summary>
+    /// Runs once before every optimizer step, on every training path: each step of <see cref="Train(Tensor{T}, Tensor{T})"/>,
+    /// and each accumulated step (<see cref="TrainWithGradientAccumulation"/> and the streaming builder's gradient
+    /// accumulation, which update the parameters once for several micro-batches without calling
+    /// <see cref="Train(Tensor{T}, Tensor{T})"/>). Use it for per-update state such as a step counter or a schedule.
+    /// </summary>
+    protected virtual void OnOptimizerStepStarting()
+    {
+    }
+
+    /// <summary>
+    /// Runs once after every optimizer step that <see cref="OnOptimizerStepStarting"/> opened, whether it succeeded or not.
+    /// </summary>
+    /// <param name="succeeded">Whether the step completed.</param>
+    protected virtual void OnOptimizerStepEnded(bool succeeded)
+    {
+    }
+
+    /// <summary>Runs <paramref name="step"/> between <see cref="OnOptimizerStepStarting"/> and <see cref="OnOptimizerStepEnded"/>.</summary>
+    private void RunWithOptimizerStepHooks(Action step)
+    {
+        OnOptimizerStepStarting();
+        bool succeeded = false;
+        try
+        {
+            step();
+            succeeded = true;
+        }
+        finally
+        {
+            OnOptimizerStepEnded(succeeded);
+        }
+    }
+
     /// <summary>Runs <paramref name="step"/> between <see cref="OnTrainingStepStarting"/> and <see cref="OnTrainingStepEnded"/>.</summary>
     protected void RunWithTrainingStepHooks(Tensor<T> input, Tensor<T> target, Action step)
     {
@@ -14587,7 +14627,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _hasBeenTrained = true;
         for (int step = 0; step < Math.Max(1, OptimizerStepsPerTrainCall); step++)
         {
-            RunWithTrainingStepHooks(input, expectedOutput, () =>
+            RunWithOptimizerStepHooks(() => RunWithTrainingStepHooks(input, expectedOutput, () =>
             {
                 if (_distributedCoordinator is not null && (input.Length == 0 || expectedOutput.Length == 0))
                 {
@@ -14596,7 +14636,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 }
                 if (!TryTrainDeclaredObjectives(input, expectedOutput))
                     RunTrainStep(input, expectedOutput, optimizerOverride: null);
-            });
+            }));
         }
     }
 
