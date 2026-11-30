@@ -88,6 +88,15 @@ try {
     }
     $bench = Get-Content $vars.AIDOTNET_DIST_BENCH_OUT -Raw | ConvertFrom-Json
     if (@($bench.runs).Count -ne 8) { throw 'The complete eight-arm performance ledger is required.' }
+    foreach ($backend in 'GlooTcp','SharedMemory') {
+        foreach ($batch in '32/32','16/48') {
+            foreach ($cap in 8MB,25MB) {
+                $arm = @($bench.runs | Where-Object { $_.backend -eq $backend -and
+                    ($_.batch_per_rank -join '/') -eq $batch -and $_.bucket_size_bytes -eq $cap })
+                if ($arm.Count -ne 1) { throw "Expected one $backend arm with batch $batch and bucket size $cap." }
+            }
+        }
+    }
     foreach ($run in $bench.runs) {
         foreach ($rank in 0,1) {
             $records = @($run."raw_rank$rank")
@@ -105,6 +114,19 @@ try {
     $env:CUDA_VISIBLE_DEVICES = $gpus[0].Uuid.Trim() + ',' + $gpus[1].Uuid.Trim()
     & $Python $comparator --device cuda --fixtures $vars.AIDOTNET_DIST_BENCH_FIXTURES --aidotnet-ledger $vars.AIDOTNET_DIST_BENCH_OUT --out $pytorchOut
     if ($LASTEXITCODE -ne 0) { throw "PyTorch DDP/Gloo comparison failed. Inspect $pytorchOut." }
+    $paired = Get-Content -Raw -LiteralPath $pytorchOut | ConvertFrom-Json
+    if ($paired.status -ne 'measured' -or $paired.device -ne 'cuda' -or $paired.backend -ne 'gloo' -or
+        $paired.world_size -ne 2 -or @($paired.runs).Count -ne 4) {
+        throw 'The PyTorch ledger must contain four measured two-GPU Gloo arms.'
+    }
+    foreach ($arm in ($bench.runs | Where-Object backend -eq 'GlooTcp')) {
+        $matched = @($paired.runs | Where-Object { ($_.batch_per_rank -join '/') -eq ($arm.batch_per_rank -join '/') -and
+            $_.bucket_size_bytes -eq $arm.bucket_size_bytes -and $_.label -eq $arm.label })
+        if ($matched.Count -ne 1 -or $matched[0].throughput_ratio_pytorch_over_aidotnet -le 0 -or
+            @($matched[0].paired_loss).Count -ne 12 -or @($matched[0].paired_loss | Where-Object { $_.passed -ne $true }).Count -gt 0) {
+            throw "Missing a paired PyTorch result with passing loss endpoints for $($arm.label)."
+        }
+    }
     $ledger.pytorchComparison = 'measured'
     $ledger.status = 'passed'
 }

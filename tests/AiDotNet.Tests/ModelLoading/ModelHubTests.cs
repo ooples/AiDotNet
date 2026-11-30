@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using AiDotNet.ModelLoading;
+using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json;
 using Xunit;
 
@@ -25,7 +26,7 @@ public sealed class ModelHubTests
         Assert.False(typeof(ModelHub).IsVisible);
         Assert.True(typeof(ModelInfo).IsVisible);
         var error = await Assert.ThrowsAsync<ArgumentNullException>(() =>
-            AiModelBuilder<float, float[], float[]>.SearchPretrainedModelsAsync(null!));
+            AiModelBuilder<float, Tensor<float>, Tensor<float>>.SearchPretrainedModelsAsync(TestNull.Of<string>()));
         Assert.Equal("query", error.ParamName);
     }
 
@@ -37,7 +38,7 @@ public sealed class ModelHubTests
         {
             Assert.Equal(1, ++requests);
             Assert.Equal(HttpMethod.Get, request.Method);
-            Assert.Equal("https://raw.githubusercontent.com/ooples/AiDotNet/master/catalog/v1/index.json", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("https://raw.githubusercontent.com/ooples/AiDotNet/master/catalog/v1/index.json", request.RequestUri?.AbsoluteUri);
             return Task.FromResult(Json(ShippedIndex()));
         }));
         var catalog = new ModelHub.Catalog(client, () => DateTimeOffset.UtcNow);
