@@ -21143,8 +21143,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             byte[] data = File.ReadAllBytes(filePath);
 
-            // Extract payload from AIMF envelope
-            data = ModelFileHeader.ExtractPayload(data);
+            // Before AIMF, SaveModel wrote the versioned AIDN neural-network payload directly.
+            // The caller supplies its concrete network and architecture on this typed load path.
+            if (data.Length < sizeof(int) ||
+                System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data) != SerializationMagic)
+            {
+                data = ModelFileHeader.ExtractPayload(data);
+            }
 
             Deserialize(data);
         }
