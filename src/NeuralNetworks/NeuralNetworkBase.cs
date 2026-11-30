@@ -10846,6 +10846,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
     private static bool ContainsCheckpointUnsafeLayer(ILayer<T> layer)
     {
+        // A replay would draw fresh noise or update running statistics a second time.
+        // Check the base types as custom subclasses need not retain the framework names.
+        if (layer is Layers.GaussianNoiseLayer<T> or Layers.DropoutLayer<T> or Layers.BatchNormalizationLayer<T>)
+            return true;
+
         var typeName = layer.GetType().Name;
         if (typeName.Contains("Dropout", StringComparison.OrdinalIgnoreCase)
             || typeName.Contains("BatchNormalization", StringComparison.OrdinalIgnoreCase)

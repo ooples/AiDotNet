@@ -106,6 +106,22 @@ public class CheckpointedAuxiliaryLossTests
         }
     }
 
+    private sealed class SamplingMask : DropoutLayer<float> { }
+    private sealed class RunningStatistics : BatchNormalizationLayer<float> { }
+
+    private sealed class RecomputeProbe : DenseLayer<float>
+    {
+        public RecomputeProbe() : base(Width) { }
+
+        public int Recomputes { get; private set; }
+
+        protected override Tensor<float> ForwardTraced(Tensor<float> input)
+        {
+            if (GradientCheckpointingContext.IsRecomputing) Recomputes++;
+            return base.ForwardTraced(input);
+        }
+    }
+
     private sealed class AuxiliaryLossNetwork : NeuralNetwork<float>
     {
         public AuxiliaryLossNetwork(NeuralNetworkArchitecture<float> architecture, IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>? optimizer)
@@ -213,6 +229,31 @@ public class CheckpointedAuxiliaryLossTests
                 : new float[parameters[i].Length];
         }
         return (loss.ToArray()[0], result);
+    }
+
+    [Fact]
+    public void CheckpointingSkipsGraphsThatDrawNoiseOrUpdateRunningStatistics()
+    {
+        static int RecomputesWith(ILayer<float> layer)
+        {
+            var probe = new RecomputeProbe();
+            var architecture = new NeuralNetworkArchitecture<float>(
+                inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+                inputSize: Width, outputSize: 2,
+                layers: new List<ILayer<float>> { layer, probe, new DenseLayer<float>(2) });
+            using var network = new AuxiliaryLossNetwork(architecture, optimizer: null);
+            var (input, target) = Data(7);
+            network.SetTrainingMode(false);
+            _ = network.Predict(input);
+            network.EnableGradientCheckpointing(segmentSize: 1);
+            _ = LossAndGradients(network, input, target, mainScale: 1f);
+            return probe.Recomputes;
+        }
+
+        Assert.True(RecomputesWith(new DenseLayer<float>(Width)) > 0);
+        Assert.Equal(0, RecomputesWith(new GaussianNoiseLayer<float>()));
+        Assert.Equal(0, RecomputesWith(new SamplingMask()));
+        Assert.Equal(0, RecomputesWith(new RunningStatistics()));
     }
 
     private static void AssertClose(float expected, float actual, string what)
