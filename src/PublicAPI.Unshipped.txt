@@ -27041,3 +27041,4 @@ override AiDotNet.NeuralNetworks.Layers.PoolingLayer<T>.ReconcileShapeOnlyResolu
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepEnded(bool succeeded) -> void
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepStarting() -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.QueryPreAttnScalar.get -> double?
+override AiDotNet.DistributedTraining.DDPModel<T, TInput, TOutput>.GatherFullParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
