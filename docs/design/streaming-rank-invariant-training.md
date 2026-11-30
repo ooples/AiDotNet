@@ -4,6 +4,12 @@ Issue #2554 asks whether one process and two processes consume the same global b
 
 ## Run on the Windows GPU host
 
+The reference dense contractions store every FP32 product separately. For a contraction of length `n`, the first merge distance is the largest power of two strictly below `n`. Add the remaining upper rows to the corresponding lower rows, leave unpaired rows in place and halve the distance until one row remains. The backward input gradient uses the same order on transposed weights. The weight gradient of one example is an outer product. CPU and direct GPU use the same tree. The GPU path explicitly uploads the inputs, executes device kernels and downloads the result of each contraction. This correctness path incurs synchronization and transfer costs.
+
+Set `AIDOTNET_DDP_REFERENCE_DEVICE` to `OpenCL` or `CUDA` and run the test filter `FullyQualifiedName~SingleDeviceReference_StreamingGradientsAndAdamUpdatesMatchCpu`. It checks one CPU process, one GPU process, and a CPU rank paired with a GPU rank over both shared memory and Gloo TCP. The two ranks split sixteen examples 7/9, then handle a one-example tail. Three steps matched every bit in 1,864 gradients and updated weights, plus final dataset MSE, on a Radeon RX 5500 XT. Before specifying the dense contraction tree 889 initial gradient values differed in the 48-example control. Native Adam then differed at 139 weights on the first nonzero update. The reference update matched all three steps of this control as well.
+
+Reference Adam stores FP32 moments and parameters, rounds the moment products before adding, and broadcasts the same scalar bias-correction factors to each element. It evaluates square root and division on exactly widened operands and rounds each result back to FP32. A GPU requires device FP64 square root and division. The reference stages conversions through host memory and runs the mathematical operations on the selected device. Ordinary streaming Adam retains its existing optimizer kernels. Subnormal behavior, mixed precision and heterogeneous CUDA qualification require additional checks.
+
 Use a clean checkout, a .NET 10 SDK, an NVIDIA driver exposing two distinct CUDA GPUs through `nvidia-smi`, and the normal repository build and test prerequisites. Run from the repository root. Choose an empty destination by supplying a path that does not exist.
 
 ```powershell

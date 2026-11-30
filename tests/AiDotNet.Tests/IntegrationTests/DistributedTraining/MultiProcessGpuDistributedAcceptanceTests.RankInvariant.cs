@@ -14,13 +14,15 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests
     // uninstrumented benchmark workers. Both world sizes run the same optimizer and loss.
     private sealed class RecordingAdam(
         AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> options,
-        List<RankInvariantStep> steps) : AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, options)
+        List<RankInvariantStep> steps) : AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, options),
+        AiDotNet.Interfaces.IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>
     {
-        protected override void StepCore(TapeStepContext<float> context)
+        void AiDotNet.Interfaces.IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>.Step(TapeStepContext<float> context)
         {
             var gradients = context.Parameters.SelectMany(p => context.Gradients[p].ToArray())
                 .Select(BitConverter.SingleToInt32Bits).ToArray();
-            base.StepCore(context);
+            // GPU Adam commits its device writes when the public Step finishes its batch.
+            base.Step(context);
             var weights = context.Parameters.SelectMany(p => p.ToArray())
                 .Select(BitConverter.SingleToInt32Bits).ToArray();
             steps.Add(new RankInvariantStep(gradients, weights));
@@ -33,6 +35,68 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests
         Assert.Contains(target, new[] { "cpu", "gpu" });
         if (target == "gpu") Assert.True(DetectedNvidiaGpus.Value.Count >= 2, "Two visible NVIDIA devices are required.");
         return target == "gpu";
+    }
+
+    [SkippableFact(Timeout = 240000)]
+    public async Task SingleDeviceReference_StreamingGradientsAndAdamUpdatesMatchCpu()
+    {
+        string? name = Environment.GetEnvironmentVariable("AIDOTNET_DDP_REFERENCE_DEVICE");
+        Skip.If(string.IsNullOrEmpty(name), "Set AIDOTNET_DDP_REFERENCE_DEVICE to OpenCL or CUDA.");
+        Assert.True(Enum.TryParse<AiDotNet.Engines.GpuDeviceType>(name, ignoreCase: true, out var device));
+        Assert.True(device is AiDotNet.Engines.GpuDeviceType.OpenCL or AiDotNet.Engines.GpuDeviceType.CUDA);
+        ArmWorkerBudget(TimeSpan.FromSeconds(180));
+        WorkerSpec Spec(int rank, int world, string transport, string session, int port, int batch)
+        {
+            var worker = CpuSpec(rank, world, transport, session, port, batch, 3, 2026, 88, sampleCount: 33);
+            worker.RankInvariantGradients = true;
+            worker.CaptureRankInvariantSteps = true;
+            return worker;
+        }
+        var spec = Spec(0, 1, "SingleProcess", Guid.NewGuid().ToString("N"), 0, 16);
+        using var cpu = StartWorkerProcess(spec);
+        var reference = RequireSucceededResult(await WaitForWorkerAsync(cpu, PhaseTimeout(CpuPhaseLimit)), "CPU");
+        spec.UseGpu = true;
+        spec.DeviceType = device;
+        using var gpu = StartWorkerProcess(spec);
+        var candidate = RequireSucceededResult(await WaitForWorkerAsync(gpu, PhaseTimeout(CpuPhaseLimit)), device.ToString());
+        Assert.False(reference.SupportsGpu);
+        Assert.True(candidate.SupportsGpu, candidate.EngineName);
+        Assert.Contains(device.ToString(), candidate.EngineName, StringComparison.OrdinalIgnoreCase);
+        void CheckTrajectory(WorkerResult result, string label)
+        {
+            Assert.Equal(3, reference.RankInvariantSteps.Count);
+            Assert.Equal(3, result.RankInvariantSteps.Count);
+            for (int i = 0; i < reference.RankInvariantSteps.Count; i++)
+            {
+                var expected = reference.RankInvariantSteps[i];
+                var observed = result.RankInvariantSteps[i];
+                AssertSameBits(expected.GradientBits, observed.GradientBits, $"{label} step {i + 1} gradient");
+                AssertSameBits(expected.WeightBits, observed.WeightBits, $"{label} step {i + 1} weights");
+            }
+            Assert.Equal(BitConverter.DoubleToInt64Bits(reference.FinalMse), BitConverter.DoubleToInt64Bits(result.FinalMse));
+        }
+        CheckTrajectory(candidate, device.ToString());
+        foreach (string transport in new[] { "SharedMemory", "GlooTcp" })
+        {
+            string session = Guid.NewGuid().ToString("N");
+            int port = transport == "GlooTcp" ? FindFreePortPair() : 0;
+            var a = Spec(0, 2, transport, session, port, 7);
+            var b = Spec(1, 2, transport, session, port, 9);
+            b.UseGpu = true;
+            b.DeviceType = device;
+            b.PhysicalGpuIndex = 0;
+            using var rank0 = StartWorkerProcess(a);
+            using var rank1 = StartWorkerProcess(b);
+            var (zero, one) = await WaitForWorkerPairAsync(rank0, rank1, PhaseTimeout(CpuPhaseLimit));
+            var cpuRank = RequireSucceededResult(zero, $"{transport} CPU rank");
+            var gpuRank = RequireSucceededResult(one, $"{transport} {device} rank");
+            Assert.NotEqual(cpuRank.ProcessId, gpuRank.ProcessId);
+            Assert.False(cpuRank.SupportsGpu);
+            Assert.True(gpuRank.SupportsGpu, gpuRank.EngineName);
+            Assert.Contains(device.ToString(), gpuRank.EngineName, StringComparison.OrdinalIgnoreCase);
+            CheckTrajectory(cpuRank, $"{transport} CPU rank");
+            CheckTrajectory(gpuRank, $"{transport} {device} rank");
+        }
     }
 
     [Theory(Timeout = 300000)]
@@ -155,8 +219,8 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests
         foreach (var worker in new[] { zero, one })
         {
             Assert.NotEqual(0, worker.ExitCode);
-            Assert.NotNull(worker.Result);
-            Assert.Contains("All ranks must use the same RankInvariantGradients policy", worker.Result!.ExceptionMessage);
+            var result = Assert.IsType<WorkerResult>(worker.Result);
+            Assert.Contains("All ranks must use the same RankInvariantGradients policy", result.ExceptionMessage);
         }
     }
 

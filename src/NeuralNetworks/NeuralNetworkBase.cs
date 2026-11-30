@@ -8301,6 +8301,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
             using var arena = TensorArena.Create();
             var accumState = default(AccumulationStepState);
+            void AccumulatePrior(long tokens, double unscaledLoss, Dictionary<Tensor<T>, Tensor<T>> gradients)
+            {
+                accumState.LocalTotalTokens += tokens;
+                accumState.LocalWeightedUnscaledLossSum += unscaledLoss * tokens;
+                AccumulateWeightedMicroBatchGradients(selectedParameters, gradients, tokens, ref accumState.WeightedGrads);
+            }
 
             int count = preparedMicroBatches.Count;
             int priorCount = count - 1;
@@ -8308,13 +8314,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 arena.Reset();
                 var mb = preparedMicroBatches[m];
-                RunAccumulationPriorMicroBatch(
+                RunAccumulationMicroBatch(
                     mb.Input,
                     mb.Target,
                     loss,
                     mpCtx,
                     selectedParameters,
-                    ref accumState);
+                    AccumulatePrior);
             }
 
             arena.Reset();
@@ -8420,42 +8426,46 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 mpSkipStep = hasOverflow;
             }
 
-            double maxGradNorm = MaxGradNormValue;
-            Training.TapeTrainingStepper<T>.RegularizeAndClip(
-                resolvedOptimizer,
-                selectedParameters,
-                singleRankGrads,
-                OptimizerRegularizer(resolvedOptimizer),
-                maxGradNorm > 0.0 && singleRankGrads.Count > 0
-                    ? g => ApplyGradientClipping(g, maxGradNorm, CollectLayerOwnedTrainableTensorsForClipping(selectedParameters))
-                    : null);
-
-            PublishParameterGradients(singleRankGrads);
-
-            if (!mpSkipStep)
-            {
-                var fullParams = selectedParameters.ToList();
-                var context = new TapeStepContext<T>(
-                    fullParams,
+            CompleteAccumulatedUpdate(resolvedOptimizer, selectedParameters, singleRankGrads, avgLossT,
+                skipUpdate: mpSkipStep, createContext: () => new TapeStepContext<T>(
+                    selectedParameters.ToList(),
                     singleRankGrads,
                     avgLossT,
                     lastMb.Input,
                     lastAlignedTarget,
                     (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, coord: null),
                     (recomputedLoss, _) => recomputedLoss,
-                    parameterBuffer: null);
-                MarkTrainMutationStarted();
-                resolvedOptimizer.Step(context);
-                InvalidateResidentGpuBuffersForHostStep(selectedParameters);
-                InvalidateWeightCachesAfterSuccessfulWeightUpdate();
-                StepSchedulerIfSupported(resolvedOptimizer);
-            }
+                    parameterBuffer: null));
         }
         finally
         {
             RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
             if (!wasTraining) SetTrainingMode(false);
         }
+    }
+
+    private void CompleteAccumulatedUpdate(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
+        IReadOnlyList<Tensor<T>> parameters,
+        Dictionary<Tensor<T>, Tensor<T>> gradients,
+        T meanLoss,
+        bool skipUpdate = false,
+        Func<TapeStepContext<T>>? createContext = null,
+        Action<TapeStepContext<T>>? update = null)
+    {
+        double maxGradNorm = MaxGradNormValue;
+        Training.TapeTrainingStepper<T>.RegularizeAndClip(optimizer, parameters, gradients, OptimizerRegularizer(optimizer),
+            maxGradNorm > 0 && gradients.Count > 0
+                ? g => ApplyGradientClipping(g, maxGradNorm, CollectLayerOwnedTrainableTensorsForClipping(parameters))
+                : null);
+        PublishParameterGradients(gradients);
+        if (skipUpdate) return;
+        var context = createContext?.Invoke() ?? new TapeStepContext<T>(parameters, gradients, meanLoss);
+        MarkTrainMutationStarted();
+        (update ?? optimizer.Step)(context);
+        InvalidateResidentGpuBuffersForHostStep(parameters);
+        InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        StepSchedulerIfSupported(optimizer);
     }
 
     private Tensor<T> EvaluateAccumulatedMicroBatchesLoss(
@@ -8606,13 +8616,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return lossTensor;
     }
 
-    private void RunAccumulationPriorMicroBatch(
+    private void RunAccumulationMicroBatch(
         Tensor<T> mbInput,
         Tensor<T> mbTarget,
         LossFunctions.LossFunctionBase<T> loss,
         MixedPrecisionContext? mpCtx,
         IReadOnlyList<Tensor<T>> selectedParameters,
-        ref AccumulationStepState state)
+        Action<long, double, Dictionary<Tensor<T>, Tensor<T>>> accumulate)
     {
         using var tape = new GradientTape<T>();
         var (lossTensor, alignedTarget) = ComputeAccumulationMicroBatchObjective(mbInput, mbTarget, loss);
@@ -8620,13 +8630,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (mbTokens <= 0) return;
 
         double mbUnscaledLoss = ReadScalarLossAsDouble(lossTensor);
-        state.LocalTotalTokens += mbTokens;
-        state.LocalWeightedUnscaledLossSum += mbUnscaledLoss * mbTokens;
-
         var lossForBackward = ScaleLossForMixedPrecision(mpCtx, lossTensor);
         var mbGrads = ComputeAndFilterGradientsForSelectedParameters(tape, lossForBackward, selectedParameters);
         SparseEmbeddingOptimizerHelpers.MaterializeSparseGradients(selectedParameters, mbGrads, Engine);
-        AccumulateWeightedMicroBatchGradients(selectedParameters, mbGrads, mbTokens, ref state.WeightedGrads);
+        // Consume borrowed gradients before the tape releases its intermediate storage.
+        accumulate(mbTokens, mbUnscaledLoss, mbGrads);
     }
 
     private Dictionary<Tensor<T>, Tensor<T>> ComputeAndFilterGradientsForSelectedParameters(

@@ -112,10 +112,11 @@ internal static class SeededNoiseTensors
             BoxMullerGuard.FlooredComplement => Math.Max(1.0 - first, floor),
             _ => Math.Max(floor, first),
         };
-        double radius = scale * Math.Sqrt(-2.0 * Math.Log(u1));
+        double radius = Math.Sqrt(-2.0 * Math.Log(u1));
+        // ABINet and T5 scale the completed sine draw. The cosine callers scale the radius first.
         return branch == BoxMullerBranch.Sine
-            ? radius * Math.Sin(2.0 * Math.PI * u2)
-            : radius * Math.Cos(2.0 * Math.PI * u2);
+            ? (radius * Math.Sin(2.0 * Math.PI * u2)) * scale
+            : (scale * radius) * Math.Cos(2.0 * Math.PI * u2);
     }
 
     /// <summary>

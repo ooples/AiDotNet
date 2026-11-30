@@ -230,6 +230,7 @@ $script:NonRuntimeWorkflowPaths = @(
     '.github/workflows/dotnet-format-autofix.yml',
     '.github/workflows/heavy-timeout-nightly.yml',
     '.github/workflows/layer-factory-architecture.yml',
+    '.github/workflows/manual-rtx-parity.yml',
     '.github/workflows/model-performance-census.yml',
     '.github/workflows/paper-fidelity-nightly.yml',
     '.github/workflows/pr-title-lint.yml',
