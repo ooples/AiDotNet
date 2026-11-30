@@ -147,7 +147,7 @@ public class FusedOptimizerIntegrationTests
 
     /// <summary>
     /// FP16 mixed precision with a fused optimizer that is neither Adam nor SGD (RMSprop) trains on the fused compiled
-    /// step: autocast and the loss scaler run inside the plan, RMSprop's own update applies the unscaled FP32 master
+    /// step on the GPU engine (elsewhere the eager mixed-precision step): autocast and the loss scaler run inside the plan, RMSprop's own update applies the unscaled FP32 master
     /// gradients, every loss is finite and the loss descends. (It replaces the test of the removed environment-gated
     /// FP16 activation route, which reached the same optimizers through a separate plan.)
     /// </summary>
@@ -190,8 +190,14 @@ public class FusedOptimizerIntegrationTests
                 Assert.False(float.IsNaN(loss) || float.IsInfinity(loss), $"FP16 step {step} produced a non-finite loss");
             }
 
-            Assert.True(CompiledTapeTrainingStep<float>.GetFusedStepCount() > 0,
-                "FP16 RMSprop never took the fused compiled step (a silent eager fallback).");
+            // The plan multiplies in FP16 only through the GPU engine's matmul autocast; on any other engine the fused
+            // plan would run FP32 products while reporting mixed precision, so the eager mixed-precision step runs.
+            if (AiDotNet.Tensors.Engines.AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine)
+                Assert.True(CompiledTapeTrainingStep<float>.GetFusedStepCount() > 0,
+                    "FP16 RMSprop never took the fused compiled step on the GPU engine (a silent eager fallback).");
+            else
+                Assert.True(CompiledTapeTrainingStep<float>.GetFusedStepCount() == 0,
+                    "FP16 RMSprop took the fused compiled step on an engine without matmul autocast (FP32 products).");
             Assert.True(losses[losses.Count - 1] < losses[0],
                 $"FP16 RMSprop training did not descend: first {losses[0]}, last {losses[losses.Count - 1]}");
         }

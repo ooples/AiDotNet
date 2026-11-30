@@ -399,6 +399,20 @@ internal sealed class FusedTrainingSession<T>
                 TakeOptimizer(request.Optimizer);
                 return RejectUnsupportedConfiguration(mpReason ?? "mixed precision has no fused form");
             }
+
+            // The plan's products reach the configured precision only through the GPU engine's matmul autocast. On any
+            // other engine the plan would multiply in FP32 while the run reports mixed precision as engaged, so the
+            // eager mixed-precision step (which runs the forward on the low-precision working weights) runs instead.
+            if (AiDotNet.Tensors.Engines.AiDotNetEngine.Current is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine)
+            {
+                loss = NumOps.Zero;
+                lossTensor = null;
+                LastFallbackException = null;
+                LastStepRanOutsidePlan = false;
+                TakeOptimizer(request.Optimizer);
+                return RejectUnsupportedConfiguration(
+                    "mixed precision multiplies in low precision on the GPU engine only; this engine runs the eager mixed-precision step");
+            }
         }
         using var autocast = mixedPrecision is not null
             && AiDotNet.Tensors.Engines.AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine autocastEngine
