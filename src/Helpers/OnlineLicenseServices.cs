@@ -48,6 +48,42 @@ internal static class OnlineLicenseServices
     private static string TokenPath(string licenseKey) =>
         Path.Combine(CacheDir, "offline-" + ShortHash(licenseKey) + ".token");
 
+    // An authoritative server revocation also takes precedence over the older machine attestation
+    // used by the persistence guard on a fresh process. Reactivation requires a successful online check.
+    internal static void RecordRevocation(string licenseKey)
+    {
+        try
+        {
+            string path = TokenPath(licenseKey);
+            lock (FileLock)
+            {
+                Directory.CreateDirectory(CacheDir);
+                File.WriteAllText(path + ".revoked", string.Empty);
+                File.Delete(path);
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("Unable to persist license revocation: " + ex.Message);
+        }
+    }
+
+    internal static void ClearRevocation(string licenseKey)
+    {
+        try
+        {
+            string marker = TokenPath(licenseKey) + ".revoked";
+            lock (FileLock)
+            {
+                if (File.Exists(marker)) File.Delete(marker);
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("Unable to clear previous license revocation: " + ex.Message);
+        }
+    }
+
     /// <summary>TEST-ONLY: redirects the cache directory so tests don't touch the real user profile.</summary>
     internal static IDisposable OverrideCacheDirForTesting(string dir)
     {
@@ -141,7 +177,11 @@ internal static class OnlineLicenseServices
                     if (token is not null &&
                         AsymmetricLicenseVerifier.Verify(token, DateTimeOffset.UtcNow).Status == LicenseKeyStatus.Active)
                     {
-                        WriteAtomic(TokenPath(licenseKey), token);
+                        string path = TokenPath(licenseKey);
+                        lock (FileLock)
+                        {
+                            if (!File.Exists(path + ".revoked")) WriteAtomic(path, token);
+                        }
                     }
                 }
             }
@@ -157,10 +197,8 @@ internal static class OnlineLicenseServices
 
     /// <summary>
     /// Offline fallback used when the license server is unreachable: returns the cached offline <c>aidn2</c>
-    /// token's validation result if one exists and verifies (Active) against the embedded public key on THIS
-    /// machine, else null. Because it delegates to <see cref="AsymmetricLicenseVerifier"/>, all v2 bindings
-    /// (signature, exp, machine-lock, CRL revocation) are enforced — a leaked or expired cached token yields
-    /// a non-Active result and is ignored by the caller.
+    /// token's active or revoked status, or a recorded server revocation. Returns null when no usable
+    /// token or revocation is available. An explicit revocation outranks earlier offline entitlements.
     /// </summary>
     internal static LicenseValidationResult? TryValidateCachedOfflineToken(string licenseKey)
     {
@@ -170,6 +208,9 @@ internal static class OnlineLicenseServices
             string token;
             lock (FileLock)
             {
+                if (File.Exists(path + ".revoked"))
+                    return new LicenseValidationResult(LicenseKeyStatus.Revoked, message: "License was revoked by the server.");
+
                 if (!File.Exists(path))
                 {
                     return null;
@@ -184,7 +225,7 @@ internal static class OnlineLicenseServices
             }
 
             var result = AsymmetricLicenseVerifier.Verify(token, DateTimeOffset.UtcNow);
-            return result.Status == LicenseKeyStatus.Active ? result : null;
+            return result.Status is LicenseKeyStatus.Active or LicenseKeyStatus.Revoked ? result : null;
         }
         catch (Exception ex)
         {
