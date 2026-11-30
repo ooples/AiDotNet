@@ -2,7 +2,6 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
-using AiDotNet.Data;
 using AiDotNet.Interfaces;
 using Newtonsoft.Json.Linq;
 
@@ -83,6 +82,11 @@ public class HuggingFaceModelLoader<T> : IDisposable
         string? cacheDir = null,
         string? apiToken = null,
         bool verbose = false)
+        : this(cacheDir, apiToken, verbose, new HttpClientHandler())
+    {
+    }
+
+    internal HuggingFaceModelLoader(string? cacheDir, string? apiToken, bool verbose, HttpMessageHandler handler)
     {
         _cacheDir = cacheDir ?? GetDefaultCacheDir();
         _apiToken = apiToken ?? Environment.GetEnvironmentVariable("HF_TOKEN");
@@ -90,7 +94,7 @@ public class HuggingFaceModelLoader<T> : IDisposable
         _safeTensorsLoader = new SafeTensorsLoader<T>();
         _pretrainedLoader = new PretrainedModelLoader<T>(verbose);
 
-        _httpClient = new HttpClient();
+        _httpClient = new HttpClient(handler);
         _httpClient.DefaultRequestHeaders.UserAgent.Add(
             new ProductInfoHeaderValue("AiDotNet", "1.0"));
 
@@ -142,7 +146,8 @@ public class HuggingFaceModelLoader<T> : IDisposable
         var files = await GetRepoFilesAsync(repoId, revision, cancellationToken);
 
         // Filter files by patterns
-        var filteredFiles = files.Where(f => MatchesAnyPattern(f, patterns)).ToList();
+        var filteredFiles = files.Where(f => (string?)f["type"] == "file" && f["path"]?.Type == JTokenType.String
+            && MatchesAnyPattern((string)f["path"]!, patterns)).ToList();
 
         if (_verbose)
         {
@@ -150,10 +155,10 @@ public class HuggingFaceModelLoader<T> : IDisposable
         }
 
         // Download each file
-        foreach (var fileName in filteredFiles)
+        foreach (var file in filteredFiles)
         {
-            var localPath = await DownloadFileAsync(repoId, revision, fileName, cancellationToken);
-            result[fileName] = localPath;
+            var fileName = (string)file["path"]!;
+            result[fileName] = await DownloadVerifiedAsync(repoId, revision, fileName, HubFileDigest.FromEntry(file), cancellationToken);
         }
 
         return result;
@@ -162,30 +167,19 @@ public class HuggingFaceModelLoader<T> : IDisposable
     /// <summary>
     /// Gets the list of files in a HuggingFace repository.
     /// </summary>
-    private async Task<List<string>> GetRepoFilesAsync(
-        string repoId,
-        string revision,
-        CancellationToken cancellationToken)
+    private async Task<JArray> GetRepoFilesAsync(string repoId, string revision, CancellationToken cancellationToken)
     {
-        var url = $"{HF_API_URL}/api/models/{repoId}/tree/{revision}";
-
+        ValidateHubPath(repoId);
+        var url = $"{HF_API_URL}/api/models/{EscapeHubPath(repoId)}/tree/{Uri.EscapeDataString(revision)}";
         try
         {
-            // Note: GetStringAsync with CancellationToken not available in .NET Framework 4.7.1
-            cancellationToken.ThrowIfCancellationRequested();
-            var response = await _httpClient.GetStringAsync(url);
-            var files = JArray.Parse(response);
-
-            return files
-                .Where(f => f["type"]?.ToString() == "file")
-                .Select(f => f["path"]?.ToString() ?? string.Empty)
-                .Where(p => !string.IsNullOrEmpty(p))
-                .ToList();
+            using var response = await _httpClient.GetAsync(url, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            return JArray.Parse(await response.Content.ReadAsStringAsync());
         }
         catch (HttpRequestException ex)
         {
-            throw new InvalidOperationException(
-                $"Failed to get file list for {repoId}: {ex.Message}", ex);
+            throw new InvalidOperationException($"Failed to get file list for {repoId}: {ex.Message}", ex);
         }
     }
 
@@ -203,111 +197,107 @@ public class HuggingFaceModelLoader<T> : IDisposable
         string fileName,
         CancellationToken cancellationToken = default)
     {
-        // Create local path with cache structure
-        var repoHash = ComputeHash($"{repoId}@{revision}");
-        var localDir = Path.Combine(_cacheDir, $"models--{repoId.Replace("/", "--")}", "snapshots", repoHash);
-        var localPath = Path.Combine(localDir, fileName);
-
-        // Check if already cached
-        if (File.Exists(localPath))
+        ValidateHubPath(repoId);
+        ValidateHubPath(fileName);
+        var localPath = Path.Combine(GetCachePath(repoId, revision), fileName);
+        var metadataPath = GetMetadataPath(repoId, revision, fileName);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (File.Exists(localPath) && File.Exists(metadataPath))
         {
-            if (_verbose)
+            // A previously verified download remains usable offline. Old caches acquire trusted
+            // metadata from the hub before their bytes can be returned.
+            using var receipt = File.Open(metadataPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new StreamReader(receipt);
+            if (HubFileDigest.ParseReceipt(reader.ReadToEnd()) is { } cached
+                && await cached.MatchesFileAsync(localPath, cancellationToken))
+                return localPath;
+        }
+
+        var url = $"{HF_API_URL}/api/models/{EscapeHubPath(repoId)}/paths-info/{Uri.EscapeDataString(revision)}";
+        using var request = new FormUrlEncodedContent(new[] { new KeyValuePair<string, string>("paths", fileName) });
+        using var response = await _httpClient.PostAsync(url, request, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        var entries = JArray.Parse(await response.Content.ReadAsStringAsync());
+        var file = entries.FirstOrDefault(entry => (string?)entry["path"] == fileName && (string?)entry["type"] == "file")
+            ?? throw new InvalidDataException($"The hub returned no file metadata for {fileName}.");
+        return await DownloadVerifiedAsync(repoId, revision, fileName, HubFileDigest.FromEntry(file), cancellationToken);
+    }
+
+    private async Task<string> DownloadVerifiedAsync(string repoId, string revision, string fileName, HubFileDigest digest, CancellationToken cancellationToken)
+    {
+        ValidateHubPath(fileName);
+        var localPath = Path.Combine(GetCachePath(repoId, revision), fileName);
+        if (!await digest.MatchesFileAsync(localPath, cancellationToken))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+            string temporary = localPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
             {
-                Console.WriteLine($"  Using cached: {fileName}");
+                var resource = EscapeHubPath(fileName);
+                var url = $"{HF_API_URL}/{EscapeHubPath(repoId)}/resolve/{Uri.EscapeDataString(revision)}/{resource}";
+                using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                response.EnsureSuccessStatusCode();
+                using (var source = await response.Content.ReadAsStreamAsync())
+                using (var destination = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+                {
+                    if (!await digest.VerifyAsync(source, destination, _verbose ? fileName : null, cancellationToken))
+                        throw new InvalidDataException($"The downloaded content of {fileName} does not match its published hub digest.");
+                }
+                await PublishAsync(temporary, localPath, cancellationToken);
             }
-            return localPath;
+            catch (HttpRequestException ex)
+            {
+                throw new InvalidOperationException($"Failed to download {fileName}: {ex.Message}", ex);
+            }
+            finally
+            {
+                File.Delete(temporary);
+            }
         }
 
-        // Ensure directory exists
-        var fileDir = Path.GetDirectoryName(localPath);
-        if (!string.IsNullOrEmpty(fileDir))
-        {
-            Directory.CreateDirectory(fileDir);
-        }
-
-        // Download file
-        var url = $"{HF_API_URL}/{repoId}/resolve/{revision}/{fileName}";
-
-        if (_verbose)
-        {
-            Console.WriteLine($"  Downloading: {fileName}");
-        }
-
+        var metadataPath = GetMetadataPath(repoId, revision, fileName);
+        Directory.CreateDirectory(Path.GetDirectoryName(metadataPath)!);
+        var receipt = metadataPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            response.EnsureSuccessStatusCode();
-
-            var totalBytes = response.Content.Headers.ContentLength ?? -1;
-
-            // Download to temp file first
-            var tempPath = localPath + ".tmp";
-
-            // Note: ReadAsStreamAsync with CancellationToken not available in .NET Framework 4.7.1
-            cancellationToken.ThrowIfCancellationRequested();
-            using (var contentStream = await response.Content.ReadAsStreamAsync())
-            using (var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
-            {
-                if (_verbose && totalBytes > 0)
-                {
-                    await CopyWithProgressAsync(contentStream, fileStream, totalBytes, fileName, cancellationToken);
-                }
-                else
-                {
-                    // Note: CopyToAsync with CancellationToken not available in .NET Framework 4.7.1
-                    cancellationToken.ThrowIfCancellationRequested();
-                    await contentStream.CopyToAsync(fileStream);
-                }
-            }
-
-            // Move temp to final location (overwrite parameter not available in .NET Framework 4.7.1).
-            // RobustFileOps tolerates a transient antivirus / indexer lock on
-            // the freshly written temp file that would otherwise fail with a
-            // sharing violation.
-            if (File.Exists(localPath))
-            {
-                File.Delete(localPath);
-            }
-            await RobustFileOps.MoveWithRetryAsync(tempPath, localPath, cancellationToken);
+            File.WriteAllText(receipt, digest.Receipt);
+            await PublishAsync(receipt, metadataPath, cancellationToken);
         }
-        catch (HttpRequestException ex)
+        finally
         {
-            throw new InvalidOperationException(
-                $"Failed to download {fileName}: {ex.Message}", ex);
+            File.Delete(receipt);
         }
-
         return localPath;
     }
 
-    /// <summary>
-    /// Copies stream with progress reporting.
-    /// </summary>
-    private async Task CopyWithProgressAsync(
-        Stream source,
-        Stream destination,
-        long totalBytes,
-        string fileName,
-        CancellationToken cancellationToken)
+    private string GetMetadataPath(string repoId, string revision, string fileName)
+        => Path.Combine(_cacheDir, $"models--{repoId.Replace("/", "--")}", "verified", ComputeHash($"{repoId}@{revision}"), fileName);
+
+    private static string EscapeHubPath(string path) => string.Join("/", path.Split('/').Select(Uri.EscapeDataString));
+
+    private static void ValidateHubPath(string path)
     {
-        var buffer = new byte[81920];
-        long bytesRead = 0;
-        int lastPercent = -1;
+        if (string.IsNullOrWhiteSpace(path) || path.Contains('\\') || path.Contains(':')
+            || path.Split('/').Any(segment => segment.Length == 0 || segment == "." || segment == ".."))
+            throw new ArgumentException("Expected a relative hub path.", nameof(path));
+    }
 
-        while (true)
+    private static async Task PublishAsync(string source, string destination, CancellationToken cancellationToken)
+    {
+        for (int attempt = 1; ; attempt++)
         {
-            // Note: ReadAsync/WriteAsync with Memory<byte> not available in .NET Framework 4.7.1
-            var count = await source.ReadAsync(buffer, 0, buffer.Length, cancellationToken);
-            if (count == 0)
-                break;
-
-            await destination.WriteAsync(buffer, 0, count, cancellationToken);
-            bytesRead += count;
-
-            var percent = (int)(bytesRead * 100 / totalBytes);
-            if (percent != lastPercent && percent % 10 == 0)
+            cancellationToken.ThrowIfCancellationRequested();
+            try
             {
-                Console.WriteLine($"    {fileName}: {percent}% ({bytesRead / 1024 / 1024:N0} MB / {totalBytes / 1024 / 1024:N0} MB)");
-                lastPercent = percent;
+                // Verify and close the temporary file before the same-volume atomic rename.
+                // Recheck destination existence on retries when independent writers race.
+                if (File.Exists(destination)) File.Replace(source, destination, null);
+                else File.Move(source, destination);
+                return;
+            }
+            catch (Exception ex) when (attempt < 5 && (ex is IOException || ex is UnauthorizedAccessException))
+            {
+                await Task.Delay(200 * attempt, cancellationToken);
             }
         }
     }

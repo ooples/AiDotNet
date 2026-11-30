@@ -32,7 +32,9 @@ public sealed class ShardedSafetensorsSource : INamedTensorSource, IDisposable
     /// <exception cref="DirectoryNotFoundException">Thrown when the directory does not exist.</exception>
     /// <exception cref="FileNotFoundException">Thrown when no safetensors files are found.</exception>
     /// <exception cref="InvalidDataException">Thrown when the index weight-map references a missing shard.</exception>
-    public static ShardedSafetensorsSource Open(string directory)
+    public static ShardedSafetensorsSource Open(string directory) => Open(directory, null);
+
+    internal static ShardedSafetensorsSource Open(string directory, IReadOnlyDictionary<string, string>? verifiedFiles)
     {
         if (string.IsNullOrWhiteSpace(directory))
             throw new ArgumentException("Directory must be non-empty.", nameof(directory));
@@ -43,10 +45,10 @@ public sealed class ShardedSafetensorsSource : INamedTensorSource, IDisposable
         try
         {
             string indexPath = Path.Combine(directory, "model.safetensors.index.json");
-            if (File.Exists(indexPath))
-                source.LoadFromIndex(directory, indexPath);
+            if (verifiedFiles?.ContainsKey("model.safetensors.index.json") ?? File.Exists(indexPath))
+                source.LoadFromIndex(directory, indexPath, verifiedFiles);
             else
-                source.LoadFromLooseShards(directory);
+                source.LoadFromLooseShards(directory, verifiedFiles);
             return source;
         }
         catch
@@ -70,7 +72,7 @@ public sealed class ShardedSafetensorsSource : INamedTensorSource, IDisposable
     /// <summary>The shard holding <paramref name="name"/>, or null when absent.</summary>
     internal SafetensorsFile? FileOf(string name) => _tensorToFile.TryGetValue(name, out var file) ? file : null;
 
-    private void LoadFromIndex(string directory, string indexPath)
+    private void LoadFromIndex(string directory, string indexPath, IReadOnlyDictionary<string, string>? verifiedFiles)
     {
         JObject index;
         try
@@ -96,6 +98,8 @@ public sealed class ShardedSafetensorsSource : INamedTensorSource, IDisposable
 
             if (!openedShards.TryGetValue(shardFile, out var file))
             {
+                if (verifiedFiles != null && !verifiedFiles.ContainsKey(shardFile))
+                    throw new InvalidDataException($"Index references shard '{shardFile}' outside the verified hub listing.");
                 string shardPath = Path.Combine(directory, shardFile);
                 if (!File.Exists(shardPath))
                     throw new InvalidDataException($"index references missing shard '{shardFile}'.");
@@ -107,12 +111,14 @@ public sealed class ShardedSafetensorsSource : INamedTensorSource, IDisposable
         }
     }
 
-    private void LoadFromLooseShards(string directory)
+    private void LoadFromLooseShards(string directory, IReadOnlyDictionary<string, string>? verifiedFiles)
     {
         string single = Path.Combine(directory, "model.safetensors");
-        string[] shardPaths = File.Exists(single)
-            ? new[] { single }
-            : Directory.GetFiles(directory, "*.safetensors");
+        bool hasSingle = verifiedFiles?.ContainsKey("model.safetensors") ?? File.Exists(single);
+        string[] shardPaths = hasSingle ? new[] { single } : verifiedFiles == null
+            ? Directory.GetFiles(directory, "*.safetensors")
+            : verifiedFiles.Where(f => f.Key.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase))
+                .Select(f => f.Value).ToArray();
 
         if (shardPaths.Length == 0)
             throw new FileNotFoundException($"No .safetensors files found in {directory}.");
