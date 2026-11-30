@@ -485,19 +485,23 @@ def main(argv: List[str]) -> int:
             bi_meds = [float(r["batched_inference_latency"]["median_ms"]) for r in recs]
             tr_meds = [float(r["batched_train_step_latency"]["median_ms"]) for r in recs]
             tokens_per_step = int(recs[0].get("tokens_per_step", 0))
-            tok_meds = [
-                float(r.get("tokens_per_sec", {}).get("median", 0.0))
-                if isinstance(r.get("tokens_per_sec"), dict)
-                else (tokens_per_step * 1000.0 / float(r["batched_train_step_latency"]["median_ms"]))
-                for r in recs
-                if tokens_per_step > 0 and float(r["batched_train_step_latency"]["median_ms"]) > 0.0
-            ]
-            all_raw_tok_samples = [
-                tokens_per_step * 1000.0 / float(ms)
-                for r in recs
-                for ms in r.get("batched_train_step_latency", {}).get("samples_ms", [])
-                if tokens_per_step > 0 and float(ms) > 0.0
-            ]
+            tok_meds: List[float] = []
+            all_raw_tok_samples: List[float] = []
+            if tokens_per_step > 0:
+                for r in recs:
+                    raw_ms = r.get("batched_train_step_latency", {}).get("samples_ms", [])
+                    if raw_ms:
+                        pass_tok_samples = [
+                            (tokens_per_step * 1000.0 / float(ms)) if float(ms) > 0.0 else 0.0
+                            for ms in raw_ms
+                        ]
+                        all_raw_tok_samples.extend(pass_tok_samples)
+                        tok_meds.append(float(aggregate_metric(pass_tok_samples)["median"]))
+                    elif isinstance(r.get("tokens_per_sec"), dict):
+                        tok_meds.append(float(r["tokens_per_sec"].get("median", 0.0)))
+                    else:
+                        med_ms = float(r.get("batched_train_step_latency", {}).get("median_ms", 0.0))
+                        tok_meds.append((tokens_per_step * 1000.0 / med_ms) if med_ms > 0.0 else 0.0)
             alloc_kbs = [float(r.get("managed_alloc_bytes_per_step", 0.0)) / 1024.0 for r in recs]
             final_losses = [float(r.get("final_eval_loss", 0.0)) for r in recs]
             overlaps = [int(r.get("train_eval_window_overlap", 0)) for r in recs]

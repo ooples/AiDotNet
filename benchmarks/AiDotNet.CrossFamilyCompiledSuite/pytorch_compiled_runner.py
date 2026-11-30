@@ -755,6 +755,7 @@ def execute_standard_workload(
     eval_x: torch.Tensor,
     eval_y: torch.Tensor,
     is_classification: bool,
+    tokens_per_step: int,
     local_credit: bool = False,
     extra_notes: str = "",
     measure_b1: bool = True,
@@ -931,10 +932,10 @@ def execute_standard_workload(
             if train_summary["median_ms"] > 0
             else 0.0
         ),
-        "tokens_per_step": int(batch_size * train_x.shape[1]) if train_x.ndim >= 3 else 0,
+        "tokens_per_step": tokens_per_step,
         "tokens_per_sec": (
-            summarize_throughput(train_summary["samples_ms"], int(batch_size * train_x.shape[1]))
-            if train_x.ndim >= 3
+            summarize_throughput(train_summary["samples_ms"], tokens_per_step)
+            if tokens_per_step > 0
             else summarize_throughput([], 0)
         ),
         "initial_eval_loss": initial_eval_loss,
@@ -1226,14 +1227,21 @@ def execute_kd_workload(
     )
     part = 130 if use_sparse_topk else 120
 
-    torch.manual_seed(seed + 1000)
-    teacher = CausalTransformerLM(teacher_blocks, d_model, heads, vocab).to(device)
-    teacher.eval()
-    for p in teacher.parameters():
-        p.requires_grad_(False)
+    cpu_rng_state = torch.random.get_rng_state()
+    cuda_rng_state = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+    try:
+        torch.manual_seed(seed + 1000)
+        teacher = CausalTransformerLM(teacher_blocks, d_model, heads, vocab).to(device)
+        teacher.eval()
+        for p in teacher.parameters():
+            p.requires_grad_(False)
 
-    torch.manual_seed(seed)
-    student = CausalTransformerLM(student_blocks, d_model, heads, vocab).to(device)
+        torch.manual_seed(seed)
+        student = CausalTransformerLM(student_blocks, d_model, heads, vocab).to(device)
+    finally:
+        torch.random.set_rng_state(cpu_rng_state)
+        if cuda_rng_state is not None:
+            torch.cuda.set_rng_state(cuda_rng_state, device)
 
     b1_x = make_disjoint_features((1, seq, d_model), seed, part, device)
     train_x = make_disjoint_features((batch, seq, d_model), seed, part + 1, device)
@@ -1280,6 +1288,7 @@ def execute_kd_workload(
         if device.type == "cuda":
             raise
         exec_teacher = teacher
+        teacher_compile_tag = f"eager-fallback({type(exc).__name__})"
         exec_student = student
         infer_mode = f"cpu-inductor-unavailable({type(exc).__name__})"
 
@@ -1298,7 +1307,7 @@ def execute_kd_workload(
             s_logits = student(x)
             return compute_sparse_topk_tail_kd_loss(s_logits, top_p, top_i, y, temperature, alpha)
 
-        compiled_kd_fn, train_mode = maybe_compile_module(_student_sparse_kd_step, args.mode, device)
+        compiled_kd_fn, student_train_mode = maybe_compile_module(_student_sparse_kd_step, args.mode, device)
     else:
         def _student_resp_kd_step(
             x: torch.Tensor, t_logits: torch.Tensor, y: torch.Tensor
@@ -1306,8 +1315,7 @@ def execute_kd_workload(
             s_logits = student(x)
             return compute_response_kd_loss(s_logits, t_logits, y, temperature, alpha)
 
-        compiled_kd_fn, train_mode = maybe_compile_module(_student_resp_kd_step, args.mode, device)
-
+        compiled_kd_fn, student_train_mode = maybe_compile_module(_student_resp_kd_step, args.mode, device)
     def run_train_step(apply_update: bool = True) -> None:
         optimizer.zero_grad(set_to_none=True)
         with torch.no_grad():
@@ -1340,6 +1348,7 @@ def execute_kd_workload(
             raise
         optimizer.zero_grad(set_to_none=True)
         exec_teacher = teacher
+        teacher_compile_tag = f"eager-fallback({type(exc).__name__})"
         if use_sparse_topk:
             compiled_kd_fn = lambda x, tp, ti, y: compute_sparse_topk_tail_kd_loss(
                 student(x), tp, ti, y, temperature, alpha
@@ -1348,7 +1357,7 @@ def execute_kd_workload(
             compiled_kd_fn = lambda x, tl_arg, y: compute_response_kd_loss(
                 student(x), tl_arg, y, temperature, alpha
             )
-        train_mode = f"cpu-train-fallback({type(exc).__name__})"
+        student_train_mode = f"cpu-train-fallback({type(exc).__name__})"
         run_train_step(apply_update=probe_commits_update)
         sync_device(device)
 
@@ -1360,6 +1369,11 @@ def execute_kd_workload(
     if not math.isfinite(final_eval_loss):
         raise RuntimeError(f"Adversarial Gate 10 violation in '{workload_id}': non-finite final eval loss.")
 
+    train_mode = (
+        student_train_mode
+        if student_train_mode == teacher_compile_tag
+        else f"{student_train_mode}+teacher={teacher_compile_tag}"
+    )
     compile_tag = infer_mode if infer_mode == train_mode else f"infer={infer_mode};train={train_mode}"
     arch_label = (
         f"CausalTransformerLM-KD-SparseTopK{sparse_k}({teacher_blocks}L->{student_blocks}L)"
@@ -1445,6 +1459,7 @@ def build_all_workloads(args: argparse.Namespace, device: torch.device) -> List[
                 make_disjoint_features((batch, seq, d_model), seed, 13, device),
                 make_class_targets((batch, seq), vocab, seed, 14, device),
                 is_classification=True,
+                tokens_per_step=batch * seq,
                 local_credit=lc,
             )
 
@@ -1482,6 +1497,7 @@ def build_all_workloads(args: argparse.Namespace, device: torch.device) -> List[
             make_disjoint_features((batch, seq, d_model), seed, 23, device),
             make_class_targets((batch, seq), vocab, seed, 24, device),
             is_classification=True,
+            tokens_per_step=batch * seq,
         )
 
     workloads.append((1, "wave1_gated_linear_ssm_lm", _run_gla))
@@ -1509,6 +1525,7 @@ def build_all_workloads(args: argparse.Namespace, device: torch.device) -> List[
             make_disjoint_features((batch, seq, d_model), seed, 33, device),
             make_disjoint_features((batch, seq, d_model), seed, 34, device),
             is_classification=False,
+            tokens_per_step=batch * seq,
         )
 
     workloads.append((1, "wave1_householder_orthogonal_projection", _run_hh))
@@ -1537,6 +1554,7 @@ def build_all_workloads(args: argparse.Namespace, device: torch.device) -> List[
             make_disjoint_features((batch, channels, spatial, spatial), seed, 53, device),
             make_class_targets((batch,), classes, seed, 54, device),
             is_classification=True,
+            tokens_per_step=0,
         )
 
     workloads.append((1, "wave1_vision_resnet", _run_resnet))
@@ -1566,6 +1584,7 @@ def build_all_workloads(args: argparse.Namespace, device: torch.device) -> List[
             make_disjoint_features((batch, num_patches, d_model), seed, 63, device),
             make_class_targets((batch,), classes, seed, 64, device),
             is_classification=True,
+            tokens_per_step=batch * num_patches,
         )
 
     workloads.append((1, "wave1_vision_vit", _run_vit))
@@ -1593,6 +1612,7 @@ def build_all_workloads(args: argparse.Namespace, device: torch.device) -> List[
             make_disjoint_features((batch, in_features), seed, 73, device),
             make_class_targets((batch,), classes, seed, 74, device),
             is_classification=True,
+            tokens_per_step=0,
         )
 
     workloads.append((1, "wave1_tabular_mlp", _run_mlp))
@@ -1620,6 +1640,7 @@ def build_all_workloads(args: argparse.Namespace, device: torch.device) -> List[
             make_disjoint_features((batch, latent_tokens, d_model), seed, 83, device),
             make_disjoint_features((batch, latent_tokens, d_model), seed, 84, device),
             is_classification=False,
+            tokens_per_step=batch * latent_tokens,
         )
 
     workloads.append((2, "wave2_diffusion_dit_unet", _run_dit))
@@ -1647,6 +1668,7 @@ def build_all_workloads(args: argparse.Namespace, device: torch.device) -> List[
             make_disjoint_features((batch, channels, lookback), seed, 93, device),
             make_disjoint_features((batch, horizon), seed, 94, device),
             is_classification=False,
+            tokens_per_step=batch * lookback,
         )
 
     workloads.append((2, "wave2_timeseries_patchtst_tcn", _run_tcn))
@@ -1676,6 +1698,7 @@ def build_all_workloads(args: argparse.Namespace, device: torch.device) -> List[
             make_disjoint_features((batch, frames, d_model), seed, 103, device),
             make_class_targets((batch, frames), vocab, seed, 104, device),
             is_classification=True,
+            tokens_per_step=batch * frames,
         )
 
     workloads.append((2, "wave2_audio_conformer", _run_conformer))
@@ -1712,6 +1735,7 @@ def build_all_workloads(args: argparse.Namespace, device: torch.device) -> List[
             make_disjoint_features((total_nodes, node_features), seed, 113, device),
             make_class_targets((total_nodes,), classes, seed, 114, device),
             is_classification=True,
+            tokens_per_step=0,
             extra_notes=(
                 f"FullGraphNodes={total_nodes}; B=1 unavailable "
                 f"(transductive full-graph GCN: every inference covers all {total_nodes} nodes)"

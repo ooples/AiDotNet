@@ -194,7 +194,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 : directLogits.Length;
             var directAdapter = adapterFactory(directClasses);
             if (allowSparsePreExtraction
-                && directAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> directSparse
+                && directAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } directSparse
                 && directSparse.TopK < directClasses)
             {
                 var (topProbs, topIndices) = directSparse.ExtractTopKTargetsTensor(directLogits);
@@ -213,7 +213,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             : teacherLogits.Length;
         var resolvedAdapter = adapterFactory(outClasses);
         if (allowSparsePreExtraction
-            && resolvedAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> sparseStrategy
+            && resolvedAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparseStrategy
             && sparseStrategy.TopK < outClasses)
         {
             var (topProbs, topIndices) = sparseStrategy.ExtractTopKTargetsTensor(teacherLogits);
