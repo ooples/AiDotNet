@@ -32,9 +32,9 @@ public sealed class FinancialLanguageModelFamilyTests
         new[] { "FinBERT", "FinancialBERT", "SECBERT", "FinBERTTone", "FinGPT", "FinMA", "InvestLM", "BloombergGPT" }
             .Select(name => new object[] { name });
 
-    private static NeuralNetworkArchitecture<double> Architecture(List<ILayer<double>>? layers = null) =>
+    private static NeuralNetworkArchitecture<double> Architecture(List<ILayer<double>>? layers, int outputSize) =>
         new(inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
-            inputSize: Sequence, outputSize: Classes, layers: layers);
+            inputSize: Sequence, outputSize: outputSize, layers: layers);
 
     /// <summary>Sets a size option every model declares on its own options class.</summary>
     private static void Set(object options, string property, object value)
@@ -64,9 +64,9 @@ public sealed class FinancialLanguageModelFamilyTests
 
     private static FinancialNLPModelBase<double> Create(
         string name, double dropout = 0.0, Action<FinancialLanguageModelOptions<double>>? configure = null,
-        List<ILayer<double>>? layers = null)
+        List<ILayer<double>>? layers = null, int outputSize = Classes)
     {
-        var architecture = Architecture(layers);
+        var architecture = Architecture(layers, outputSize);
         FinancialNLPModelBase<double> Build<TOptions>(TOptions options, Func<TOptions, FinancialNLPModelBase<double>> make)
             where TOptions : FinancialLanguageModelOptions<double>
         {
@@ -166,7 +166,7 @@ public sealed class FinancialLanguageModelFamilyTests
     [MemberData(nameof(Models))]
     public void ClassificationHeadFactory_ReplacesTheDefaultHead(string name)
     {
-        var model = Create(name, configure: o => o.ClassificationHeadFactory =
+        var model = Create(name, outputSize: 5, configure: o => o.ClassificationHeadFactory =
             () => new ILayer<double>[] { new DenseLayer<double>(5, new IdentityActivation<double>() as IActivationFunction<double>) });
 
         Assert.Equal(new[] { 2, 5 }, model.Predict(Tokens()).Shape.ToArray());
@@ -186,7 +186,7 @@ public sealed class FinancialLanguageModelFamilyTests
         Assert.Equal(new[] { 2, Classes }, withHead.Predict(Tokens()).Shape.ToArray());
         Assert.Equal(new[] { 2, Hidden }, withHead.GetSequenceEmbedding(Tokens()).Shape.ToArray());
 
-        var withoutHead = Create(name, configure: o => o.UseDefaultClassificationHead = false, layers: Encoder());
+        var withoutHead = Create(name, configure: o => o.UseDefaultClassificationHead = false, layers: Encoder(), outputSize: Hidden);
         Assert.Equal(new[] { 2, Hidden }, withoutHead.Predict(Tokens()).Shape.ToArray());
     }
 
