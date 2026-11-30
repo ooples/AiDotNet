@@ -92,7 +92,7 @@ internal sealed class LicenseValidator
             string endpoint = serverUrl ?? DefaultServerUrl;
             if (previousOutage != _outageGeneration && _lastUnavailableEndpoint == endpoint)
                 return AfterUnavailable();
-            string? observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
+            var observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
             LicenseValidationResult response;
             try
             {
@@ -177,11 +177,12 @@ internal sealed class LicenseValidator
         return null;
     }
 
-    private LicenseValidationResult AfterOnline(LicenseValidationResult result, string endpoint, string? observedRevocation)
+    private LicenseValidationResult AfterOnline(LicenseValidationResult result, string endpoint, (string? Memory, string? Durable) observedRevocation)
     {
         if (result.Status == LicenseKeyStatus.ValidationPending)
             return RecordOutage(endpoint, result);
 
+        _lastUnavailableEndpoint = null;
         _onlineCheckedAt = _utcNow();
         if (result.Status == LicenseKeyStatus.Active)
         {
@@ -578,7 +579,7 @@ internal sealed class LicenseValidator
             string endpoint = serverUrl ?? DefaultServerUrl;
             if (previousOutage != _outageGeneration && _lastUnavailableEndpoint == endpoint)
                 return AfterUnavailable();
-            string? observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
+            var observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
             LicenseValidationResult response;
             try
             {

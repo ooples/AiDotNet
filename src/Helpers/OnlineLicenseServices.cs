@@ -53,16 +53,20 @@ internal static class OnlineLicenseServices
 
     internal static bool HasRecordedRevocation(string licenseKey) => IsRevokedAt(TokenPath(licenseKey));
 
-    internal static string? ReadRevocationVersion(string licenseKey)
+    internal static (string? Memory, string? Durable) ReadRevocationVersion(string licenseKey)
     {
         string path = TokenPath(licenseKey);
-        if (VolatileRevocations.TryGetValue(path, out string? version)) return version;
+        VolatileRevocations.TryGetValue(path, out string? memory);
         string marker = path + ".revoked";
-        if (!File.Exists(marker)) return null;
-        try { return File.ReadAllText(marker); }
-        catch (IOException) { return "unreadable"; }
-        catch (UnauthorizedAccessException) { return "unreadable"; }
+        if (!File.Exists(marker)) return (memory, null);
+        try { return (memory, File.ReadAllText(marker)); }
+        catch (FileNotFoundException) { return (memory, null); }
+        catch (DirectoryNotFoundException) { return (memory, null); }
+        catch (IOException) { return (memory, UnreadableMarker); }
+        catch (UnauthorizedAccessException) { return (memory, UnreadableMarker); }
     }
+
+    private const string UnreadableMarker = "unreadable";
 
     internal static LicenseValidationResult RecordedRevocation() =>
         new(LicenseKeyStatus.Revoked, message: "License was revoked by the server.");
@@ -75,19 +79,15 @@ internal static class OnlineLicenseServices
         string version = Guid.NewGuid().ToString("N");
         try
         {
-            using var mutex = AcquireRevocationMutex(licenseKey);
-            try
+            using var mutex = LicenseCacheMutex.Acquire("AiDotNet-license-revocation-" + ShortHash(licenseKey));
+            lock (FileLock)
             {
-                lock (FileLock)
-                {
-                    Directory.CreateDirectory(CacheDir);
-                    File.WriteAllText(path + ".revoked", version);
-                    VolatileRevocations.TryRemove(path, out _);
-                    TryDeleteToken(path);
-                }
-                return true;
+                Directory.CreateDirectory(CacheDir);
+                File.WriteAllText(path + ".revoked", version);
+                VolatileRevocations.TryRemove(path, out _);
+                TryDeleteToken(path);
             }
-            finally { mutex.ReleaseMutex(); }
+            return true;
         }
         catch (Exception ex)
         {
@@ -118,45 +118,29 @@ internal static class OnlineLicenseServices
 
     // Only a validation begun after observing the current denial may reactivate the key. The
     // version and per-key mutex keep overlapping validators and SDK processes from clearing a newer denial.
-    internal static bool TryClearRevocation(string licenseKey, string? observed)
+    internal static bool TryClearRevocation(string licenseKey, (string? Memory, string? Durable) observed)
     {
         if (!HasRecordedRevocation(licenseKey)) return true;
-        if (observed is null) return false;
+        if (observed == default || observed.Durable == UnreadableMarker) return false;
         try
         {
             string path = TokenPath(licenseKey);
-            using var mutex = AcquireRevocationMutex(licenseKey);
-            try
+            using var mutex = LicenseCacheMutex.Acquire("AiDotNet-license-revocation-" + ShortHash(licenseKey));
+            lock (FileLock)
             {
-                lock (FileLock)
-                {
-                    if (!IsRevokedAt(path)) return true;
-                    if (!string.Equals(ReadRevocationVersion(licenseKey), observed, StringComparison.Ordinal)) return false;
-                    if (!TryDeleteToken(path)) return false;
-                    if (File.Exists(path + ".revoked")) File.Delete(path + ".revoked");
-                    VolatileRevocations.TryRemove(path, out _);
-                    return true;
-                }
+                if (!IsRevokedAt(path)) return true;
+                if (ReadRevocationVersion(licenseKey) != observed) return false;
+                if (!TryDeleteToken(path)) return false;
+                if (File.Exists(path + ".revoked")) File.Delete(path + ".revoked");
+                VolatileRevocations.TryRemove(path, out _);
+                return true;
             }
-            finally { mutex.ReleaseMutex(); }
         }
         catch (Exception ex)
         {
             System.Diagnostics.Trace.TraceWarning("Unable to clear previous license revocation: " + ex.Message);
             return false;
         }
-    }
-
-    private static System.Threading.Mutex AcquireRevocationMutex(string licenseKey)
-    {
-        var mutex = new System.Threading.Mutex(false, "AiDotNet-license-revocation-" + ShortHash(licenseKey));
-        try
-        {
-            mutex.WaitOne();
-            return mutex;
-        }
-        catch (System.Threading.AbandonedMutexException) { return mutex; }
-        catch { mutex.Dispose(); throw; }
     }
 
     /// <summary>TEST-ONLY: redirects the cache directory so tests don't touch the real user profile.</summary>
