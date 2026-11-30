@@ -724,15 +724,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             var logits = forward(input);
             int rows = input.Shape.Length > 1 ? input.Shape[0] : 1;
-            if (rows <= 1 || (logits.Shape.Length > 1 && logits.Shape[0] == rows))
+            int logitRows = logits.Shape.Length > 1 ? logits.Shape[0] : 1;
+            if (logitRows == rows)
             {
                 return logits;
             }
 
-            if (logits.Shape.Length > 1 && logits.Shape[0] != 1)
+            if (logitRows != 1 || rows == 0)
             {
                 throw new InvalidOperationException(
-                    $"The distillation teacher returned {logits.Shape[0]} rows of logits for a batch of {rows} rows; " +
+                    $"The distillation teacher returned {logitRows} rows of logits for a batch of {rows} rows; " +
                     "it must return one row per input row (or a single row for a single-sample input).");
             }
 

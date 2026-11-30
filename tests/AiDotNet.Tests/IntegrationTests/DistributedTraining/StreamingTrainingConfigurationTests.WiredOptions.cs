@@ -445,8 +445,10 @@ public sealed partial class StreamingTrainingConfigurationTests
             $"Distillation on the stream did not bring the student toward the teacher (loss {before:R} before, {after:R} after).");
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task KnowledgeDistillation_OnStreaming_RefusesATeacherWithTheWrongRowCount()
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(8)]
+    public async Task KnowledgeDistillation_OnStreaming_RefusesATeacherWithTheWrongRowCount(int batchSize)
     {
         const int cols = 4, outs = 2, rows = 16;
         var inputs = new Tensor<double>[rows];
@@ -480,14 +482,14 @@ public sealed partial class StreamingTrainingConfigurationTests
             .ConfigureDataLoader(new StreamingDataLoader<double, Tensor<double>, Tensor<double>>(
                 sampleCount: rows,
                 sampleReader: (idx, ct) => Task.FromResult((inputs[idx], targets[idx])),
-                batchSize: 8,
+                batchSize: batchSize,
                 prefetchCount: 1,
                 numWorkers: 1))
             .BuildAsync());
 
         var root = error;
         while (root is not InvalidOperationException && root.InnerException is { } inner) root = inner;
-        Assert.Contains("returned 3 rows of logits for a batch of 8 rows", root.Message, StringComparison.Ordinal);
+        Assert.Contains($"returned 3 rows of logits for a batch of {batchSize} rows", root.Message, StringComparison.Ordinal);
     }
 
     [Fact(Timeout = 90000)]
