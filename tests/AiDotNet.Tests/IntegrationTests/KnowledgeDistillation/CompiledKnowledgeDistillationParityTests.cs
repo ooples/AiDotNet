@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
@@ -23,6 +26,100 @@ namespace AiDotNet.Tests.IntegrationTests.KnowledgeDistillation;
 
 public sealed class CompiledKnowledgeDistillationParityTests
 {
+    /// <summary>
+    /// A loader that implements only the streaming interface (no in-memory features), so a build takes the streaming
+    /// supervised route and its streaming distillation step. Yields the rows of a 2-D tensor in order, in fixed batches.
+    /// </summary>
+    private sealed class RowStreamingLoader : IStreamingDataLoader<float, Tensor<float>, Tensor<float>>
+    {
+        private readonly Tensor<float>[] _inputs;
+        private readonly Tensor<float>[] _targets;
+
+        public RowStreamingLoader(Tensor<float> x, Tensor<float> y, int batchSize)
+        {
+            _inputs = Rows(x);
+            _targets = Rows(y);
+            BatchSize = batchSize;
+        }
+
+        private static Tensor<float>[] Rows(Tensor<float> matrix)
+        {
+            int rows = matrix.Shape[0];
+            int cols = matrix.Shape[1];
+            var data = matrix.ToArray();
+            return Enumerable.Range(0, rows)
+                .Select(r => new Tensor<float>(data.Skip(r * cols).Take(cols).ToArray(), new[] { cols }))
+                .ToArray();
+        }
+
+        public int BatchesServed { get; private set; }
+
+        public string Name => nameof(RowStreamingLoader);
+
+        public string Description => "Streams tensor rows in fixed batches.";
+
+        public bool IsLoaded { get; private set; }
+
+        public int SampleCount => _inputs.Length;
+
+        public int TotalCount => _inputs.Length;
+
+        public int CurrentIndex => 0;
+
+        public int BatchCount => (_inputs.Length + BatchSize - 1) / BatchSize;
+
+        public int CurrentBatchIndex => 0;
+
+        public double Progress => 0.0;
+
+        public int BatchSize { get; set; }
+
+        public int PrefetchCount => 1;
+
+        public int NumWorkers => 1;
+
+        public Task LoadAsync(CancellationToken cancellationToken = default)
+        {
+            IsLoaded = true;
+            return Task.CompletedTask;
+        }
+
+        public void Unload() => IsLoaded = false;
+
+        public void Reset()
+        {
+        }
+
+        public IEnumerable<(Tensor<float>[] Inputs, Tensor<float>[] Outputs)> GetBatches(
+            bool shuffle = true,
+            bool dropLast = false,
+            int? seed = null)
+        {
+            for (int offset = 0; offset < _inputs.Length; offset += BatchSize)
+            {
+                int take = Math.Min(BatchSize, _inputs.Length - offset);
+                if (dropLast && take < BatchSize)
+                    yield break;
+                BatchesServed++;
+                yield return (_inputs.Skip(offset).Take(take).ToArray(), _targets.Skip(offset).Take(take).ToArray());
+            }
+        }
+
+        public async IAsyncEnumerable<(Tensor<float>[] Inputs, Tensor<float>[] Outputs)> GetBatchesAsync(
+            bool shuffle = true,
+            bool dropLast = false,
+            int? seed = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (var batch in GetBatches(shuffle, dropLast, seed))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await Task.Yield();
+                yield return batch;
+            }
+        }
+    }
+
     private sealed class ForwardCountingDenseLayer : DenseLayer<float>
     {
         public int ForwardCallCount { get; private set; }
@@ -334,6 +431,9 @@ public sealed class CompiledKnowledgeDistillationParityTests
         {
             float diffEager = Math.Abs(compiledParams[i] - eagerParams[i]);
             float diffStale = Math.Abs(compiledParams[i] - staleParams[i]);
+            // Per element, so a NaN or infinite difference fails instead of leaving the running maximum unchanged.
+            Assert.True(diffEager < 1e-5f, $"Compiled vs eager parameter {i} diff {diffEager:E4} is not below 1e-5.");
+            Assert.True(float.IsFinite(diffStale), $"Compiled vs stale parameter {i} diff {diffStale} is not finite.");
             if (diffEager > maxCompiledVsEagerDiff) maxCompiledVsEagerDiff = diffEager;
             if (diffStale > maxCompiledVsStaleDiff) maxCompiledVsStaleDiff = diffStale;
         }
@@ -416,6 +516,7 @@ public sealed class CompiledKnowledgeDistillationParityTests
         for (int i = 0; i < compiledParams.Length; i++)
         {
             float d = Math.Abs(compiledParams[i] - eagerParams[i]);
+            Assert.True(d < 1e-5f, $"Sparse Top-K compiled vs eager parameter {i} diff {d:E4} is not below 1e-5.");
             if (d > maxDiff) maxDiff = d;
         }
         Assert.True(maxDiff < 1e-5f, $"Sparse Top-K compiled vs eager parameter max diff {maxDiff:E4} exceeded 1e-5.");
@@ -538,10 +639,11 @@ public sealed class CompiledKnowledgeDistillationParityTests
                 $"Epoch {e} compiled vs eager BuildAsync KD loss mismatch: {compiledEpochLosses[e]:F7} vs {epochLosses[e]:F7}");
         }
 
-        // 2. Streaming KD path via InMemoryDataLoader: verify 1 student forward per batch under Eager (never 2x).
+        // 2. Streaming KD path through a streaming-only loader (the in-memory loader would take the route above):
+        // verify 1 student forward per batch under Eager (never 2x).
         var (studentStream, hiddenStream) = CreateSeededStudentWithCounter(inputDim, hiddenDim, numClasses, seed: 56);
         var optStream = CreateMatchedAdamW(studentStream, lr: 0.02, maxIterations: 2);
-        var loader = new InMemoryDataLoader<float, Tensor<float>, Tensor<float>>(x, y);
+        var loader = new RowStreamingLoader(x, y, batchSize);
         var kdStream = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
         {
             TeacherModel = teacher,
@@ -570,6 +672,22 @@ public sealed class CompiledKnowledgeDistillationParityTests
         Assert.Equal(teacherHidden.EvalModeForwardCount, hiddenStream.TrainingModeForwardCount);
         Assert.True(hiddenStream.EvalModeForwardCount <= 1,
             $"Expected at most 1 post-build Predict call across {teacherHidden.EvalModeForwardCount} streaming KD batches, got {hiddenStream.EvalModeForwardCount}.");
+        // Two epochs of rows / batchSize batches, each distilled exactly once.
+        const int streamedBatches = (rows / batchSize) * 2;
+        Assert.Equal(streamedBatches, loader.BatchesServed);
+        Assert.Equal(streamedBatches, teacherHidden.EvalModeForwardCount);
+
+        // The streaming distillation session is closed afterwards: the same student trains normally without a teacher.
+        var beforeOrdinary = studentStream.GetParameters().ToArray();
+        _ = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(studentStream)
+            .ConfigureOptimizer(CreateMatchedAdamW(studentStream, lr: 0.02, maxIterations: 1))
+            .ConfigureCompilation(CompilationOptions.Eager)
+            .ConfigureDataLoader(new RowStreamingLoader(x, y, batchSize))
+            .BuildAsync();
+        var afterOrdinary = studentStream.GetParameters().ToArray();
+        Assert.All(afterOrdinary, v => Assert.True(float.IsFinite(v)));
+        Assert.Contains(Enumerable.Range(0, afterOrdinary.Length), i => afterOrdinary[i] != beforeOrdinary[i]);
     }
 
     [Fact]

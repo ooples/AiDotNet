@@ -147,33 +147,17 @@ internal static class DistillationTensorEngineBridge<T>
         bool hasIntIndices = trueTargetIndices is not null && trueTargetIndices.Length > 0;
         bool hasLabels = hasDenseOrFloatTargets || hasIntIndices;
         double effectiveAlpha = hasLabels ? alpha : 0.0;
+        if (effectiveAlpha > 0.0)
+            ValidateLabelLayout(trueTargets, trueTargetIndices, rows, cols);
 
         var klCe = ResolveCustomBindings(engine).KlCe ?? s_interfaceKlCe;
         if (klCe is not null)
         {
             var stu2D = ReshapeTo2D(engine, studentLogits, rows, cols);
             var tea2D = ReshapeTo2D(engine, teacherLogits, rows, cols);
-            Tensor<T>? forwardedTargets = null;
-            Tensor<int>? forwardedIndices = null;
-            if (effectiveAlpha > 0.0)
-            {
-                if (trueTargetIndices is not null && trueTargetIndices.Length == rows)
-                {
-                    forwardedIndices = trueTargetIndices.Rank == 1 ? trueTargetIndices : trueTargetIndices.Reshape(new[] { rows });
-                }
-                else if (trueTargets is not null && trueTargets.Length == rows * cols)
-                {
-                    forwardedTargets = ReshapeTo2D(engine, trueTargets, rows, cols);
-                }
-                else if (trueTargets is not null && cols > 1 && trueTargets.Length == rows
-                    && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
-                {
-                    using (new NoGradScope<T>())
-                    {
-                        forwardedIndices = engine.Reshape(trueTargets, new[] { rows }).Cast<int>();
-                    }
-                }
-            }
+            ResolveForwardedLabels(
+                engine, effectiveAlpha > 0.0 ? trueTargets : null, effectiveAlpha > 0.0 ? trueTargetIndices : null,
+                rows, cols, out var forwardedTargets, out var forwardedIndices);
             if (componentAccumulator is not null && s_interfaceKlCeComponents is { } klCeComponents)
                 return klCeComponents(engine, stu2D, tea2D, forwardedTargets, forwardedIndices, temperature, effectiveAlpha, componentAccumulator);
             var fusedLoss = klCe(engine, stu2D, tea2D, forwardedTargets, forwardedIndices, temperature, effectiveAlpha);
@@ -236,7 +220,8 @@ internal static class DistillationTensorEngineBridge<T>
             ? teacherTopProbs.Length / rows
             : teacherTopProbs.Shape[teacherTopProbs.Rank - 1];
 
-        if (k <= 0 || k > cols || teacherTopProbs.Length != rows * k || teacherTopIndices.Length != rows * k)
+        if (k <= 0 || k > cols || teacherTopProbs.Length != rows * k || teacherTopIndices.Length != rows * k
+            || (teacherTopIndices.Rank >= 2 && teacherTopIndices.Shape[teacherTopIndices.Rank - 1] != k))
         {
             throw new ArgumentException(
                 $"Sparse Top-K targets shape [{string.Join(", ", teacherTopProbs.Shape.ToArray())}] / indices " +
@@ -249,6 +234,8 @@ internal static class DistillationTensorEngineBridge<T>
         bool hasIntIndices = trueTargetIndices is not null && trueTargetIndices.Length > 0;
         bool hasLabels = hasDenseOrFloatTargets || hasIntIndices;
         double effectiveAlpha = hasLabels ? alpha : 0.0;
+        if (effectiveAlpha > 0.0)
+            ValidateLabelLayout(trueTargets, trueTargetIndices, rows, cols);
 
         var sparseFn = ResolveCustomBindings(engine).SparseTopK ?? s_interfaceSparseTopK;
         if (sparseFn is not null)
@@ -258,27 +245,9 @@ internal static class DistillationTensorEngineBridge<T>
             var idx2D = teacherTopIndices.Rank == 2 && teacherTopIndices.Shape[0] == rows && teacherTopIndices.Shape[1] == k
                 ? teacherTopIndices
                 : teacherTopIndices.Reshape(new[] { rows, k });
-            Tensor<T>? forwardedTargets = null;
-            Tensor<int>? forwardedIndices = null;
-            if (effectiveAlpha > 0.0)
-            {
-                if (trueTargetIndices is not null && trueTargetIndices.Length == rows)
-                {
-                    forwardedIndices = trueTargetIndices.Rank == 1 ? trueTargetIndices : trueTargetIndices.Reshape(new[] { rows });
-                }
-                else if (trueTargets is not null && trueTargets.Length == rows * cols)
-                {
-                    forwardedTargets = ReshapeTo2D(engine, trueTargets, rows, cols);
-                }
-                else if (trueTargets is not null && cols > 1 && trueTargets.Length == rows
-                    && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
-                {
-                    using (new NoGradScope<T>())
-                    {
-                        forwardedIndices = engine.Reshape(trueTargets, new[] { rows }).Cast<int>();
-                    }
-                }
-            }
+            ResolveForwardedLabels(
+                engine, effectiveAlpha > 0.0 ? trueTargets : null, effectiveAlpha > 0.0 ? trueTargetIndices : null,
+                rows, cols, out var forwardedTargets, out var forwardedIndices);
             if (componentAccumulator is not null && s_interfaceSparseTopKComponents is { } sparseComponents)
             {
                 return sparseComponents(
@@ -675,7 +644,11 @@ internal static class DistillationTensorEngineBridge<T>
         if (trueTargets is not null && trueTargets.Length == rows * cols)
         {
             var targets2D = ReshapeTo2D(engine, trueTargets, rows, cols);
-            var hardProd = engine.TensorMultiply(targets2D, lsmHard);
+            // A class with zero target weight contributes nothing even where its log-probability is outside the type's
+            // range (-Infinity for float logits of +-MaxValue); masking first keeps 0 * -Infinity from producing NaN.
+            var zeros = Tensor<T>.CreateDefault(new[] { rows, cols }, NumOps.Zero);
+            var maskedLsm = engine.TensorWhere(engine.TensorEquals(targets2D, zeros), zeros, lsmHard);
+            var hardProd = engine.TensorMultiply(targets2D, maskedLsm);
             var hardSum = engine.ReduceSum(hardProd, new[] { 0, 1 }, keepDims: false);
             return AsScalar(engine, engine.TensorMultiplyScalar(hardSum, NumOps.FromDouble(-1.0 / rows)));
         }
@@ -705,6 +678,73 @@ internal static class DistillationTensorEngineBridge<T>
 
         throw new ArgumentException(
             $"Distillation hard targets must have shape [{rows}, {cols}] (dense/one-hot) or length {rows} (class indices).");
+    }
+
+    // Supplied hard labels are dense [rows, cols] targets or one class index per row (as int indices, or as T values);
+    // any other layout is rejected here, before a kernel is chosen, so the fused and fallback paths agree.
+    private static void ValidateLabelLayout(Tensor<T>? trueTargets, Tensor<int>? trueTargetIndices, int rows, int cols)
+    {
+        if (trueTargetIndices is not null && trueTargetIndices.Length > 0)
+        {
+            if (trueTargetIndices.Length != rows)
+            {
+                throw new ArgumentException(
+                    $"{trueTargetIndices.Length} hard-label indices do not give one class index for each of {rows} rows.",
+                    nameof(trueTargetIndices));
+            }
+
+            return;
+        }
+
+        if (trueTargets is not null && trueTargets.Length > 0
+            && trueTargets.Length != rows * cols && !(cols > 1 && trueTargets.Length == rows))
+        {
+            throw new ArgumentException(
+                $"Hard labels of {trueTargets.Length} values match neither {rows}x{cols} dense targets nor {rows} class indices.",
+                nameof(trueTargets));
+        }
+    }
+
+    // The label arguments a fused kernel receives. Class indices carried as T become int indices eagerly; inside a
+    // compiled-plan capture the host cast would not be replayed, so they become one-hot dense targets built from engine
+    // ops the plan records instead, keeping the supervision on every replay.
+    private static void ResolveForwardedLabels(
+        IEngine engine,
+        Tensor<T>? trueTargets,
+        Tensor<int>? trueTargetIndices,
+        int rows,
+        int cols,
+        out Tensor<T>? forwardedTargets,
+        out Tensor<int>? forwardedIndices)
+    {
+        forwardedTargets = null;
+        forwardedIndices = null;
+        if (trueTargetIndices is not null && trueTargetIndices.Length == rows)
+        {
+            forwardedIndices = trueTargetIndices.Rank == 1 ? trueTargetIndices : trueTargetIndices.Reshape(new[] { rows });
+        }
+        else if (trueTargets is not null && trueTargets.Length == rows * cols)
+        {
+            forwardedTargets = ReshapeTo2D(engine, trueTargets, rows, cols);
+        }
+        else if (trueTargets is not null && cols > 1 && trueTargets.Length == rows)
+        {
+            using (new NoGradScope<T>())
+            {
+                if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+                {
+                    var shape = new[] { rows, cols };
+                    var ids = engine.TensorBroadcastTo(engine.Reshape(trueTargets, new[] { rows, 1 }), shape);
+                    var classes = engine.TensorBroadcastTo(
+                        engine.Reshape(engine.TensorArange<T>(0.0, cols, 1.0), new[] { 1, cols }), shape);
+                    forwardedTargets = engine.TensorEquals(ids, classes);
+                }
+                else
+                {
+                    forwardedIndices = engine.Reshape(trueTargets, new[] { rows }).Cast<int>();
+                }
+            }
+        }
     }
 
     private static void ValidateComponentAccumulator(Tensor<T>? componentAccumulator)
@@ -897,18 +937,13 @@ internal static class DistillationTensorEngineBridge<T>
     private static TDelegate? TryBindDelegate<TDelegate>(Type targetType, string methodName, int parameterCount)
         where TDelegate : class, Delegate
     {
-        try
+        Exception? lastFailure = null;
+        bool sawCandidate = false;
+        foreach (var candidate in BindingCandidates(targetType.GetMethods(BindingFlags.Public | BindingFlags.Instance), methodName, parameterCount))
         {
-            var methods = targetType.GetMethods(BindingFlags.Public | BindingFlags.Instance);
-            for (int i = 0; i < methods.Length; i++)
+            sawCandidate = true;
+            try
             {
-                var candidate = methods[i];
-                if (!string.Equals(candidate.Name, methodName, StringComparison.Ordinal))
-                    continue;
-                if (!candidate.IsGenericMethodDefinition || candidate.GetGenericArguments().Length != 1)
-                    continue;
-                if (candidate.GetParameters().Length != parameterCount)
-                    continue;
                 var closed = candidate.MakeGenericMethod(typeof(T));
                 if (!targetType.IsInterface
                     && Delegate.CreateDelegate(typeof(TDelegate), closed, throwOnBindFailure: false) is TDelegate openDel)
@@ -916,14 +951,51 @@ internal static class DistillationTensorEngineBridge<T>
                     return openDel;
                 }
 
-                return CompileMethodCallDelegate<TDelegate>(targetType, closed);
+                if (CompileMethodCallDelegate<TDelegate>(targetType, closed) is { } compiled)
+                    return compiled;
+            }
+            catch (Exception ex) when (IsExpectedBindFailure(ex))
+            {
+                // An overload of the same name and arity whose signature does not fit: try the next one.
+                lastFailure = ex;
             }
         }
-        catch
-        {
-            // Signature mismatch on an incompatible Tensors assembly: fall back to pure-Tensor<T> composition.
-        }
+
+        ReportBindFailure(targetType, methodName, sawCandidate, lastFailure);
         return null;
+    }
+
+    // Same-name generic overloads with one type parameter and the expected arity: the only shapes a kernel can have.
+    private static IEnumerable<MethodInfo> BindingCandidates(MethodInfo[] methods, string methodName, int parameterCount)
+    {
+        for (int i = 0; i < methods.Length; i++)
+        {
+            var candidate = methods[i];
+            if (string.Equals(candidate.Name, methodName, StringComparison.Ordinal)
+                && candidate.IsGenericMethodDefinition
+                && candidate.GetGenericArguments().Length == 1
+                && candidate.GetParameters().Length == parameterCount)
+            {
+                yield return candidate;
+            }
+        }
+    }
+
+    // The failures reflection raises for a signature that does not fit (generic constraints, parameter types, an
+    // incompatible Tensors assembly); anything else is a real fault and propagates.
+    private static bool IsExpectedBindFailure(Exception ex)
+        => ex is ArgumentException or InvalidOperationException or NotSupportedException or TypeLoadException
+            or MissingMethodException or MemberAccessException;
+
+    // Bindings are resolved once per type, so this reports each unusable kernel once.
+    private static void ReportBindFailure(Type targetType, string methodName, bool sawCandidate, Exception? lastFailure)
+    {
+        if (!sawCandidate)
+            return; // No such kernel on this engine: the composed path is the expected route.
+        System.Diagnostics.Trace.TraceWarning(
+            $"AiDotNet distillation: {targetType.FullName}.{methodName} has no overload compatible with this build"
+            + (lastFailure is null ? string.Empty : $" ({lastFailure.GetType().Name}: {lastFailure.Message})")
+            + "; using the composed engine-op path instead.");
     }
 
     private static TDelegate? CompileMethodCallDelegate<TDelegate>(Type instanceType, MethodInfo closedMethod)
@@ -963,41 +1035,35 @@ internal static class DistillationTensorEngineBridge<T>
     private static TDelegate? TryBindInstanceAsOpenEngineDelegate<TDelegate>(Type concreteType, string methodName, int parameterCount)
         where TDelegate : class, Delegate
     {
-        try
+        // Kernels declared on the concrete type win; inherited ones (a custom base engine's) are searched when none of
+        // those bind, so adding an unrelated public method to a subclass does not hide its base class's kernel.
+        Exception? lastFailure = null;
+        bool sawCandidate = false;
+        var declared = concreteType.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.Instance);
+        var all = concreteType.GetMethods(BindingFlags.Public | BindingFlags.Instance);
+        foreach (var methods in new[] { declared, all })
         {
-            var declared = concreteType.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.Instance);
-            var methods = declared.Length > 0
-                ? declared
-                : concreteType.GetMethods(BindingFlags.Public | BindingFlags.Instance);
-            for (int i = 0; i < methods.Length; i++)
+            foreach (var candidate in BindingCandidates(methods, methodName, parameterCount))
             {
-                var candidate = methods[i];
-                if (!string.Equals(candidate.Name, methodName, StringComparison.Ordinal))
-                    continue;
-                if (!candidate.IsGenericMethodDefinition || candidate.GetGenericArguments().Length != 1)
-                    continue;
-                if (candidate.GetParameters().Length != parameterCount)
-                    continue;
-
-                var closed = candidate.MakeGenericMethod(typeof(T));
-                if (typeof(TDelegate) == typeof(DistillationKlCeDelegate))
+                sawCandidate = true;
+                try
                 {
-                    return (TDelegate)(object)CreateTypedKlCeWrapper(concreteType, closed);
+                    var closed = candidate.MakeGenericMethod(typeof(T));
+                    if (typeof(TDelegate) == typeof(DistillationKlCeDelegate))
+                        return (TDelegate)(object)CreateTypedKlCeWrapper(concreteType, closed);
+                    if (typeof(TDelegate) == typeof(SparseTopKTailLossDelegate))
+                        return (TDelegate)(object)CreateTypedSparseTopKWrapper(concreteType, closed);
+                    if (typeof(TDelegate) == typeof(TemperatureSoftmaxTopKDelegate))
+                        return (TDelegate)(object)CreateTypedTempTopKWrapper(concreteType, closed);
                 }
-                if (typeof(TDelegate) == typeof(SparseTopKTailLossDelegate))
+                catch (Exception ex) when (IsExpectedBindFailure(ex) || ex is TargetInvocationException { InnerException: { } inner } && IsExpectedBindFailure(inner))
                 {
-                    return (TDelegate)(object)CreateTypedSparseTopKWrapper(concreteType, closed);
-                }
-                if (typeof(TDelegate) == typeof(TemperatureSoftmaxTopKDelegate))
-                {
-                    return (TDelegate)(object)CreateTypedTempTopKWrapper(concreteType, closed);
+                    lastFailure = ex;
                 }
             }
         }
-        catch
-        {
-            // Ignore custom engine reflection mismatch and use fallback.
-        }
+
+        ReportBindFailure(concreteType, methodName, sawCandidate, lastFailure);
         return null;
     }
 

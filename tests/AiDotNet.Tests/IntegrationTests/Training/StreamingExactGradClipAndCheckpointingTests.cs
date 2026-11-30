@@ -394,6 +394,8 @@ public class StreamingExactGradClipAndCheckpointingTests
             Assert.False(float.IsNaN(streamParams[i]) || float.IsInfinity(streamParams[i]),
                 $"Parameter[{i}] became non-finite ({streamParams[i]}) on {optimizerKind}/{clipMode} after 50x spike.");
             float diff = Math.Abs(refParams[i] - streamParams[i]);
+            Assert.False(float.IsNaN(diff) || float.IsInfinity(diff),
+                $"refParams[{i}] = {refParams[i]} vs streamParams[{i}] = {streamParams[i]}: the difference is not finite.");
             if (diff > maxDiff)
             {
                 maxDiff = diff;
@@ -463,6 +465,8 @@ public class StreamingExactGradClipAndCheckpointingTests
         {
             Assert.False(float.IsNaN(ckptParams[i]) || float.IsInfinity(ckptParams[i]));
             float diff = Math.Abs(refParams[i] - ckptParams[i]);
+            Assert.False(float.IsNaN(diff) || float.IsInfinity(diff),
+                $"refParams[{i}] = {refParams[i]} vs ckptParams[{i}] = {ckptParams[i]}: the difference is not finite.");
             if (diff > maxDiff)
             {
                 maxDiff = diff;
@@ -713,6 +717,8 @@ public class StreamingExactGradClipAndCheckpointingTests
         {
             Assert.False(float.IsNaN(ckptParams[i]) || float.IsInfinity(ckptParams[i]));
             float diff = Math.Abs(refParams[i] - ckptParams[i]);
+            Assert.False(float.IsNaN(diff) || float.IsInfinity(diff),
+                $"refParams[{i}] = {refParams[i]} vs ckptParams[{i}] = {ckptParams[i]}: the difference is not finite.");
             if (diff > maxParamDiff)
             {
                 maxParamDiff = diff;
@@ -724,10 +730,16 @@ public class StreamingExactGradClipAndCheckpointingTests
 
         var refGrads = refNet.GetParameterGradients().ToArray();
         var ckptGrads = ckptNet.GetParameterGradients().ToArray();
+        // Both networks must have retained a complete, non-trivial gradient: empty arrays would compare equal vacuously.
+        Assert.Equal(refParams.Length, refGrads.Length);
+        Assert.Equal(refGrads.Length, ckptGrads.Length);
+        Assert.Contains(refGrads, g => g != 0f);
         float maxGradDiff = 0.0f;
         for (int i = 0; i < refGrads.Length; i++)
         {
             float diff = Math.Abs(refGrads[i] - ckptGrads[i]);
+            Assert.False(float.IsNaN(diff) || float.IsInfinity(diff),
+                $"refGrads[{i}] = {refGrads[i]} vs ckptGrads[{i}] = {ckptGrads[i]}: the difference is not finite.");
             if (diff > maxGradDiff)
             {
                 maxGradDiff = diff;

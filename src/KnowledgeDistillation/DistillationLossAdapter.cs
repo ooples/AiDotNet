@@ -19,14 +19,14 @@ namespace AiDotNet.KnowledgeDistillation;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
 {
-    internal enum PreparedLabelLayout
+    private enum PreparedLabelLayout
     {
         None = 0,
         Dense2D = 1,
         ClassIndices = 2,
     }
 
-    internal sealed class PersistentStepSlot
+    private sealed class PersistentStepSlot
     {
         public int Rows { get; set; }
         public int Cols { get; set; }
@@ -46,6 +46,7 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
     private PersistentStepSlot? _activeSlot;
     private PreparedLabelLayout? _committedLabelLayout;
     private bool? _committedPreExtractedSparse;
+    private int? _committedSparseK;
     private Tensor<int>? _preExtractedTopIndices;
     private int _preExtractedOutputClasses;
 
@@ -110,6 +111,7 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         _activeSlot = null;
         _committedLabelLayout = null;
         _committedPreExtractedSparse = null;
+        _committedSparseK = null;
         _slots.Clear();
     }
 
@@ -160,14 +162,15 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
             out Tensor<T>? resolvedIndicesAsT,
             out Tensor<int>? resolvedIndicesInt);
 
+        // A different label layout, sparse mode or Top-K count gives the plan different auxiliary leaves (the Top-K count
+        // sizes the sparse index buffers), so each is a structural change the caller must re-trace for.
         bool layoutChanged = (_committedLabelLayout.HasValue && _committedLabelLayout.Value != layout)
-            || (_committedPreExtractedSparse.HasValue && _committedPreExtractedSparse.Value != isPreExtractedSparse);
+            || (_committedPreExtractedSparse.HasValue && _committedPreExtractedSparse.Value != isPreExtractedSparse)
+            || (_committedSparseK.HasValue && _committedSparseK.Value != sparseK);
         if (layoutChanged)
         {
             _slots.Clear();
         }
-        _committedLabelLayout = layout;
-        _committedPreExtractedSparse = isPreExtractedSparse;
 
         var slot = GetOrCreateSlot(rows, cols, sparseK, layout);
 
@@ -229,6 +232,11 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
             }
         }
 
+        // Committed only once the copies succeeded: a failed preparation leaves the previous layout committed, so the
+        // retry still reports the change and the caller resets its fused session.
+        _committedLabelLayout = layout;
+        _committedPreExtractedSparse = isPreExtractedSparse;
+        _committedSparseK = sparseK;
         _activeSlot = slot;
         return layoutChanged;
     }
@@ -385,12 +393,14 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         var product = Engine.TensorMultiply(gConst, predicted);
         var allAxes = Enumerable.Range(0, product.Shape.Length).ToArray();
         var surrogate = Engine.ReduceSum(product, allAxes, keepDims: false);
-        Tensor<T> detachedOffset;
+        Tensor<T> detachedNegSurrogate;
         using (new NoGradScope<T>())
         {
-            detachedOffset = Engine.TensorAddScalar(Engine.TensorNegate(surrogate), scalarLoss);
+            detachedNegSurrogate = Engine.TensorNegate(surrogate);
         }
-        return Engine.TensorAdd(surrogate, detachedOffset);
+
+        // Cancel the surrogate first, then add the loss, so a large surrogate cannot round the loss away.
+        return Engine.TensorAddScalar(Engine.TensorAdd(surrogate, detachedNegSurrogate), scalarLoss);
     }
 
     private PersistentStepSlot GetOrCreateSlot(int rows, int cols, int sparseK, PreparedLabelLayout layout)
@@ -423,6 +433,10 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         return created;
     }
 
+    // A leaf strategy with no hard-label weight never reads labels. A hybrid's own Alpha says nothing about its children,
+    // each of which decides for itself, so a hybrid always receives the supplied labels.
+    private bool StrategyMayUseLabels => _strategy.Alpha > 0.0 || _strategy is HybridDistillationStrategy<T>;
+
     private PreparedLabelLayout ResolveCurrentLabelLayout(
         int rows,
         int cols,
@@ -434,7 +448,7 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         indicesAsT = null;
         indicesInt = null;
 
-        if (_strategy.Alpha <= 0.0)
+        if (!StrategyMayUseLabels)
         {
             return PreparedLabelLayout.None;
         }
@@ -489,7 +503,7 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
     {
         labelsTensor = null;
         labelIndices = null;
-        if (_strategy.Alpha <= 0.0)
+        if (!StrategyMayUseLabels)
             return;
 
         if (CurrentTrueLabelIndices is { Length: > 0 } batchInt && batchInt.Length == rows && cols > 1)
