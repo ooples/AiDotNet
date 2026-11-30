@@ -180,8 +180,7 @@ internal sealed class AiDotNetWhisperTinyModel : IBenchmarkModel
 /// (ResNet-50 + FPN, 90 classes plus background) on 320x320 images. A training step is the RPN plus RoI-head loss for
 /// one image with two boxes, under the model's paper SGD (lr 1e-3, momentum 0.9); inference is the full Detect pipeline.
 /// benchmark.py's <c>FasterRcnnR50Fpn</c> is torchvision's fasterrcnn_resnet50_fpn at the same size. The trainable
-/// layouts match layer for layer except the RPN objectness: Ren et al.'s 2k-way softmax here, torchvision's k sigmoid
-/// scores there (771 parameters).
+/// layouts match, including two RPN objectness logits per anchor. The twin passes their log odds to torchvision.
 /// </summary>
 internal sealed class AiDotNetFasterRcnnModel : IBenchmarkModel
 {
