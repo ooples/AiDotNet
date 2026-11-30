@@ -44,7 +44,7 @@ jobs:
         if: ${{ !contains(steps.tensors.outputs.version, '-coordination.') }}
         with:
           repository: ooples/AiDotNet.Tensors
-          ref: v${{ steps.tensors.outputs.version }}
+          ref: 3a1977ac6f73bc4c08143b0aa3566417d3d374ef
           path: companion-tensors
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
