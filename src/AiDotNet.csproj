@@ -189,6 +189,11 @@
 	  <Folder Include="WaveletFunctions\" />
 	</ItemGroup>
 
+	<!-- The pretrained catalog ships in the assembly so ModelHub search works offline. -->
+	<ItemGroup>
+	  <EmbeddedResource Include="../catalog/v1/index.json" LogicalName="AiDotNet.catalog.v1.index.json" />
+	</ItemGroup>
+
 	<!-- Exclude the AiDotNet.Serving project files from this project -->
 	<ItemGroup>
 	  <Compile Remove="AiDotNet.Serving\**\*.cs" />

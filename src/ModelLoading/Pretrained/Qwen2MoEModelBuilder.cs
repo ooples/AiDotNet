@@ -35,6 +35,7 @@ public static class Qwen2MoEModelBuilder<T>
         if (warmupSequenceLength < 1) throw new ArgumentOutOfRangeException(nameof(warmupSequenceLength));
         if (config.NumLocalExperts <= 0 || config.NumExpertsPerTok <= 0)
             throw new InvalidDataException("Qwen2-MoE requires num_experts and num_experts_per_tok.");
+        weights = FusedExpertSource.WrapIfFused(weights, config.NumLocalExperts);
 
         int hidden = config.HiddenSize;
         int numHeads = config.NumAttentionHeads;

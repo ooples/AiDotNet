@@ -3082,6 +3082,9 @@ public static class DeserializationHelper
                 var cfgMethod = type.GetMethod("ConfigurePositionalEncoding");
                 cfgMethod?.Invoke(instance, new object[] { peG, ropeThetaG, positionalMaxG });
             }
+
+            if (instance is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> gqaG)
+                RestoreQueryPreAttentionScalar(gqaG, additionalParams);
         }
         else if (genericDef.Name == "PreLNTransformerBlock`1")
         {
@@ -3123,8 +3126,11 @@ public static class DeserializationHelper
                 ?? throw new InvalidOperationException(
                     $"{genericDef.Name}: rebuilt attention '{attnTypePln}' is not a LayerBase<T>.");
 
+            // Payloads written before the epsilon was persisted used the RMSNorm default.
+            double normEpsPln = TryGetDouble(additionalParams, "NormEpsilon")
+                ?? NeuralNetworks.Layers.PreLNTransformerBlock<T>.DefaultNormEpsilon;
             instance = new NeuralNetworks.Layers.PreLNTransformerBlock<T>(
-                hsPln, ffPln, attnLayerPln, (IActivationFunction<T>?)ffnActivationPln, gatedPln);
+                hsPln, ffPln, attnLayerPln, (IActivationFunction<T>?)ffnActivationPln, gatedPln, normEpsPln);
         }
         else if (genericDef.Name == "MesaNetLayer`1")
         {
@@ -4687,6 +4693,19 @@ public static class DeserializationHelper
     }
 
     /// <summary>
+    /// Restores Gemma-2's <c>query_pre_attn_scalar</c>, which the layer takes after construction. Payloads written
+    /// before it was persisted (or with 0) keep the head-dimension scale.
+    /// </summary>
+    private static void RestoreQueryPreAttentionScalar<T>(
+        NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> layer,
+        Dictionary<string, object>? additionalParams)
+    {
+        double scalar = TryGetDouble(additionalParams, "QueryPreAttentionScalar") ?? 0.0;
+        if (scalar > 0.0)
+            layer.ConfigureQueryPreAttentionScalar(scalar);
+    }
+
+    /// <summary>
     /// Restores behavior selected after construction for every generated layer factory.
     /// </summary>
     /// <remarks>
@@ -4698,6 +4717,9 @@ public static class DeserializationHelper
         ILayer<T> layer,
         Dictionary<string, object>? additionalParams)
     {
+        if (layer is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> groupedQuery)
+            RestoreQueryPreAttentionScalar(groupedQuery, additionalParams);
+
         if (layer is EmbeddingLayer<T> embedding)
         {
             RestoreEmbeddingConfiguration(embedding, additionalParams);

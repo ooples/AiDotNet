@@ -116,6 +116,9 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     // passed through softcapÂ·tanh(score / softcap) before the softmax. 0 disables it (standard SDPA).
     private readonly double _attnLogitSoftcap;
 
+    // Gemma-2 query_pre_attn_scalar: scores are scaled by 1/sqrt(this) instead of 1/sqrt(headDim). 0 = headDim.
+    private double _queryPreAttentionScalar;
+
     // Causal masking: when true, position i attends only to positions <= i (decoder / autoregressive LM).
     // Without it the attention is bidirectional, which silently corrupts every multi-token forward of a
     // causal decoder while leaving single-token forwards (one position, no future) correct.
@@ -221,6 +224,20 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     /// <c>softcapÂ·tanh(score / softcap)</c> before the softmax.
     /// </summary>
     public double AttnLogitSoftcap => _attnLogitSoftcap;
+
+    /// <summary>The attention score scale: 1/sqrt(query_pre_attn_scalar) when configured (Gemma-2), else 1/sqrt(head dim).</summary>
+    internal double AttentionScale => 1.0 / Math.Sqrt(_queryPreAttentionScalar > 0.0 ? _queryPreAttentionScalar : _headDimension);
+
+    /// <summary>
+    /// Scales attention scores by <c>1/sqrt(scalar)</c> instead of <c>1/sqrt(headDim)</c>, as Gemma-2's
+    /// <c>query_pre_attn_scalar</c> does (its 27B model uses 144 with a head dimension of 128).
+    /// </summary>
+    internal void ConfigureQueryPreAttentionScalar(double scalar)
+    {
+        if (!(scalar > 0.0) || double.IsInfinity(scalar))
+            throw new ArgumentOutOfRangeException(nameof(scalar), scalar, "query_pre_attn_scalar must be positive and finite.");
+        _queryPreAttentionScalar = scalar;
+    }
 
     /// <summary>
     /// Gets the number of query heads per KV head group.
@@ -568,7 +585,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
 
             context = Engine.ScaledDotProductAttentionGqa(
                 queries, keys, values,
-                scale: 1.0 / Math.Sqrt(_headDimension),
+                scale: AttentionScale,
                 isCausal: _useCausalMask,
                 softcap: _attnLogitSoftcap);
         }
@@ -616,7 +633,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
                     queries,
                     expandedKeys,
                     expandedValues,
-                    scale: 1.0 / Math.Sqrt(_headDimension),
+                    scale: AttentionScale,
                     isCausal: _useCausalMask,
                     out _,
                     attentionBias: null);
@@ -732,7 +749,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         return Engine.ScaledDotProductAttention(
             queries, keys, values,
             mask,
-            scale: 1.0 / Math.Sqrt(headDim),
+            scale: _queryPreAttentionScalar > 0.0 ? AttentionScale : 1.0 / Math.Sqrt(headDim),
             out attentionWeightsOut,
             softcap: _attnLogitSoftcap);
     }
@@ -856,6 +873,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         metadata["UseCausalMask"] = _useCausalMask.ToString();
         metadata["UseProjectionBias"] = _useProjectionBias.ToString();
         metadata["AttnLogitSoftcap"] = _attnLogitSoftcap.ToString(ci);
+        metadata["QueryPreAttentionScalar"] = _queryPreAttentionScalar.ToString("R", ci);
         metadata["RoPETheta"] = RoPETheta.ToString("R", ci);
         metadata["PositionalMaxSequenceLength"] = _positionalMaxSequenceLength.ToString(ci);
         return metadata;

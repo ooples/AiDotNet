@@ -71,6 +71,9 @@ public sealed class HuggingFaceConfig
     /// <summary>Attention-logit soft-cap magnitude (Gemma-2 <c>attn_logit_softcapping</c>); null when absent.</summary>
     public double? AttnLogitSoftcapping { get; private init; }
 
+    /// <summary>Gemma-2 <c>query_pre_attn_scalar</c>: attention scores scale by its inverse square root; null = head dimension.</summary>
+    public double? QueryPreAttnScalar { get; private init; }
+
     /// <summary>Logit multiplier (Cohere <c>logit_scale</c>); null when absent.</summary>
     public double? LogitScale { get; private init; }
 
@@ -154,14 +157,16 @@ public sealed class HuggingFaceConfig
             NumKeyValueHeads = numKvHeads,
             VocabSize = RequirePositive(root, "vocab_size"),
             HeadDim = headDim,
-            RmsNormEps = OptionalDouble(root, "rms_norm_eps") ?? 1e-5,
+            RmsNormEps = OptionalDouble(root, "rms_norm_eps") ?? OptionalDouble(root, "layer_norm_eps")
+                ?? OptionalDouble(root, "norm_epsilon") ?? 1e-5,
             RopeTheta = OptionalDouble(root, "rope_theta") ?? 10000.0,
             MaxPositionEmbeddings = OptionalInt(root, "max_position_embeddings") ?? 2048,
-            TieWordEmbeddings = (bool?)root["tie_word_embeddings"] ?? false,
-            HiddenActivation = (string?)root["hidden_act"] ?? "silu",
+            TieWordEmbeddings = (bool?)root["tie_word_embeddings"] ?? TiesWordEmbeddingsByDefault(modelType),
+            HiddenActivation = (string?)root["hidden_act"] ?? (string?)root["hidden_activation"] ?? "silu",
             TorchDtype = (string?)root["torch_dtype"] ?? string.Empty,
             FinalLogitSoftcapping = OptionalDouble(root, "final_logit_softcapping"),
             AttnLogitSoftcapping = OptionalDouble(root, "attn_logit_softcapping"),
+            QueryPreAttnScalar = OptionalDouble(root, "query_pre_attn_scalar"),
             LogitScale = OptionalDouble(root, "logit_scale"),
             NumLocalExperts = OptionalInt(root, "num_local_experts") ?? OptionalInt(root, "num_experts") ?? 0,
             NumExpertsPerTok = OptionalInt(root, "num_experts_per_tok") ?? 0,
@@ -172,6 +177,14 @@ public sealed class HuggingFaceConfig
             NormTopKProb = (bool?)root["norm_topk_prob"],
         };
     }
+
+    // Transformers' per-architecture default for an omitted tie_word_embeddings: the Gemma, Cohere and StarCoder2
+    // configs tie the LM head to the embedding unless told otherwise; the rest (Llama, Mistral, Qwen2, ...) do not.
+    private static bool TiesWordEmbeddingsByDefault(string modelType) => modelType.ToLowerInvariant() switch
+    {
+        "gemma" or "gemma2" or "gemma3_text" or "cohere" or "cohere2" or "starcoder2" => true,
+        _ => false,
+    };
 
     // Translates DBRX's schema (d_model / n_heads / n_layers + nested attn_config/ffn_config) to the common shape.
     private static HuggingFaceConfig ParseDbrx(JObject root, List<string> architectures)

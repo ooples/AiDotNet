@@ -1,5 +1,6 @@
 #nullable enable
-static AiDotNet.AiModelBuilder<T, TInput, TOutput>.SearchPretrainedModelsAsync(string! query) -> System.Threading.Tasks.Task<System.Collections.Generic.IEnumerable<AiDotNet.ModelLoading.ModelInfo!>!>!
+AiDotNet.ModelLoading.ModelHub
+static AiDotNet.ModelLoading.ModelHub.SearchAsync(string! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<AiDotNet.ModelLoading.ModelInfo!>!>!
 AiDotNet.ModelLoading.ModelInfo
 AiDotNet.ModelLoading.ModelInfo.Description.get -> string!
 AiDotNet.ModelLoading.ModelInfo.ModelId.get -> string!
@@ -27040,3 +27041,4 @@ override AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.ReconcileShapeOnlyRes
 override AiDotNet.NeuralNetworks.Layers.PoolingLayer<T>.ReconcileShapeOnlyResolution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepEnded(bool succeeded) -> void
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepStarting() -> void
+AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.QueryPreAttnScalar.get -> double?
