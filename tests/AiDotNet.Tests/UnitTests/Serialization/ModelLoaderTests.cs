@@ -8,6 +8,7 @@ using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 public class ModelLoaderTests
@@ -26,16 +27,7 @@ public class ModelLoaderTests
                 writer.Write(0x4E444941); // AIDN
                 writer.Write(4);
                 writer.Write(1); // one dense layer with input/output shape [1]
-                writer.Write("DenseLayer`1");
-                writer.Write(1);
-                writer.Write(1);
-                writer.Write(1);
-                writer.Write(1);
-                writer.Write(0); // metadata entries
-                writer.Write(2);
-                writer.Write(2.5); // weight
-                writer.Write(0.75); // bias
-                writer.Write(0); // extra parameters
+                WriteLegacyDenseLayer(writer, 2.5);
             }
 
             Assert.False(ModelLoader.IsSelfDescribing(legacy));
@@ -54,6 +46,71 @@ public class ModelLoaderTests
         {
             File.Delete(legacy);
             File.Delete(current);
+        }
+    }
+
+    private static void WriteLegacyDenseLayer(BinaryWriter writer, double weight)
+    {
+        writer.Write("DenseLayer`1");
+        writer.Write(1); // input rank and size
+        writer.Write(1);
+        writer.Write(1); // output rank and size
+        writer.Write(1);
+        writer.Write(0); // metadata entries
+        writer.Write(2);
+        writer.Write(weight);
+        writer.Write(0.75); // bias
+        writer.Write(0); // extra parameters
+    }
+
+    [Theory]
+    [InlineData("truncated-header")]
+    [InlineData("future-version")]
+    [InlineData("truncated-second-layer")]
+    public void InvalidPreAimfFilePreservesLiveModel(string corruption)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            using (var writer = new BinaryWriter(File.Create(path)))
+            {
+                writer.Write(0x4E444941);
+                writer.Write(4);
+                writer.Write(1);
+                WriteLegacyDenseLayer(writer, 2.5);
+            }
+            var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
+            using var model = new FeedForwardNeuralNetwork<double>(architecture);
+            model.LoadModel(path);
+            var layer = Assert.Single(model.Layers);
+            var input = new Tensor<double>(new[] { 1 });
+            input[0] = 2;
+            var expected = model.Predict(input).ToArray();
+            model.SetTrainingMode(true);
+            using (var writer = new BinaryWriter(File.Create(path)))
+            {
+                writer.Write(0x4E444941);
+                if (corruption == "future-version") writer.Write(int.MaxValue);
+                if (corruption == "truncated-second-layer")
+                {
+                    writer.Write(4);
+                    writer.Write(2);
+                    WriteLegacyDenseLayer(writer, -5);
+                }
+            }
+            if (corruption == "future-version")
+                Assert.Throws<InvalidDataException>(() => model.LoadModel(path));
+            else
+                Assert.Throws<EndOfStreamException>(() => model.LoadModel(path));
+            Assert.True(model.IsTrainingMode);
+            Assert.Same(layer, Assert.Single(model.Layers));
+            Assert.Equal(new[] { 2.5, 0.75 }, model.GetParameters().ToArray());
+            Assert.Equal(expected, model.Predict(input).ToArray());
+        }
+        finally
+        {
+            File.Delete(path);
         }
     }
 
