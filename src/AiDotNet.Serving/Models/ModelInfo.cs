@@ -8,6 +8,22 @@ namespace AiDotNet.Serving.Models;
 /// </summary>
 public class ModelInfo
 {
+    internal void CopyShapeFrom<T>(IServableModel<T> model)
+    {
+        InputDimension = model.InputDimension;
+        OutputDimension = model.OutputDimension;
+        InputShape = (int[])model.InputShape.Clone();
+        OutputShape = (int[])model.OutputShape.Clone();
+        var shape = model.DynamicShapeInfo;
+        DynamicShapeInfo = new DynamicShapeInfo
+        {
+            DynamicInputDimensions = (int[])shape.DynamicInputDimensions.Clone(),
+            DynamicOutputDimensions = (int[])shape.DynamicOutputDimensions.Clone(),
+            MinInputDimensions = (int[])shape.MinInputDimensions.Clone(),
+            MaxInputDimensions = (int[])shape.MaxInputDimensions.Clone()
+        };
+    }
+
     /// <summary>
     /// Gets or sets the unique name of the model.
     /// </summary>

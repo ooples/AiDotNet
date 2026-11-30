@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Validation;
+#if !AIDN_LEGACY_TFM
+using TensorPrimitives = System.Numerics.Tensors.TensorPrimitives;
+#endif
 
 namespace AiDotNet.DistributedTraining;
 
@@ -95,6 +98,7 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
     // The _globalLock ensures thread-safe access to the shared dictionaries.
     private static readonly object _globalLock = new object();
     private static readonly Dictionary<string, List<Vector<T>>> _sharedBuffers = new();
+    private static readonly Dictionary<string, (ReductionOperation Operation, Vector<T> Value)> _completedReductions = new();
     private static readonly Dictionary<string, int> _pendingConsumers = new();
     private static readonly Dictionary<string, int> _barrierCounters = new();
     private static readonly Dictionary<string, int> _barrierReleaseCounts = new();
@@ -303,6 +307,7 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
         foreach (var key in buffersToRemove)
         {
             _sharedBuffers.Remove(key);
+            _completedReductions.Remove(key);
         }
 
         var barriersToRemove = _barrierCounters.Keys.Where(k => k.StartsWith($"{environmentId}_")).ToList();
@@ -501,8 +506,12 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
                 if (_sharedBuffers.ContainsKey(bufferId))
                 {
                     var allData = _sharedBuffers[bufferId];
-                    var result = PerformReduction(allData, operation);
-                    result.AsSpan().CopyTo(data.AsWritableSpan());
+                    if (!_completedReductions.TryGetValue(bufferId, out var result) || result.Operation != operation)
+                    {
+                        result = (operation, PerformReduction(allData, operation));
+                        _completedReductions[bufferId] = result;
+                    }
+                    result.Value.AsSpan().CopyTo(data.AsWritableSpan());
                 }
             }
             finally
@@ -514,6 +523,7 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
                     if (remaining == 0)
                     {
                         _sharedBuffers.Remove(bufferId);
+                        _completedReductions.Remove(bufferId);
                         _pendingConsumers.Remove(bufferId);
                     }
                 }
@@ -1002,6 +1012,20 @@ public class InMemoryCommunicationBackend<T> : CommunicationBackendBase<T>
                     $"All vectors must have the same length. Vector 0 has length {length}, but vector {i} has length {vectors[i].Length}.");
             }
         }
+#if !AIDN_LEGACY_TFM
+        if (typeof(T) == typeof(float) && vectors.Count >= 2 && operation is ReductionOperation.Sum or ReductionOperation.Average)
+        {
+            // Inputs are per-rank snapshots. Vectorize across elements while preserving the scalar rank order.
+            var reduced = new Vector<float>(length);
+            var output = reduced.AsWritableSpan();
+            TensorPrimitives.Add(((Vector<float>)(object)vectors[0]).AsSpan(), ((Vector<float>)(object)vectors[1]).AsSpan(), output);
+            for (int rank = 2; rank < vectors.Count; rank++)
+                TensorPrimitives.Add(output, ((Vector<float>)(object)vectors[rank]).AsSpan(), output);
+            if (operation == ReductionOperation.Average)
+                TensorPrimitives.Divide(output, (float)vectors.Count, output);
+            return (Vector<T>)(object)reduced;
+        }
+#endif
         var result = new T[length];
 
         for (int i = 0; i < length; i++)

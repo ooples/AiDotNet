@@ -412,6 +412,11 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
         // Apply fusion layers for classification
         foreach (var layer in _fusionLayers)
         {
+            // Global pooling preserves singleton spatial axes. A dense head projects the last
+            // axis, so present the pooled channels as one feature vector per clip.
+            if (layer is DenseLayer<T> or FullyConnectedLayer<T> && fused.Rank > 2 &&
+                fused.Length == (long)fused.Shape[0] * fused.Shape[1])
+                fused = Engine.Reshape(fused, [fused.Shape[0], fused.Shape[1]]);
             fused = layer.Forward(fused);
         }
 

@@ -514,6 +514,41 @@ public class HybridSamplingTests
         }
     }
 
+    [Fact(Timeout = 10000)]
+    public async Task RankFusion_GroupsNonfiniteAndNearEqualScoresInDescendingOrder()
+    {
+        var pool = CreateTestPool(numSamples: 9, featureSize: 1);
+        var model = new MockNeuralNetwork(parameterCount: 1, outputSize: 1);
+        var first = new Moq.Mock<IActiveLearningStrategy<double>>();
+        first.Setup(s => s.ComputeInformativenessScores(model, pool)).Returns(new Vector<double>(new[]
+        {
+            double.NaN, double.NegativeInfinity, double.PositiveInfinity, 3.0, 3.0 + 5e-11,
+            double.NegativeInfinity, double.PositiveInfinity, double.NaN, 3.0 - 2e-10
+        }));
+        var second = new Moq.Mock<IActiveLearningStrategy<double>>();
+        second.Setup(s => s.ComputeInformativenessScores(model, pool))
+            .Returns(new Vector<double>(new double[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 }));
+        var sampler = new HybridSampling<double>(new[] { (first.Object, 0.25), (second.Object, 0.75) },
+            HybridSampling<double>.CombinationMethod.RankFusion);
+
+        var scores = await Task.Run(() => sampler.ComputeInformativenessScores(model, pool));
+        Assert.Equal(new[] { 1.125, 2.375, 4.375, 4.625, 5.375, 5.375, 7.375, 6.375, 8.0 }, scores.ToArray());
+    }
+
+    [Fact]
+    public void RankFusion_ConvertsWeightedAverageRankOnceForFloat()
+    {
+        var pool = new Tensor<float>(new[] { 2, 1 });
+        var model = new Moq.Mock<IFullModel<float, Tensor<float>, Tensor<float>>>().Object;
+        var strategy = new Moq.Mock<IActiveLearningStrategy<float>>();
+        strategy.Setup(s => s.ComputeInformativenessScores(model, pool))
+            .Returns(new Vector<float>(new[] { 1f, 1f }));
+        var sampler = new HybridSampling<float>(new[] { (strategy.Object, 0.3) },
+            HybridSampling<float>.CombinationMethod.RankFusion);
+
+        Assert.Equal(new[] { 0.45f, 0.45f }, sampler.ComputeInformativenessScores(model, pool).ToArray());
+    }
+
     [Fact(Timeout = 60000)]
     public async Task Maximum_SelectsHighestScoreAcrossStrategies()
     {

@@ -1210,6 +1210,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // reverse even when the fixed example's evaluation loss decreases. Measure the same
             // trained parameters in evaluation mode; the strict 1% decrease and 20 updates remain.
             { "DeepAR", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
+            // VisionTS fine-tuning keeps dropout active. Score the fixed forecast in inference mode
+            // so both endpoints measure the same objective across the LayerNorm updates.
+            { "VisionTS", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
 
             // MarbleNet inserts a DropoutLayer after every one of its fifteen separable sub-blocks. On one fixed pair its
             // training-mode loss read 0.760, 0.792, 0.997, 0.582 ... 1.166 over twelve steps - one draw per fresh mask -
@@ -15940,23 +15943,28 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // The emitted constructor is authoritative. Selecting a second size from the class
             // name can feed a bounded patch model thousands of extra tokens and manufacture a
             // quadratic attention outlier unrelated to either the smoke topology or paper default.
-            if (TryGetVisionFixtureSpatialSize(constructorExpr, out int height, out int width))
+            // The audio test family trains on the architecture-declared input. A secondary vision
+            // domain can describe a separate video API without making the supervised input an image.
+            if (family != TestFamily.AudioNN)
             {
-                sb.AppendLine($"    protected override int[] InputShape => new[] {{ 3, {height}, {width} }};");
-            }
-            else
-            {
-                int spatial = GetVisionSpatialSize(model.ClassName);
-                if (baseClassName.IndexOf("Diffusion", System.StringComparison.Ordinal) >= 0)
-                    sb.AppendLine($"    protected override int[] InputShape => new[] {{ 3, {spatial}, {spatial} }};");
+                if (TryGetVisionFixtureSpatialSize(constructorExpr, out int height, out int width))
+                {
+                    sb.AppendLine($"    protected override int[] InputShape => new[] {{ 3, {height}, {width} }};");
+                }
                 else
-                    sb.AppendLine($"    protected override int[] InputShape => ResolveModelDeclaredInputShape(new[] {{ 3, {spatial}, {spatial} }});");
+                {
+                    int spatial = GetVisionSpatialSize(model.ClassName);
+                    if (baseClassName.IndexOf("Diffusion", System.StringComparison.Ordinal) >= 0)
+                        sb.AppendLine($"    protected override int[] InputShape => new[] {{ 3, {spatial}, {spatial} }};");
+                    else
+                        sb.AppendLine($"    protected override int[] InputShape => ResolveModelDeclaredInputShape(new[] {{ 3, {spatial}, {spatial} }});");
+                }
+                // Gpt4Vision returns the pooled image embedding in the language space, embeddingDimension
+                // wide (pinned at 16). The generic [4] declared a training target of the wrong width.
+                sb.AppendLine(model.ClassName == "Gpt4VisionNeuralNetwork"
+                    ? "    protected override int[] OutputShape => new[] { 16 };"
+                    : "    protected override int[] OutputShape => new[] { 4 };");
             }
-            // Gpt4Vision returns the pooled image embedding in the language space, embeddingDimension
-            // wide (pinned at 16). The generic [4] declared a training target of the wrong width.
-            sb.AppendLine(model.ClassName == "Gpt4VisionNeuralNetwork"
-                ? "    protected override int[] OutputShape => new[] { 16 };"
-                : "    protected override int[] OutputShape => new[] { 4 };");
 
             // Paper-scale vision / vision-language encoders use the original
             // paper's depth and width defaults (DFNCLIP = ViT-H/14 with

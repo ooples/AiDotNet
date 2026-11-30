@@ -1603,10 +1603,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _ => throw new InvalidOperationException($"Unsupported distributed strategy: {_distributedStrategy}")
         };
 
-        if (wrapped is DistributedTraining.IShardedModel<T, TInput, TOutput> shardedModel)
+        if (wrapped is DistributedTraining.DDPModel<T, TInput, TOutput> ddp)
         {
-            // Populate LocalShard and CachedFullParameters while all ranks are still in lockstep so
-            // post-BuildAsync single-rank Predict calls on FSDP/ZeRO3 never block waiting for peers.
+            // Materialize the replica before returning it. DDP has no remote parameter shards.
+            _ = ddp.LocalParameterShard;
+        }
+        else if (wrapped is DistributedTraining.IShardedModel<T, TInput, TOutput> shardedModel)
+        {
+            // Gather while all ranks are available for subsequent single-rank inference.
             shardedModel.GatherFullParameters();
         }
 

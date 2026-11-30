@@ -22968,6 +22968,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 throw new InvalidDataException($"Serialized auxiliary-layer group '{stableId}' is not declared by {GetType().Name}.");
 
             var current = IndependentLayers(targetGroup);
+            bool canReplace = savedPartitionSizes is null
+                ? targetGroup.Replace is not null
+                : targetGroup.ReplacePartitioned is not null;
             bool canRestoreInPlace = current.Count == saved.Count;
             if (canRestoreInPlace && savedPartitionSizes is not null)
             {
@@ -22976,8 +22979,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     && currentPartitionSizes.SequenceEqual(savedPartitionSizes);
             }
             for (int i = 0; canRestoreInPlace && i < saved.Count; i++)
-                canRestoreInPlace = string.Equals(
-                    GetPersistentLayerTypeName(current[i]), saved[i].TypeName, StringComparison.Ordinal);
+            {
+                var layer = current[i];
+                var item = saved[i];
+                // A constructor can build the same layer type with different dimensions from the fitted model.
+                // Rebuild replaceable groups from the saved geometry before loading their parameter vectors.
+                canRestoreInPlace = string.Equals(GetPersistentLayerTypeName(layer), item.TypeName, StringComparison.Ordinal)
+                    && (!canReplace || (layer.GetInputShape().AsSpan().SequenceEqual(item.InputShape)
+                        && layer.GetOutputShape().AsSpan().SequenceEqual(item.OutputShape)));
+            }
 
             if (canRestoreInPlace)
             {
@@ -22985,8 +22995,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 continue;
             }
 
-            if ((savedPartitionSizes is null && targetGroup.Replace is null)
-                || (savedPartitionSizes is not null && targetGroup.ReplacePartitioned is null))
+            if (!canReplace)
             {
                 throw new InvalidDataException(
                     $"Serialized auxiliary-layer group '{stableId}' contains {saved.Count} layers, but " +

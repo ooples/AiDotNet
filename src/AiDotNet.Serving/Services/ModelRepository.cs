@@ -119,12 +119,6 @@ public class ModelRepository : IModelRepository
     /// </summary>
     private static ModelInfo CreateModelInfo(string name, ModelEntry entry)
     {
-        // Use reflection to get the model's input/output dimensions
-        // We need to handle different generic types dynamically
-        var modelType = (entry.Model ?? throw new System.InvalidOperationException("entry.Model is null where it is required.")).GetType();
-        var inputDimProperty = modelType.GetProperty("InputDimension");
-        var outputDimProperty = modelType.GetProperty("OutputDimension");
-
         // Check if model implements IServableModelInferenceOptions for batching flag
         var enableBatching = true;
         if (entry.Model is IServableModelInferenceOptions inferenceOptions)
@@ -136,8 +130,6 @@ public class ModelRepository : IModelRepository
         {
             Name = name,
             NumericType = entry.NumericType,
-            InputDimension = (int)(inputDimProperty?.GetValue(entry.Model) ?? 0),
-            OutputDimension = (int)(outputDimProperty?.GetValue(entry.Model) ?? 0),
             LoadedAt = entry.LoadedAt,
             SourcePath = entry.SourcePath,
             IsFromRegistry = entry.IsFromRegistry,
@@ -147,6 +139,13 @@ public class ModelRepository : IModelRepository
             IsMultimodal = entry.IsMultimodal
         };
 
+        switch (entry.NumericType)
+        {
+            case NumericType.Float: modelInfo.CopyShapeFrom((IServableModel<float>)entry.Model!); break;
+            case NumericType.Decimal: modelInfo.CopyShapeFrom((IServableModel<decimal>)entry.Model!); break;
+            case NumericType.Double: modelInfo.CopyShapeFrom((IServableModel<double>)entry.Model!); break;
+        }
+
         // Early return for non-multimodal models - no additional property lookups needed
         if (!entry.IsMultimodal)
         {
@@ -154,6 +153,7 @@ public class ModelRepository : IModelRepository
         }
 
         // For multimodal models, extract additional properties via reflection
+        var modelType = entry.Model!.GetType();
         var embeddingDimProperty = modelType.GetProperty("EmbeddingDimension");
         var maxSeqLengthProperty = modelType.GetProperty("MaxSequenceLength");
         var imageSizeProperty = modelType.GetProperty("ImageSize");

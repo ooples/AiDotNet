@@ -153,6 +153,23 @@ public class LayerInputDomainTests
         Assert.Equal(EmbeddingDimension, output.Shape[output.Rank - 1]);
     }
 
+    [Fact]
+    public void EagerEmbeddingValidatesNewTokenValuesAfterSuccessfulLookup()
+    {
+        var layer = new EmbeddingLayer<float>(4, 2);
+        var tokens = new Tensor<float>(new[] { 1, 3 }, new Vector<float>(new[] { 0f, 3f, 0f }));
+        var output = layer.Forward(tokens).ToArray();
+        Assert.Equal(output[0], output[4]);
+        Assert.Equal(output[1], output[5]);
+
+        foreach (float invalid in new[] { -1f, 4f, 0.0000001f, float.NaN, float.PositiveInfinity })
+        {
+            tokens[1] = invalid;
+            var error = Assert.Throws<InputContractViolationException>(() => layer.Forward(tokens));
+            Assert.Contains("element 1", error.Message);
+        }
+    }
+
     /// <summary>
     /// The negative half of the pair: continuous noise must STILL be rejected. If a future change
     /// makes the layer lenient, the shape contract silently degrades and this fails.

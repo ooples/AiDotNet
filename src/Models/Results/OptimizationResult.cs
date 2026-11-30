@@ -550,6 +550,25 @@ public class OptimizationResult<T, TInput, TOutput>
     /// </remarks>
     public class DatasetResult
     {
+        // A caller may replace a statistic, including explicitly assigning null. A distinct
+        // sentinel keeps that assignment separate from a default that has never been read.
+        private static readonly object Uninitialized = new();
+        private object? _errorStats = Uninitialized;
+        private object? _predictionStats = Uninitialized;
+        private object? _actualBasicStats = Uninitialized;
+        private object? _predictedBasicStats = Uninitialized;
+
+        private static TStats ReadStatistic<TStats>(ref object? slot, Func<TStats> createEmpty) where TStats : class
+        {
+            var existing = System.Threading.Volatile.Read(ref slot);
+            if (!ReferenceEquals(existing, Uninitialized))
+                return (TStats)existing!;
+
+            var empty = createEmpty();
+            existing = System.Threading.Interlocked.CompareExchange(ref slot, empty, Uninitialized);
+            return ReferenceEquals(existing, Uninitialized) ? empty : (TStats)existing!;
+        }
+
         /// <summary>
         /// Gets or sets the input feature matrix for the dataset.
         /// </summary>
@@ -647,7 +666,11 @@ public class OptimizationResult<T, TInput, TOutput>
         /// can guide you in improving it.
         /// </para>
         /// </remarks>
-        public ErrorStats<T> ErrorStats { get; set; }
+        public ErrorStats<T> ErrorStats
+        {
+            get => ReadStatistic(ref _errorStats, ErrorStats<T>.Empty);
+            set => System.Threading.Volatile.Write(ref _errorStats, value);
+        }
 
         /// <summary>
         /// Gets or sets the prediction quality statistics for the model.
@@ -677,7 +700,11 @@ public class OptimizationResult<T, TInput, TOutput>
         /// the underlying patterns rather than just measuring error size.
         /// </para>
         /// </remarks>
-        public PredictionStats<T> PredictionStats { get; set; }
+        public PredictionStats<T> PredictionStats
+        {
+            get => ReadStatistic(ref _predictionStats, PredictionStats<T>.Empty);
+            set => System.Threading.Volatile.Write(ref _predictionStats, value);
+        }
 
         /// <summary>
         /// Gets or sets the basic descriptive statistics for the actual target values.
@@ -706,7 +733,11 @@ public class OptimizationResult<T, TInput, TOutput>
         /// and provide context for evaluating your model's predictions.
         /// </para>
         /// </remarks>
-        public BasicStats<T> ActualBasicStats { get; set; }
+        public BasicStats<T> ActualBasicStats
+        {
+            get => ReadStatistic(ref _actualBasicStats, BasicStats<T>.Empty);
+            set => System.Threading.Volatile.Write(ref _actualBasicStats, value);
+        }
 
         /// <summary>
         /// Gets or sets the basic descriptive statistics for the predicted values.
@@ -738,7 +769,11 @@ public class OptimizationResult<T, TInput, TOutput>
         /// - Predictions that don't reach the extremes of the actual data (comparing min/max)
         /// </para>
         /// </remarks>
-        public BasicStats<T> PredictedBasicStats { get; set; }
+        public BasicStats<T> PredictedBasicStats
+        {
+            get => ReadStatistic(ref _predictedBasicStats, BasicStats<T>.Empty);
+            set => System.Threading.Volatile.Write(ref _predictedBasicStats, value);
+        }
 
         /// <summary>
         /// Initializes a new instance of the DatasetResult class with empty data structures.
@@ -768,10 +803,6 @@ public class OptimizationResult<T, TInput, TOutput>
         public DatasetResult()
         {
             (X, Y, Predictions) = ModelHelper<T, TInput, TOutput>.CreateDefaultModelData();
-            ErrorStats = ErrorStats<T>.Empty();
-            PredictionStats = PredictionStats<T>.Empty();
-            ActualBasicStats = BasicStats<T>.Empty();
-            PredictedBasicStats = BasicStats<T>.Empty();
         }
     }
 }

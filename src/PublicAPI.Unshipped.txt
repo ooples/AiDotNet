@@ -27070,3 +27070,4 @@ AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.SupportsCompiledTraini
 AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelIndices.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<int>?
 AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelIndices.set -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.QueryPreAttnScalar.get -> double?
+override AiDotNet.DistributedTraining.DDPModel<T, TInput, TOutput>.GatherFullParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
