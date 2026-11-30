@@ -138,6 +138,40 @@ public class AcceleratedInferenceTests : IDisposable
     }
 
     [Fact]
+    public void Predict_TrustedReplayRetainsEarlierResultWithArenaDisabled()
+    {
+        var previousArena = InferenceArenaSettings.Enabled;
+        try
+        {
+            InferenceArenaSettings.Enabled = false;
+            var layers = new List<ILayer<float>>
+            {
+                new DenseLayer<float>(2, activationFunction: (IActivationFunction<float>?)null),
+            };
+            using var net = new NeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
+                inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+                inputSize: 2, outputSize: 2, layers: layers));
+            net.SetTrainingMode(false);
+            var shape = new[] { 1, 2 };
+            var zero = new Tensor<float>(new float[2], shape);
+            net.Predict(zero); // Materialize the dense layer before installing the identity weights.
+            net.UpdateParameters(new Vector<float>(new[] { 1f, 0f, 0f, 1f, 0f, 0f }));
+            net.EnableInferenceAcceleration(true);
+            net.Predict(zero);
+            Assert.Equal(1, net.CompiledVerdictForTesting(shape));
+
+            var first = net.Predict(new Tensor<float>(new[] { 2f, 4f }, shape));
+            var second = net.Predict(new Tensor<float>(new[] { 5f, 7f }, shape));
+            Assert.Equal(new[] { 5f, 7f }, second.ToArray());
+            Assert.Equal(new[] { 2f, 4f }, first.ToArray());
+        }
+        finally
+        {
+            InferenceArenaSettings.Enabled = previousArena;
+        }
+    }
+
+    [Fact]
     public void Accelerated_DifferentSameShapeInput_IsNotStale_AndDoesNotReVerify()
     {
         var net = BuildMlp();
