@@ -1,5 +1,9 @@
 # AiDotNet ⇄ PyTorch parity benchmark
 
+### Reserved RTX 3080 run
+
+During the approved exclusive runner window, dispatch **Manual RTX 3080 parity qualification** from `master` and enter a supported graphics clock in MHz from `nvidia-smi -q -d SUPPORTED_CLOCKS`. The workflow measures the 11 core and eight family rows on CPU and CUDA with nine launches. The eight-hour job limit includes setup and artifact upload. The artifact contains raw reports, clock receipts, environment details, and any partial results when time expires. Qualification requires complete comparisons, equal parameter counts, falling training losses and under-load clock evidence.
+
 ## Run the model families
 
 This command builds this checkout in Release and runs its models against Python PyTorch: MLP, CNN, LSTM, Transformer, GRU, ResNet-18, ResNet-50, VGG-11, MobileNetV2, DenseNet-121 and ViT, on CPU and on an NVIDIA GPU.

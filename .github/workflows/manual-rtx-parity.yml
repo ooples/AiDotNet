@@ -1,0 +1,67 @@
+name: Manual RTX 3080 parity qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      sm_clock_mhz:
+        description: Supported RTX 3080 graphics clock in MHz for the reserved window
+        required: true
+        type: number
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rtx3080-parity-qualification
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/master'
+    runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
+    timeout-minutes: 480
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SM_CLOCK_MHZ: ${{ inputs.sm_clock_mhz }}
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+    steps:
+      - name: Reserve time for clock cleanup and artifact upload
+        run: |
+          "MATRIX_DEADLINE=$([DateTimeOffset]::UtcNow.AddMinutes(460).ToUnixTimeSeconds())" >> $env:GITHUB_ENV
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+
+      - name: Install benchmark dependencies
+        timeout-minutes: 45
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $venv = Join-Path $env:RUNNER_TEMP "parity-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          python -m venv $venv
+          $python = Join-Path $venv 'Scripts/python.exe'
+          & $python -m pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu126
+          & $python -m pip install psutil==7.2.2 numpy==2.5.4 triton-windows==3.9.0.post30 transformers
+          "MATRIX_PYTHON=$python" >> $env:GITHUB_ENV
+
+      - name: Measure all 19 models on CPU and CUDA
+        run: ./benchmarks/AiDotNet.PyTorchParity/run_rtx_qualification.ps1
+
+      - name: Upload raw results and environment, including partial runs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rtx3080-parity-${{ github.run_id }}-${{ github.run_attempt }}
+          path: parity-evidence/
+          if-no-files-found: warn
