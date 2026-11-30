@@ -165,7 +165,9 @@ def torch_rank(rank, out):
 
 
 def compare(out, dll):
-    fixture = json.loads((out / "fixture.json").read_text())
+    fixture_bytes = (out / "fixture.json").read_bytes()
+    fixture = json.loads(fixture_bytes)
+    fixture_hash = hashlib.sha256(fixture_bytes).hexdigest()
     if (fixture["ArchiveMd5"] != ARCHIVE_MD5 or fixture["ArchiveSha256"] != ARCHIVE_SHA256
             or any(digest(out / f"{s}.bin") != fixture["SplitSha256"][s] for s in ("train", "test"))):
         raise ValueError("Prepared image bytes no longer match the verified source receipt.")
@@ -194,15 +196,14 @@ def compare(out, dll):
         verify_binaries()
         cold["torch"] = timed([sys.executable, Path(__file__).resolve(), "--torch-launch", out], env)
         verify_binaries()
-    verify_results(out, pinned_hashes, cold)
+    verify_results(out, pinned_hashes, cold, fixture, fixture_hash)
 
 
 def rank_records(out, name):
     return [json.loads((out / f"{name}-{rank}.json").read_text()) for rank in range(2)]
 
 
-def verify_results(out, pinned_hashes, cold):
-    fixture = json.loads((out / "fixture.json").read_text())
+def verify_results(out, pinned_hashes, cold, fixture, fixture_hash):
     total = 2 * fixture["LocalBatch"] * fixture["Steps"]
     initial_sha = digest(out / "initial.f32")
     names = ("aidotnet", "torch")
@@ -210,7 +211,11 @@ def verify_results(out, pinned_hashes, cold):
     errors = {}
 
     def require_close(field, left, right):
-        errors[field] = (left - right).abs().max().item()
+        if left.shape != right.shape or left.numel() == 0:
+            failures[field] = f"Expected matching nonempty shapes, got {tuple(left.shape)} and {tuple(right.shape)}."
+            return
+        maximum_error = (left - right).abs().max().item()
+        errors[field] = maximum_error if np.isfinite(maximum_error) else None
         try:
             torch.testing.assert_close(left, right)
         except AssertionError as mismatch:
@@ -263,23 +268,37 @@ def verify_results(out, pinned_hashes, cold):
             require_close(f"{field}_rank{rank}", a, b)
         paired = []
         for name in names:
-            logits = read(name, rank, "logits").reshape(-1, 10)
+            flat_logits = read(name, rank, "logits")
+            key = f"{name}_rank{rank}_logits"
+            if flat_logits.numel() != labels.numel() * 10:
+                failures[key] = f"Expected {labels.numel() * 10} logits, got {flat_logits.numel()}."
+                quality[name].append(None)
+                continue
+            logits = flat_logits.reshape(-1, 10)
+            if not torch.isfinite(logits).all() or torch.all(logits == logits[0]):
+                failures[key] = "Held-out predictions are nonfinite or constant."
+                quality[name].append(None)
+                continue
             ce = torch.nn.functional.cross_entropy(logits, labels).item()
-            if not np.isfinite(ce) or torch.all(logits == logits[0]):
-                raise ValueError(f"{name} held-out predictions are nonfinite or constant.")
+            if not np.isfinite(ce):
+                failures[key] = "Nonfinite held-out cross-entropy."
+                quality[name].append(None)
+                continue
             prediction = logits.argmax(1)
             paired.append(prediction)
             quality[name].append(dict(cross_entropy=ce, correct=int((prediction == labels).sum())))
-        if not torch.equal(*paired):
+        if len(paired) == 2 and not torch.equal(*paired):
             failures[f"predictions_rank{rank}"] = f"{int((paired[0] != paired[1]).sum())} held-out classifications differ."
-    receipt = dict(qualified=not failures, failed_gates=failures, dataset_source=SOURCE, dataset_archive_sha256=fixture["ArchiveSha256"], fixture_sha256=digest(out / "fixture.json"),
+    if digest(out / "fixture.json") != fixture_hash:
+        failures["fixture"] = "Prepared fixture changed during the paired run."
+    receipt = dict(qualified=not failures, failed_gates=failures, dataset_source=SOURCE, dataset_archive_sha256=fixture["ArchiveSha256"], fixture_sha256=fixture_hash,
                    initial_sha256=initial_sha, schedule_sha256=digest(out / "schedule.json"), benchmark_sha256=pinned_hashes[0],
                    aidotnet_sha256=pinned_hashes[1], torchvision_model="resnet18", torch_version=torch.__version__,
                    ranks=2, threads_per_rank=1, train_images=total, held_out=fixture["HeldOut"], local_batch=fixture["LocalBatch"],
                    updates=fixture["Steps"], initial_cross_entropy=initial_ce, held_out_quality=quality, maximum_absolute_error=errors)
     if not failures:
         receipt.update(training_seconds=train_seconds, cold_process_seconds=cold)
-    (out / "comparison.json").write_text(json.dumps(receipt, indent=2))
+    (out / "comparison.json").write_text(json.dumps(receipt, indent=2, allow_nan=False))
     print(json.dumps(receipt, indent=2))
     if failures:
         raise ValueError("CIFAR-10 parity failed; see comparison.json for each failed gate.")
@@ -293,17 +312,21 @@ if __name__ == "__main__":
         parser.add_argument("--output", type=Path, required=True)
         parser.add_argument("--aidotnet-dll", type=Path)
         parser.add_argument("--cifar-archive", type=Path, help="Official cifar-10-binary.tar.gz; defaults to the Toronto HTTPS source.")
-        parser.add_argument("--local-batch", type=int, default=4)
-        parser.add_argument("--steps", type=int, default=5)
-        parser.add_argument("--held-out", type=int, default=20)
+        parser.add_argument("--local-batch", type=int)
+        parser.add_argument("--steps", type=int)
+        parser.add_argument("--held-out", type=int)
         actions = parser.add_mutually_exclusive_group()
         actions.add_argument("--prepare-only", action="store_true")
         actions.add_argument("--run-prepared", action="store_true")
         args = parser.parse_args()
+        if args.run_prepared and any(value is not None for value in
+                                     (args.cifar_archive, args.local_batch, args.steps, args.held_out)):
+            parser.error("--run-prepared uses the existing fixture and takes no preparation options")
         if not args.prepare_only and args.aidotnet_dll is None:
             parser.error("--aidotnet-dll is required to run the comparison")
         out = args.output.resolve()
         if not args.run_prepared:
-            prepare(out, args.cifar_archive, args.local_batch, args.steps, args.held_out)
+            prepare(out, args.cifar_archive, 4 if args.local_batch is None else args.local_batch,
+                    5 if args.steps is None else args.steps, 20 if args.held_out is None else args.held_out)
         if not args.prepare_only:
             compare(out, args.aidotnet_dll.resolve())
