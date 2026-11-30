@@ -110,6 +110,41 @@ public class ModelLoaderTests
         }
     }
 
+#if NET8_0_OR_GREATER
+    [Fact]
+    public void Inspect_AllocationIsIndependentOfPayloadSize()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var model = new StubModelSerializer();
+            byte[] envelope = ModelFileHeader.WrapWithHeader(Array.Empty<byte>(), model,
+                new[] { 2 }, new[] { 1 }, SerializationFormat.Binary);
+            const int payloadSize = 4 * 1024 * 1024;
+            using (var file = File.Create(path))
+            using (var writer = new BinaryWriter(file))
+            {
+                file.Write(envelope, 0, envelope.Length - sizeof(long));
+                writer.Write((long)payloadSize);
+                file.SetLength(envelope.Length + payloadSize);
+            }
+
+            ModelLoader.Inspect(path);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var info = ModelLoader.Inspect(path);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.Equal(payloadSize, info.PayloadLength);
+            Assert.Equal(envelope.Length, info.HeaderLength);
+            Assert.InRange(allocated, 0L, 128 * 1024L);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+#endif
+
     [Fact(Timeout = 60000)]
     public async Task Load_ThrowsOnNullPath()
     {

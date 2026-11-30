@@ -157,6 +157,24 @@ if (args is ["--ddp-iris-cpu", var irisFixture, var irisOutput])
     return 0;
 }
 
+if (args is ["--ddp-ptb-cpu", var ptbDirectory])
+{
+    await LanguageModelDdpBenchmark.RunAsync(ptbDirectory, transformer: false);
+    return 0;
+}
+
+if (args is ["--ddp-wikitext-cpu", var wikiDirectory])
+{
+    await LanguageModelDdpBenchmark.RunAsync(wikiDirectory, transformer: true);
+    return 0;
+}
+
+if (args is ["--ddp-cifar-cpu", var cifarDirectory])
+{
+    await CifarDdpBenchmark.RunAsync(cifarDirectory);
+    return 0;
+}
+
 var benchOptions = BenchmarkOptions.Parse(args);
 if (benchOptions.LstmNumerics is not null)
 {

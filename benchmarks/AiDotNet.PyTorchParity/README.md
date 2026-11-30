@@ -594,3 +594,34 @@ The three-layer FP32 MLP has widths 4, 16, 16, and 3, with ReLU between layers. 
 The dataset is R. A. Fisher's Iris dataset, distributed by UCI under CC BY 4.0. Scikit-learn documents two corrected measurements. The runner checks the LF-normalized CSV SHA-256 against `f13ffa8fdd56fd8e6c8d16d4081a3fbd3114bcd0aae4256c43205169cd9d1449`. The input comes from the caller's local copy. [UCI dataset and license](https://doi.org/10.24432/C56C76) · [scikit-learn data and provenance](https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_iris.html)
 
 The runner checks the complete training membership, identical final replicas within each runtime, cross-runtime FP32 parameter and logit agreement, and the held-out classifications and loss improvement. It saves the initial fixture, exact rank schedules, raw rank outputs and binary hashes. Training wall time begins when both prepared workers reach the start barrier and spans distributed model synchronization through completion of the training call on the slower worker. Cold process time separately includes runtime and worker startup, evaluation, output and teardown. This one-epoch CPU check measures agreement during training. An accuracy or speed target requires separate qualification.
+
+### Two-rank Penn Treebank CPU comparison
+
+Run the paired language-model benchmark from this directory with NumPy, a CPU PyTorch installation with Gloo, and local copies of the pinned Mikolov-preprocessed `ptb.train.txt` and `ptb.valid.txt`. The runner verifies both whole-file SHA-256 hashes, builds a word vocabulary from the full training split and appends an end-of-sentence token at each newline. [Pinned PTB input files](https://github.com/tomsercu/lstm/tree/3b312e3601f5af0d9eb46e99e65e1ddd587a8a05/data)
+
+```sh
+dotnet build -c Release -f net10.0
+python pytorch/ddp_ptb.py --ptb-dir /path/to/data --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/ptb-ddp
+```
+
+The default CPU workload uses a 32-wide embedding, two 32-wide LSTM layers and a full-vocabulary decoder. It trains on the first 1,600 next-token targets in ten SGD updates with four 20-token windows per rank. Each window starts with zero recurrent state. Four validation windows provide 80 held-out next-token predictions. The runner records the training prefix, initial FP32 parameters and observed per-rank schedules. The PyTorch workers replay those schedules on Gloo. Qualification requires each layer to update, bit-identical final replicas within each runtime, and agreement between both runtimes on every final parameter and validation logit at the PyTorch FP32 default tolerances. `comparison.json` records validation cross-entropy, training wall time and cold process wall time including initialization, evaluation, serialization and teardown. The dimension switches support smaller functional checks.
+
+### Two-rank WikiText-2 CPU comparison
+
+Extract the standard word-level WikiText-2 v1 archive and use its `wikitext-2` folder. The runner verifies the SHA-256 hashes of both tokenized splits and builds the 33,278-entry vocabulary from the training split. [WikiText-2 v1 corpus](https://wikitext.smerity.com/wikitext-2-v1.zip)
+
+```sh
+python pytorch/ddp_wikitext.py --wikitext-dir /path/to/wikitext-2 --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/wikitext-ddp
+```
+
+Six pre-normalized causal Transformer blocks operate on 32-wide word embeddings with sinusoidal positions. Each block uses two attention heads, RMS normalization, and a 64-wide ReLU feed-forward layer. The full-vocabulary decoder predicts every next token. The default schedule and timing boundaries match the Penn Treebank comparison above. Both workers in each runtime also change the last token of every validation window and check that all earlier logits remain identical. The receipt covers parameter updates in every block, replica identity, final parameters, held-out logits and both timings.
+
+### Two-rank ResNet-18 CIFAR-10 CPU comparison
+
+From this directory, run the comparison with NumPy, PyTorch with Gloo and torchvision. The fixture uses the Toronto binary archive. The runner verifies its published MD5 and pinned SHA-256 while streaming the archive. Supply a local archive for offline use. [CIFAR-10 dataset](https://www.cs.toronto.edu/~kriz/cifar.html) · [TensorFlow Datasets SHA-256 record](https://github.com/tensorflow/datasets/blob/24211da0508a86f0a9efd82c69bab9d25cda0a20/tensorflow_datasets/url_checksums/cifar10.txt)
+
+```sh
+python pytorch/ddp_cifar.py --cifar-archive /path/to/cifar-10-binary.tar.gz --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/cifar-ddp
+```
+
+The default workload trains full-width ResNet-18 on 40 images in five SGD updates with four images per rank. Evaluation uses two test images per class. Both runtimes scale RGB byte values by 1/255 and use the same initial trainable parameters and rank schedules. Batch-normalization running statistics stay local to each rank. The runner checks final replica weights, corresponding rank-local running statistics, held-out logits and predictions. The receipt retains binary and dataset hashes and reports each numerical gate. A failed gate writes `comparison.json` with `qualified: false` and exits with code 1. Timing results require every gate to pass.
