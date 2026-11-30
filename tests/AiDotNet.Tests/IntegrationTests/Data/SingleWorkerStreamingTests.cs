@@ -8,6 +8,52 @@ namespace AiDotNet.Tests.IntegrationTests.Data;
 public class SingleWorkerStreamingTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SingleWorkerObservesCancellationBeforeReadingTheNextSample(bool distributed)
+    {
+        using var stop = new CancellationTokenSource();
+        var readIndices = new List<int>();
+        var inner = new StreamingDataLoader<float, int, int>(5, (index, _) =>
+        {
+            readIndices.Add(index);
+            if (index == 1)
+                stop.Cancel();
+            return Task.FromResult((index, index));
+        }, batchSize: 5, prefetchCount: 1, numWorkers: 1);
+        var loader = SelectLoader(inner, distributed);
+        await loader.LoadAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in loader.GetBatchesAsync(shuffle: false, cancellationToken: stop.Token)) { }
+        });
+        Assert.Equal(new[] { 0, 1 }, readIndices);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SingleWorkerIsolatesEachReadersExecutionContext(bool distributed)
+    {
+        var sampleContext = new AsyncLocal<int>();
+        var inner = new StreamingDataLoader<float, int, int>(3, (index, _) =>
+        {
+            int observed = sampleContext.Value;
+            sampleContext.Value = index + 1;
+            return Task.FromResult((index, observed));
+        }, batchSize: 3, prefetchCount: 1, numWorkers: 1);
+        var loader = SelectLoader(inner, distributed);
+
+        await loader.LoadAsync();
+        var contexts = new List<int>();
+        await foreach (var (_, observed) in loader.GetBatchesAsync(shuffle: false))
+            contexts.AddRange(observed);
+
+        Assert.Equal(new[] { 0, 0, 0 }, contexts);
+    }
+
+    [Theory]
     [InlineData(false, 1)]
     [InlineData(true, 1)]
     [InlineData(false, 2)]
@@ -20,9 +66,7 @@ public class SingleWorkerStreamingTests
             return (index, index + 10);
         }, batchSize: 2, prefetchCount: 1, numWorkers: workers);
 
-        IStreamingDataLoader<float, int, int> loader = distributed
-            ? new DistributedStreamingDataLoader<float, int, int>(inner, new InMemoryCommunicationBackend<float>(0, 1, Guid.NewGuid().ToString("N")))
-            : inner;
+        var loader = SelectLoader(inner, distributed);
 
         await loader.LoadAsync();
         var inputs = new List<int>();
@@ -55,9 +99,7 @@ public class SingleWorkerStreamingTests
             return (index, index);
         }, batchSize: 6, prefetchCount: 1, numWorkers: 1);
 
-        IStreamingDataLoader<float, int, int> loader = distributed
-            ? new DistributedStreamingDataLoader<float, int, int>(inner, new InMemoryCommunicationBackend<float>(0, 1, Guid.NewGuid().ToString("N")))
-            : inner;
+        var loader = SelectLoader(inner, distributed);
 
         await loader.LoadAsync();
         var error = await Assert.ThrowsAsync<InvalidDataException>(async () =>
@@ -68,4 +110,11 @@ public class SingleWorkerStreamingTests
         Assert.Equal("sample 2", error.Message);
         Assert.Equal(new[] { 0, 1, 2 }, readIndices);
     }
+
+    private static IStreamingDataLoader<float, int, int> SelectLoader(
+        StreamingDataLoader<float, int, int> inner, bool distributed) =>
+        distributed
+            ? new DistributedStreamingDataLoader<float, int, int>(
+                inner, new InMemoryCommunicationBackend<float>(0, 1, Guid.NewGuid().ToString("N")))
+            : inner;
 }

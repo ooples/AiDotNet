@@ -453,7 +453,7 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
             for (int i = 0; i < count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                samples[i] = await ReadSampleAsync(indices[start + i], cancellationToken).ConfigureAwait(false);
+                samples[i] = await ReadSingleWorkerSampleAsync(indices[start + i], cancellationToken).ConfigureAwait(false);
             }
         }
         else
@@ -463,6 +463,12 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
 
         return samples;
     }
+
+    // Keep each user reader's ExecutionContext local to that sample. In particular, an AsyncLocal
+    // assignment before a reader returns a completed task must not leak into the next sample.
+    private async ValueTask<(TInput Input, TOutput Output)> ReadSingleWorkerSampleAsync(
+        int index, CancellationToken cancellationToken) =>
+        await ReadSampleAsync(index, cancellationToken).ConfigureAwait(false);
 
     private async Task ReadBatchInParallelAsync(
         int[] indices, int start, (TInput Input, TOutput Output)[] samples,
