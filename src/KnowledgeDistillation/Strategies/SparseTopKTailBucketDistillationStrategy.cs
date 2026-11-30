@@ -57,6 +57,7 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 [PipelineStage(PipelineStage.Training)]
 public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyBase<T>
 {
+    private static readonly bool NeedsDoublePrecision = typeof(T) != typeof(float) && typeof(T) != typeof(double);
     private readonly int _topK;
 
     /// <summary>
@@ -65,14 +66,25 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
     public int TopK => _topK;
 
     /// <summary>
-    /// Gets or sets a value indicating whether pre-extracted sparse targets supplied through internal adapter pipelines
-    /// re-run host-synchronizing value range and uniqueness scans every step. Caller-supplied targets passed directly to
-    /// <see cref="ComputeLossFromSparseTargetsTensor"/> are always validated before execution.
+    /// Gets or sets a value indicating whether training performs host-synchronizing value range and uniqueness scans on
+    /// pre-extracted sparse targets every step. Defaults to <c>false</c> so GPU and compiled training loops execute with zero
+    /// device-to-host synchronization; shape and rank invariants are always checked. Setting it turns compiled training
+    /// plans off, since a replayed plan cannot run the scans. Targets passed directly to
+    /// <see cref="ComputeLossFromSparseTargetsTensor"/> come from the caller and are always scanned.
     /// </summary>
     public bool ValidateSparseTargetsEachStep { get; set; }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Only this type's own tensor objective is known to match its matrix <c>ComputeLoss</c>/<c>ComputeGradient</c>. A
+    /// derived strategy that overrides those would otherwise be trained against this type's objective instead, so a
+    /// subclass opts in by overriding this property once its tensor path matches its matrix overrides.
+    /// </remarks>
     public override bool SupportsTensorExecution => GetType() == typeof(SparseTopKTailBucketDistillationStrategy<T>);
+
+    /// <inheritdoc />
+    /// <remarks>Off while <see cref="ValidateSparseTargetsEachStep"/> is set: a replayed plan cannot run the host checks.</remarks>
+    public override bool SupportsCompiledTrainingPlan => SupportsTensorExecution && !ValidateSparseTargetsEachStep;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SparseTopKTailBucketDistillationStrategy{T}"/> class.
@@ -98,24 +110,16 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
         Tensor<T>? trueLabelsBatch = null,
         Tensor<int>? trueLabelIndices = null)
     {
-        if (!SupportsTensorExecution)
-        {
-            return base.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
-        }
-
         if (studentBatchOutput is null) throw new ArgumentNullException(nameof(studentBatchOutput));
         if (teacherBatchOutput is null) throw new ArgumentNullException(nameof(teacherBatchOutput));
-
-        int studentCols = studentBatchOutput.Rank <= 1
-            ? studentBatchOutput.Length
-            : studentBatchOutput.Shape[studentBatchOutput.Rank - 1];
-        int teacherCols = teacherBatchOutput.Rank <= 1
-            ? teacherBatchOutput.Length
-            : teacherBatchOutput.Shape[teacherBatchOutput.Rank - 1];
-        if (studentBatchOutput.Length == 0 || studentCols <= 0 || studentCols != teacherCols
-            || studentBatchOutput.Length != teacherBatchOutput.Length)
+        int studentCols = studentBatchOutput.Rank <= 1 ? studentBatchOutput.Length : studentBatchOutput.Shape[studentBatchOutput.Rank - 1];
+        int teacherCols = teacherBatchOutput.Rank <= 1 ? teacherBatchOutput.Length : teacherBatchOutput.Shape[teacherBatchOutput.Rank - 1];
+        if (teacherCols != studentCols || teacherBatchOutput.Length != studentBatchOutput.Length)
         {
-            throw new ArgumentException("Teacher logits must match the student row and class counts.", nameof(teacherBatchOutput));
+            throw new ArgumentException(
+                $"Teacher logits [{string.Join(",", teacherBatchOutput.Shape.ToArray())}] must have the student's vocabulary and rows "
+                + $"[{string.Join(",", studentBatchOutput.Shape.ToArray())}].",
+                nameof(teacherBatchOutput));
         }
 
         Tensor<T> topProbs;
@@ -140,7 +144,7 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
     /// </summary>
     /// <param name="teacherBatchOutput">Teacher logits of shape <c>[..., numClasses]</c>.</param>
     /// <returns>Tuple of <c>(TopProbabilities, TopIndices)</c> of shape <c>[..., effectiveK]</c>.</returns>
-    internal (Tensor<T> TopProbabilities, Tensor<int> TopIndices) ExtractTopKTargetsTensor(Tensor<T> teacherBatchOutput)
+    public (Tensor<T> TopProbabilities, Tensor<int> TopIndices) ExtractTopKTargetsTensor(Tensor<T> teacherBatchOutput)
     {
         if (teacherBatchOutput is null) throw new ArgumentNullException(nameof(teacherBatchOutput));
         int cols = teacherBatchOutput.Rank <= 1
@@ -154,8 +158,8 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
     }
 
     /// <summary>
-    /// Computes the batch-averaged <c>(K + 1)</c>-outcome tail-bucket sparse distillation loss directly from caller-supplied
-    /// top-<c>K</c> teacher targets after validating index bounds, distinctness, and probability mass.
+    /// Computes the batch-averaged <c>(K + 1)</c>-outcome tail-bucket sparse distillation loss directly from pre-extracted
+    /// device-resident top-<c>K</c> teacher targets without host synchronization.
     /// </summary>
     public Tensor<T> ComputeLossFromSparseTargetsTensor(
         Tensor<T> studentBatchOutput,
@@ -196,17 +200,24 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
         int k = topProbabilities.Rank <= 1
             ? topProbabilities.Length / rows
             : topProbabilities.Shape[topProbabilities.Rank - 1];
-        if (k <= 0 || k > cols || topProbabilities.Length != rows * k || topIndices.Length != rows * k)
+        if (k <= 0 || k > cols || topProbabilities.Length != rows * k || topIndices.Length != rows * k
+            || (topIndices.Rank >= 2 && topIndices.Shape[topIndices.Rank - 1] != k))
         {
-            throw new ArgumentException("Sparse Top-K width must be in [1, numClasses] and match student batch rows and topIndices.");
+            throw new ArgumentException(
+                $"Sparse Top-K targets must be {rows} rows of K in [1, {cols}] classes with matching topIndices; got probabilities "
+                + $"[{string.Join(",", topProbabilities.Shape.ToArray())}] and indices [{string.Join(",", topIndices.Shape.ToArray())}].");
         }
 
         if (validateContents)
         {
+            // A compiled plan replays without re-running host checks, so a requested check cannot be honored inside a
+            // capture: ValidateSparseTargetsEachStep turns compiled plans off, and callers capturing their own plan
+            // validate the targets before capture.
             if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
             {
                 throw new InvalidOperationException(
-                    "Validate caller-supplied sparse targets before graph capture.");
+                    "Sparse target contents cannot be validated inside a compiled-plan capture. Validate the targets before "
+                    + "capturing, or call the loss outside the capture.");
             }
 
             using (new NoGradScope<T>())
@@ -230,7 +241,8 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
             trueTargetIndices: trueLabelIndices,
             temperature: Temperature,
             alpha: Alpha,
-            precomputedFlatTopIndices: precomputedFlatTopIndices);
+            precomputedFlatTopIndices: precomputedFlatTopIndices,
+            componentAccumulator: ComponentAccumulator);
     }
 
     /// <inheritdoc />
@@ -238,16 +250,6 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
     {
         ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
         ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
-
-        if (typeof(T) != typeof(double))
-        {
-            var wideStrategy = new SparseTopKTailBucketDistillationStrategy<double>(_topK, Temperature, Alpha);
-            double wideLoss = wideStrategy.ComputeLoss(
-                Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
-                Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
-                trueLabelsBatch is null ? null : Tensor<T>.FromMatrix(trueLabelsBatch).Cast<double>().ToMatrix());
-            return NumOps.FromDouble(wideLoss);
-        }
 
         var (topProbs, topIndices) = ExtractTopKTargetsTensor(Tensor<T>.FromMatrix(teacherBatchOutput));
         var lossTensor = ComputeLossFromSparseTargetsTensorCore(
@@ -266,16 +268,6 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
     {
         ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
         ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
-
-        if (typeof(T) != typeof(double))
-        {
-            var wideStrategy = new SparseTopKTailBucketDistillationStrategy<double>(_topK, Temperature, Alpha);
-            var wideGrad = wideStrategy.ComputeGradient(
-                Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
-                Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
-                trueLabelsBatch is null ? null : Tensor<T>.FromMatrix(trueLabelsBatch).Cast<double>().ToMatrix());
-            return Tensor<double>.FromMatrix(wideGrad).Cast<T>().ToMatrix();
-        }
 
         var (topProbs, topIndices) = ExtractTopKTargetsTensor(Tensor<T>.FromMatrix(teacherBatchOutput));
         return ComputeGradientFromSparseTargetsCore(
@@ -333,20 +325,6 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
         var topProbsTensor = Tensor<T>.FromMatrix(topProbabilities);
         ValidateSparseTargetContentsOnHost(rows, cols, k, topIndices, topProbsTensor);
 
-        if (typeof(T) != typeof(double))
-        {
-            var wideStrategy = new SparseTopKTailBucketDistillationStrategy<double>(_topK, Temperature, Alpha);
-            var wideLossTensor = wideStrategy.ComputeLossFromSparseTargetsTensorCore(
-                Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>(),
-                topProbsTensor.Cast<double>(),
-                topIndices,
-                trueLabelsBatch is null ? null : Tensor<T>.FromMatrix(trueLabelsBatch).Cast<double>(),
-                trueLabelIndices: null,
-                precomputedFlatTopIndices: null,
-                validateContents: false);
-            return wideLossTensor.Length > 0 ? NumOps.FromDouble(wideLossTensor.GetFlat(0)) : NumOps.Zero;
-        }
-
         var lossTensor = ComputeLossFromSparseTargetsTensorCore(
             Tensor<T>.FromMatrix(studentBatchOutput),
             topProbsTensor,
@@ -384,13 +362,12 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
 
         ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
         var topProbsTensor = Tensor<T>.FromMatrix(topProbabilities);
-        ValidateSparseTargetContentsOnHost(rows, cols, k, topIndices, topProbsTensor);
         return ComputeGradientFromSparseTargetsCore(
             studentBatchOutput,
             topIndices,
             topProbsTensor,
             trueLabelsBatch,
-            validateContents: false);
+            validateContents: true);
     }
 
     private Matrix<T> ComputeGradientFromSparseTargetsCore(
@@ -404,12 +381,14 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
         int cols = studentBatchOutput.Columns;
         int k = topProbabilities.Shape[1];
 
+        // Checked once, on the caller's own type, so the gradient accepts exactly the targets the loss accepts (a wider
+        // type's tighter row-sum tolerance would reject a Half row the loss took).
         if (validateContents)
         {
             ValidateSparseTargetContentsOnHost(rows, cols, k, topIndices, topProbabilities);
         }
 
-        if (typeof(T) != typeof(double))
+        if (NeedsDoublePrecision || DistillationHelper<T>.TemperatureNeedsWidePrecision(Temperature))
         {
             var wideStrategy = new SparseTopKTailBucketDistillationStrategy<double>(_topK, Temperature, Alpha);
             var wideGrad = wideStrategy.ComputeGradientFromSparseTargetsCore(
@@ -422,6 +401,14 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
         }
 
         var studentTensor = Tensor<T>.FromMatrix(studentBatchOutput);
+
+        // A hard-only objective (labels with Alpha = 1) has no soft term; computing it anyway could only add NaN (0 * NaN)
+        // from a temperature the soft path cannot use.
+        if (trueLabelsBatch is not null && Alpha == 1.0)
+        {
+            var hardOnly = Engine.TensorSubtract(Engine.Softmax(studentTensor, 1), Tensor<T>.FromMatrix(trueLabelsBatch));
+            return Engine.TensorDivideScalar(hardOnly, NumOps.FromDouble(rows)).ToMatrix();
+        }
         var scaledStudent = Temperature == 1.0
             ? studentTensor
             : Engine.TensorDivideScalar(studentTensor, NumOps.FromDouble(Temperature));
@@ -451,26 +438,13 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
             var minLsm = Engine.TensorNegate(Engine.ReduceMax(Engine.TensorNegate(lsm), [1], keepDims: true));
             var belowMinK = Engine.TensorBroadcastTo(Engine.TensorAddScalar(minLsm, NumOps.FromDouble(-1.0)), [rows, k]);
             var lsmForMax = Engine.TensorScatter(lsm, topIndices, belowMinK, 1);
-            var rawMaxTailLog = Engine.ReduceMax(lsmForMax, [1], keepDims: true);
-            var maxTailLog = Engine.TensorMax(
-                rawMaxTailLog,
-                Tensor<T>.CreateDefault(new[] { rows, 1 }, NumOps.FromDouble(-1e300)));
+            var maxTailLog = Engine.ReduceMax(lsmForMax, [1], keepDims: true);
 
             var shifted = Engine.TensorSubtract(lsm, Engine.TensorBroadcastTo(maxTailLog, [rows, cols]));
             var shiftedTail = Engine.TensorMultiply(shifted, tailMask);
             var tailExp = Engine.TensorMultiply(Engine.TensorExp(shiftedTail), tailMask);
             var sumTailExp = Engine.ReduceSum(tailExp, [1], keepDims: true);
-            var hasPositiveTailExp = Engine.TensorGreaterThan(sumTailExp, zeroRow);
-            var safeSumTailExp = Engine.TensorWhere(
-                hasPositiveTailExp,
-                sumTailExp,
-                Tensor<T>.CreateDefault(new[] { rows, 1 }, NumOps.One));
-            var normalizedCondTailProb = Engine.TensorDivide(tailExp, Engine.TensorBroadcastTo(safeSumTailExp, [rows, cols]));
-            var uniformTailProb = Engine.TensorMultiplyScalar(tailMask, NumOps.FromDouble(1.0 / (cols - k)));
-            var condTailProb = Engine.TensorWhere(
-                Engine.TensorBroadcastTo(hasPositiveTailExp, [rows, cols]),
-                normalizedCondTailProb,
-                uniformTailProb);
+            var condTailProb = Engine.TensorDivide(tailExp, Engine.TensorBroadcastTo(sumTailExp, [rows, cols]));
 
             var tailTargetFull = Engine.TensorMultiply(Engine.TensorBroadcastTo(qTail, [rows, cols]), condTailProb);
             var totalTargetFull = Engine.TensorAdd(qTopFull, tailTargetFull);

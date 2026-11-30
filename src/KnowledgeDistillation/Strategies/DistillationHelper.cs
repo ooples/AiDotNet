@@ -15,16 +15,21 @@ internal static class DistillationHelper<T>
 
     private const double Epsilon = 1e-10;
 
-    internal static bool RequiresDoubleForTemperature(double temperature)
+    /// <summary>
+    /// True when native arithmetic in <typeparamref name="T"/> cannot carry the temperature's scales: for float, a
+    /// temperature whose value, square or reciprocal narrows to zero or infinity (1e-50, 2e19). Those use the double path.
+    /// </summary>
+    internal static bool TemperatureNeedsWidePrecision(double temperature)
     {
-        if (typeof(T) == typeof(double)) return false;
-        if (typeof(T) != typeof(float)) return true;
-        float tf = (float)temperature;
-        if (tf <= 0f || float.IsInfinity(tf) || float.IsNaN(tf))
-            return true;
-        double tSqDouble = temperature * temperature;
-        float tSqFloat = (float)tSqDouble;
-        return (tSqDouble > 0.0 && tSqFloat <= 0f) || float.IsInfinity(tSqFloat) || float.IsNaN(tSqFloat);
+        if (typeof(T) != typeof(float))
+            return false;
+        return !IsNormalFloat(temperature) || !IsNormalFloat(temperature * temperature) || !IsNormalFloat(1.0 / temperature);
+
+        static bool IsNormalFloat(double value)
+        {
+            float narrowed = (float)value;
+            return !float.IsInfinity(narrowed) && !float.IsNaN(narrowed) && narrowed != 0f;
+        }
     }
 
     /// <summary>
@@ -32,7 +37,7 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Vector<T> Softmax(Vector<T> logits, double temperature)
     {
-        if (RequiresDoubleForTemperature(temperature))
+        if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
         {
             return Engine.Softmax(
                 Engine.TensorDivideScalar(Tensor<T>.FromVector(logits).Cast<double>(), temperature), -1).Cast<T>().ToVector();
@@ -84,7 +89,7 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Matrix<T> SoftmaxRows(Matrix<T> logits, double temperature)
     {
-        if (RequiresDoubleForTemperature(temperature))
+        if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
         {
             return Engine.Softmax(
                 Engine.TensorDivideScalar(Tensor<T>.FromMatrix(logits).Cast<double>(), temperature), 1).Cast<T>().ToMatrix();
@@ -140,18 +145,12 @@ internal static class DistillationHelper<T>
     public static Vector<T> StandardSampleLosses(
         Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch, double temperature, double alpha)
     {
-        if (RequiresDoubleForTemperature(temperature))
+        if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
             return Tensor<double>.FromVector(DistillationHelper<double>.StandardSampleLosses(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
                 trueLabelsBatch is null ? null : Tensor<T>.FromMatrix(trueLabelsBatch).Cast<double>().ToMatrix(),
                 temperature, alpha)).Cast<T>().ToVector();
-
-        if (trueLabelsBatch != null && alpha == 1.0)
-        {
-            Matrix<T> hardOnlyProbs = SoftmaxRows(studentBatchOutput, 1.0);
-            return CrossEntropyRows(trueLabelsBatch, hardOnlyProbs);
-        }
 
         Matrix<T> studentSoft = SoftmaxRows(studentBatchOutput, temperature);
         Matrix<T> teacherSoft = SoftmaxRows(teacherBatchOutput, temperature);
@@ -177,18 +176,12 @@ internal static class DistillationHelper<T>
     public static Matrix<T> StandardSampleGradients(
         Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch, double temperature, double alpha)
     {
-        if (RequiresDoubleForTemperature(temperature))
+        if (NeedsDoublePrecision || TemperatureNeedsWidePrecision(temperature))
             return Tensor<double>.FromMatrix(DistillationHelper<double>.StandardSampleGradients(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
                 trueLabelsBatch is null ? null : Tensor<T>.FromMatrix(trueLabelsBatch).Cast<double>().ToMatrix(),
                 temperature, alpha)).Cast<T>().ToMatrix();
-
-        if (trueLabelsBatch != null && alpha == 1.0)
-        {
-            Matrix<T> hardOnlyProbs = SoftmaxRows(studentBatchOutput, 1.0);
-            return Engine.MatrixSubtract(hardOnlyProbs, trueLabelsBatch);
-        }
 
         Matrix<T> studentSoft = SoftmaxRows(studentBatchOutput, temperature);
         Matrix<T> teacherSoft = SoftmaxRows(teacherBatchOutput, temperature);
@@ -232,10 +225,23 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Tensor<T> CosineSimilarityMatrix(Tensor<T> a, Tensor<T> b)
     {
-        var wide = CosineSimilarityMatrixWide(a, b);
-        return typeof(T) == typeof(double)
-            ? (Tensor<T>)(object)wide
-            : wide.Cast<T>();
+        if (NeedsDoublePrecision)
+        {
+            return CosineSimilarityMatrixWide(a, b).Cast<T>();
+        }
+
+        var dot = Engine.TensorMatMul(a, Engine.TensorTranspose(b));
+        var normsA = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(a, a), [1], keepDims: true));
+        var normsB = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(b, b), [1], keepDims: true));
+        var normProduct = Engine.TensorMatMul(normsA, Engine.TensorTranspose(normsB));
+
+        // Squaring large finite rows (1e20f) overflows the norms while the dot product stays finite, which would turn a
+        // cosine of 1 into 0. The dot product cannot overflow unless the norm product does (Cauchy-Schwarz), so a finite
+        // norm product means the native result is exact; otherwise recompute in double.
+        if (NumOps.IsInfinity(Engine.TensorMaxValue(normProduct)))
+            return CosineSimilarityMatrixWide(a, b).Cast<T>();
+
+        return GuardedCosineNative(dot, normProduct);
     }
 
     /// <summary>
@@ -243,8 +249,8 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Tensor<double> CosineSimilarityMatrixWide(Tensor<T> a, Tensor<T> b)
     {
-        var wideA = typeof(T) == typeof(double) ? (Tensor<double>)(object)a : a.Cast<double>();
-        var wideB = typeof(T) == typeof(double) ? (Tensor<double>)(object)b : b.Cast<double>();
+        var wideA = a.Cast<double>();
+        var wideB = b.Cast<double>();
         var dot = Engine.TensorMatMul(wideA, Engine.TensorTranspose(wideB));
         var normsA = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(wideA, wideA), [1], keepDims: true));
         var normsB = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(wideB, wideB), [1], keepDims: true));
@@ -258,8 +264,8 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Tensor<double> RowwiseCosineSimilarityWide(Tensor<T> a, Tensor<T> b)
     {
-        var wideA = typeof(T) == typeof(double) ? (Tensor<double>)(object)a : a.Cast<double>();
-        var wideB = typeof(T) == typeof(double) ? (Tensor<double>)(object)b : b.Cast<double>();
+        var wideA = a.Cast<double>();
+        var wideB = b.Cast<double>();
         var dot = Engine.ReduceSum(Engine.TensorMultiply(wideA, wideB), [1], keepDims: false);
         var normsA = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(wideA, wideA), [1], keepDims: false));
         var normsB = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(wideB, wideB), [1], keepDims: false));
@@ -273,6 +279,14 @@ internal static class DistillationHelper<T>
         var safeDenom = Engine.TensorWhere(positive, denom, Tensor<double>.CreateDefault(denom.Shape.ToArray(), 1.0));
         var cosine = Engine.TensorClamp(Engine.TensorDivide(dot, safeDenom), -1.0, 1.0);
         return Engine.TensorWhere(positive, cosine, new Tensor<double>(dot.Shape.ToArray()));
+    }
+
+    private static Tensor<T> GuardedCosineNative(Tensor<T> dot, Tensor<T> denom)
+    {
+        var positive = Engine.TensorGreaterThan(denom, NumOps.FromDouble(1e-10));
+        var safeDenom = Engine.TensorWhere(positive, denom, Tensor<T>.CreateDefault(denom.Shape.ToArray(), NumOps.One));
+        var cosine = Engine.TensorClamp(Engine.TensorDivide(dot, safeDenom), NumOps.FromDouble(-1.0), NumOps.One);
+        return Engine.TensorWhere(positive, cosine, new Tensor<T>(dot.Shape.ToArray()));
     }
 
     /// <summary>
@@ -334,14 +348,6 @@ internal static class DistillationHelper<T>
     /// </summary>
     public static Tensor<T> SoftmaxJacobianProduct(Tensor<T> probabilities, Tensor<T> probabilityGradient, double temperature)
     {
-        if (RequiresDoubleForTemperature(temperature))
-        {
-            return DistillationHelper<double>.SoftmaxJacobianProduct(
-                probabilities.Cast<double>(),
-                probabilityGradient.Cast<double>(),
-                temperature).Cast<T>();
-        }
-
         var weightedSum = Engine.ReduceSum(Engine.TensorMultiply(probabilityGradient, probabilities), [1], keepDims: true);
         var centered = Engine.TensorSubtract(
             probabilityGradient, Engine.TensorBroadcastTo(weightedSum, probabilities.Shape.ToArray()));

@@ -89,14 +89,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// <param name="epoch">The completed epoch index.</param>
         /// <param name="totalEpochs">The reporter's epoch budget, or 0 when unknown (falls back to the seeded total).</param>
         /// <param name="epochLoss">The epoch's monitored loss.</param>
-        public bool OnEpoch(int epoch, int totalEpochs, T epochLoss)
+        public bool OnEpoch(int epoch, int totalEpochs, T epochLoss) => OnEpoch(epoch, totalEpochs, epochLoss, null);
+
+        /// <summary>
+        /// Drives one completed epoch that also reports metrics beyond the loss (for distillation: the soft KL, hard
+        /// cross-entropy, teacher entropy and top-1 agreement), streamed to the monitor and passed to callbacks.
+        /// </summary>
+        public bool OnEpoch(int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics)
         {
             LastEpoch = epoch;
             LastLoss = epochLoss;
             EpochsObserved++;
             int effectiveTotal = totalEpochs > 0 ? totalEpochs : _totalEpochs;
             bool shouldContinue = _owner.InvokeTrainingEpoch(
-                epoch, effectiveTotal, epochLoss, _monitorSessionId, Elapsed, _cancellationToken, out var reason);
+                epoch, effectiveTotal, epochLoss, _monitorSessionId, Elapsed, _cancellationToken, out var reason,
+                extraMetrics: extraMetrics);
             if (!shouldContinue)
             {
                 EarlyStopTriggered = true;
@@ -587,7 +594,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void RunKnowledgeDistillationTraining(
         IGradientComputable<T, TInput, TOutput> student,
         TInput xTrain, TOutput yTrain,
-        IOptimizer<T, TInput, TOutput> optimizer)
+        IOptimizer<T, TInput, TOutput> optimizer,
+        EpochProgressBridge? epochBridge = null,
+        string? monitorSessionId = null)
     {
         var kd = _knowledgeDistillationOptions;
 
@@ -600,16 +609,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var validatedKd = kd ?? throw new InvalidOperationException("kd is null where it is required.");
         var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = ResolveTeacherForward(validatedKd);
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var engine = AiDotNetEngine.Current;
+
+        // Observed runs report the distillation loss components: per epoch to the monitor and callbacks, and every
+        // monitor interval of optimizer steps to the monitor. The steps add them into one engine tensor (on the device
+        // for a GPU engine), so only those reads synchronize.
+        bool monitored = _trainingMonitor is not null && monitorSessionId is not null;
+        int monitorEveryNSteps = monitored ? ResolveMonitorEveryNSteps() : 0;
+        var componentMetrics = epochBridge is not null || monitorEveryNSteps > 0
+            ? new KnowledgeDistillation.DistillationTrainingMetrics<T>(engine)
+            : null;
+
         KnowledgeDistillation.DistillationLossAdapter<T>? lossAdapterSlot = null;
         KnowledgeDistillation.DistillationLossAdapter<T> AdapterForClasses(int outputClasses)
             => lossAdapterSlot ??= new KnowledgeDistillation.DistillationLossAdapter<T>(
                 KnowledgeDistillation.DistillationStrategyFactory<T>.ResolveStrategyForOutputWidth(
                     validatedKd.Strategy, validatedKd.Temperature, validatedKd.Alpha,
                     outputClasses: outputClasses,
-                    validatedKd.SparseTopK, validatedKd.SparseTopKMinimumClasses));
-
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var engine = AiDotNetEngine.Current;
+                    validatedKd.SparseTopK, validatedKd.SparseTopKMinimumClasses))
+            {
+                ComponentAccumulator = componentMetrics?.Accumulator,
+            };
         int rows = studentInputs.Shape.Length > 0 ? studentInputs.Shape[0] : 0;
         int targetRows = studentTargets.Shape.Length > 0 ? studentTargets.Shape[0] : 0;
         int batchSize = Math.Max(1, validatedKd.BatchSize);
@@ -623,6 +644,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var fullStudent = student as IFullModel<T, TInput, TOutput>;
         bool allowSparsePreExtraction = validatedKd.FreezeTeacher && nnStudent is not null && tensorGradOptimizer is not null;
         bool teacherWarmedUp = false;
+        bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
+        long optimizerSteps = 0L;
+        double intervalLossSum = 0.0;
+        int intervalLossCount = 0;
+
+        // Logs the component metrics (and the mean step loss) of the steps since the previous report, at the optimizer
+        // step. Step-level names carry the "train_" prefix, as the streaming loop's step reporter does, so they never
+        // share a history with the epoch-indexed metrics.
+        void ReportInterval(int epoch)
+        {
+            var intervalMetrics = new Dictionary<string, T>();
+            foreach (var metric in componentMetrics!.TakeInterval())
+                intervalMetrics["train_" + metric.Key] = metric.Value;
+            if (intervalLossCount > 0)
+                intervalMetrics["train_loss_avg"] = numOps.FromDouble(intervalLossSum / intervalLossCount);
+            intervalLossSum = 0.0;
+            intervalLossCount = 0;
+            int step = optimizerSteps > int.MaxValue ? int.MaxValue : (int)optimizerSteps;
+            _trainingMonitor!.LogMetrics(monitorSessionId!, intervalMetrics, step);
+            _trainingMonitor.UpdateProgress(monitorSessionId!, step, 0, epoch + 1, epochs);
+        }
 
         try
         {
@@ -635,15 +677,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     int count = Math.Min(batchSize, rows - start);
                     Tensor<T> inputBatch = SliceLeadingBatch(engine, studentInputs, start, count);
-                    var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) = ExecuteTeacherForDistillationBatch(
-                        teacherForward,
-                        scopedTeacherForward,
-                        teacherUsesCompiledPlan,
-                        AdapterForClasses,
-                        inputBatch,
-                        validatedKd.FreezeTeacher,
-                        allowSparsePreExtraction,
-                        ref teacherWarmedUp);
+                    var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) =
+                        ExecuteTeacherForDistillationBatch(
+                            teacherForward,
+                            scopedTeacherForward,
+                            teacherUsesCompiledPlan,
+                            AdapterForClasses,
+                            inputBatch,
+                            validatedKd.FreezeTeacher,
+                            allowSparsePreExtraction,
+                            ref teacherWarmedUp);
 
                     try
                     {
@@ -660,15 +703,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 effectiveTeacherOutput,
                                 lossAdapter,
                                 tensorGradOptimizer);
-                            if (validatedKd.OnEpochComplete is not null)
+                            if (reportEpochLoss)
                             {
                                 epochLossSum = AddLossScalars(epochLossSum, stepLoss);
                                 batchCount++;
                             }
+                            if (monitorEveryNSteps > 0)
+                            {
+                                intervalLossSum += numOps.ToDouble(stepLoss);
+                                intervalLossCount++;
+                            }
                         }
                         else
                         {
-                            if (validatedKd.OnEpochComplete is not null && fullStudent is not null)
+                            if (reportEpochLoss && fullStudent is not null)
                             {
                                 if (fullStudent.Predict((TInput)(object)inputBatch) is Tensor<T> predTensor)
                                 {
@@ -704,11 +752,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             effectiveTeacherOutput.Dispose();
                         }
                     }
+
+                    optimizerSteps++;
+                    if (monitorEveryNSteps > 0 && optimizerSteps % monitorEveryNSteps == 0)
+                        ReportInterval(epoch);
                 }
 
-                if (validatedKd.OnEpochComplete is not null)
+                if (reportEpochLoss)
                 {
-                    validatedKd.OnEpochComplete(epoch, ResolveEpochDistillationLoss(numOps, epochLossSum, batchCount, nnStudent));
+                    T epochLoss = ResolveEpochDistillationLoss(numOps, epochLossSum, batchCount, nnStudent);
+                    validatedKd.OnEpochComplete?.Invoke(epoch, epochLoss);
+                    if (epochBridge is not null
+                        && !epochBridge.OnEpoch(epoch, epochs, epochLoss, componentMetrics?.TakeEpoch()))
+                    {
+                        // A callback, stopping criterion, cancellation or monitor issue asked to stop.
+                        break;
+                    }
                 }
             }
         }
@@ -717,6 +776,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             nnStudent?.EndDistillationTrainingSession();
         }
     }
+
+    /// <summary>
+    /// The monitor's step-reporting interval (optimizer steps between step-level reports; 0 turns them off): the same
+    /// setting the streaming loop's step reporter uses.
+    /// </summary>
+    private int ResolveMonitorEveryNSteps()
+        => (_streamingTrainingOptions ?? new StreamingTrainingOptions<T, TInput, TOutput>()).MonitorEveryNSteps;
 
     private static T ResolveEpochDistillationLoss(
         INumericOperations<T> numOps,
@@ -2633,6 +2699,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </param>
     /// <param name="stepProgressReported">True when a step reporter already published optimizer-step progress at this
     /// epoch boundary; the epoch-count progress write is then skipped so it does not overwrite the step counts.</param>
+    /// <param name="extraMetrics">Metrics beyond the loss for this epoch, or null.</param>
     /// <returns><c>true</c> to continue training; <c>false</c> to abort.</returns>
     private bool InvokeTrainingEpoch(
         int epoch,
@@ -2642,7 +2709,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TimeSpan elapsed,
         CancellationToken cancellationToken,
         out string? stopReason,
-        bool stepProgressReported = false)
+        bool stepProgressReported = false,
+        IReadOnlyDictionary<string, T>? extraMetrics = null)
     {
         stopReason = null;
         double? stepsPerSecond = elapsed.TotalSeconds > 0 ? (epoch + 1) / elapsed.TotalSeconds : (double?)null;
@@ -2652,6 +2720,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_trainingMonitor is not null && monitorSessionId is not null)
         {
             _trainingMonitor.LogMetric(monitorSessionId, "loss", epochLoss, epoch);
+            if (extraMetrics is not null)
+            {
+                foreach (var metric in extraMetrics)
+                    _trainingMonitor.LogMetric(monitorSessionId, metric.Key, metric.Value, epoch);
+            }
             // A streaming run whose step reporter already published step progress at this epoch boundary keeps it:
             // writing epoch counts into the same current/total step fields would replace step 50/100 with 1/2.
             if (totalEpochs > 0 && !stepProgressReported)
@@ -2665,6 +2738,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_trainingCallbacks.Count > 0)
         {
             var metrics = new Dictionary<string, T> { ["loss"] = epochLoss };
+            if (extraMetrics is not null)
+            {
+                foreach (var metric in extraMetrics)
+                    metrics[metric.Key] = metric.Value;
+            }
             var progress = new TrainingProgress<T>(
                 epoch: epoch,
                 totalEpochs: totalEpochs,
@@ -3809,33 +3887,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // NOT a training-path defect. So there is no need to force transformers off the optimizer
         // path; doing so would forfeit the optimizer's batching / scheduler / early-stop
         // machinery for the plain case.
-        if (model is not NeuralNetworks.NeuralNetworkBase<T>
-            || typeof(TInput) != typeof(Tensor<T>)
-            || typeof(TOutput) != typeof(Tensor<T>)
-            || (_mixedPrecisionConfig is null && _memoryConfig is null))
-        {
-            return false;
-        }
-
-        if (_optimizer is null || _optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>)
-        {
-            return true;
-        }
-
-        bool requiresDirectGradientLoop =
-            _mixedPrecisionConfig is not null
-            || (_memoryConfig is not null && (
-                _memoryConfig.UseGradientCheckpointing
-                || _memoryConfig.RetainLastStepGradients));
-        if (requiresDirectGradientLoop)
-        {
-            throw new InvalidOperationException(
-                $"Mixed-precision, gradient-checkpointing, and gradient-clipping memory settings require a gradient-based tensor optimizer " +
-                $"(IGradientBasedOptimizer<{typeof(T).Name}, Tensor<{typeof(T).Name}>, Tensor<{typeof(T).Name}>>), " +
-                $"but '{_optimizer.GetType().Name}' was explicitly configured. Use a gradient-based optimizer or disable those features.");
-        }
-
-        return false;
+        return model is NeuralNetworks.NeuralNetworkBase<T>
+            && typeof(TInput) == typeof(Tensor<T>)
+            && typeof(TOutput) == typeof(Tensor<T>)
+            && (_mixedPrecisionConfig is not null || _memoryConfig is not null);
     }
 
     private int ResolveConfiguredDirectBatchSize(int defaultBatchSize)
@@ -5454,7 +5509,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // gradient matching, which those don't do.
                     if (model is IGradientComputable<T, TInput, TOutput> directDistillable)
                     {
-                        RunKnowledgeDistillationTraining(directDistillable, XTrain, yTrain, finalOptimizer);
+                        RunKnowledgeDistillationTraining(directDistillable, XTrain, yTrain, finalOptimizer, epochBridge, monitorSessionId);
                         int distInputSize = InputHelper<T, TInput>.GetInputSize(XTrain);
                         optimizationResult = new OptimizationResult<T, TInput, TOutput>
                         {
@@ -5468,6 +5523,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 Predictions = model.Predict(XTrain),
                             },
                         };
+                        // Leaving the try through the goto skips the line that marks the dispatch complete, and the
+                        // finally would then end the monitor session the final-metrics path below still writes to.
+                        trainingDispatchCompleted = true;
                         goto knowledgeDistillationHandled;
                     }
 
@@ -5670,6 +5728,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         },
                     };
 
+                    trainingDispatchCompleted = true;
                     goto knowledgeDistillationHandled;
                 }
 
@@ -5693,7 +5752,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             "AiModelResult.KnowledgeDistillationOptions.");
                     }
 
-                    RunKnowledgeDistillationTraining(distillableStudent, XTrain, yTrain, finalOptimizer);
+                    RunKnowledgeDistillationTraining(distillableStudent, XTrain, yTrain, finalOptimizer, epochBridge, monitorSessionId);
 
                     // The student is trained in place; report it as the built model, mirroring the other
                     // in-place training branches.
@@ -5712,6 +5771,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         },
                     };
 
+                    trainingDispatchCompleted = true;
                     goto knowledgeDistillationHandled;
                 }
 

@@ -19,14 +19,14 @@ namespace AiDotNet.KnowledgeDistillation;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
 {
-    internal enum PreparedLabelLayout
+    private enum PreparedLabelLayout
     {
         None = 0,
         Dense2D = 1,
         ClassIndices = 2,
     }
 
-    internal sealed class PersistentStepSlot
+    private sealed class PersistentStepSlot
     {
         public int Rows { get; set; }
         public int Cols { get; set; }
@@ -49,9 +49,9 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
     private readonly IDistillationStrategy<T> _strategy;
     private readonly List<PersistentStepSlot> _slots = new();
     private PersistentStepSlot? _activeSlot;
-    private int _preparedStepScopeDepth;
     private PreparedLabelLayout? _committedLabelLayout;
     private bool? _committedPreExtractedSparse;
+    private int? _committedSparseK;
     private Tensor<int>? _preExtractedTopIndices;
     private int _preExtractedOutputClasses;
 
@@ -111,41 +111,12 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         _preExtractedOutputClasses = 0;
     }
 
-    internal void EnterPreparedStepScope() => _preparedStepScopeDepth++;
-
-    internal void ExitPreparedStepScope()
-    {
-        if (_preparedStepScopeDepth > 0)
-        {
-            _preparedStepScopeDepth--;
-        }
-    }
-
-    internal static bool StrategyMayConsumeLabels(IDistillationStrategy<T> strategy)
-    {
-        if (strategy is HybridDistillationStrategy<T> hybrid)
-        {
-            return hybrid.GetType() == typeof(HybridDistillationStrategy<T>)
-                ? hybrid.AnyChildMayConsumeLabels()
-                : true;
-        }
-
-        Type concreteType = strategy.GetType();
-        if (concreteType == typeof(DistillationLoss<T>)
-            || concreteType == typeof(SparseTopKTailBucketDistillationStrategy<T>))
-        {
-            return strategy.Alpha > 0.0;
-        }
-
-        return true;
-    }
-
     internal void ResetCompiledState()
     {
         _activeSlot = null;
-        _preparedStepScopeDepth = 0;
         _committedLabelLayout = null;
         _committedPreExtractedSparse = null;
+        _committedSparseK = null;
         _slots.Clear();
     }
 
@@ -164,7 +135,7 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         }
 
         bool isPreExtractedSparse = _preExtractedTopIndices is not null
-            && _strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true };
+            && _strategy is SparseTopKTailBucketDistillationStrategy<T>;
 
         int cols;
         int sparseK;
@@ -196,14 +167,15 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
             out Tensor<T>? resolvedIndicesAsT,
             out Tensor<int>? resolvedIndicesInt);
 
+        // A different label layout, sparse mode or Top-K count gives the plan different auxiliary leaves (the Top-K count
+        // sizes the sparse index buffers), so each is a structural change the caller must re-trace for.
         bool layoutChanged = (_committedLabelLayout.HasValue && _committedLabelLayout.Value != layout)
-            || (_committedPreExtractedSparse.HasValue && _committedPreExtractedSparse.Value != isPreExtractedSparse);
+            || (_committedPreExtractedSparse.HasValue && _committedPreExtractedSparse.Value != isPreExtractedSparse)
+            || (_committedSparseK.HasValue && _committedSparseK.Value != sparseK);
         if (layoutChanged)
         {
             _slots.Clear();
         }
-        _committedLabelLayout = layout;
-        _committedPreExtractedSparse = isPreExtractedSparse;
 
         var slot = GetOrCreateSlot(rows, cols, sparseK, layout);
 
@@ -267,40 +239,21 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
             }
             else
             {
-                bool unchanged = slot.TrueLabelIndicesAsT is not null
-                    && sourceOnGpu
-                    && engine is DirectGpuTensorEngine
-                    && labelStorageId is not null
-                    && ReferenceEquals(slot.LastLabelStorageIdentity, labelStorageId)
-                    && slot.LastLabelStorageOffset == labelOffset
-                    && slot.LastLabelIsIntSource == isIntSource
-                    && slot.LastLabelVersion == labelVer
-                    && slot.LastLabelGpuVersion == labelGpuVer;
-
-                if (!unchanged)
-                {
-                    var srcT = resolvedIndicesAsT
-                        ?? (resolvedIndicesInt is not null ? resolvedIndicesInt.Cast<T>() : new Tensor<T>(new[] { rows }));
-                    slot.TrueLabelIndicesAsT ??= AllocateMatchingDeviceResidency<T>(new[] { rows }, srcT);
-                    CopyTensorData(engine, srcT, slot.TrueLabelIndicesAsT);
-                    slot.LastLabelStorageIdentity = labelStorageId;
-                    slot.LastLabelStorageOffset = labelOffset;
-                    slot.LastLabelIsIntSource = isIntSource;
-                    slot.LastLabelVersion = labelVer;
-                    slot.LastLabelGpuVersion = labelGpuVer;
-                }
+                var srcT = resolvedIndicesAsT
+                    ?? (resolvedIndicesInt is not null ? resolvedIndicesInt.Cast<T>() : new Tensor<T>(new[] { rows }));
+                slot.TrueLabelIndicesAsT ??= AllocateMatchingDeviceResidency<T>(new[] { rows }, srcT);
+                CopyTensorData(engine, srcT, slot.TrueLabelIndicesAsT);
             }
         }
 
         if (isPreExtractedSparse && _preExtractedTopIndices is not null)
         {
-            var srcTopIdx = _preExtractedTopIndices.IsContiguous && _preExtractedTopIndices.Length == rows * sparseK
-                ? _preExtractedTopIndices
-                : (_preExtractedTopIndices.Rank == 2
+            var srcTopIdx = (_preExtractedTopIndices.Rank == 2
                     && _preExtractedTopIndices.Shape[0] == rows
-                    && _preExtractedTopIndices.Shape[1] == sparseK
-                    ? _preExtractedTopIndices
-                    : _preExtractedTopIndices.Reshape(new[] { rows, sparseK }));
+                    && _preExtractedTopIndices.Shape[1] == sparseK)
+                || _preExtractedTopIndices.IsContiguous
+                ? _preExtractedTopIndices
+                : _preExtractedTopIndices.Reshape(new[] { rows, sparseK });
 
             slot.SparseTopIndices2D ??= AllocateMatchingIntResidency(new[] { rows, sparseK }, srcTopIdx);
             CopyIntTensorData(engine, srcTopIdx, slot.SparseTopIndices2D);
@@ -328,6 +281,11 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
             }
         }
 
+        // Committed only once the copies succeeded: a failed preparation leaves the previous layout committed, so the
+        // retry still reports the change and the caller resets its fused session.
+        _committedLabelLayout = layout;
+        _committedPreExtractedSparse = isPreExtractedSparse;
+        _committedSparseK = sparseK;
         _activeSlot = slot;
         return layoutChanged;
     }
@@ -335,16 +293,10 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
     {
-        int predCols = Math.Max(1, predicted.Length);
-        if (_preExtractedTopIndices is not null && _preExtractedOutputClasses != predCols)
-        {
-            throw new ArgumentException("Pre-extracted teacher targets must match the student class count.", nameof(predicted));
-        }
-
         using var _ = new NoGradScope<T>();
         if (_strategy is ITensorDistillationStrategy<T> { SupportsTensorExecution: true } tensorStrategy)
         {
-            var predRow = Engine.Reshape(Tensor<T>.FromVector(predicted), [1, predCols]);
+            var predRow = Engine.Reshape(Tensor<T>.FromVector(predicted), [1, Math.Max(1, predicted.Length)]);
             var actualRow = Engine.Reshape(Tensor<T>.FromVector(actual), [1, Math.Max(1, actual.Length)]);
             ResolveDirectLabelsForTensor(1, predRow.Shape[1], out var trueLabels, out var trueIndices);
             var lossTensor = tensorStrategy.ComputeLossTensor(predRow, actualRow, trueLabels, trueIndices);
@@ -364,18 +316,12 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));
         if (teacherOutput is null) throw new ArgumentNullException(nameof(teacherOutput));
 
-        int cols = predicted.Rank <= 1 ? Math.Max(1, predicted.Length) : Math.Max(1, predicted.Shape[predicted.Rank - 1]);
-        int rows = Math.Max(1, predicted.Length / cols);
-        if (_preExtractedTopIndices is not null && _preExtractedOutputClasses != cols)
-        {
-            throw new ArgumentException("Pre-extracted teacher targets must match the student class count.", nameof(predicted));
-        }
-
         using var _ = new NoGradScope<T>();
         if (_strategy is ITensorDistillationStrategy<T> { SupportsTensorExecution: true } tensorStrategy)
         {
-            if (_preExtractedTopIndices is not null
-                && _strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparseStrategy)
+            int cols = predicted.Rank <= 1 ? Math.Max(1, predicted.Length) : Math.Max(1, predicted.Shape[predicted.Rank - 1]);
+            int rows = Math.Max(1, predicted.Length / cols);
+            if (_preExtractedTopIndices is not null && _strategy is SparseTopKTailBucketDistillationStrategy<T> sparseStrategy)
             {
                 ResolveDirectLabelsForTensor(rows, cols, out var sparseLabels, out var sparseIndices);
                 var sparseLoss = sparseStrategy.ComputeLossFromSparseTargetsTensorCore(
@@ -399,24 +345,43 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         return _strategy.ComputeLoss(predMat, teacherMat, ResolveLabelsMatrix(predMat.Rows, predMat.Columns));
     }
 
+    /// <summary>
+    /// When set, each training step's loss adds its components (soft KL, hard CE, teacher entropy, top-1 agreement and
+    /// row counts, indexed by <see cref="DistillationComponentSlots"/>) into this rank-1 tensor. Only the training-step
+    /// loss (<see cref="ComputeTapeLoss"/>) accumulates; <see cref="CalculateBatchLoss"/> evaluations do not.
+    /// </summary>
+    internal Tensor<T>? ComponentAccumulator { get; set; }
+
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
+    {
+        if (ComponentAccumulator is null || _strategy is not DistillationStrategyBase<T> reporting)
+            return ComputeTapeLossCore(predicted, target);
+
+        reporting.ComponentAccumulator = ComponentAccumulator;
+        try
+        {
+            return ComputeTapeLossCore(predicted, target);
+        }
+        finally
+        {
+            reporting.ComponentAccumulator = null;
+        }
+    }
+
+    private Tensor<T> ComputeTapeLossCore(Tensor<T> predicted, Tensor<T> target)
     {
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));
         if (target is null) throw new ArgumentNullException(nameof(target));
 
-        int cols = predicted.Rank <= 1
-            ? Math.Max(1, predicted.Length)
-            : Math.Max(1, predicted.Shape[predicted.Rank - 1]);
-        int rows = Math.Max(1, predicted.Length / cols);
-        if (_preExtractedTopIndices is not null && _preExtractedOutputClasses != cols)
-        {
-            throw new ArgumentException("Pre-extracted teacher targets must match the student class count.", nameof(predicted));
-        }
-
         if (_strategy is ITensorDistillationStrategy<T> { SupportsTensorExecution: true } tensorStrategy)
         {
-            if (_preparedStepScopeDepth > 0 && _activeSlot is { } slot && slot.Rows == rows && slot.Cols == cols)
+            int cols = predicted.Rank <= 1
+                ? Math.Max(1, predicted.Length)
+                : Math.Max(1, predicted.Shape[predicted.Rank - 1]);
+            int rows = Math.Max(1, predicted.Length / cols);
+
+            if (_activeSlot is { } slot && slot.Rows == rows && slot.Cols == cols)
             {
                 Tensor<T>? slotLabels = slot.LabelLayout switch
                 {
@@ -430,7 +395,7 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
 
                 if (slot.SparseK > 0
                     && slot.SparseTopIndices2D is not null
-                    && _strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparsePrepared)
+                    && _strategy is SparseTopKTailBucketDistillationStrategy<T> sparsePrepared)
                 {
                     return sparsePrepared.ComputeLossFromSparseTargetsTensorCore(
                         predicted,
@@ -445,8 +410,7 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
                 return tensorStrategy.ComputeLossTensor(predicted, target, slotLabels, slotIndices);
             }
 
-            if (_preExtractedTopIndices is not null
-                && _strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparseDirect)
+            if (_preExtractedTopIndices is not null && _strategy is SparseTopKTailBucketDistillationStrategy<T> sparseDirect)
             {
                 ResolveDirectLabelsForTensor(rows, cols, out var sparseLabels, out var sparseIndices);
                 return sparseDirect.ComputeLossFromSparseTargetsTensorCore(
@@ -475,12 +439,17 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         }
 
         var gConst = Engine.Reshape(Tensor<T>.FromMatrix(g), predicted.Shape.ToArray());
-        return DistillationTensorEngineBridge<T>.CreateScalarLossWithStudentGradient(
-            Engine,
-            "DistillationLossAdapterMatrixFallback",
-            scalarLoss,
-            predicted,
-            gConst);
+        var product = Engine.TensorMultiply(gConst, predicted);
+        var allAxes = Enumerable.Range(0, product.Shape.Length).ToArray();
+        var surrogate = Engine.ReduceSum(product, allAxes, keepDims: false);
+        Tensor<T> detachedNegSurrogate;
+        using (new NoGradScope<T>())
+        {
+            detachedNegSurrogate = Engine.TensorNegate(surrogate);
+        }
+
+        // Cancel the surrogate first, then add the loss, so a large surrogate cannot round the loss away.
+        return Engine.TensorAddScalar(Engine.TensorAdd(surrogate, detachedNegSurrogate), scalarLoss);
     }
 
     private PersistentStepSlot GetOrCreateSlot(int rows, int cols, int sparseK, PreparedLabelLayout layout)
@@ -513,6 +482,10 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         return created;
     }
 
+    // A leaf strategy with no hard-label weight never reads labels. A hybrid's own Alpha says nothing about its children,
+    // each of which decides for itself, so a hybrid always receives the supplied labels.
+    private bool StrategyMayUseLabels => _strategy.Alpha > 0.0 || _strategy is HybridDistillationStrategy<T>;
+
     private PreparedLabelLayout ResolveCurrentLabelLayout(
         int rows,
         int cols,
@@ -524,12 +497,12 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         indicesAsT = null;
         indicesInt = null;
 
-        if (!StrategyMayConsumeLabels(_strategy))
+        if (!StrategyMayUseLabels)
         {
             return PreparedLabelLayout.None;
         }
 
-        if (CurrentTrueLabelIndices is { Length: > 0 } batchInt && batchInt.Length == rows)
+        if (CurrentTrueLabelIndices is { Length: > 0 } batchInt && batchInt.Length == rows && cols > 1)
         {
             indicesInt = batchInt.Rank == 1 ? batchInt : batchInt.Reshape(new[] { rows });
             return PreparedLabelLayout.ClassIndices;
@@ -581,10 +554,10 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
     {
         labelsTensor = null;
         labelIndices = null;
-        if (!StrategyMayConsumeLabels(_strategy))
+        if (!StrategyMayUseLabels)
             return;
 
-        if (CurrentTrueLabelIndices is { Length: > 0 } batchInt && batchInt.Length == rows)
+        if (CurrentTrueLabelIndices is { Length: > 0 } batchInt && batchInt.Length == rows && cols > 1)
         {
             labelIndices = batchInt.Rank == 1 ? batchInt : batchInt.Reshape(new[] { rows });
             return;
@@ -693,7 +666,7 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
 
     private Matrix<T>? ResolveLabelsMatrix(int rows, int numClasses)
     {
-        if (CurrentTrueLabelIndices is { Length: > 0 } intLabels && intLabels.Length == rows)
+        if (CurrentTrueLabelIndices is { Length: > 0 } intLabels && numClasses > 1 && intLabels.Length == rows)
         {
             var flatInt = intLabels.Rank == 1 ? intLabels : intLabels.Reshape([rows]);
             return Engine.TensorOneHot<T>(flatInt, numClasses).ToMatrix();

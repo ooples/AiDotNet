@@ -196,7 +196,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (!freezeTeacher)
         {
-            var unFrozenLogits = BroadcastSingleSampleTeacherIfNeeded(inputBatch, teacherForward(inputBatch));
+            var unFrozenLogits = teacherForward(inputBatch);
             int classes = unFrozenLogits.Shape.Length > 0
                 ? unFrozenLogits.Shape[unFrozenLogits.Shape.Length - 1]
                 : unFrozenLogits.Length;
@@ -217,24 +217,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 scopedTeacherForward(inputBatch, rawLogits =>
                 {
-                    var shapedLogits = BroadcastSingleSampleTeacherIfNeeded(inputBatch, rawLogits);
-                    int classes = shapedLogits.Shape.Length > 0
-                        ? shapedLogits.Shape[shapedLogits.Shape.Length - 1]
-                        : shapedLogits.Length;
+                    int classes = rawLogits.Shape.Length > 0
+                        ? rawLogits.Shape[rawLogits.Shape.Length - 1]
+                        : rawLogits.Length;
                     var adp = adapterFactory(classes);
                     scopedAdapter = adp;
                     if (allowSparsePreExtraction
                         && adp.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparse
                         && sparse.TopK < classes)
                     {
-                        var (topProbs, topIndices) = sparse.ExtractTopKTargetsTensor(shapedLogits);
-                        if (!ReferenceEquals(shapedLogits, rawLogits)
-                            && !ReferenceEquals(shapedLogits, inputBatch)
-                            && !ReferenceEquals(shapedLogits, topProbs))
-                        {
-                            shapedLogits.Dispose();
-                        }
-
+                        var (topProbs, topIndices) = sparse.ExtractTopKTargetsTensor(rawLogits);
                         try
                         {
                             adp.SetPreExtractedSparseTeacherTargets(topIndices, classes);
@@ -253,16 +245,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 
                     adp.ClearPreExtractedSparseTeacherTargets();
-                    if (ReferenceEquals(shapedLogits, rawLogits))
-                    {
-                        scopedTarget = Inference.CompiledNeuralPredictor<T>.ClonePlanOutput(rawLogits);
-                        disposeScopedTarget = true;
-                    }
-                    else
-                    {
-                        scopedTarget = shapedLogits;
-                        disposeScopedTarget = !ReferenceEquals(shapedLogits, inputBatch);
-                    }
+                    scopedTarget = Inference.CompiledNeuralPredictor<T>.ClonePlanOutput(rawLogits);
+                    disposeScopedTarget = true;
                 });
             }
             catch
@@ -286,7 +270,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (!teacherWarmedUp || teacherUsesCompiledPlan)
         {
             bool ownsCompiledLogits = teacherUsesCompiledPlan;
-            var directLogits = BroadcastSingleSampleTeacherIfNeeded(inputBatch, teacherForward(inputBatch));
+            var directLogits = teacherForward(inputBatch);
             teacherWarmedUp = true;
             int directClasses = directLogits.Shape.Length > 0
                 ? directLogits.Shape[directLogits.Shape.Length - 1]
@@ -311,7 +295,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         using var teacherScope = TensorScope.Begin();
-        var teacherLogits = BroadcastSingleSampleTeacherIfNeeded(inputBatch, teacherForward(inputBatch));
+        var teacherLogits = teacherForward(inputBatch);
         int outClasses = teacherLogits.Shape.Length > 0
             ? teacherLogits.Shape[teacherLogits.Shape.Length - 1]
             : teacherLogits.Length;
@@ -330,31 +314,5 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         teacherScope.Keep(teacherLogits);
         resolvedAdapter.ClearPreExtractedSparseTeacherTargets();
         return (teacherLogits, resolvedAdapter, false, null);
-    }
-
-    private static Tensor<T> BroadcastSingleSampleTeacherIfNeeded(Tensor<T> inputBatch, Tensor<T> teacherLogits)
-    {
-        if (inputBatch.Rank < 2 || inputBatch.Shape[0] <= 1)
-        {
-            return teacherLogits;
-        }
-
-        int batchSize = inputBatch.Shape[0];
-        if (teacherLogits.Rank >= 2 && teacherLogits.Shape[0] == 1)
-        {
-            int[] targetShape = teacherLogits.Shape.ToArray();
-            targetShape[0] = batchSize;
-            var broadcasted = AiDotNetEngine.Current.TensorBroadcastTo(teacherLogits, targetShape);
-            return broadcasted.IsContiguous ? broadcasted : broadcasted.Contiguous();
-        }
-
-        if (teacherLogits.Rank == 1 && inputBatch.Rank == 2)
-        {
-            var reshaped = AiDotNetEngine.Current.Reshape(teacherLogits, new[] { 1, teacherLogits.Length });
-            var broadcasted = AiDotNetEngine.Current.TensorBroadcastTo(reshaped, new[] { batchSize, teacherLogits.Length });
-            return broadcasted.IsContiguous ? broadcasted : broadcasted.Contiguous();
-        }
-
-        return teacherLogits;
     }
 }

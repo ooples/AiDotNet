@@ -75,22 +75,19 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         if (strategies == null || strategies.Length == 0)
             throw new ArgumentException("At least one strategy must be provided", nameof(strategies));
 
-        var snapshot = ((IDistillationStrategy<T> Strategy, double Weight)[])strategies.Clone();
-        double weightSum = 0.0;
-        for (int i = 0; i < snapshot.Length; i++)
-        {
-            var (strategy, weight) = snapshot[i];
-            if (strategy is null)
-                throw new ArgumentNullException(nameof(strategies), $"Strategy at index {i} cannot be null.");
-            if (weight < 0 || weight > 1 || double.IsNaN(weight))
-                throw new ArgumentException($"Weights must be between 0 and 1, got {weight}", nameof(strategies));
-            weightSum += weight;
-        }
-
+        double weightSum = strategies.Sum(s => s.Weight);
         if (Math.Abs(weightSum - 1.0) > 1e-6)
             throw new ArgumentException($"Strategy weights must sum to 1.0, got {weightSum}", nameof(strategies));
 
-        _strategies = snapshot;
+        foreach (var (_, weight) in strategies)
+        {
+            if (weight < 0 || weight > 1)
+                throw new ArgumentException($"Weights must be between 0 and 1, got {weight}", nameof(strategies));
+        }
+
+        // A private snapshot: the cached capabilities below describe these children, so a caller's later write to its
+        // array must not swap a child under them.
+        _strategies = ((IDistillationStrategy<T> Strategy, double Weight)[])strategies.Clone();
         bool allTensor = true;
         bool allCompiled = true;
         for (int i = 0; i < _strategies.Length; i++)
@@ -111,25 +108,15 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
     }
 
     /// <inheritdoc />
-    public override bool SupportsTensorExecution =>
-        _allSupportTensorExecution && GetType() == typeof(HybridDistillationStrategy<T>);
+    /// <remarks>
+    /// Only this type's own tensor objective is known to match its matrix <c>ComputeLoss</c>/<c>ComputeGradient</c>. A
+    /// derived strategy that overrides those would otherwise be trained against this type's objective instead, so a
+    /// subclass opts in by overriding this property once its tensor path matches its matrix overrides.
+    /// </remarks>
+    public override bool SupportsTensorExecution => _allSupportTensorExecution && GetType() == typeof(HybridDistillationStrategy<T>);
 
     /// <inheritdoc />
-    public override bool SupportsCompiledTrainingPlan =>
-        _allSupportCompiledPlan && GetType() == typeof(HybridDistillationStrategy<T>);
-
-    internal bool AnyChildMayConsumeLabels()
-    {
-        for (int i = 0; i < _strategies.Length; i++)
-        {
-            var (child, weight) = _strategies[i];
-            if (weight <= 0.0)
-                continue;
-            if (DistillationLossAdapter<T>.StrategyMayConsumeLabels(child))
-                return true;
-        }
-        return false;
-    }
+    public override bool SupportsCompiledTrainingPlan => _allSupportCompiledPlan;
 
     /// <inheritdoc />
     public override Tensor<T> ComputeLossTensor(
@@ -138,7 +125,7 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         Tensor<T>? trueLabelsBatch = null,
         Tensor<int>? trueLabelIndices = null)
     {
-        if (!SupportsTensorExecution)
+        if (!_allSupportTensorExecution)
         {
             return base.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
         }
@@ -219,8 +206,9 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
     }
 
     /// <summary>
-    /// Gets a copy of the individual strategies and their weights.
+    /// Gets the individual strategies and their weights.
     /// </summary>
-    public (IDistillationStrategy<T> Strategy, double Weight)[] GetStrategies() =>
-        ((IDistillationStrategy<T> Strategy, double Weight)[])_strategies.Clone();
+    /// <returns>A copy: the hybrid's configuration is fixed at construction.</returns>
+    public (IDistillationStrategy<T> Strategy, double Weight)[] GetStrategies()
+        => ((IDistillationStrategy<T> Strategy, double Weight)[])_strategies.Clone();
 }

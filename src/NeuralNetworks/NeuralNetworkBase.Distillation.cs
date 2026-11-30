@@ -8,35 +8,6 @@ namespace AiDotNet.NeuralNetworks;
 public abstract partial class NeuralNetworkBase<T>
 {
     private object? _activeDistillationObjectiveIdentity;
-    private int _currentDistillationCompiledSteps;
-    private int _currentDistillationEagerSteps;
-
-    /// <summary>
-    /// Gets the observed execution route for the current or most recently completed distillation training session
-    /// (<c>"compiled_plan"</c>, <c>"eager_tape"</c>, <c>"mixed"</c>, or <c>"none"</c>), preserved across
-    /// <see cref="EndDistillationTrainingSession"/> resets.
-    /// </summary>
-    internal string LastDistillationExecutionRoute { get; private set; } = "none";
-
-    private void RecordDistillationStepExecutionRoute(bool usedCompiledPlan)
-    {
-        if (usedCompiledPlan)
-        {
-            _currentDistillationCompiledSteps++;
-        }
-        else
-        {
-            _currentDistillationEagerSteps++;
-        }
-
-        LastDistillationExecutionRoute = (_currentDistillationCompiledSteps, _currentDistillationEagerSteps) switch
-        {
-            (> 0, 0) => "compiled_plan",
-            (0, > 0) => "eager_tape",
-            (> 0, > 0) => "mixed",
-            _ => "none",
-        };
-    }
 
     /// <summary>
     /// Executes one teacher-student distillation mini-batch step through the network's full training funnel
@@ -54,24 +25,14 @@ public abstract partial class NeuralNetworkBase<T>
         if (teacherOutput is null) throw new ArgumentNullException(nameof(teacherOutput));
         if (distillationLoss is null) throw new ArgumentNullException(nameof(distillationLoss));
 
-        bool objectiveChanged = !ReferenceEquals(_activeDistillationObjectiveIdentity, distillationLoss);
-        if (objectiveChanged)
-        {
-            _currentDistillationCompiledSteps = 0;
-            _currentDistillationEagerSteps = 0;
-        }
-
         bool supportsCompiledPlan = true;
         bool layoutChanged = false;
-        bool enteredPreparedScope = false;
         if (distillationLoss is DistillationLossAdapter<T> kdAdapter)
         {
             supportsCompiledPlan = kdAdapter.SupportsCompiledTrainingPlan;
             if (supportsCompiledPlan)
             {
                 layoutChanged = kdAdapter.PreparePersistentStepInputs(teacherOutput);
-                kdAdapter.EnterPreparedStepScope();
-                enteredPreparedScope = true;
             }
         }
         else if (distillationLoss.ReadsTargetOnHost)
@@ -79,7 +40,7 @@ public abstract partial class NeuralNetworkBase<T>
             supportsCompiledPlan = false;
         }
 
-        if (objectiveChanged || layoutChanged)
+        if (!ReferenceEquals(_activeDistillationObjectiveIdentity, distillationLoss) || layoutChanged)
         {
             if (FusedSession.IsCommitted || _activeDistillationObjectiveIdentity is not null || layoutChanged)
             {
@@ -99,16 +60,10 @@ public abstract partial class NeuralNetworkBase<T>
             }
 
             TrainWithTape(input, teacherOutput, optimizer);
-            RecordDistillationStepExecutionRoute(FusedSession.IsCommitted);
             return GetLastLoss();
         }
         finally
         {
-            if (enteredPreparedScope && distillationLoss is DistillationLossAdapter<T> activeAdapter)
-            {
-                activeAdapter.ExitPreparedStepScope();
-            }
-
             LossFunction = previousLoss;
             if (!supportsCompiledPlan)
             {
@@ -131,8 +86,6 @@ public abstract partial class NeuralNetworkBase<T>
             adapter.ResetCompiledState();
         }
 
-        _currentDistillationCompiledSteps = 0;
-        _currentDistillationEagerSteps = 0;
         _activeDistillationObjectiveIdentity = null;
         if (!ReferenceEquals(LossFunction, _activeDistillationObjectiveIdentity))
         {

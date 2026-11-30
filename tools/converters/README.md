@@ -18,11 +18,13 @@ For a Hub model, use `--revision COMMIT` to select a reproducible snapshot. Choo
 Load the package through the existing pretrained model API. The architecture must have a registered AiDotNet builder. A Hub-hosted package uses the same layout and the Hub loader verifies the downloads.
 
 ```csharp
+using AiDotNet;
+using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.ModelLoading.Pretrained;
 
 var source = PretrainedSource.Safetensors("./model-package");
-var model = await PretrainedLoader<float>.LoadAsync(source);
+var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>().ConfigureModel(source);
 ```
 
 After publishing the package in a Hugging Face repository, load it by ID with
-`await PretrainedLoader<float>.FromPretrainedAsync("org/model-name")`.
+`await AiModelBuilder<float, Tensor<float>, Tensor<float>>.FromPretrainedAsync("org/model-name")`.

@@ -49,6 +49,53 @@ public class ModelLoaderTests
         }
     }
 
+    [Fact]
+    public void UnsupportedNetworkVersionsFailBeforeRestoringState()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
+            using var model = new FeedForwardNeuralNetwork<double>(architecture);
+            var input = new Tensor<double>(new[] { 1 });
+            input[0] = 2;
+            var prediction = model.Predict(input).ToArray();
+            var parameters = model.GetParameters().ToArray();
+            model.SaveModel(path);
+            var file = File.ReadAllBytes(path);
+            var header = ModelFileHeader.ReadHeader(file);
+            using var stream = new MemoryStream(file);
+            using var reader = new BinaryReader(stream);
+            using var writer = new BinaryWriter(stream);
+            stream.Position = header.HeaderLength;
+            Assert.Equal(0x4E444941, reader.ReadInt32());
+            Assert.Equal(10, reader.ReadInt32());
+            model.SetTrainingMode(true);
+            var layers = model.Layers.ToArray();
+            for (int version = 0; version <= 11; ++version)
+            {
+                if (version == 10) continue;
+                stream.Position = header.HeaderLength + sizeof(int);
+                writer.Write(version);
+                File.WriteAllBytes(path, file);
+                Assert.Throws<InvalidDataException>(() => model.LoadModel(path));
+                Assert.Throws<InvalidDataException>(() => model.Deserialize(ModelFileHeader.ExtractPayload(file, header)));
+            }
+            Assert.Throws<InvalidDataException>(() => model.Deserialize(new byte[8]));
+            Assert.Throws<InvalidDataException>(() => model.Deserialize(new byte[] { 65, 73, 68, 78 }));
+            Assert.True(model.IsTrainingMode);
+            Assert.Equal(layers.Length, model.LayerCount);
+            for (int i = 0; i < layers.Length; ++i) Assert.Same(layers[i], model.Layers[i]);
+            Assert.Equal(parameters, model.GetParameters().ToArray());
+            Assert.Equal(prediction, model.Predict(input).ToArray());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact(Timeout = 60000)]
     public async Task IsSelfDescribing_ReturnsFalseForMissingFile()
     {
