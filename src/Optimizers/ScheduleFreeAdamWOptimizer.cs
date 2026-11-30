@@ -281,6 +281,7 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
         return _flatX.Clone();
     }
 
+    /// <inheritdoc />
     protected override bool SupportsModelOwnStep => true;
 
     /// <inheritdoc />

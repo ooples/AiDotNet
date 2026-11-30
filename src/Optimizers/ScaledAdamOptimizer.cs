@@ -266,6 +266,7 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         for (int i = 0; i < values.Length; i++) state.Delta[i] += values[i] * scaleStep * (1 - o.Beta1);
     }
 
+    /// <inheritdoc />
     protected override bool SupportsModelOwnStep => true;
 
     /// <inheritdoc />
