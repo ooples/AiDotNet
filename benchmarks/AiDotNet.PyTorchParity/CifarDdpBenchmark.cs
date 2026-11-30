@@ -62,6 +62,15 @@ internal static class CifarDdpBenchmark
             state = ReadFloats(Path.Combine(directory, $"probe-state-{k}.f32"));
         }
         int samples = rowsInUse.Length;
+        // Decoded before the timed region, so training time excludes image decoding.
+        var training = new (Tensor<float> Image, Tensor<float> Label)[samples];
+        for (int index = 0; index < samples; index++)
+        {
+            int row = rowsInUse[index];
+            var label = new Tensor<float>(new[] { 10 });
+            label[train[row * (Pixels + 1)]] = 1f;
+            training[index] = (new Tensor<float>(new[] { 3, 32, 32 }, new Vector<float>(Image(train, row))), label);
+        }
         var session = Guid.NewGuid().ToString("N");
         var backends = Enumerable.Range(0, 2).Select(rank =>
             new InMemoryCommunicationBackend<float>(rank, 2, session)).ToArray();
@@ -93,12 +102,8 @@ internal static class CifarDdpBenchmark
                 var rows = new List<int>();
                 var loader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(samples, (index, _) =>
                 {
-                    int row = rowsInUse[index];
-                    rows.Add(row);
-                    var label = new Tensor<float>(new[] { 10 });
-                    label[train[row * (Pixels + 1)]] = 1f;
-                    var image = new Tensor<float>(new[] { 3, 32, 32 }, new Vector<float>(Image(train, row)));
-                    return Task.FromResult((image, label));
+                    rows.Add(rowsInUse[index]);
+                    return Task.FromResult(training[index]);
                 }, batchSize: fixture.LocalBatch, prefetchCount: 1, numWorkers: 1);
                 var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader)

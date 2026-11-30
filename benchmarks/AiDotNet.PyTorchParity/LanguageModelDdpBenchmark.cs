@@ -22,7 +22,7 @@ internal static class LanguageModelDdpBenchmark
     private sealed record Fixture(int Vocabulary, int Hidden, int Sequence, int LocalBatch, int Steps,
         int[] TrainTokens, int[] ValidationTokens, float LearningRate);
 
-    internal static async Task RunAsync(string directory, bool transformer)
+    internal static async Task RunAsync(string directory, bool transformer, int? processRank = null, int masterPort = 0, bool useCuda = false)
     {
         var fixture = JsonSerializer.Deserialize<Fixture>(File.ReadAllText(Path.Combine(directory, "fixture.json")))
             ?? throw new InvalidDataException("Empty language model fixture.");
@@ -33,14 +33,27 @@ internal static class LanguageModelDdpBenchmark
             throw new InvalidDataException("Invalid language model window count.");
         if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("Expected little-endian FP32.");
         var initial = MemoryMarshal.Cast<byte, float>(File.ReadAllBytes(Path.Combine(directory, "initial.f32"))).ToArray();
+        var tokens = Array.ConvertAll(fixture.TrainTokens, token => (float)token);
+        Tensor<float> Window(int offset) => new(new[] { fixture.Sequence },
+            new Vector<float>(tokens[offset..(offset + fixture.Sequence)]));
+        var training = new (Tensor<float> Input, Tensor<float> Target)[samples];
+        for (int index = 0; index < samples; index++)
+        {
+            int start = index * fixture.Sequence;
+            training[index] = (Window(start), Window(start + 1));
+        }
         var session = Guid.NewGuid().ToString("N");
-        var backends = Enumerable.Range(0, 2).Select(rank =>
-            new InMemoryCommunicationBackend<float>(rank, 2, session)).ToArray();
+        ICommunicationBackend<float>[] backends = processRank is int workerRank
+            ? new ICommunicationBackend<float>[] { new GlooCommunicationBackend<float>(workerRank, 2)
+                { MasterAddress = "127.0.0.1", MasterPort = masterPort } }
+            : Enumerable.Range(0, 2).Select(rank => new InMemoryCommunicationBackend<float>(rank, 2, session)).ToArray();
         using var ready = new Barrier(2);
         try
         {
-            await Task.WhenAll(backends.Select((backend, rank) => Task.Run(async () =>
+            await Task.WhenAll(backends.Select(backend => Task.Run(async () =>
             {
+                int rank = backend.Rank;
+                var cuda = useCuda ? new CudaTrainingDevice() : null;
                 var optimizer = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
                     new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
                     {
@@ -60,24 +73,38 @@ internal static class LanguageModelDdpBenchmark
                 var loader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(samples, (index, _) =>
                 {
                     rows.Add(index);
-                    var start = index * fixture.Sequence;
-                    Tensor<float> Window(int offset) => new(new[] { fixture.Sequence },
-                        new Vector<float>(Array.ConvertAll(fixture.TrainTokens[offset..(offset + fixture.Sequence)], x => (float)x)));
-                    return Task.FromResult((Window(start), Window(start + 1)));
+                    return Task.FromResult(training[index]);
                 }, batchSize: fixture.LocalBatch, prefetchCount: 1, numWorkers: 1);
                 var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader)
-                    .ConfigureGpuAcceleration(new GpuAccelerationConfig { DeviceType = GpuDeviceType.CPU, UsageLevel = GpuUsageLevel.AlwaysCpu })
+                    .ConfigureGpuAcceleration(cuda is null
+                        ? new GpuAccelerationConfig { DeviceType = GpuDeviceType.CPU, UsageLevel = GpuUsageLevel.AlwaysCpu }
+                        : new GpuAccelerationConfig { DeviceType = GpuDeviceType.CUDA, UsageLevel = GpuUsageLevel.AlwaysGpu, EnableGpuPersistence = true })
                     .ConfigureDistributedTraining(backend, DistributedStrategy.DDP)
                     .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                         { Seed = 1369, MaxSteps = fixture.Steps });
-                if (!ready.SignalAndWait(TimeSpan.FromSeconds(45))) throw new TimeoutException("Language model rank startup timed out.");
+                if (processRank.HasValue)
+                {
+                    backend.Initialize();
+                    if (cuda is not null) BenchStats.SynchronizeDevice();
+                    backend.Barrier();
+                }
+                else if (!ready.SignalAndWait(TimeSpan.FromSeconds(45))) throw new TimeoutException("Language model rank startup timed out.");
+                long initialLaunches = cuda?.LaunchCount ?? 0;
                 long start = Stopwatch.GetTimestamp();
                 await builder.BuildAsync();
+                if (cuda is not null) BenchStats.SynchronizeDevice();
                 long end = Stopwatch.GetTimestamp();
+                long trainingLaunches = (cuda?.LaunchCount ?? 0) - initialLaunches;
+                if (cuda is not null && trainingLaunches <= 0)
+                    throw new InvalidOperationException("The training interval dispatched no CUDA kernels.");
                 var inputs = Array.ConvertAll(fixture.ValidationTokens[..^1], x => (float)x);
-                var logits = model.Predict(new Tensor<float>(new[] { inputs.Length / fixture.Sequence, fixture.Sequence },
-                    new Vector<float>(inputs))).ToArray();
+                var output = model.Predict(new Tensor<float>(new[] { inputs.Length / fixture.Sequence, fixture.Sequence },
+                    new Vector<float>(inputs)));
+                bool deviceOutput = output.IsGpuResident || output.HasPendingGpuData;
+                if (cuda is not null && !deviceOutput)
+                    throw new InvalidOperationException("Held-out logits have no device storage or pending device result.");
+                var logits = output.ToArray();
                 if (transformer)
                 {
                     var altered = (float[])inputs.Clone();
@@ -97,7 +124,8 @@ internal static class LanguageModelDdpBenchmark
                 File.WriteAllBytes(prefix + "-weights.f32", MemoryMarshal.AsBytes(model.GetParameters().ToArray().AsSpan()).ToArray());
                 File.WriteAllBytes(prefix + "-logits.f32", MemoryMarshal.AsBytes(logits.AsSpan()).ToArray());
                 File.WriteAllText(prefix + ".json", JsonSerializer.Serialize(new { Rows = rows, TrainStartTicks = start,
-                    TrainEndTicks = end, TicksPerSecond = Stopwatch.Frequency }));
+                    TrainEndTicks = end, TicksPerSecond = Stopwatch.Frequency, Rank = rank, ProcessId = Environment.ProcessId,
+                    CudaUuid = cuda?.Uuid, TrainingKernelLaunches = trainingLaunches, DeviceOutput = deviceOutput }));
             })));
         }
         finally

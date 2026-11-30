@@ -1580,6 +1580,41 @@ public class DistributedTrainingIntegrationTests
         backend.Shutdown();
     }
 
+    [Fact(Timeout = 30000)]
+    public async Task DDPModel_FullParametersAreIndependentSnapshotsOfEachReplica()
+    {
+        const int world = 3;
+        string session = Guid.NewGuid().ToString("N");
+        var backends = Enumerable.Range(0, world).Select(rank =>
+            new InMemoryCommunicationBackend<double>(rank, world, session)).ToArray();
+        try
+        {
+            var replicas = await Task.WhenAll(backends.Select(backend => Task.Run(() =>
+            {
+                var model = new MockDistributedModel(4);
+                var expected = new Vector<double>(new[] { 3.0, backend.Rank + 0.5, -2.0, 7.0 });
+                model.SetParameters(expected.Clone());
+                var replica = new DDPModel<double, Vector<double>, Vector<double>>(model, new ShardingConfiguration<double>(backend));
+                var snapshot = replica.GatherFullParameters();
+                Assert.Equal(expected.ToArray(), snapshot.ToArray());
+                Assert.Equal(replica.ParameterCount, (long)snapshot.Length);
+                snapshot[0] = 99.0;
+                Assert.Equal(expected.ToArray(), replica.GetParameters().ToArray());
+                Assert.Equal(expected.ToArray(), replica.LocalParameterShard.ToArray());
+                return replica;
+            })));
+            // Only rank one participates in this read, after its parameter cache was invalidated.
+            var replacement = new Vector<double>(new[] { 5.0, 6.0, 7.0, 8.0 });
+            replicas[1].SetParameters(replacement);
+            Assert.Equal(replacement.ToArray(), replicas[1].GetParameters().ToArray());
+        }
+        finally
+        {
+            foreach (var backend in backends)
+                if (backend.IsInitialized) backend.Shutdown();
+        }
+    }
+
     [Fact(Timeout = 120000)]
     public async Task DDPModel_Clone_CreatesNewInstance()
     {

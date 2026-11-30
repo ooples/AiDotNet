@@ -169,6 +169,16 @@ if (args is ["--ddp-wikitext-cpu", var wikiDirectory])
     return 0;
 }
 
+if (args is [var rankWorkload, var corpusDirectory, var rankText, var portText, "--device", var rankDevice] &&
+    rankWorkload is "--ddp-ptb-rank" or "--ddp-wikitext-rank" && rankDevice is "cpu" or "cuda")
+{
+    if (!int.TryParse(rankText, out int gpuRank) || gpuRank is < 0 or > 1 ||
+        !int.TryParse(portText, out int port) || port is < 1 or > 65534)
+        throw new ArgumentException("Expected rank 0 or 1 and a TCP base port from 1 to 65534.");
+    await LanguageModelDdpBenchmark.RunAsync(corpusDirectory, rankWorkload == "--ddp-wikitext-rank", gpuRank, port, rankDevice == "cuda");
+    return 0;
+}
+
 if (args is ["--ddp-cifar-cpu", var cifarDirectory])
 {
     await CifarDdpBenchmark.RunAsync(cifarDirectory);
