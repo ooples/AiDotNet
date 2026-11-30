@@ -116,6 +116,19 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
             componentAccumulator: ComponentAccumulator);
     }
 
+    /// <summary>
+    /// Computes the distillation loss over a batch given as matrices: the temperature-scaled KL divergence between the
+    /// teacher's and the student's softened outputs, blended by <c>Alpha</c> with the cross-entropy against the true labels
+    /// when they are supplied.
+    /// </summary>
+    /// <param name="studentBatchOutput">The student's logits, one row per sample.</param>
+    /// <param name="teacherBatchOutput">The teacher's logits, the same shape as <paramref name="studentBatchOutput"/>.</param>
+    /// <param name="trueLabelsBatch">Optional one-hot or soft true labels, the same shape; null for the soft loss alone.</param>
+    /// <returns>The batch's mean loss.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> This is the same loss as the tensor overload, for callers holding plain matrices: it
+    /// measures how far the student's predictions are from the teacher's (and, optionally, from the real answers).</para>
+    /// </remarks>
     public override T ComputeLoss(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null)
     {
         // Non-float/double types, and float temperatures whose scale float cannot carry, compute in double.

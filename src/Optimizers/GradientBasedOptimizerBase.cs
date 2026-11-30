@@ -3720,6 +3720,18 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
     }
 
+    /// <summary>
+    /// Prepares this optimizer's per-step tape state for <paramref name="context"/>: maps each of the step's parameters
+    /// to its slot in the optimizer state (adding slots for parameters first seen in a streaming step), and refuses to
+    /// run eagerly on state restored from fused compiled training.
+    /// </summary>
+    /// <param name="context">The tape step whose parameters this optimizer will update.</param>
+    /// <exception cref="InvalidOperationException">The optimizer was restored from a checkpoint whose state lives in a
+    /// fused compiled plan, and this step runs on the eager path.</exception>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Called by a derived optimizer at the start of each training step so every weight
+    /// finds its own momentum and similar running values; it does no updating itself.</para>
+    /// </remarks>
     protected void PrepareTapeState(TapeStepContext<T> context)
     {
         Guard.NotNull(context);

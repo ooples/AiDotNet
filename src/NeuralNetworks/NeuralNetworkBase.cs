@@ -757,6 +757,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     internal ScopedMaxGradNormOverride ScopeMaxGradNormOverride(double overrideValue)
         => new(this, overrideValue);
 
+    /// <summary>
+    /// The gradient-norm clipping threshold training uses, as a double: a scoped override when one is active on this
+    /// thread, otherwise <c>MaxGradNorm</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Gradients whose overall size exceeds this value are scaled down to it before each
+    /// update, which keeps a single bad batch from throwing the weights far off.</para>
+    /// </remarks>
     public virtual double MaxGradNormValue =>
         ScopedMaxGradNormOverrideValue ?? NumOps.ToDouble(MaxGradNorm);
 

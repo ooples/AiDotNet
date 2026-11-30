@@ -243,6 +243,17 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
             ? tensor.ToMatrix()
             : Engine.Reshape(tensor, new[] { rows, cols }).ToMatrix();
 
+    /// <summary>
+    /// Computes this strategy's distillation loss over a batch given as matrices.
+    /// </summary>
+    /// <param name="studentBatchOutput">The student's outputs, one row per sample.</param>
+    /// <param name="teacherBatchOutput">The teacher's outputs, the same shape as <paramref name="studentBatchOutput"/>.</param>
+    /// <param name="trueLabelsBatch">Optional true labels, the same shape; null when the strategy uses only the teacher.</param>
+    /// <returns>The batch's mean loss.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each distillation strategy decides how to compare the student with the teacher; this
+    /// is the matrix form of that comparison, for callers that do not hold tensors.</para>
+    /// </remarks>
     public abstract T ComputeLoss(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null);
 
     /// <summary>
