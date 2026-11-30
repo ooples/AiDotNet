@@ -17,16 +17,17 @@ public sealed class HuggingFaceIntegrityTests : IDisposable
 
     private static string Hex(byte[] hash) => BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
 
-    private static JObject Entry(string name, bool lfs)
+    private static JObject Entry(string name, bool lfs, byte[]? bytes = null)
     {
+        bytes ??= Payload;
         using var sha1 = SHA1.Create();
-        var header = Encoding.ASCII.GetBytes("blob 4\0");
-        var entry = new JObject { ["type"] = "file", ["path"] = name, ["size"] = Payload.Length,
-            ["oid"] = Hex(sha1.ComputeHash(header.Concat(Payload).ToArray())) };
+        var header = Encoding.ASCII.GetBytes(FormattableString.Invariant($"blob {bytes.Length}\0"));
+        var entry = new JObject { ["type"] = "file", ["path"] = name, ["size"] = bytes.Length,
+            ["oid"] = Hex(sha1.ComputeHash(header.Concat(bytes).ToArray())) };
         if (lfs)
         {
             using var sha256 = SHA256.Create();
-            entry["lfs"] = new JObject { ["oid"] = Hex(sha256.ComputeHash(Payload)), ["size"] = Payload.Length };
+            entry["lfs"] = new JObject { ["oid"] = Hex(sha256.ComputeHash(bytes)), ["size"] = bytes.Length };
         }
         return entry;
     }
@@ -39,12 +40,43 @@ public sealed class HuggingFaceIntegrityTests : IDisposable
     private HuggingFaceModelLoader<float> Loader(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
         => new(_root, null, false, new Handler(send));
 
-    private static HttpResponseMessage Listing(JObject entry) => new(HttpStatusCode.OK)
+    private static HttpResponseMessage Listing(params JObject[] entries) => new(HttpStatusCode.OK)
     {
-        Content = new StringContent(new JArray(entry).ToString(), Encoding.UTF8, "application/json")
+        Content = new StringContent(new JArray(entries).ToString(), Encoding.UTF8, "application/json")
     };
 
     private static HttpResponseMessage Data(byte[] bytes) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+
+    [Fact]
+    public async Task FromPretrainedDownloadsConvertedPackageAndReusesVerifiedWeights()
+    {
+        var fixture = Path.Combine(AppContext.BaseDirectory, "ModelLoading", "ReferenceData", "TinyLlama");
+        var names = new[] { "model_config.json", "model_weights.bin" };
+        var files = names.ToDictionary(name => name, name => File.ReadAllBytes(Path.Combine(fixture, name)));
+        var listing = names.Select(name => Entry(name, name == "model_weights.bin", files[name])).ToArray();
+        int downloads = 0;
+        using var hub = Loader((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/models/test-org/tiny-llama/tree/main") return Task.FromResult(Listing(listing));
+            var name = Path.GetFileName(path);
+            Assert.Equal("/test-org/tiny-llama/resolve/main/" + name, path);
+            downloads++;
+            return Task.FromResult(Data(files[name]));
+        });
+
+        var tokens = new Tensor<float>(new[] { 1, 3 }, new Vector<float>(new float[] { 1, 2, 3 }));
+        var expected = JArray.Parse(File.ReadAllText(Path.Combine(fixture, "pytorch_logits.json"))).ToObject<float[]>()!;
+        for (int load = 0; load < 2; load++)
+        {
+            var model = await PretrainedLoader<float>.FromPretrainedAsync("test-org/tiny-llama", hub);
+            var actual = model.Predict(tokens).ToArray();
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < actual.Length; i++)
+                Assert.InRange(Math.Abs(expected[i] - actual[i]), 0f, 0.00001f);
+            Assert.Equal(2, downloads);
+        }
+    }
 
     [Theory]
     [InlineData(true, Weights)]
