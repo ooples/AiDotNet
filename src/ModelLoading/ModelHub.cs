@@ -4,7 +4,7 @@ using Newtonsoft.Json;
 namespace AiDotNet.ModelLoading;
 
 /// <summary>Discovers pretrained checkpoints in the versioned AiDotNet model catalog.</summary>
-public static class ModelHub
+internal static class ModelHub
 {
     private static readonly Catalog Shared = new(new HttpClient(), () => DateTimeOffset.UtcNow);
 

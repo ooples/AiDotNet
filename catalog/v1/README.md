@@ -1,15 +1,17 @@
 # Pretrained model catalog
 
-`ModelHub.SearchAsync` searches repository IDs and descriptions without regard to case. Pass an empty string to list every entry. Searches share a five-minute in-process cache of the [v1 index](index.json).
+`AiModelBuilder<T, TInput, TOutput>.SearchPretrainedModelsAsync` searches repository IDs and descriptions without regard to case. Pass an empty string to list every entry. Searches share a five-minute in-process cache of the [v1 index](index.json).
 
 ```csharp
 using System.Linq;
-using AiDotNet.ModelLoading;
+using AiDotNet;
 using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.Tensors.LinearAlgebra;
 
-var checkpoint = (await ModelHub.SearchAsync("SmolLM2")).Single();
+var checkpoint = (await AiModelBuilder<float, Tensor<float>, Tensor<float>>
+    .SearchPretrainedModelsAsync("SmolLM2")).Single();
 var source = PretrainedSource.HuggingFace(checkpoint.ModelId).WithRevision(checkpoint.Revision);
-var model = await PretrainedLoader<float>.LoadAsync(source);
+var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>().ConfigureModel(source);
 ```
 
 Each entry pins the Hugging Face commit whose safetensors were checked with the CPU float loader. The table records the comparison with Hugging Face Transformers running PyTorch in float32 on token IDs `[1, 2, 3]`. Maximum absolute error covers every logit at all three positions. Both implementations selected the same highest-scoring token at each position.

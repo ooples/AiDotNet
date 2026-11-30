@@ -20,6 +20,16 @@ public sealed class ModelHubTests
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "catalog", "v1", "index.json"));
 
     [Fact]
+    public async Task BuilderSearchRejectsNullBeforeDownloading()
+    {
+        Assert.False(typeof(ModelHub).IsVisible);
+        Assert.True(typeof(ModelInfo).IsVisible);
+        var error = await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            AiModelBuilder<float, float[], float[]>.SearchPretrainedModelsAsync(null!));
+        Assert.Equal("query", error.ParamName);
+    }
+
+    [Fact]
     public async Task SearchesShippedCatalogByIdAndDescriptionWhileOfflineAfterFirstRequest()
     {
         int requests = 0;
