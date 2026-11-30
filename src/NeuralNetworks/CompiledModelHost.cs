@@ -425,7 +425,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
                 // Capture this (plan, shape, version) as the hot-path target
                 // so subsequent calls with matching shape and version skip
                 // the entire slow path above. TryComputeShapeKey returns
-                // false for ranks > 4 or dims > 65535 — those callers stay
+                // false for shapes that cannot be packed exactly; those callers stay
                 // on the slow path (correct, just slower). The write order
                 // (ICompiledPlan? assignment last) makes the hot-path entry
                 // safe under volatile read: a concurrent reader either sees
@@ -640,9 +640,8 @@ internal sealed class CompiledModelHost<T> : IDisposable
 
     /// <summary>
     /// Combined shape key over multiple inputs — folds each input's single-shape key
-    /// (see <see cref="TryComputeShapeKey"/>) into one value so distinct secondary-input
-    /// shapes never collide. Returns <c>false</c> (un-keyable) if any input's shape is
-    /// un-keyable (rank &gt; 4 or a dim &gt; 65535).
+    /// (see <see cref="TryComputeShapeKey"/>) into an order-sensitive hash. Returns
+    /// <c>false</c> if any component shape cannot be packed.
     /// </summary>
     private static bool TryComputeMultiShapeKey(Tensor<T>[] inputs, out long key)
     {
@@ -1143,14 +1142,16 @@ internal sealed class CompiledModelHost<T> : IDisposable
         key = 0;
         if (shape is null || shape.Length == 0 || shape.Length > 4)
             return false;
+        // The highest nonzero 16-bit lane identifies the rank. A trailing zero
+        // would alias a lower rank, so leave that empty shape to the full cache.
+        if (shape[shape.Length - 1] == 0)
+            return false;
         for (int i = 0; i < shape.Length; i++)
         {
             int dim = shape[i];
             if (dim < 0 || dim > 0xFFFF) return false;
             key |= ((long)dim) << (i * 16);
         }
-        // Encode rank in the top byte so [1,4,1] never collides with [1,4].
-        key |= ((long)shape.Length) << 56;
         return true;
     }
 
