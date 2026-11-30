@@ -54,6 +54,7 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
         MonitorGradNorm = other.MonitorGradNorm;
         MonitorResourceIntervalSeconds = other.MonitorResourceIntervalSeconds;
         DataParallelUpdateInCompiledPlan = other.DataParallelUpdateInCompiledPlan;
+        RankInvariantGradients = other.RankInvariantGradients;
     }
 
     /// <summary>
@@ -72,6 +73,12 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
     /// 4x the memory.</para>
     /// </remarks>
     public int GradientAccumulationSteps { get; set; } = 1;
+
+    /// <summary>
+    /// Evaluate FP32 dense MSE examples individually and accumulate their gradient numerators in global
+    /// sample order across contiguous DDP shards. Uses the reference Adam update once per global batch.
+    /// </summary>
+    public bool RankInvariantGradients { get; set; }
 
     /// <summary>
     /// Gets or sets the global optimizer-step budget. Training stops after this many steps even mid-epoch.

@@ -26661,6 +26661,8 @@ AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MonitorEver
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MonitorEveryNSteps.set -> void
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.DataParallelUpdateInCompiledPlan.get -> bool
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.DataParallelUpdateInCompiledPlan.set -> void
+AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.RankInvariantGradients.get -> bool
+AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.RankInvariantGradients.set -> void
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MonitorGradNorm.get -> bool
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MonitorGradNorm.set -> void
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MonitorResourceIntervalSeconds.get -> double

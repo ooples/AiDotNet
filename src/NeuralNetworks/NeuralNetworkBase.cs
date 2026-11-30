@@ -8222,7 +8222,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     internal void TrainWithTapeAccumulated(
         IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> microBatches,
         T? learningRate = default,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+        bool rankInvariant = false)
     {
         if (microBatches is null) throw new ArgumentNullException(nameof(microBatches));
         ThrowIfCannotTrain();
@@ -8232,7 +8233,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _trainMutationStarted = false;
         using var __reentrancyGuard = AcquireTrainSentinel();
 
-        RunWithOptimizerStepHooks(() => TrainWithTapeAccumulatedCore(microBatches, learningRate, optimizer, normalizeAndPrepareInputs: true));
+        if (rankInvariant)
+            RunWithOptimizerStepHooks(() => TrainRankInvariantStep(microBatches, ResolveAccumulatedOptimizer(learningRate, optimizer)));
+        else
+            RunWithOptimizerStepHooks(() => TrainWithTapeAccumulatedCore(microBatches, learningRate, optimizer, normalizeAndPrepareInputs: true));
     }
 
     private struct AccumulationStepState

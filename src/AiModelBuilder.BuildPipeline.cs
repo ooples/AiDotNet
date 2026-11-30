@@ -2738,6 +2738,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             var streamingOptions = _streamingTrainingOptions;
             int gradientAccumulationSteps = Math.Max(1, streamingOptions?.GradientAccumulationSteps ?? 1);
+            bool rankInvariant = streamingOptions?.RankInvariantGradients == true;
+            if (distCoordinator is not null && !distCoordinator.RanksAgree(rankInvariant ? 1 : 0))
+                throw new InvalidOperationException("All ranks must use the same RankInvariantGradients policy.");
+            bool unsupportedInvariantConfiguration = rankInvariant && (typeof(T) != typeof(float)
+                || _model.GetType() != typeof(NeuralNetworks.FeedForwardNeuralNetwork<T>)
+                || typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>)
+                || gradientAccumulationSteps != 1 || streamingOptions!.DataParallelUpdateInCompiledPlan
+                || distCoordinator is not null && distCoordinator.Strategy != DistributedStrategy.DDP
+                || _preprocessingPipeline is not null || _targetPipeline is not null);
+            if (rankInvariant && !(distCoordinator?.AllRanks(!unsupportedInvariantConfiguration) ?? !unsupportedInvariantConfiguration))
+                throw new NotSupportedException(
+                    "RankInvariantGradients requires FP32 feed-forward tensor training, one global batch per Adam update, "
+                    + "and contiguous DDP shards without learned preprocessing or a compiled update.");
             // The compiled data-parallel update runs one micro-batch per step. Asked for together with accumulation it
             // would fall back to the eager accumulated step without a word, so the combination is refused up front.
             if (distCoordinator is { CompiledOptimizerUpdate: true } && gradientAccumulationSteps > 1)
@@ -3089,7 +3102,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 "A rank received no samples this step; the data-parallel compiled update needs every rank to "
                                 + "have a batch (size the dataset to a multiple of the global batch, or turn the compiled "
                                 + "data-parallel update off).");
-                        if (distillationStep is not null)
+                        if (rankInvariant)
+                        {
+                            if (distillationStep is not null)
+                                throw new NotSupportedException("RankInvariantGradients does not implement distillation.");
+                            var network = (NeuralNetworks.NeuralNetworkBase<T>)(object)_model!;
+                            var examples = new (Tensor<T> Input, Tensor<T> Target)[processedInputs.Length];
+                            for (int i = 0; i < examples.Length; i++)
+                                examples[i] = ((Tensor<T>)(object)processedInputs[i]!, (Tensor<T>)(object)processedOutputs[i]!);
+                            network.TrainWithTapeAccumulated(examples,
+                                optimizer: _optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>,
+                                rankInvariant: true);
+                            stepLoss = network.GetLastLoss();
+                            epochLoss = AddLossScalars(epochLoss, stepLoss);
+                            stepHasLoss = true;
+                            epochBatches++;
+                        }
+                        else if (distillationStep is not null)
                         {
                             T distillationLoss = distillationStep(processedInputs, processedOutputs);
                             epochLoss = AddLossScalars(epochLoss, distillationLoss);

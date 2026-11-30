@@ -15,6 +15,7 @@ $exact = 'RankCountInvariant_StreamingGradientsAndWeights_HaveIdenticalBits'
 $benchmark = 'Benchmark_TwoProcessTwoGpu_SharedMemoryAndGlooTcp_OutputsRawStopwatchMetrics'
 $methods = @(
     $exact,
+    'RankCountInvariant_AdamCheckpointResumesExactlyInBothDirections',
     'TwoProcess_CpuDeterministicAndTwoGpuStreaming_ReproducesSingleProcessRun',
     'TwoProcess_CrossWorldSizeCheckpointResume_OnRealGpus_MatchesUninterruptedRun',
     'TwoProcess_SequentialMultiCheckpointGpuSaveStepSaveResume_MatchesUninterruptedRun',
@@ -70,11 +71,15 @@ try {
     $ledger.results = @($results | ForEach-Object { [ordered]@{ name = $_.testName; outcome = $_.outcome } })
     foreach ($method in $methods) {
         $rows = @($results | Where-Object { $_.testName -match [regex]::Escape("$class.$method") })
-        $expected = if ($method -eq $exact) { 2 } else { 1 }
+        $expected = if ($method -eq $exact) { 4 } else { 1 }
         if ($rows.Count -ne $expected) { throw "Expected $expected result(s) for $method; found $($rows.Count)." }
         if ($method -eq $exact) {
             foreach ($transport in 'SharedMemory','GlooTcp') {
-                if (@($rows | Where-Object { $_.testName -match $transport }).Count -ne 1) { throw "Missing $transport strict result." }
+                foreach ($shard in 7,8) {
+                    if (@($rows | Where-Object { $_.testName -match $transport -and $_.testName -match "firstShard: $shard," }).Count -ne 1) {
+                        throw "Missing $transport strict result with first shard $shard."
+                    }
+                }
             }
         }
     }

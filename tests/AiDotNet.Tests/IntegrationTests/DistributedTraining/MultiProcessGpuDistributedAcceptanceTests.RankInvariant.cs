@@ -27,15 +27,22 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests
         }
     }
 
-    [SkippableTheory(Timeout = 300000)]
-    [InlineData("SharedMemory")]
-    [InlineData("GlooTcp")]
-    public async Task RankCountInvariant_StreamingGradientsAndWeights_HaveIdenticalBits(string transport)
+    private static bool ExactGateUsesGpu()
     {
-        string? target = Environment.GetEnvironmentVariable("AIDOTNET_DDP_EXACT_TARGET");
-        Skip.If(target is not ("cpu" or "gpu"), "Run the explicit rank-invariance acceptance command.");
-        bool useGpu = target == "gpu";
-        if (useGpu) Assert.True(DetectedNvidiaGpus.Value.Count >= 2, "Two visible NVIDIA devices are required.");
+        string target = Environment.GetEnvironmentVariable("AIDOTNET_DDP_EXACT_TARGET") ?? "cpu";
+        Assert.Contains(target, new[] { "cpu", "gpu" });
+        if (target == "gpu") Assert.True(DetectedNvidiaGpus.Value.Count >= 2, "Two visible NVIDIA devices are required.");
+        return target == "gpu";
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData("SharedMemory", 8, 48)]
+    [InlineData("GlooTcp", 8, 48)]
+    [InlineData("SharedMemory", 7, 33)]
+    [InlineData("GlooTcp", 7, 33)]
+    public async Task RankCountInvariant_StreamingGradientsAndWeights_HaveIdenticalBits(string transport, int firstShard, int sampleCount)
+    {
+        bool useGpu = ExactGateUsesGpu();
         ArmWorkerBudget(TimeSpan.FromSeconds(260));
         const int stepCount = 3;
         const int parameterCount = 1864;
@@ -45,8 +52,9 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests
         {
             Rank = rank, WorldSize = world, BackendKind = world == 1 ? "SingleProcess" : transport,
             SessionName = session, MasterPort = port, UseGpu = useGpu, PhysicalGpuIndex = rank,
-            SampleCount = 48, LocalBatchSize = 16 / world, MaxSteps = stepCount,
-            DataSeed = 2026, InitWeightSeed = 88, CaptureRankInvariantSteps = true,
+            SampleCount = sampleCount, LocalBatchSize = world == 1 ? 16 : rank == 0 ? firstShard : 16 - firstShard,
+            MaxSteps = stepCount,
+            DataSeed = 2026, InitWeightSeed = 88, CaptureRankInvariantSteps = true, RankInvariantGradients = true,
         };
 
         using var baseline = StartWorkerProcess(Spec(1, 0));
@@ -90,6 +98,65 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests
                     $"rank {rank.Rank}, step {s + 1}, updated weights");
             }
             Assert.Equal(BitConverter.DoubleToInt64Bits(single.FinalMse), BitConverter.DoubleToInt64Bits(rank.FinalMse));
+        }
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task RankCountInvariant_AdamCheckpointResumesExactlyInBothDirections()
+    {
+        bool useGpu = ExactGateUsesGpu();
+        ArmWorkerBudget(TimeSpan.FromSeconds(260));
+
+        WorkerSpec Spec(int rank, int world, string session, int steps, string? checkpoint = null, bool resume = false)
+        {
+            var spec = CpuSpec(rank, world, "SharedMemory", session, 0, 16 / world, steps, 9090, 333,
+                checkpointDir: checkpoint, saveFrequency: 2, resume: resume);
+            spec.UseGpu = useGpu;
+            spec.PhysicalGpuIndex = rank;
+            spec.RankInvariantGradients = true;
+            return spec;
+        }
+
+        var reference = await RunOneCpuProcessAsync(Spec(0, 1, string.Empty, 5), "uninterrupted Adam");
+        foreach (int firstWorld in new[] { 1, 2 })
+        {
+            string checkpoint = Path.Combine(_tempRoot, "exact-" + firstWorld);
+            async Task<WorkerResult> Run(int world, int steps, bool resume)
+            {
+                string session = "exact_resume_" + Guid.NewGuid().ToString("N");
+                var zero = Spec(0, world, session, steps, checkpoint, resume);
+                if (world == 1) return await RunOneCpuProcessAsync(zero, "single Adam");
+                var pair = await RunTwoCpuProcessesAsync(zero, Spec(1, world, session, steps, checkpoint, resume), "distributed Adam");
+                AssertSameBits(pair.Rank0.FinalWeights.Select(BitConverter.SingleToInt32Bits).ToArray(),
+                    pair.Rank1.FinalWeights.Select(BitConverter.SingleToInt32Bits).ToArray(), "distributed replicas");
+                return pair.Rank0;
+            }
+            var saved = await Run(firstWorld, 2, false);
+            Assert.False(saved.FinalWeights.SequenceEqual(reference.FinalWeights));
+            var resumed = await Run(3 - firstWorld, 5, true);
+            Assert.Equal(reference.FinalLearningRate, resumed.FinalLearningRate);
+            AssertSameBits(reference.FinalWeights.Select(BitConverter.SingleToInt32Bits).ToArray(),
+                resumed.FinalWeights.Select(BitConverter.SingleToInt32Bits).ToArray(), $"resume from {firstWorld} ranks");
+            Assert.Equal(BitConverter.DoubleToInt64Bits(reference.FinalMse), BitConverter.DoubleToInt64Bits(resumed.FinalMse));
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task RankCountInvariant_InconsistentRankPoliciesAreRejectedOnBothWorkers()
+    {
+        ArmWorkerBudget(TimeSpan.FromSeconds(100));
+        string session = "rank_policy_" + Guid.NewGuid().ToString("N");
+        var a = CpuSpec(0, 2, "SharedMemory", session, 0, 8, 1, 101, 77);
+        var b = CpuSpec(1, 2, "SharedMemory", session, 0, 8, 1, 101, 77);
+        a.RankInvariantGradients = true;
+        using var rank0 = StartWorkerProcess(a);
+        using var rank1 = StartWorkerProcess(b);
+        var (zero, one) = await WaitForWorkerPairAsync(rank0, rank1, PhaseTimeout(CpuPhaseLimit));
+        foreach (var worker in new[] { zero, one })
+        {
+            Assert.NotEqual(0, worker.ExitCode);
+            Assert.NotNull(worker.Result);
+            Assert.Contains("All ranks must use the same RankInvariantGradients policy", worker.Result!.ExceptionMessage);
         }
     }
 

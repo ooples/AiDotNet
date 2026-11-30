@@ -197,6 +197,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
         // Mixed precision (the library default: FP16 matmuls, dynamic loss scaling).
         public bool MixedPrecision { get; set; }
         public bool CaptureRankInvariantSteps { get; set; }
+        public bool RankInvariantGradients { get; set; }
         public string ResultPath { get; set; } = string.Empty;
     }
 
@@ -484,6 +485,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                     MaxSteps = spec.MaxSteps,
                     ResumeFromLatestCheckpoint = spec.ResumeFromCheckpoint,
                     DataParallelUpdateInCompiledPlan = spec.CompiledUpdate,
+                    RankInvariantGradients = spec.RankInvariantGradients,
                 });
 
             if (spec.MixedPrecision) builder.ConfigureMixedPrecision();
