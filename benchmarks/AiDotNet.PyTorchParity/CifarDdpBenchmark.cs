@@ -33,6 +33,14 @@ internal static class CifarDdpBenchmark
             train.Length != samples * (Pixels + 1) || test.Length != fixture.HeldOut * (Pixels + 1))
             throw new InvalidDataException("CIFAR-10 data does not match the declared schedule.");
         if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("The checkpoint uses FP32-LE.");
+        var training = new (Tensor<float> Image, Tensor<float> Label)[samples];
+        for (int index = 0; index < samples; index++)
+        {
+            var label = new Tensor<float>(new[] { 10 });
+            label[train[index * (Pixels + 1)]] = 1f;
+            var image = new Tensor<float>(new[] { 3, 32, 32 }, new Vector<float>(Image(train, index)));
+            training[index] = (image, label);
+        }
         var session = Guid.NewGuid().ToString("N");
         var backends = Enumerable.Range(0, 2).Select(rank =>
             new InMemoryCommunicationBackend<float>(rank, 2, session)).ToArray();
@@ -61,10 +69,7 @@ internal static class CifarDdpBenchmark
                 var loader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(samples, (index, _) =>
                 {
                     rows.Add(index);
-                    var label = new Tensor<float>(new[] { 10 });
-                    label[train[index * (Pixels + 1)]] = 1f;
-                    var image = new Tensor<float>(new[] { 3, 32, 32 }, new Vector<float>(Image(train, index)));
-                    return Task.FromResult((image, label));
+                    return Task.FromResult(training[index]);
                 }, batchSize: fixture.LocalBatch, prefetchCount: 1, numWorkers: 1);
                 var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader)

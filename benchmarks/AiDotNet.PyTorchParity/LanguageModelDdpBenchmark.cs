@@ -33,6 +33,15 @@ internal static class LanguageModelDdpBenchmark
             throw new InvalidDataException("Invalid language model window count.");
         if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("Expected little-endian FP32.");
         var initial = MemoryMarshal.Cast<byte, float>(File.ReadAllBytes(Path.Combine(directory, "initial.f32"))).ToArray();
+        var tokens = Array.ConvertAll(fixture.TrainTokens, token => (float)token);
+        Tensor<float> Window(int offset) => new(new[] { fixture.Sequence },
+            new Vector<float>(tokens[offset..(offset + fixture.Sequence)]));
+        var training = new (Tensor<float> Input, Tensor<float> Target)[samples];
+        for (int index = 0; index < samples; index++)
+        {
+            int start = index * fixture.Sequence;
+            training[index] = (Window(start), Window(start + 1));
+        }
         var session = Guid.NewGuid().ToString("N");
         var backends = Enumerable.Range(0, 2).Select(rank =>
             new InMemoryCommunicationBackend<float>(rank, 2, session)).ToArray();
@@ -60,10 +69,7 @@ internal static class LanguageModelDdpBenchmark
                 var loader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(samples, (index, _) =>
                 {
                     rows.Add(index);
-                    var start = index * fixture.Sequence;
-                    Tensor<float> Window(int offset) => new(new[] { fixture.Sequence },
-                        new Vector<float>(Array.ConvertAll(fixture.TrainTokens[offset..(offset + fixture.Sequence)], x => (float)x)));
-                    return Task.FromResult((Window(start), Window(start + 1)));
+                    return Task.FromResult(training[index]);
                 }, batchSize: fixture.LocalBatch, prefetchCount: 1, numWorkers: 1);
                 var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader)

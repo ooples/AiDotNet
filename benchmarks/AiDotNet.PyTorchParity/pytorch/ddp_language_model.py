@@ -169,7 +169,8 @@ def load_initial(model, directory):
 def torch_rank(rank, directory):
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
-    dist.init_process_group("gloo", init_method=(directory / "rendezvous").as_uri(), rank=rank, world_size=2)
+    store = dist.FileStore(str(directory / "rendezvous"), 2)
+    dist.init_process_group("gloo", store=store, rank=rank, world_size=2)
     try:
         fixture = json.loads((directory / "fixture.json").read_text())
         schedule = json.loads((directory / "schedule.json").read_text())[rank]
