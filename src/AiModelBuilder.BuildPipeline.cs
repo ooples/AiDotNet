@@ -2813,7 +2813,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     $"DataParallelUpdateInCompiledPlan runs one micro-batch per step and cannot be combined with "
                     + $"GradientAccumulationSteps = {gradientAccumulationSteps}; turn one of them off.");
 
-            ApplyStreamingTrainingOptionsToModel();
             await InitializeStreamingLazyAndDistributedStateAsync(
                 rawLoader,
                 distBackend,

@@ -2518,27 +2518,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (double.IsNaN(optimizerClip)) return Decline("by-value gradient clipping");
         if (Environment.GetEnvironmentVariable("AIDOTNET_FACADE_MODEL_STEP") == "0") return Decline("AIDOTNET_FACADE_MODEL_STEP=0");
 
-        double effectiveClip;
-        if (Math.Abs(optimizerClip - network.MaxGradNormValue) <= 1e-12)
-        {
-            effectiveClip = network.MaxGradNormValue;
-        }
-        else if (network.HasExplicitMaxGradNormOverride
-            && GradientOptions.EnableGradientClipping
-            && Math.Abs(optimizerClip - 1.0) <= 1e-12)
-        {
-            effectiveClip = network.MaxGradNormValue;
-        }
-        else if (!network.HasExplicitMaxGradNormOverride)
-        {
-            effectiveClip = optimizerClip;
-        }
-        else
-        {
-            effectiveClip = optimizerClip <= 0.0
-                ? network.MaxGradNormValue
-                : (network.MaxGradNormValue <= 0.0 ? optimizerClip : Math.Min(optimizerClip, network.MaxGradNormValue));
-        }
+        // The optimizer's clip is the one public clip setting: the network's step runs with it (0 = no clipping).
+        double effectiveClip = optimizerClip;
 
         bool savedOptEnableClip = GradientOptions.EnableGradientClipping;
         double savedOptMaxNorm = GradientOptions.MaxGradientNorm;
