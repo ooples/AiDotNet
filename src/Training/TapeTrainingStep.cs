@@ -172,11 +172,18 @@ public static class TapeTrainingStep<T>
             layer.ZeroGrad();
         }
 
-        // 2. Collect all trainable parameters
+        // 2. Collect all trainable parameters (deduplicated by reference identity in O(P))
+        var paramSet = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         var allParams = new List<Tensor<T>>();
         foreach (var layer in layers)
         {
-            allParams.AddRange(layer.GetTrainableParameters());
+            foreach (var p in layer.GetTrainableParameters())
+            {
+                if (p is not null && paramSet.Add(p))
+                {
+                    allParams.Add(p);
+                }
+            }
         }
         var paramArray = allParams.ToArray();
 
@@ -188,28 +195,46 @@ public static class TapeTrainingStep<T>
             Dictionary<Tensor<T>, Tensor<T>> grads;
             using (var tape = new GradientTape<T>())
             {
-                var predicted = forward(input);
-
-                // Detach any parameters lazily allocated during step 1's forward so stepScope disposal
-                // frees only transient activations and gradients, never persistent layer weights.
                 bool needsRecollect = false;
-                foreach (var layer in layers)
+                Tensor<T> predicted;
+                try
                 {
-                    foreach (var p in layer.GetTrainableParameters())
+                    predicted = forward(input);
+                }
+                finally
+                {
+                    // Detach any parameters lazily allocated during forward (including on exception) so
+                    // stepScope disposal frees only transient activations and gradients, never persistent weights.
+                    foreach (var layer in layers)
                     {
-                        if (p is not null)
+                        foreach (var p in layer.GetTrainableParameters())
                         {
-                            TensorScope.Detach(p);
-                            if (p.Length > 0 && Array.IndexOf(paramArray, p) < 0)
-                                needsRecollect = true;
+                            if (p is not null)
+                            {
+                                TensorScope.Detach(p);
+                                if (p.Length > 0 && !paramSet.Contains(p))
+                                {
+                                    needsRecollect = true;
+                                }
+                            }
                         }
                     }
                 }
+
                 if (needsRecollect)
                 {
                     allParams.Clear();
+                    paramSet.Clear();
                     foreach (var layer in layers)
-                        allParams.AddRange(layer.GetTrainableParameters());
+                    {
+                        foreach (var p in layer.GetTrainableParameters())
+                        {
+                            if (p is not null && paramSet.Add(p))
+                            {
+                                allParams.Add(p);
+                            }
+                        }
+                    }
                     paramArray = allParams.ToArray();
                 }
 

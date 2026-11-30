@@ -54,10 +54,13 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
         MonitorGradNorm = other.MonitorGradNorm;
         MonitorResourceIntervalSeconds = other.MonitorResourceIntervalSeconds;
         DataParallelUpdateInCompiledPlan = other.DataParallelUpdateInCompiledPlan;
-        GradientClipMode = other.GradientClipMode;
+        _gradientClipMode = other._gradientClipMode;
+        HasExplicitGradientClipMode = other.HasExplicitGradientClipMode;
         MaxGradientNorm = other.MaxGradientNorm;
-        RetainLastStepGradients = other.RetainLastStepGradients;
-        DropGpuActivationCacheEachStep = other.DropGpuActivationCacheEachStep;
+        _retainLastStepGradients = other._retainLastStepGradients;
+        HasExplicitRetainLastStepGradients = other.HasExplicitRetainLastStepGradients;
+        _dropGpuActivationCacheEachStep = other._dropGpuActivationCacheEachStep;
+        HasExplicitDropGpuActivationCacheEachStep = other.HasExplicitDropGpuActivationCacheEachStep;
     }
 
     /// <summary>
@@ -221,11 +224,27 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
     /// </remarks>
     public double MonitorResourceIntervalSeconds { get; set; } = 30.0;
 
+    private StreamingGradientClipMode _gradientClipMode = StreamingGradientClipMode.ExactStagedGlobalNorm;
+    private bool _retainLastStepGradients;
+    private bool _dropGpuActivationCacheEachStep = true;
+
+    internal bool HasExplicitGradientClipMode { get; private set; }
+    internal bool HasExplicitRetainLastStepGradients { get; private set; }
+    internal bool HasExplicitDropGpuActivationCacheEachStep { get; private set; }
+
     /// <summary>
     /// Gets or sets how global gradient-norm clipping is computed during streaming training steps.
     /// </summary>
     /// <value>Defaults to <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/>.</value>
-    public StreamingGradientClipMode GradientClipMode { get; set; } = StreamingGradientClipMode.ExactStagedGlobalNorm;
+    public StreamingGradientClipMode GradientClipMode
+    {
+        get => _gradientClipMode;
+        set
+        {
+            _gradientClipMode = value;
+            HasExplicitGradientClipMode = true;
+        }
+    }
 
     /// <summary>
     /// Gets or sets an optional global gradient L2 norm clipping threshold (<c>0</c> disables network clipping; <c>null</c> keeps the model/optimizer configuration).
@@ -236,13 +255,29 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets whether streaming steps retain a shadow snapshot of per-parameter gradients for post-step inspection via <c>GetParameterGradients()</c>.
     /// </summary>
     /// <value>Defaults to <c>false</c> so streaming steps avoid allocating unscoped shadow copies.</value>
-    public bool RetainLastStepGradients { get; set; } = false;
+    public bool RetainLastStepGradients
+    {
+        get => _retainLastStepGradients;
+        set
+        {
+            _retainLastStepGradients = value;
+            HasExplicitRetainLastStepGradients = true;
+        }
+    }
 
     /// <summary>
     /// Gets or sets whether the GPU activation cache is dropped at the end of each streaming step when graph capture is not active.
     /// </summary>
     /// <value>Defaults to <c>true</c>.</value>
-    public bool DropGpuActivationCacheEachStep { get; set; } = true;
+    public bool DropGpuActivationCacheEachStep
+    {
+        get => _dropGpuActivationCacheEachStep;
+        set
+        {
+            _dropGpuActivationCacheEachStep = value;
+            HasExplicitDropGpuActivationCacheEachStep = true;
+        }
+    }
 
     /// <summary>
     /// Validates the option values.

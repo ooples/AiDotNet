@@ -118,9 +118,12 @@ public class TrainingMemoryConfig
     public bool DropGpuActivationCacheEachStep { get; set; } = true;
 
     /// <summary>
-    /// Validates the memory and checkpointing configuration values.
+    /// Validates <see cref="CheckpointEveryNLayers"/>, <see cref="GradientClipMode"/>, and <see cref="MaxGradientNorm"/>.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">Any configuration value is out of range.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <see cref="CheckpointEveryNLayers"/> is negative, <see cref="GradientClipMode"/> is not a defined
+    /// <see cref="StreamingGradientClipMode"/> value, or <see cref="MaxGradientNorm"/> is negative or non-finite.
+    /// </exception>
     public void Validate()
     {
         if (CheckpointEveryNLayers < 0)

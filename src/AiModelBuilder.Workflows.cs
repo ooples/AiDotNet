@@ -1882,6 +1882,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     ///        });
     /// </code>
     /// </example>
+    /// <para>
+    /// <b>Precedence with memory configuration:</b> When both <see cref="ConfigureMemoryManagement"/> (or
+    /// <see cref="ConfigureGradientCheckpointing"/>) and <see cref="ConfigureStreamingTraining"/> are configured,
+    /// explicitly set streaming properties (<c>GradientClipMode</c>, <c>RetainLastStepGradients</c>,
+    /// <c>DropGpuActivationCacheEachStep</c>) override the memory configuration, while unassigned streaming defaults
+    /// preserve the caller's memory configuration. <c>MaxGradientNorm</c> resolves as
+    /// <c>streamingOptions.MaxGradientNorm ?? memoryConfig.MaxGradientNorm</c> (including an explicit <c>0</c>).
+    /// </para>
     /// </remarks>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureStreamingTraining(StreamingTrainingOptions<T, TInput, TOutput> options)
     {

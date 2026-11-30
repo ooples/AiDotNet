@@ -927,7 +927,7 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         if (parameters is null)
             throw new ArgumentNullException(nameof(parameters));
 
-        if (_Wq.Length == 0 && parameters.Length > 0)
+        if (DeferredParameterPayloadLength != 0 || (_Wq.Length == 0 && parameters.Length > 0))
         {
             SetParameters(parameters);
             return;
@@ -986,6 +986,7 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         _dWk = null;
         _dWv = null;
         _dWo = null;
+        base.ClearGradients();
     }
 
     /// <summary>

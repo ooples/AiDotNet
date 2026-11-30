@@ -3650,10 +3650,35 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // NOT a training-path defect. So there is no need to force transformers off the optimizer
         // path; doing so would forfeit the optimizer's batching / scheduler / early-stop
         // machinery for the plain case.
-        return model is NeuralNetworks.NeuralNetworkBase<T>
-            && typeof(TInput) == typeof(Tensor<T>)
-            && typeof(TOutput) == typeof(Tensor<T>)
-            && (_mixedPrecisionConfig is not null || _memoryConfig is not null);
+        if (model is not NeuralNetworks.NeuralNetworkBase<T>
+            || typeof(TInput) != typeof(Tensor<T>)
+            || typeof(TOutput) != typeof(Tensor<T>)
+            || (_mixedPrecisionConfig is null && _memoryConfig is null))
+        {
+            return false;
+        }
+
+        if (_optimizer is null || _optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>)
+        {
+            return true;
+        }
+
+        bool requiresDirectGradientLoop =
+            _mixedPrecisionConfig is not null
+            || (_memoryConfig is not null && (
+                _memoryConfig.UseGradientCheckpointing
+                || _memoryConfig.MaxGradientNorm.HasValue
+                || _memoryConfig.RetainLastStepGradients
+                || _memoryConfig.GradientClipMode != StreamingGradientClipMode.ExactStagedGlobalNorm));
+        if (requiresDirectGradientLoop)
+        {
+            throw new InvalidOperationException(
+                $"Mixed-precision, gradient-checkpointing, and gradient-clipping memory settings require a gradient-based tensor optimizer " +
+                $"(IGradientBasedOptimizer<{typeof(T).Name}, Tensor<{typeof(T).Name}>, Tensor<{typeof(T).Name}>>), " +
+                $"but '{_optimizer.GetType().Name}' was explicitly configured. Use a gradient-based optimizer or disable those features.");
+        }
+
+        return false;
     }
 
     private int ResolveConfiguredDirectBatchSize(int defaultBatchSize)

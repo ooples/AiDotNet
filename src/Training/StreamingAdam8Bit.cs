@@ -221,8 +221,9 @@ internal class StreamingAdam8Bit<T> : BlockQuantizedStreamingOptimizer<T>, IDisp
         return parameter - ClampUpdate(update);
     }
 
-    public void Dispose()
+    public override void Dispose()
     {
+        base.Dispose();
         foreach (var entry in _gpuState.Values)
             entry.Dispose();
         _gpuState.Clear();

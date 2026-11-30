@@ -55,10 +55,11 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         ShuffleData = other.ShuffleData;
         DropLastBatch = other.DropLastBatch;
         Seed = other.Seed;
-        EnableGradientClipping = other.EnableGradientClipping;
-        GradientClippingMethod = other.GradientClippingMethod;
-        MaxGradientNorm = other.MaxGradientNorm;
-        MaxGradientValue = other.MaxGradientValue;
+        _enableGradientClipping = other._enableGradientClipping;
+        _gradientClippingMethod = other._gradientClippingMethod;
+        _maxGradientNorm = other._maxGradientNorm;
+        _maxGradientValue = other._maxGradientValue;
+        GradientClippingExplicitlySet = other.GradientClippingExplicitlySet;
         RegularizationOrder = other.RegularizationOrder;
         LearningRateScheduler = other.LearningRateScheduler;
         SchedulerStepMode = other.SchedulerStepMode;
@@ -142,10 +143,11 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         ShuffleData = other.ShuffleData;
         DropLastBatch = other.DropLastBatch;
         Seed = other.Seed;
-        EnableGradientClipping = other.EnableGradientClipping;
-        GradientClippingMethod = other.GradientClippingMethod;
-        MaxGradientNorm = other.MaxGradientNorm;
-        MaxGradientValue = other.MaxGradientValue;
+        _enableGradientClipping = other._enableGradientClipping;
+        _gradientClippingMethod = other._gradientClippingMethod;
+        _maxGradientNorm = other._maxGradientNorm;
+        _maxGradientValue = other._maxGradientValue;
+        GradientClippingExplicitlySet = other.GradientClippingExplicitlySet;
         RegularizationOrder = other.RegularizationOrder;
         LearningRateScheduler = other.LearningRateScheduler;
         SchedulerStepMode = other.SchedulerStepMode;
@@ -271,6 +273,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         if (source is GradientBasedOptimizerOptions<T, TInput, TOutput> other)
         {
             RegularizationExplicitlySet = other.RegularizationExplicitlySet;
+            GradientClippingExplicitlySet = other.GradientClippingExplicitlySet;
         }
     }
 
@@ -340,6 +343,18 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// </remarks>
     public bool DropLastBatch { get; set; } = false;
 
+    private bool _enableGradientClipping = true;
+    private GradientClippingMethod _gradientClippingMethod = GradientClippingMethod.ByNorm;
+    private double _maxGradientNorm = GradientClippingHelper.DefaultMaxNorm;
+    private double _maxGradientValue = GradientClippingHelper.DefaultMaxValue;
+
+    /// <summary>
+    /// True when the caller explicitly assigned <see cref="EnableGradientClipping"/>,
+    /// <see cref="GradientClippingMethod"/>, <see cref="MaxGradientNorm"/>, or <see cref="MaxGradientValue"/>
+    /// rather than leaving the default clipping configuration untouched.
+    /// </summary>
+    internal bool GradientClippingExplicitlySet { get; set; }
+
     /// <summary>
     /// Gets or sets whether gradient clipping is enabled.
     /// </summary>
@@ -363,7 +378,15 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     // Callers who want the previous behavior can still opt out by setting
     // this to false explicitly. See AiDotNet#1413 for the bisection
     // evidence and AiDotNet#1380 for the headline issue.
-    public bool EnableGradientClipping { get; set; } = true;
+    public bool EnableGradientClipping
+    {
+        get => _enableGradientClipping;
+        set
+        {
+            _enableGradientClipping = value;
+            GradientClippingExplicitlySet = true;
+        }
+    }
 
     /// <summary>
     /// Gets or sets the gradient clipping method to use.
@@ -379,7 +402,15 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// gradient direction.
     /// </para>
     /// </remarks>
-    public GradientClippingMethod GradientClippingMethod { get; set; } = GradientClippingMethod.ByNorm;
+    public GradientClippingMethod GradientClippingMethod
+    {
+        get => _gradientClippingMethod;
+        set
+        {
+            _gradientClippingMethod = value;
+            GradientClippingExplicitlySet = true;
+        }
+    }
 
     /// <summary>
     /// Gets or sets the maximum gradient norm for norm-based clipping.
@@ -393,7 +424,15 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// If the gradient vector is longer than this value, it gets scaled down proportionally.
     /// </para>
     /// </remarks>
-    public double MaxGradientNorm { get; set; } = GradientClippingHelper.DefaultMaxNorm;
+    public double MaxGradientNorm
+    {
+        get => _maxGradientNorm;
+        set
+        {
+            _maxGradientNorm = value;
+            GradientClippingExplicitlySet = true;
+        }
+    }
 
     /// <summary>
     /// Gets or sets the maximum gradient value for value-based clipping.
@@ -407,7 +446,15 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// Any gradient value larger than this gets capped at this value.
     /// </para>
     /// </remarks>
-    public double MaxGradientValue { get; set; } = GradientClippingHelper.DefaultMaxValue;
+    public double MaxGradientValue
+    {
+        get => _maxGradientValue;
+        set
+        {
+            _maxGradientValue = value;
+            GradientClippingExplicitlySet = true;
+        }
+    }
 
     /// <summary>
     /// Gets or sets which side of gradient clipping the optimizer's regularization (L2 and the others) is added on.

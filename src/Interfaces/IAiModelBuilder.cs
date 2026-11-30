@@ -2145,29 +2145,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     IAiModelBuilder<T, TInput, TOutput> ConfigureStreamingTraining(StreamingTrainingOptions<T, TInput, TOutput> options);
 
     /// <summary>
-    /// Trains the configured model through the step-level streaming pipeline against <paramref name="dataLoader"/>
-    /// and returns the resulting <see cref="AiModelResult{T, TInput, TOutput}"/>.
-    /// </summary>
-    /// <param name="dataLoader">The streaming batch data loader supplying training batches.</param>
-    /// <param name="options">Optional step-level streaming configuration (gradient clipping mode, max norm, step budget, seed, validation).</param>
-    /// <param name="cancellationToken">A token that cancels the streaming build.</param>
-    /// <returns>A task representing the asynchronous streaming build result.</returns>
-    Task<AiModelResult<T, TInput, TOutput>> FitStreamingAsync(
-        IStreamingDataLoader<T, TInput, TOutput> dataLoader,
-        StreamingTrainingOptions<T, TInput, TOutput>? options = null,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Synchronously trains the configured model through the step-level streaming pipeline against <paramref name="dataLoader"/>.
-    /// </summary>
-    /// <param name="dataLoader">The streaming batch data loader supplying training batches.</param>
-    /// <param name="options">Optional step-level streaming configuration (gradient clipping mode, max norm, step budget, seed, validation).</param>
-    /// <returns>The trained <see cref="AiModelResult{T, TInput, TOutput}"/>.</returns>
-    AiModelResult<T, TInput, TOutput> FitStreaming(
-        IStreamingDataLoader<T, TInput, TOutput> dataLoader,
-        StreamingTrainingOptions<T, TInput, TOutput>? options = null);
-
-    /// <summary>
     /// Configures training monitoring for real-time visibility into training progress.
     /// </summary>
     /// <remarks>
