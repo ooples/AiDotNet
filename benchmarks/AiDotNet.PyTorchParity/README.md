@@ -594,3 +594,53 @@ The three-layer FP32 MLP has widths 4, 16, 16, and 3, with ReLU between layers. 
 The dataset is R. A. Fisher's Iris dataset, distributed by UCI under CC BY 4.0. Scikit-learn documents two corrected measurements. The runner checks the LF-normalized CSV SHA-256 against `f13ffa8fdd56fd8e6c8d16d4081a3fbd3114bcd0aae4256c43205169cd9d1449`. The input comes from the caller's local copy. [UCI dataset and license](https://doi.org/10.24432/C56C76) · [scikit-learn data and provenance](https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_iris.html)
 
 The runner checks the complete training membership, identical final replicas within each runtime, cross-runtime FP32 parameter and logit agreement, and the held-out classifications and loss improvement. It saves the initial fixture, exact rank schedules, raw rank outputs and binary hashes. Training wall time begins when both prepared workers reach the start barrier and spans distributed model synchronization through completion of the training call on the slower worker. Cold process time separately includes runtime and worker startup, evaluation, output and teardown. This one-epoch CPU check measures agreement during training. An accuracy or speed target requires separate qualification.
+
+### Two-rank Penn Treebank CPU comparison
+
+Run the paired language-model benchmark from this directory with NumPy, a CPU PyTorch installation with Gloo, and local copies of the pinned Mikolov-preprocessed `ptb.train.txt` and `ptb.valid.txt`. The runner verifies both whole-file SHA-256 hashes, builds a word vocabulary from the full training split and appends an end-of-sentence token at each newline. [Pinned PTB input files](https://github.com/tomsercu/lstm/tree/3b312e3601f5af0d9eb46e99e65e1ddd587a8a05/data)
+
+```sh
+dotnet build -c Release -f net10.0
+python pytorch/ddp_ptb.py --ptb-dir /path/to/data --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/ptb-ddp
+```
+
+The default CPU workload uses a 32-wide embedding, two 32-wide LSTM layers and a full-vocabulary decoder. It trains on the first 1,600 next-token targets in ten SGD updates with four 20-token windows per rank. Each window starts with zero recurrent state. Four validation windows provide 80 held-out next-token predictions. The runner records the training prefix, initial FP32 parameters and observed per-rank schedules. The PyTorch workers replay those schedules on Gloo. Qualification requires each layer to update, bit-identical final replicas within each runtime, and agreement between both runtimes on every final parameter and validation logit at the PyTorch FP32 default tolerances. `comparison.json` records validation cross-entropy, training wall time and cold process wall time including initialization, evaluation, serialization and teardown. The dimension switches support smaller functional checks.
+
+### Two-rank WikiText-2 CPU comparison
+
+Extract the standard word-level WikiText-2 v1 archive and use its `wikitext-2` folder. The runner verifies the SHA-256 hashes of both tokenized splits and builds the 33,278-entry vocabulary from the training split. [WikiText-2 v1 corpus](https://wikitext.smerity.com/wikitext-2-v1.zip)
+
+```sh
+python pytorch/ddp_wikitext.py --wikitext-dir /path/to/wikitext-2 --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/wikitext-ddp
+```
+
+Six pre-normalized causal Transformer blocks operate on 32-wide word embeddings with sinusoidal positions. Each block uses two attention heads, RMS normalization, and a 64-wide ReLU feed-forward layer. The full-vocabulary decoder predicts every next token. The default schedule and timing boundaries match the Penn Treebank comparison above. Both workers in each runtime also change the last token of every validation window and check that all earlier logits remain identical. The receipt covers parameter updates in every block, replica identity, final parameters, held-out logits and both timings.
+
+### Two-device Linux CUDA language-model comparison
+
+Build the same Release benchmark on the Linux runner and use a CUDA-enabled PyTorch installation with NCCL. Expose exactly two full NVIDIA GPUs to the command. The PyTorch workers use NCCL, and the AiDotNet workers use the production Gloo TCP transport on localhost. Both runtimes use one process per GPU. The Penn Treebank and WikiText-2 commands accept the same corpus directories, shape options and numerical gates as the CPU comparison.
+
+```sh
+CUDA_VISIBLE_DEVICES=0,1 python pytorch/ddp_ptb.py --device cuda --ptb-dir /data/ptb --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/ptb-cuda
+CUDA_VISIBLE_DEVICES=0,1 python pytorch/ddp_wikitext.py --device cuda --wikitext-dir /data/wikitext-2 --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/wikitext-cuda
+```
+
+The timers include batch selection, input transfer, distributed model setup and training through device synchronization. The receipt records both device UUIDs, training and cold-process times, AiDotNet kernel launches during training and the numerical comparisons. A run requires device-backed held-out logits on both ranks. Use `--master-port` to select a different pair of consecutive localhost ports. The separate Windows two-GPU checkpoint, gradient and Gloo acceptance command is `scripts/run-streaming-ddp-acceptance.ps1`.
+
+### Two-rank ResNet-18 CIFAR-10 CPU comparison
+
+From this directory, run the comparison with NumPy, PyTorch with Gloo and torchvision. The fixture uses the Toronto binary archive. The runner verifies its published MD5 and pinned SHA-256 while streaming the archive. Supply a local archive for offline use. [CIFAR-10 dataset](https://www.cs.toronto.edu/~kriz/cifar.html) · [TensorFlow Datasets SHA-256 record](https://github.com/tensorflow/datasets/blob/24211da0508a86f0a9efd82c69bab9d25cda0a20/tensorflow_datasets/url_checksums/cifar10.txt)
+
+```sh
+python pytorch/ddp_cifar.py --cifar-archive /path/to/cifar-10-binary.tar.gz --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/cifar-ddp
+```
+
+The default workload trains full-width ResNet-18 on 40 images in five SGD updates with four images per rank. Evaluation uses two test images per class. Both runtimes scale RGB byte values by 1/255 and use the same initial trainable parameters and rank schedules. Batch-normalization running statistics stay local to each rank.
+
+Five free-running FP32 updates of this workload are chaotic. Rounding differences grow about 100× per update, so two correct FP32 runs end several hundredths apart in their weights. That includes PyTorch against itself with a different convolution backend, and an FP64 run whose initial weights were scaled by 1 + 10⁻⁷. Each runtime is therefore measured against an FP64 PyTorch replay of the observed schedule, not against the other runtime's FP32 trajectory. The comparison gates on three things:
+
+- **Step accuracy.** For each update, both runtimes start from the FP64 reference state. AiDotNet runs one update on its real DDP training path (`--ddp-cifar-cpu-probe`) and reports its averaged gradient. AiDotNet's relative L2 error from FP64 must be no larger than PyTorch FP32's, at every step. Each runtime's FP64 reference replays that runtime's own discrete decisions: its ReLU signs, rebuilt for AiDotNet from its FP32 BatchNorm outputs, and its max-pool winners. A near-tie that FP32 rounding resolves the other way therefore isn't counted as arithmetic error. The receipt reports how many decisions flipped.
+- **Trajectory envelope.** After all updates, AiDotNet's weights, rank-local running statistics and held-out logits must be within 2× PyTorch FP32's relative distance from the FP64 trajectory.
+- **Speed.** AiDotNet's two-rank training wall time must be at least 1.2× faster than PyTorch DDP's. That is issue #1369's target for medium CPU models.
+
+The runner still checks, without tolerance, that each runtime's ranks hold identical trainable weights. The receipt retains binary and dataset hashes and reports every gate. A failed gate writes `comparison.json` with `qualified: false` and exits with code 1.
