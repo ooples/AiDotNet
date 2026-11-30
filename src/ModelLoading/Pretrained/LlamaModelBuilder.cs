@@ -98,7 +98,7 @@ public static class LlamaModelBuilder<T>
             // Gated FFN (bias-free): SiLU gate for LLaMA/Mistral/Qwen2/Phi-3, GELU (GeGLU) for Gemma.
             var block = new PreLNTransformerBlock<T>(
                 hiddenSize: hidden, ffnDim: intermediate, attention: attention,
-                ffnActivation: opt.FfnActivation, gated: true);
+                ffnActivation: opt.FfnActivation, gated: true, normEpsilon: config.RmsNormEps);
             blocks[i] = block;
             layers.Add(block);
         }
@@ -248,6 +248,7 @@ public static class LlamaModelBuilder<T>
         GgufModelSource => true,
         FusedProjectionSource fused => IsGgufBacked(fused.Inner),
         DbrxTensorSource dbrx => IsGgufBacked(dbrx.Inner),
+        FusedExpertSource experts => IsGgufBacked(experts.Inner),
         _ => false,
     };
 
@@ -368,7 +369,9 @@ public static class LlamaModelBuilder<T>
         }
         var vB = OptionalBias(weights, layerPrefix + "self_attn.v_proj.bias", kvDim);
         var oB = OptionalBias(weights, layerPrefix + "self_attn.o_proj.bias", hidden);
-        attn.SetParameters(new Vector<T>(Concat(qT, kT, vT, oT, qB, kB, vB, oB)));
+        // The layer's parameter layout is its trainable-field order: Q, K, V, O weights, then the OUTPUT bias, then the
+        // q/k/v projection biases.
+        attn.SetParameters(new Vector<T>(Concat(qT, kT, vT, oT, oB, qB, kB, vB)));
     }
 
     // Reads an RMSNorm weight and writes it into the layer's gamma, optionally as (weight + 1) for the

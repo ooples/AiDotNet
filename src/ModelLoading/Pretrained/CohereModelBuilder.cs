@@ -58,7 +58,7 @@ public static class CohereModelBuilder<T>
                 headDimension: explicitHeadDim ? headDim : null, useCausalMask: true);
             attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPos);
 
-            var block = new CohereDecoderBlock<T>(hidden, intermediate, attention, normEps);
+            var block = new CohereDecoderBlock<T>(hidden, intermediate, attention, normEps, HuggingFaceActivations.Create<T>(config.HiddenActivation));
             blocks[i] = block;
             layers.Add(block);
         }

@@ -71,6 +71,9 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
     private readonly DenseLayer<T> _ffnDown;
     private readonly IActivationFunction<T> _ffnActivation;
     private readonly bool _gated;
+
+    /// <summary>Construction state: the 'normEpsilon' the layer was built with.</summary>
+    private readonly double _normEpsilon;
     private readonly int _hiddenSize;
     private readonly int _ffnDim;
 
@@ -149,8 +152,31 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         LayerBase<T> attention,
         IActivationFunction<T>? ffnActivation = null,
         bool gated = false)
+        : this(hiddenSize, ffnDim, attention, ffnActivation, gated, DefaultNormEpsilon)
+    {
+    }
+
+    // RMSNormalizationLayer's own default: the epsilon every block used before checkpoints could set it.
+    internal const double DefaultNormEpsilon = 1e-6;
+
+    /// <summary>Creates the block with both RMSNorms using <paramref name="normEpsilon"/> (a checkpoint's <c>rms_norm_eps</c>).</summary>
+    /// <param name="hiddenSize">Input/output feature dimension.</param>
+    /// <param name="ffnDim">Hidden dimension of the FFN.</param>
+    /// <param name="attention">Pre-constructed self-attention sublayer.</param>
+    /// <param name="ffnActivation">FFN activation function.</param>
+    /// <param name="gated">Whether the FFN is gated (SwiGLU/GeGLU).</param>
+    /// <param name="normEpsilon">The epsilon added to the mean square inside each RMSNorm.</param>
+    internal PreLNTransformerBlock(
+        int hiddenSize,
+        int ffnDim,
+        LayerBase<T> attention,
+        IActivationFunction<T>? ffnActivation,
+        bool gated,
+        double normEpsilon)
         : base(new[] { -1, hiddenSize }, new[] { -1, hiddenSize })
     {
+        if (!(normEpsilon > 0.0) || double.IsInfinity(normEpsilon))
+            throw new ArgumentOutOfRangeException(nameof(normEpsilon), normEpsilon, "The RMSNorm epsilon must be positive and finite.");
         if (hiddenSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(hiddenSize));
         if (ffnDim <= 0)
@@ -167,8 +193,9 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         // hiddenSize is known here, so these parameters must exist before the
         // first GetParameters()/serialization call. Leaving them lazy made a
         // pre-forward parameter vector shorter than the post-forward layout.
-        _norm1 = new RMSNormalizationLayer<T>(hiddenSize);
-        _norm2 = new RMSNormalizationLayer<T>(hiddenSize);
+        _normEpsilon = normEpsilon;
+        _norm1 = new RMSNormalizationLayer<T>(hiddenSize, normEpsilon);
+        _norm2 = new RMSNormalizationLayer<T>(hiddenSize, normEpsilon);
 
         // DenseLayer(outputSize, activation): lazy-resolves input dim on first forward
         // and (with no init strategy) zero-inits biases, matching the bias-free FFN
@@ -339,6 +366,7 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         metadata["HiddenSize"] = _hiddenSize.ToString(ci);
         metadata["FfnDim"] = _ffnDim.ToString(ci);
         metadata["Gated"] = _gated.ToString();
+        metadata["NormEpsilon"] = _normEpsilon.ToString("R", ci);
         var ffnActivationType = _ffnActivation.GetType();
         string? qualifiedName = ffnActivationType.AssemblyQualifiedName;
         metadata["FfnActivationType"] = qualifiedName ?? ffnActivationType.FullName ?? string.Empty;

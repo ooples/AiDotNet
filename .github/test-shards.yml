@@ -1533,6 +1533,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.TextToSpeech.BarkModelTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.HuggingFaceIntegrityTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedLoadingTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelLoading.ModelHubTests.|
       FullyQualifiedName~AiDotNet.Tests.MssCloneVsSerializeLocalization.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Graph.ABCNetJointLossTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Graph.ForecastOutputRankDiagnosticTests.|

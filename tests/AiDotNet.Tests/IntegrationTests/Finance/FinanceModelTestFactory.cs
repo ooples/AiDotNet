@@ -12,6 +12,7 @@ using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors;
+using AiDotNet.Tokenization.Algorithms;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.Finance;
@@ -1145,6 +1146,13 @@ internal static class FinanceModelTestFactory
         SetInt(options, "NodeCount", 4);
         SetInt(options, "NumSentimentClasses", 3);
         SetInt(options, "VocabularySize", 128);
+        // The released tokenizers (BERT WordPiece, Llama-2 SentencePiece) emit ids far beyond this 128-entry fixture
+        // vocabulary, and Tokenize refuses an id the embedding cannot hold. Printable ASCII characters plus the
+        // special tokens fit, so the text paths run end to end on the small model.
+        var tokenizerProperty = options.GetType().GetProperty("Tokenizer", BindingFlags.Public | BindingFlags.Instance);
+        if (tokenizerProperty is { CanWrite: true } && tokenizerProperty.PropertyType == typeof(AiDotNet.Tokenization.Interfaces.ITokenizer)
+            && tokenizerProperty.GetValue(options) is null)
+            tokenizerProperty.SetValue(options, CharacterTokenizer.CreateAscii());
         SetInt(options, "NumTokens", 32);
         SetInt(options, "MaxSequenceLength", 16);
         SetInt(options, "HiddenDimension", 24);  // Must be divisible by 12 (NLP model attention heads)

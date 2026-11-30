@@ -1,4 +1,5 @@
 using AiDotNet.Interfaces;
+using AiDotNet.ModelLoading;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -11,6 +12,14 @@ namespace AiDotNet;
 /// </summary>
 public partial class AiModelBuilder<T, TInput, TOutput>
 {
+    /// <summary>Finds pretrained checkpoints by repository ID or description, ignoring case.</summary>
+    /// <param name="query">Text to find. An empty string lists all checkpoints.</param>
+    /// <param name="cancellationToken">Cancels the search, including an in-progress catalog download.</param>
+    /// <returns>Matching checkpoints in catalog order, each with the exact Hugging Face revision to load.</returns>
+    /// <remarks>Search uses the catalog embedded in the library when the published index is unavailable.</remarks>
+    public static Task<IReadOnlyList<ModelInfo>> SearchPretrainedModelsAsync(string query, CancellationToken cancellationToken = default)
+        => ModelHub.SearchAsync(query, cancellationToken);
+
     /// <inheritdoc/>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureModel(PretrainedSource source)
     {

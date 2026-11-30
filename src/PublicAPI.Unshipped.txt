@@ -1,4 +1,9 @@
 #nullable enable
+static AiDotNet.AiModelBuilder<T, TInput, TOutput>.SearchPretrainedModelsAsync(string! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<AiDotNet.ModelLoading.ModelInfo!>!>!
+AiDotNet.ModelLoading.ModelInfo
+AiDotNet.ModelLoading.ModelInfo.Description.get -> string!
+AiDotNet.ModelLoading.ModelInfo.ModelId.get -> string!
+AiDotNet.ModelLoading.ModelInfo.Revision.get -> string!
 override AiDotNet.NeuralNetworks.Layers.GraphConvolutionalLayer<T>.Dispose(bool disposing) -> void
 virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ReportsRetainedOutputUpdateOutcome.get -> bool
 AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ReportRetainedOutputUpdateAccepted() -> void
@@ -26656,6 +26661,8 @@ AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MonitorEver
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MonitorEveryNSteps.set -> void
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.DataParallelUpdateInCompiledPlan.get -> bool
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.DataParallelUpdateInCompiledPlan.set -> void
+AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.RankInvariantGradients.get -> bool
+AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.RankInvariantGradients.set -> void
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MonitorGradNorm.get -> bool
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MonitorGradNorm.set -> void
 AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.MonitorResourceIntervalSeconds.get -> double
@@ -27062,3 +27069,4 @@ AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.SupportsTensorExecutio
 AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.SupportsCompiledTrainingPlan.get -> bool
 AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelIndices.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<int>?
 AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelIndices.set -> void
+AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.QueryPreAttnScalar.get -> double?

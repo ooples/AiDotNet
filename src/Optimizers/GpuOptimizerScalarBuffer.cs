@@ -24,7 +24,6 @@ internal sealed class GpuOptimizerScalarBuffer : IDisposable
 
     private readonly object _gate = new();
     private readonly float[] _hostStaging = new float[ScalarCount];
-    private readonly byte[] _hostStagingBytes = new byte[ScalarCount * sizeof(float)];
     private IDirectGpuBackend? _backend;
     private IGpuBuffer? _deviceBuffer;
     private bool _hasUploadedInitialState;
@@ -114,11 +113,10 @@ internal sealed class GpuOptimizerScalarBuffer : IDisposable
                 _hostStaging[SlotEpsilon] = epsilon;
                 _hostStaging[SlotMaxGradNorm] = maxGradNorm;
                 _hostStaging[SlotAnomalyFlag] = 0f;
-                Buffer.BlockCopy(_hostStaging, 0, _hostStagingBytes, 0, _hostStagingBytes.Length);
                 // Mark dirty before the upload and complete only after it returns: the staging array already holds
                 // the requested values, so a failed upload must not let a retry with the same values skip the copy.
                 _hasUploadedInitialState = false;
-                backend.UploadByteBuffer(liveBuffer, _hostStagingBytes);
+                backend.UploadBufferInPlace(_hostStaging, liveBuffer);
                 _hasUploadedInitialState = true;
             }
 

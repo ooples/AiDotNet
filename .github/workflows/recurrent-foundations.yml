@@ -8,6 +8,9 @@ on:
       - 'tests/AiDotNet.Tests/**'
       - '.github/workflows/recurrent-foundations.yml'
   workflow_dispatch:
+concurrency:
+  group: recurrent-foundations-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('manual-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:

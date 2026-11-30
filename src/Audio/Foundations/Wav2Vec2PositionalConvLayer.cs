@@ -76,12 +76,29 @@ internal sealed partial class Wav2Vec2PositionalConvLayer<T> : LayerBase<T>, ISh
     {
         if (input.Rank != 3 || input.Shape[2] != _channels)
             throw new ArgumentException($"Expected [batch, time, {_channels}], got [{string.Join(",", input.Shape)}].", nameof(input));
-        int batch = input.Shape[0], length = input.Shape[1], perGroup = _channels / _groups, pad = _kernel / 2;
+        int batch = input.Shape[0], length = input.Shape[1], perGroup = _channels / _groups;
 
         // w = g · v / ‖v‖, the norm per kernel tap over [C, C/G].
         var squares = Engine.ReduceSum(Engine.TensorMultiply(_direction, _direction), new[] { 0, 1 }, keepDims: true);   // [1, 1, K]
         var scale = Engine.TensorDivide(Engine.Reshape(_magnitude, new[] { 1, 1, _kernel }), Engine.TensorSqrt(squares));
         var weight = Engine.TensorMultiply(_direction, Engine.TensorTile(scale, new[] { _channels, perGroup, 1 }));   // [C, C/G, K]
+
+        var joined = Convolve(input, weight, batch, length, perGroup);
+        return Engine.TensorAdd(joined, Engine.TensorTile(Engine.Reshape(_bias, new[] { 1, 1, _channels }), new[] { batch, length, 1 }));
+    }
+
+    private Tensor<T> Convolve(Tensor<T> input, Tensor<T> weight, int batch, int length, int perGroup)
+    {
+        int pad = _kernel / 2;
+        if (perGroup == 1)
+        {
+            // The normalized [C, 1, K] weight already has the depthwise kernel layout.
+            var channelsFirst = Engine.TensorPermute(input, new[] { 0, 2, 1 });
+            var output = Engine.DepthwiseConv1D(channelsFirst, weight, stride: 1, padding: pad);
+            if (_kernel % 2 == 0)
+                output = Engine.TensorSlice(output, new[] { 0, 0, 0 }, new[] { batch, _channels, length });
+            return Engine.TensorPermute(output, new[] { 0, 2, 1 });
+        }
 
         // Zero padding of K/2 on both sides; output length L + 2·pad − K + 1, then the last frame dropped for even K.
         var zeros = new Tensor<T>(new[] { batch, pad, _channels });
@@ -102,8 +119,7 @@ internal sealed partial class Wav2Vec2PositionalConvLayer<T> : LayerBase<T>, ISh
             var matrix = Engine.Reshape(Engine.TensorPermute(w, new[] { 2, 1, 0 }), new[] { _kernel * perGroup, perGroup });
             outputs[g] = Engine.Reshape(Engine.TensorMatMul(windows, matrix), new[] { batch, kept, perGroup });
         }
-        var joined = _groups == 1 ? outputs[0] : Engine.TensorConcatenate(outputs, 2);
-        return Engine.TensorAdd(joined, Engine.TensorTile(Engine.Reshape(_bias, new[] { 1, 1, _channels }), new[] { batch, kept, 1 }));
+        return _groups == 1 ? outputs[0] : Engine.TensorConcatenate(outputs, 2);
     }
 
     public override void UpdateParameters(T learningRate)

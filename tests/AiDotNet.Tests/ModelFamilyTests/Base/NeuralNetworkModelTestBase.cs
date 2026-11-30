@@ -8075,7 +8075,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     {
         var network = CreateNetwork();
         OptionSensitivityFixtureSetup.PrepareConstruction(network, option);
-        OptionSensitivityFixtureSetup.UseConfiguredOptimizer(network);
+        OptionSensitivityFixtureSetup.UseConfiguredOptimizer(network, option);
         return network;
     }
 

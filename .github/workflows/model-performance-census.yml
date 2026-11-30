@@ -377,6 +377,7 @@ jobs:
         run: |
           $runs = gh run list --workflow model-performance-census.yml --branch master `
             --limit 12 --json databaseId,headSha,createdAt,conclusion | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list the master census runs.' }
           New-Item -ItemType Directory -Force -Path artifacts/model-performance/history | Out-Null
           New-Item -ItemType Directory -Force -Path artifacts/model-performance/prior | Out-Null
 
@@ -402,7 +403,7 @@ jobs:
             if (-not $document.entries -or $document.entries.Count -lt 1) { continue }
             $document | Add-Member -NotePropertyName commit -NotePropertyValue $run.headSha -Force
             $document | ConvertTo-Json -Depth 12 -Compress | Set-Content -Path $file -Encoding utf8
-            $kept += ,@($run.createdAt, $file, $run.databaseId)
+            $kept += [pscustomobject]@{ CreatedAt = $run.createdAt; Path = $file; RunId = $run.databaseId }
           }
 
           if ($kept.Count -eq 0) {
@@ -413,21 +414,22 @@ jobs:
 
           # The most recent point stays the single-baseline comparison, so a repository without
           # enough history behaves exactly as it did before.
-          $newestRun = ($kept | Sort-Object { $_[0] } -Descending)[0]
-          $newest = $newestRun[1]
-          Copy-Item $newest 'artifacts/model-performance/prior/baseline.json' -Force
+          $newestRun = $kept | Sort-Object CreatedAt -Descending | Select-Object -First 1
+          Copy-Item -LiteralPath $newestRun.Path -Destination 'artifacts/model-performance/prior/baseline.json' -Force
 
           # That run's own records carry each fixture's workload (input shape, parameter count), which baselines
           # written before they recorded it lack. Without them a fixture whose workload changed is compared with
           # numbers for different work. Best effort: missing records only mean those workloads stay unknown.
           $records = 'artifacts/model-performance/prior/records'
           New-Item -ItemType Directory -Force -Path $records | Out-Null
-          gh run download $newestRun[2] --pattern 'model-performance-[0-9]*' --dir $records 2>$null
+          gh run download $newestRun.RunId --pattern 'model-performance-[0-9]*' --dir $records 2>$null
           if ($LASTEXITCODE -ne 0) { Write-Host 'prior records unavailable; workloads the baseline lacks stay unknown' }
           'present=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           'path=artifacts/model-performance/prior/baseline.json' | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "count=$($kept.Count)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "series depth: $($kept.Count) prior master census run(s)"
+          # The pwsh runner propagates the last native exit code, including the optional records download.
+          exit 0
 
       - name: Enforce coverage, ceilings and environment-qualified baseline
         shell: pwsh

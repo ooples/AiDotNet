@@ -203,6 +203,49 @@ public class InjectedSublayerBlockRoundTripTests
     }
 
     /// <summary>
+    /// A checkpoint's RMSNorm epsilon (Llama 2, Mistral and TinyLlama use 1e-5) survives a save. The control differs
+    /// only in the epsilon, so the check fails if a restored block falls back to the 1e-6 default.
+    /// </summary>
+    [Fact]
+    public void PreLNTransformerBlock_RoundTripsItsNormEpsilon()
+    {
+        var restored = AssertRoundTrip(
+            new PreLNTransformerBlock<double>(Hidden, 16, Attention(), new SiLUActivation<double>(), gated: true, normEpsilon: 0.05),
+            new PreLNTransformerBlock<double>(Hidden, 16, Attention(), new SiLUActivation<double>(), gated: true));
+        Assert.Equal(0.05, Convert.ToDouble(restored.Norm1.GetEpsilon()));
+        Assert.Equal(0.05, Convert.ToDouble(restored.Norm2.GetEpsilon()));
+    }
+
+    /// <summary>
+    /// The feed-forward activation a checkpoint's <c>hidden_act</c> names survives a save for the Cohere and
+    /// StarCoder2 blocks. Each control keeps the block's old fixed activation.
+    /// </summary>
+    [Fact]
+    public void CohereAndStarCoder2Blocks_RoundTripTheirFeedForwardActivation()
+    {
+        AssertRoundTrip(
+            new CohereDecoderBlock<double>(Hidden, 16, Attention(), Epsilon, new ExactGELUActivation<double>()),
+            new CohereDecoderBlock<double>(Hidden, 16, Attention(), Epsilon));
+        AssertRoundTrip(
+            new StarCoder2DecoderBlock<double>(Hidden, 16, Attention(), Epsilon, new ExactGELUActivation<double>()),
+            new StarCoder2DecoderBlock<double>(Hidden, 16, Attention(), Epsilon));
+    }
+
+    /// <summary>
+    /// Gemma-2's <c>query_pre_attn_scalar</c> survives a save. The control scales scores by 1/sqrt(head dim).
+    /// </summary>
+    [Fact]
+    public void Gemma2DecoderBlock_RoundTripsTheQueryPreAttentionScalar()
+    {
+        var attention = Attention(softcap: 30.0);
+        attention.ConfigureQueryPreAttentionScalar(9.0);
+        var restored = AssertRoundTrip(
+            new Gemma2DecoderBlock<double>(Hidden, 16, attention, Epsilon),
+            new Gemma2DecoderBlock<double>(Hidden, 16, Attention(softcap: 30.0), Epsilon));
+        Assert.Equal(1.0 / 3.0, RestoredAttention(restored.AttentionLayer).AttentionScale, 12);
+    }
+
+    /// <summary>
     /// A block whose metadata has lost its injected attention is refused rather than rebuilt without it: no
     /// constructor can be called without the layer, so the rebuild must fail loudly.
     /// </summary>

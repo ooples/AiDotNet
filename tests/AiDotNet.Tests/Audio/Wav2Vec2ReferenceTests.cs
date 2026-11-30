@@ -35,6 +35,67 @@ public class Wav2Vec2ReferenceTests
 
     private static double[] Values(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
 
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void Depthwise_position_convolution_matches_scalar_outputs_and_gradients(int kernel)
+    {
+        const int batch = 2, length = 5, channels = 3;
+        var layer = new Wav2Vec2PositionalConvLayer<double>(channels, kernel, groups: channels);
+        var (direction, magnitude, bias) = layer.WeightNormParameters;
+        var input = new Tensor<double>(new[] { batch, length, channels });
+        var seed = new Tensor<double>(new[] { batch, length, channels });
+        var sources = new[] { input, direction, magnitude, bias };
+        foreach (var tensor in sources)
+            for (int i = 0; i < tensor.Length; i++)
+                tensor[i] = 0.2 + Math.Cos(i + 1.5);
+        for (int i = 0; i < seed.Length; i++) seed[i] = Math.Sin(i + 0.3);
+
+        double[] Reference()
+        {
+            var result = new double[input.Length];
+            for (int b = 0; b < batch; b++)
+                for (int t = 0; t < length; t++)
+                    for (int c = 0; c < channels; c++)
+                    {
+                        double sum = bias[c];
+                        for (int k = 0; k < kernel; k++)
+                        {
+                            int src = t + k - kernel / 2;
+                            if (src < 0 || src >= length) continue;
+                            double norm = 0;
+                            for (int j = 0; j < channels; j++) norm += direction[j, 0, k] * direction[j, 0, k];
+                            sum += input[b, src, c] * magnitude[k] * direction[c, 0, k] / Math.Sqrt(norm);
+                        }
+                        result[(b * length + t) * channels + c] = sum;
+                    }
+            return result;
+        }
+
+        var engine = AiDotNetEngine.Current;
+        Dictionary<Tensor<double>, Tensor<double>> gradients;
+        using (var tape = new GradientTape<double>())
+        {
+            var actual = layer.Forward(input);
+            AssertClose(Reference(), actual, 1e-10, "position");
+            var loss = engine.ReduceSum(engine.TensorMultiply(actual, seed), new[] { 0, 1, 2 }, keepDims: false);
+            gradients = tape.ComputeGradients(loss, sources);
+        }
+        double Objective() => Reference().Select((x, i) => x * seed[i]).Sum();
+        const double delta = 1e-5;
+        foreach (var tensor in sources)
+            for (int i = 0; i < tensor.Length; i++)
+            {
+                double value = tensor[i];
+                tensor[i] = value + delta;
+                double plus = Objective();
+                tensor[i] = value - delta;
+                double minus = Objective();
+                tensor[i] = value;
+                Assert.InRange(Math.Abs(gradients[tensor][i] - (plus - minus) / (2 * delta)), 0, 1e-8);
+            }
+    }
+
     private static void AssertClose(double[] expected, Tensor<double> actual, double tolerance, string what)
     {
         Assert.Equal(expected.Length, actual.Length);
