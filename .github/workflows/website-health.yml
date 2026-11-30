@@ -47,6 +47,8 @@ jobs:
           [ "$conclusion" = success ] || { echo "::error::The latest website deploy did not succeed: $url"; exit 1; }
 
       - name: Migrations match
+        env:
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
           # Rows look like "  20261111000000 | 20261111000000 | 2026-11-11 00:00:00". An empty Local
