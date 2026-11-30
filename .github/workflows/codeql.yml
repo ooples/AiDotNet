@@ -64,7 +64,7 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Initialize CodeQL (build-less, whole library)
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: csharp
           build-mode: none
@@ -72,7 +72,7 @@ jobs:
           queries: security-and-quality
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: "/language:csharp"
           upload: always
@@ -149,7 +149,7 @@ jobs:
           dotnet restore src/AiDotNet.Playground.Execution/AiDotNet.Playground.Execution.csproj
 
       - name: Initialize CodeQL (traced build)
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: csharp
           build-mode: manual
@@ -172,7 +172,7 @@ jobs:
           dotnet build src/AiDotNet.Playground.Execution/AiDotNet.Playground.Execution.csproj -c Release --no-restore
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: "/language:csharp-traced"
           upload: always
