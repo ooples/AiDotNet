@@ -288,8 +288,31 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         return _strategy.ComputeLoss(predMat, teacherMat, ResolveLabelsMatrix(predMat.Rows, predMat.Columns));
     }
 
+    /// <summary>
+    /// When set, each training step's loss adds its components (soft KL, hard CE, teacher entropy, top-1 agreement and
+    /// row counts, indexed by <see cref="DistillationComponentSlots"/>) into this rank-1 tensor. Only the training-step
+    /// loss (<see cref="ComputeTapeLoss"/>) accumulates; <see cref="CalculateBatchLoss"/> evaluations do not.
+    /// </summary>
+    internal Tensor<T>? ComponentAccumulator { get; set; }
+
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
+    {
+        if (ComponentAccumulator is null || _strategy is not DistillationStrategyBase<T> reporting)
+            return ComputeTapeLossCore(predicted, target);
+
+        reporting.ComponentAccumulator = ComponentAccumulator;
+        try
+        {
+            return ComputeTapeLossCore(predicted, target);
+        }
+        finally
+        {
+            reporting.ComponentAccumulator = null;
+        }
+    }
+
+    private Tensor<T> ComputeTapeLossCore(Tensor<T> predicted, Tensor<T> target)
     {
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));
         if (target is null) throw new ArgumentNullException(nameof(target));

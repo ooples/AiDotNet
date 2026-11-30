@@ -33,6 +33,13 @@ namespace AiDotNet.KnowledgeDistillation;
 public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<T>
 {
     /// <summary>
+    /// When set, the training step adds this batch's loss components (indexed by <see cref="DistillationComponentSlots"/>)
+    /// into it. Set only around a training step's loss, so evaluation passes never count toward the training metrics.
+    /// Strategies whose loss has no soft-KL / hard-CE decomposition ignore it.
+    /// </summary>
+    internal Tensor<T>? ComponentAccumulator { get; set; }
+
+    /// <summary>
     /// Numeric operations for the specified type T.
     /// </summary>
     protected readonly INumericOperations<T> NumOps;

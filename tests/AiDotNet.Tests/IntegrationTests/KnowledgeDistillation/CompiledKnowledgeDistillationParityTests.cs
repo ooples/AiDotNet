@@ -664,7 +664,8 @@ public sealed class CompiledKnowledgeDistillationParityTests
 
         // Also verify AiDotNetEngine.Current (0.154.0 fallback OR LocalTensors IEngine open-delegate binding)
         // on 3D [1, rows, cols] causal-LM shaped logits + 2D [1, rows] integer targets.
-        bool expectedEngineMethods = typeof(IEngine).GetMethod("TensorDistillationKlCrossEntropy") is not null;
+        // Name-only: the engine declares several overloads of the method, so a GetMethod(name) lookup would be ambiguous.
+        bool expectedEngineMethods = typeof(IEngine).GetMethods().Any(m => m.Name == "TensorDistillationKlCrossEntropy");
         Assert.Equal(expectedEngineMethods, DistillationTensorEngineBridge<float>.HasEngineKlCrossEntropy);
         Assert.Equal(expectedEngineMethods, DistillationTensorEngineBridge<float>.HasEngineSparseTopKTail);
         Assert.Equal(expectedEngineMethods, DistillationTensorEngineBridge<float>.HasEngineTemperatureSoftmaxTopK);

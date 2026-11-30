@@ -208,7 +208,8 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
             trueTargetIndices: trueLabelIndices,
             temperature: Temperature,
             alpha: Alpha,
-            precomputedFlatTopIndices: precomputedFlatTopIndices);
+            precomputedFlatTopIndices: precomputedFlatTopIndices,
+            componentAccumulator: ComponentAccumulator);
     }
 
     /// <inheritdoc />
