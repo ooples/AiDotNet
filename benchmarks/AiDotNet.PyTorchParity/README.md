@@ -644,3 +644,11 @@ Five free-running FP32 updates of this workload are chaotic. Rounding difference
 - **Speed.** AiDotNet's two-rank training wall time must be at least 1.2× faster than PyTorch DDP's. That is issue #1369's target for medium CPU models.
 
 The runner still checks, without tolerance, that each runtime's ranks hold identical trainable weights. The receipt retains binary and dataset hashes and reports every gate. A failed gate writes `comparison.json` with `qualified: false` and exits with code 1.
+
+#### Held-out accuracy after one epoch
+
+```sh
+python pytorch/ddp_cifar.py --held-out-quality --cifar-archive /path/to/cifar-10-binary.tar.gz --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/cifar-quality
+```
+
+This mode trains one epoch over all 50,000 training images (6,250 updates of four images per rank) for each seed, three by default (`--seeds 1,2,3`). A seed fixes AiDotNet's initial weights and data order. PyTorch starts from the same weights and replays the same order, so each seed is a paired run. Both ranks of each runtime are scored, with their own BatchNorm statistics, on all 10,000 test images. The gate requires AiDotNet's mean accuracy over the seeds to be at least PyTorch's mean minus PyTorch's spread over the seeds (its best seed minus its worst). The receipt is `quality.json`. At one thread per rank, each seed takes about 40 minutes on a laptop-class CPU. `--steps` and `--held-out` shorten the run for a smoke test.
