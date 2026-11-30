@@ -5523,6 +5523,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _gpuStateInitialized = true;
     }
 
+    private readonly GpuOptimizerScalarBuffer _gpuScalarBuffer = new();
+
+    /// <summary>Gets the fixed-address GPU scalar buffer carrying per-step optimizer hyperparameters and anomaly flags.</summary>
+    internal IGpuBuffer? GpuScalarStateBuffer => _gpuScalarBuffer.DeviceBuffer;
+
     /// <summary>
     /// Disposes GPU-allocated optimizer state.
     /// </summary>
@@ -5530,11 +5535,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <para><b>For Beginners:</b> The base implementation disposes _gpuState if set.
     /// Derived classes with multiple state buffers should override.</para>
     /// </remarks>
-    private readonly GpuOptimizerScalarBuffer _gpuScalarBuffer = new();
-
-    /// <summary>Gets the fixed-address GPU scalar buffer carrying per-step optimizer hyperparameters and anomaly flags.</summary>
-    internal IGpuBuffer? GpuScalarStateBuffer => _gpuScalarBuffer.DeviceBuffer;
-
     public virtual void DisposeGpuState()
     {
         _gpuScalarBuffer.Dispose();

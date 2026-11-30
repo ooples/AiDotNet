@@ -317,6 +317,20 @@ public class OptimizationStepData<T, TInput, TOutput>
     public ModelEvaluationData<T, TInput, TOutput> EvaluationData { get; set; } = new();
 
     /// <summary>
+    /// A step for an evaluated solution and its data subsets. Unlike the parameterless constructor it builds no default
+    /// model and no default data, which the evaluation would discard at once (one throwaway model per epoch).
+    /// </summary>
+    internal OptimizationStepData(IFullModel<T, TInput, TOutput> solution, TInput xTrainSubset, TInput xValSubset,
+        TInput xTestSubset)
+    {
+        FitnessScore = MathHelper.GetNumericOperations<T>().Zero;
+        Solution = solution;
+        XTrainSubset = xTrainSubset;
+        XValSubset = xValSubset;
+        XTestSubset = xTestSubset;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the OptimizationStepData class with default values.
     /// </summary>
     /// <remarks>
@@ -337,20 +351,6 @@ public class OptimizationStepData<T, TInput, TOutput>
     /// kind of input and output data you're working with.
     /// </para>
     /// </remarks>
-    /// <summary>
-    /// A step for an evaluated solution and its data subsets. Unlike the parameterless constructor it builds no default
-    /// model and no default data, which the evaluation would discard at once (one throwaway model per epoch).
-    /// </summary>
-    internal OptimizationStepData(IFullModel<T, TInput, TOutput> solution, TInput xTrainSubset, TInput xValSubset,
-        TInput xTestSubset)
-    {
-        FitnessScore = MathHelper.GetNumericOperations<T>().Zero;
-        Solution = solution;
-        XTrainSubset = xTrainSubset;
-        XValSubset = xValSubset;
-        XTestSubset = xTestSubset;
-    }
-
     public OptimizationStepData()
     {
         var numOps = MathHelper.GetNumericOperations<T>();
