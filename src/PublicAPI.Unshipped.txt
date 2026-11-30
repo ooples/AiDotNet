@@ -27032,4 +27032,5 @@ override AiDotNet.NeuralNetworks.Layers.MaxPool3DLayer<T>.ReconcileShapeOnlyReso
 override AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.ReconcileShapeOnlyResolution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
 override AiDotNet.NeuralNetworks.Layers.PoolingLayer<T>.ReconcileShapeOnlyResolution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepEnded(bool succeeded) -> void
+static AiDotNet.ModelLoading.Pretrained.PretrainedLoader<T>.FromPretrainedAsync(string! modelId, AiDotNet.ModelLoading.HuggingFaceModelLoader<T>? hub = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepStarting() -> void
