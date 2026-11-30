@@ -636,6 +636,20 @@ class WhisperTiny(nn.Module):
 DETECTION_IMAGE, DETECTION_CLASSES, DETECTION_BOXES = 320, 90, 2
 
 
+class RpnObjectnessLogOdds(nn.Conv2d):
+    """Project each anchor to background/foreground logits, then supply torchvision their log odds."""
+
+    def __init__(self, in_channels: int, anchors: int) -> None:
+        super().__init__(in_channels, 2 * anchors, kernel_size=1)
+        nn.init.normal_(self.weight, std=0.01)
+        nn.init.zeros_(self.bias)
+
+    def forward(self, features: torch.Tensor) -> torch.Tensor:
+        logits = super().forward(features)
+        # sigmoid(fg - bg) is the two-class softmax probability, and its BCE is two-class cross entropy.
+        return logits[:, 1::2] - logits[:, 0::2]
+
+
 class FasterRcnnR50Fpn(nn.Module):
     """The "faster-rcnn" row: torchvision's fasterrcnn_resnet50_fpn with no pretrained weights (so batch normalization
     trains, as in AiDotNet's backbone), 90 classes plus background, images fixed at 320x320. A training step sums the
@@ -649,6 +663,8 @@ class FasterRcnnR50Fpn(nn.Module):
         self.model = torchvision.models.detection.fasterrcnn_resnet50_fpn(
             weights=None, weights_backbone=None, num_classes=DETECTION_CLASSES + 1,
             min_size=DETECTION_IMAGE, max_size=DETECTION_IMAGE)
+        head = self.model.rpn.head
+        head.cls_logits = RpnObjectnessLogOdds(head.cls_logits.in_channels, head.cls_logits.out_channels)
 
     def make_optimizer(self) -> torch.optim.Optimizer:
         return torch.optim.SGD(self.parameters(), lr=1e-3, momentum=0.9)
