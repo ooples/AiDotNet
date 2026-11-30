@@ -110,6 +110,11 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
         Tensor<T>? trueLabelsBatch = null,
         Tensor<int>? trueLabelIndices = null)
     {
+        if (!SupportsTensorExecution)
+        {
+            return base.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
+        }
+
         if (studentBatchOutput is null) throw new ArgumentNullException(nameof(studentBatchOutput));
         if (teacherBatchOutput is null) throw new ArgumentNullException(nameof(teacherBatchOutput));
         int studentCols = studentBatchOutput.Rank <= 1 ? studentBatchOutput.Length : studentBatchOutput.Shape[studentBatchOutput.Rank - 1];
@@ -438,13 +443,27 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
             var minLsm = Engine.TensorNegate(Engine.ReduceMax(Engine.TensorNegate(lsm), [1], keepDims: true));
             var belowMinK = Engine.TensorBroadcastTo(Engine.TensorAddScalar(minLsm, NumOps.FromDouble(-1.0)), [rows, k]);
             var lsmForMax = Engine.TensorScatter(lsm, topIndices, belowMinK, 1);
-            var maxTailLog = Engine.ReduceMax(lsmForMax, [1], keepDims: true);
+            var rawMaxTailLog = Engine.ReduceMax(lsmForMax, [1], keepDims: true);
+            double minFiniteTailShift = typeof(T) == typeof(float) ? -1e38 : -1e300;
+            var maxTailLog = Engine.TensorMax(
+                rawMaxTailLog,
+                Tensor<T>.CreateDefault(new[] { rows, 1 }, NumOps.FromDouble(minFiniteTailShift)));
 
             var shifted = Engine.TensorSubtract(lsm, Engine.TensorBroadcastTo(maxTailLog, [rows, cols]));
             var shiftedTail = Engine.TensorMultiply(shifted, tailMask);
             var tailExp = Engine.TensorMultiply(Engine.TensorExp(shiftedTail), tailMask);
             var sumTailExp = Engine.ReduceSum(tailExp, [1], keepDims: true);
-            var condTailProb = Engine.TensorDivide(tailExp, Engine.TensorBroadcastTo(sumTailExp, [rows, cols]));
+            var hasPositiveTailExp = Engine.TensorGreaterThan(sumTailExp, zeroRow);
+            var safeSumTailExp = Engine.TensorWhere(
+                hasPositiveTailExp,
+                sumTailExp,
+                Tensor<T>.CreateDefault(new[] { rows, 1 }, NumOps.One));
+            var normalizedCondTailProb = Engine.TensorDivide(tailExp, Engine.TensorBroadcastTo(safeSumTailExp, [rows, cols]));
+            var uniformTailProb = Engine.TensorMultiplyScalar(tailMask, NumOps.FromDouble(1.0 / (cols - k)));
+            var condTailProb = Engine.TensorWhere(
+                Engine.TensorBroadcastTo(hasPositiveTailExp, [rows, cols]),
+                normalizedCondTailProb,
+                uniformTailProb);
 
             var tailTargetFull = Engine.TensorMultiply(Engine.TensorBroadcastTo(qTail, [rows, cols]), condTailProb);
             var totalTargetFull = Engine.TensorAdd(qTopFull, tailTargetFull);

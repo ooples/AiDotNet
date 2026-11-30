@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -10,13 +11,16 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation;
 using AiDotNet.KnowledgeDistillation.Strategies;
+using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.CreditAssignment;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -423,6 +427,8 @@ public sealed class CompiledKnowledgeDistillationParityTests
         }
 
         Assert.True(compiledNet.FusedSession.IsCommitted, "Expected compiled TrainDistillationBatch to commit onto FusedTrainingSession.");
+        Assert.Equal("compiled_plan", compiledNet.LastDistillationExecutionRoute);
+        Assert.Equal("eager_tape", eagerNet.LastDistillationExecutionRoute);
 
         var compiledParams = compiledNet.GetParameters();
         var eagerParams = eagerNet.GetParameters();
@@ -512,6 +518,8 @@ public sealed class CompiledKnowledgeDistillationParityTests
         }
 
         Assert.True(compiledNet.FusedSession.IsCommitted, "Expected Sparse Top-K TrainDistillationBatch to commit onto FusedTrainingSession.");
+        Assert.Equal("compiled_plan", compiledNet.LastDistillationExecutionRoute);
+        Assert.Equal("eager_tape", eagerNet.LastDistillationExecutionRoute);
 
         var compiledParams = compiledNet.GetParameters();
         var eagerParams = eagerNet.GetParameters();
@@ -811,6 +819,17 @@ public sealed class CompiledKnowledgeDistillationParityTests
         Assert.True(Math.Abs(liveKlLoss.GetFlat(0) - expectedKlLoss) < 2e-5,
             $"Live engine 3D KL loss mismatch: actual={liveKlLoss.GetFlat(0):F7}, expected={expectedKlLoss:F7}");
         Assert.Equal(new[] { 1, rows, cols }, liveKlGrads[student3D].Shape.ToArray());
+        var liveKlGrad2D = liveKlGrads[student3D].Reshape(new[] { rows, cols });
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                float diff = (float)Math.Abs(liveKlGrad2D[r, c] - expectedKlGrad[r, c]);
+                Assert.False(float.IsNaN(diff) || float.IsInfinity(diff), $"Non-finite live 3D KL grad diff at [{r},{c}].");
+                Assert.True(diff < 2e-5f,
+                    $"Live engine 3D KL gradient mismatch at [{r},{c}]: actual={liveKlGrad2D[r, c]:F7}, expected={expectedKlGrad[r, c]:F7}");
+            }
+        }
 
         Tensor<float> liveSparseLoss;
         IReadOnlyDictionary<Tensor<float>, Tensor<float>> liveSparseGrads;
@@ -827,9 +846,557 @@ public sealed class CompiledKnowledgeDistillationParityTests
         {
             for (int c = 0; c < cols; c++)
             {
-                Assert.True(Math.Abs(liveGrad2D[r, c] - expectedSparseGrad[r, c]) < 2e-5,
+                float diff = (float)Math.Abs(liveGrad2D[r, c] - expectedSparseGrad[r, c]);
+                Assert.False(float.IsNaN(diff) || float.IsInfinity(diff), $"Non-finite live 3D Sparse grad diff at [{r},{c}].");
+                Assert.True(diff < 2e-5f,
                     $"Live engine 3D Sparse Top-K grad mismatch at [{r},{c}]: actual={liveGrad2D[r, c]:F7}, expected={expectedSparseGrad[r, c]:F7}");
             }
         }
+    }
+
+    private sealed class PenaltyDistillationLoss : DistillationLoss<double>
+    {
+        private readonly double _penaltyScale;
+
+        public PenaltyDistillationLoss(double penaltyScale, double temperature = 2.0, double alpha = 0.3)
+            : base(temperature, alpha)
+        {
+            _penaltyScale = penaltyScale;
+        }
+
+        public override double ComputeLoss(
+            Matrix<double> studentBatchOutput,
+            Matrix<double> teacherBatchOutput,
+            Matrix<double>? trueLabelsBatch = null)
+        {
+            return base.ComputeLoss(studentBatchOutput, teacherBatchOutput, trueLabelsBatch)
+                + _penaltyScale * studentBatchOutput[0, 0];
+        }
+
+        public override Matrix<double> ComputeGradient(
+            Matrix<double> studentBatchOutput,
+            Matrix<double> teacherBatchOutput,
+            Matrix<double>? trueLabelsBatch = null)
+        {
+            var grad = base.ComputeGradient(studentBatchOutput, teacherBatchOutput, trueLabelsBatch);
+            grad[0, 0] += _penaltyScale;
+            return grad;
+        }
+    }
+
+    private sealed class MagnitudeStressMatrixStrategy<T> : DistillationStrategyBase<T>
+    {
+        private readonly T _fixedLoss;
+
+        public Matrix<T>? LastReceivedLabels { get; private set; }
+
+        public MagnitudeStressMatrixStrategy(T fixedLoss)
+            : base(temperature: 2.0, alpha: 0.5)
+        {
+            _fixedLoss = fixedLoss;
+        }
+
+        public override T ComputeLoss(
+            Matrix<T> studentBatchOutput,
+            Matrix<T> teacherBatchOutput,
+            Matrix<T>? trueLabelsBatch = null)
+        {
+            ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
+            ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
+            LastReceivedLabels = trueLabelsBatch;
+            return _fixedLoss;
+        }
+
+        public override Matrix<T> ComputeGradient(
+            Matrix<T> studentBatchOutput,
+            Matrix<T> teacherBatchOutput,
+            Matrix<T>? trueLabelsBatch = null)
+        {
+            var grad = new Matrix<T>(studentBatchOutput.Rows, studentBatchOutput.Columns);
+            for (int r = 0; r < grad.Rows; r++)
+            {
+                for (int c = 0; c < grad.Columns; c++)
+                {
+                    grad[r, c] = NumOps.One;
+                }
+            }
+            return grad;
+        }
+    }
+
+    private class BaseInheritedCustomEngine : CpuEngine
+    {
+        public int InheritedKlCalls { get; private set; }
+
+        public Tensor<T> TensorDistillationKlCrossEntropy<T>(
+            Tensor<T> studentLogits,
+            Tensor<T> teacherLogits,
+            Tensor<T>? trueTargets = null,
+            Tensor<int>? trueTargetIndices = null,
+            double temperature = 1.0,
+            double alpha = 0.0)
+        {
+            InheritedKlCalls++;
+            int cols = studentLogits.Rank <= 1 ? studentLogits.Length : studentLogits.Shape[studentLogits.Rank - 1];
+            int rows = studentLogits.Length / Math.Max(1, cols);
+            bool hasLabels = (trueTargets is not null && trueTargets.Length > 0)
+                || (trueTargetIndices is not null && trueTargetIndices.Length > 0);
+            return DistillationTensorEngineBridge<T>.DistillationKlCrossEntropyFallback(
+                this,
+                studentLogits,
+                teacherLogits,
+                trueTargets,
+                trueTargetIndices,
+                rows,
+                cols,
+                temperature,
+                hasLabels ? alpha : 0.0,
+                hasLabels);
+        }
+    }
+
+    private sealed class DerivedShadowingCustomEngine : BaseInheritedCustomEngine
+    {
+        public int TensorDistillationKlCrossEntropy<T>(int a, int b, int c, int d, int e, int f)
+            => a + b + c + d + e + f;
+    }
+
+    private sealed class IncompatibleSignatureCustomEngine : CpuEngine
+    {
+        public int TensorDistillationKlCrossEntropy<T>(int a, int b, int c, int d, int e, int f)
+            => a + b + c + d + e + f;
+    }
+
+    private sealed class CapturingTraceListener : TraceListener
+    {
+        public List<string> Messages { get; } = new();
+
+        public override void Write(string? message)
+        {
+            if (message is not null) Messages.Add(message);
+        }
+
+        public override void WriteLine(string? message)
+        {
+            if (message is not null) Messages.Add(message);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResolveTeacherForward_RestoresCallerTeacherTrainingModeAfterBuildAndAfterFailure(bool eagerMode)
+    {
+        const int rows = 4;
+        const int inputDim = 6;
+        const int hiddenDim = 8;
+        const int numClasses = 4;
+
+        var x = new Tensor<float>(new[] { rows, inputDim });
+        var y = new Tensor<float>(new[] { rows, numClasses });
+        for (int r = 0; r < rows; r++)
+        {
+            y[r, r % numClasses] = 1.0f;
+            for (int d = 0; d < inputDim; d++) x[r, d] = 0.1f * (r + d + 1);
+        }
+
+        var (teacher, teacherHidden) = CreateSeededStudentWithCounter(inputDim, hiddenDim, numClasses, seed: 11);
+        var (student, _) = CreateSeededStudentWithCounter(inputDim, hiddenDim, numClasses, seed: 22);
+        var opt = CreateMatchedAdamW(student, lr: 0.01, maxIterations: 1);
+
+        teacher.SetTrainingMode(true);
+        teacherHidden.ResetCounts();
+        Assert.True(teacher.IsTrainingMode);
+
+        var kdOptions = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+        {
+            TeacherModel = teacher,
+            Temperature = 2.0,
+            Alpha = 0.3,
+            BatchSize = 2,
+            Epochs = 1,
+            FreezeTeacher = true,
+            ValidateAfterEpoch = false,
+        };
+
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(opt)
+            .ConfigureDataSplitter(new PreSplitTestDataSplitter(x, y))
+            .ConfigureKnowledgeDistillation(kdOptions);
+        if (eagerMode)
+        {
+            builder = builder.ConfigureCompilation(CompilationOptions.Eager);
+        }
+
+        _ = await builder.BuildAsync(x, y);
+
+        Assert.True(teacher.IsTrainingMode, "Expected frozen teacher IsTrainingMode=true to be restored after KD BuildAsync.");
+        Assert.Equal(0, teacherHidden.TrainingModeForwardCount);
+        Assert.True(teacherHidden.EvalModeForwardCount > 0);
+
+        var (badStudent, _) = CreateSeededStudentWithCounter(inputDim, hiddenDim, numClasses + 2, seed: 33);
+        var badOpt = CreateMatchedAdamW(badStudent, lr: 0.01, maxIterations: 1);
+        var badBuilder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(badStudent)
+            .ConfigureOptimizer(badOpt)
+            .ConfigureDataSplitter(new PreSplitTestDataSplitter(x, new Tensor<float>(new[] { rows, numClasses + 2 })))
+            .ConfigureKnowledgeDistillation(kdOptions);
+        if (eagerMode)
+        {
+            badBuilder = badBuilder.ConfigureCompilation(CompilationOptions.Eager);
+        }
+
+        await Assert.ThrowsAnyAsync<Exception>(() => badBuilder.BuildAsync(x, new Tensor<float>(new[] { rows, numClasses + 2 })));
+        Assert.True(teacher.IsTrainingMode, "Expected frozen teacher IsTrainingMode=true to be restored when KD throws.");
+    }
+
+    [Fact]
+    public void DerivedStrategies_DefaultToMatrixOverridesAndHonorCustomPenalty()
+    {
+        var baseLoss = new DistillationLoss<double>(temperature: 2.0, alpha: 0.3);
+        var derivedLoss = new PenaltyDistillationLoss(penaltyScale: 5.0, temperature: 2.0, alpha: 0.3);
+
+        Assert.True(baseLoss.SupportsTensorExecution);
+        Assert.False(derivedLoss.SupportsTensorExecution);
+
+        var student = new Tensor<double>(new double[] { 2.0, -1.0 }, new[] { 1, 2 });
+        var teacher = new Tensor<double>(new double[] { 0.5, 0.25 }, new[] { 1, 2 });
+        var baseAdapter = new DistillationLossAdapter<double>(baseLoss);
+        var derivedAdapter = new DistillationLossAdapter<double>(derivedLoss);
+
+        double matrixBaseVal = baseLoss.ComputeLoss(student.ToMatrix(), teacher.ToMatrix());
+        double baseVal = baseAdapter.CalculateBatchLoss(student, teacher);
+        double derivedVal = derivedAdapter.CalculateBatchLoss(student, teacher);
+        Assert.True(Math.Abs((derivedVal - matrixBaseVal) - 10.0) < 1e-12,
+            $"Expected exact derived penalty +10.0 over Matrix base loss, got delta={derivedVal - matrixBaseVal:F12}");
+        Assert.True(Math.Abs((derivedVal - baseVal) - 10.0) < 1e-7,
+            $"Expected derived penalty +10.0 over Tensor base adapter loss within KL epsilon, got delta={derivedVal - baseVal:F9}");
+
+        Tensor<double> tapeLoss;
+        IReadOnlyDictionary<Tensor<double>, Tensor<double>> grads;
+        using (var tape = new GradientTape<double>())
+        {
+            tapeLoss = derivedAdapter.ComputeTapeLoss(student, teacher);
+            grads = tape.ComputeGradients(tapeLoss, new[] { student });
+        }
+        Assert.True(Math.Abs(tapeLoss.GetFlat(0) - derivedVal) < 1e-9);
+        var baseGrad = baseLoss.ComputeGradient(student.ToMatrix(), teacher.ToMatrix());
+        Assert.True(Math.Abs((grads[student][0, 0] - baseGrad[0, 0]) - 5.0) < 1e-9);
+    }
+
+    [Fact]
+    public void ExtremeSubfloatTemperatureAndLargeCosineRows_RemainFiniteViaWidePrecision()
+    {
+        var student = new Matrix<float>(1, 2);
+        student[0, 0] = 0f;
+        student[0, 1] = float.Epsilon;
+        var teacher = new Matrix<float>(1, 2);
+        var labels = new Matrix<float>(1, 2);
+        labels[0, 1] = 1f;
+
+        var tinyTempHard = new DistillationLoss<float>(temperature: 1e-46, alpha: 1.0);
+        float hardLoss = tinyTempHard.ComputeLoss(student, teacher, labels);
+        var hardGrad = tinyTempHard.ComputeGradient(student, teacher, labels);
+        Assert.False(float.IsNaN(hardLoss) || float.IsInfinity(hardLoss));
+        Assert.False(float.IsNaN(hardGrad[0, 0]) || float.IsNaN(hardGrad[0, 1]));
+
+        var tinyTempMixed = new DistillationLoss<float>(temperature: 1e-46, alpha: 0.3);
+        float mixedLoss = tinyTempMixed.ComputeLoss(student, teacher, labels);
+        var mixedGrad = tinyTempMixed.ComputeGradient(student, teacher, labels);
+        Assert.False(float.IsNaN(mixedLoss) || float.IsInfinity(mixedLoss));
+        Assert.False(float.IsNaN(mixedGrad[0, 0]) || float.IsInfinity(mixedGrad[0, 0]));
+        Assert.False(float.IsNaN(mixedGrad[0, 1]) || float.IsInfinity(mixedGrad[0, 1]));
+
+        var helperSoft = DistillationHelper<float>.SoftmaxRows(student, temperature: 1e-46);
+        Assert.False(float.IsNaN(helperSoft[0, 0]) || float.IsNaN(helperSoft[0, 1]));
+
+        var rowA = new Tensor<float>(new float[] { 1e20f }, new[] { 1, 1 });
+        var rowB = new Tensor<float>(new float[] { 1f }, new[] { 1, 1 });
+        var cos = DistillationHelper<float>.CosineSimilarityMatrix(rowA, rowB);
+        Assert.True(Math.Abs(cos[0, 0] - 1.0f) < 1e-6f, $"Expected cosine 1.0f for [1e20f] vs [1f], got {cos[0, 0]}");
+    }
+
+    [Fact]
+    public void AdapterPreparedSlotScope_AndPreExtractedTeacherWidthValidation_EnforceInvariants()
+    {
+        var (net, _) = CreateSeededStudentWithCounter(inputDim: 4, hiddenDim: 6, numClasses: 3, seed: 77);
+        var opt = CreateMatchedAdamW(net, lr: 0.01, maxIterations: 2);
+        var adapter = new DistillationLossAdapter<float>(new DistillationLoss<float>(temperature: 2.0, alpha: 0.8));
+
+        var x = new Tensor<float>(new float[] { 0.2f, -0.1f, 0.4f, 0.3f }, new[] { 1, 4 });
+        var teacher = new Tensor<float>(new float[] { 1.0f, -0.5f, 0.2f }, new[] { 1, 3 });
+        adapter.CurrentTrueLabelIndices = new Tensor<int>(new[] { 0 }, new[] { 1 });
+
+        using (TensorCodecOptions.Push(new TensorCodecOptions { EnableCompilation = true }))
+        {
+            _ = net.TrainDistillationBatch(x, teacher, adapter, opt);
+        }
+
+        // Outside TrainDistillationBatch, changing CurrentTrueLabelIndices to class 1 must take effect immediately on ComputeTapeLoss.
+        var studentOut = new Tensor<float>(new float[] { 3.0f, -2.0f, 0.0f }, new[] { 1, 3 });
+        adapter.CurrentTrueLabelIndices = new Tensor<int>(new[] { 1 }, new[] { 1 });
+        float tapeLossClass1 = adapter.ComputeTapeLoss(studentOut, teacher).GetFlat(0);
+        float batchLossClass1 = adapter.CalculateBatchLoss(studentOut, teacher);
+        Assert.True(Math.Abs(tapeLossClass1 - batchLossClass1) < 1e-6f,
+            $"Direct ComputeTapeLoss ({tapeLossClass1:F7}) disagreed with CalculateBatchLoss ({batchLossClass1:F7}) after step scope exited.");
+
+        // Mismatched pre-extracted teacher outputClasses (2 vs student 3) must throw on both ComputeTapeLoss and CalculateBatchLoss.
+        var sparseAdapter = new DistillationLossAdapter<float>(
+            new SparseTopKTailBucketDistillationStrategy<float>(topK: 1, temperature: 2.0, alpha: 0.0));
+        sparseAdapter.SetPreExtractedSparseTeacherTargets(new Tensor<int>(new[] { 0 }, new[] { 1, 1 }), outputClasses: 2);
+        var compactProbs = new Tensor<float>(new float[] { 0.7f }, new[] { 1, 1 });
+        Assert.Throws<ArgumentException>(() => sparseAdapter.ComputeTapeLoss(studentOut, compactProbs));
+        Assert.Throws<ArgumentException>(() => sparseAdapter.CalculateBatchLoss(studentOut, compactProbs));
+    }
+
+    [Fact]
+    public void MatrixFallback_PreservesScalarLossWithoutCancellationKeepsOneClassIndicesAndValidatesTeacherAxis()
+    {
+        var stressDouble = new MagnitudeStressMatrixStrategy<double>(fixedLoss: 1.0);
+        var hugeDoubleStu = new Tensor<double>(new double[] { Math.Pow(2.0, 54) }, new[] { 1, 1 });
+        var zeroDoubleTea = new Tensor<double>(new double[] { 0.0 }, new[] { 1, 1 });
+        var oneClassIdx = new Tensor<int>(new[] { 0 }, new[] { 1 });
+
+        Tensor<double> strategyLossD;
+        IReadOnlyDictionary<Tensor<double>, Tensor<double>> gradsD;
+        using (var tape = new GradientTape<double>())
+        {
+            strategyLossD = stressDouble.ComputeLossTensor(hugeDoubleStu, zeroDoubleTea, trueLabelsBatch: null, trueLabelIndices: oneClassIdx);
+            gradsD = tape.ComputeGradients(strategyLossD, new[] { hugeDoubleStu });
+        }
+        Assert.Equal(1.0, strategyLossD.GetFlat(0));
+        Assert.Equal(1.0, gradsD[hugeDoubleStu][0, 0]);
+        Assert.NotNull(stressDouble.LastReceivedLabels);
+        Assert.Equal(1, stressDouble.LastReceivedLabels.Rows);
+        Assert.Equal(1, stressDouble.LastReceivedLabels.Columns);
+        Assert.Equal(1.0, stressDouble.LastReceivedLabels[0, 0]);
+
+        var stressFloat = new MagnitudeStressMatrixStrategy<float>(fixedLoss: 1.0f);
+        var floatAdapter = new DistillationLossAdapter<float>(stressFloat)
+        {
+            CurrentTrueLabelIndices = oneClassIdx,
+        };
+        var hugeFloatStu = new Tensor<float>(new float[] { 100_000_000f }, new[] { 1, 1 });
+        var zeroFloatTea = new Tensor<float>(new float[] { 0f }, new[] { 1, 1 });
+        Tensor<float> adapterLossF;
+        IReadOnlyDictionary<Tensor<float>, Tensor<float>> gradsF;
+        using (var tape = new GradientTape<float>())
+        {
+            adapterLossF = floatAdapter.ComputeTapeLoss(hugeFloatStu, zeroFloatTea);
+            gradsF = tape.ComputeGradients(adapterLossF, new[] { hugeFloatStu });
+        }
+        Assert.Equal(1.0f, adapterLossF.GetFlat(0));
+        Assert.Equal(1.0f, gradsF[hugeFloatStu][0, 0]);
+        Assert.NotNull(stressFloat.LastReceivedLabels);
+        Assert.Equal(1.0f, stressFloat.LastReceivedLabels[0, 0]);
+
+        var stu2x3 = new Tensor<double>(new double[6], new[] { 2, 3 });
+        var tea3x2 = new Tensor<double>(new double[6], new[] { 3, 2 });
+        Assert.Throws<ArgumentException>(() => stressDouble.ComputeLossTensor(stu2x3, tea3x2));
+
+        var stu2x1x3 = new Tensor<double>(new double[6], new[] { 2, 1, 3 });
+        var tea2x3 = new Tensor<double>(new double[6], new[] { 2, 3 });
+        Assert.Equal(1.0, stressDouble.ComputeLossTensor(stu2x1x3, tea2x3).GetFlat(0));
+    }
+
+    [Fact]
+    public void EngineBridge_TargetPrecedenceGraphCaptureHalfGradientsAndInheritedCustomBinding()
+    {
+        var stu = new Tensor<float>(new float[] { 2.0f, -1.0f }, new[] { 1, 2 });
+        var tea = new Tensor<float>(new float[] { 0.0f, 0.0f }, new[] { 1, 2 });
+        var denseClass0 = new Tensor<float>(new float[] { 1.0f, 0.0f }, new[] { 1, 2 });
+        var indexClass1 = new Tensor<int>(new[] { 1 }, new[] { 1 });
+
+        var mockEngine = new MockFusedDistillationEngine();
+        float fusedLoss = DistillationTensorEngineBridge<float>.DistillationKlCrossEntropy(
+            mockEngine, stu, tea, trueTargets: denseClass0, trueTargetIndices: indexClass1, temperature: 2.0, alpha: 1.0).GetFlat(0);
+        float fallbackLoss = DistillationTensorEngineBridge<float>.DistillationKlCrossEntropyFallback(
+            new CpuEngine(), stu, tea, trueTargets: denseClass0, trueTargetIndices: indexClass1,
+            rows: 1, cols: 2, temperature: 2.0, effectiveAlpha: 1.0, hasLabels: true).GetFlat(0);
+        float indexOnlyLoss = DistillationTensorEngineBridge<float>.DistillationKlCrossEntropyFallback(
+            new CpuEngine(), stu, tea, trueTargets: null, trueTargetIndices: indexClass1,
+            rows: 1, cols: 2, temperature: 2.0, effectiveAlpha: 1.0, hasLabels: true).GetFlat(0);
+
+        Assert.True(Math.Abs(fusedLoss - fallbackLoss) < 1e-6f,
+            $"Fused loss ({fusedLoss:F7}) disagreed with fallback loss ({fallbackLoss:F7}) when both targets supplied.");
+        Assert.True(Math.Abs(fusedLoss - indexOnlyLoss) < 1e-6f);
+
+        var soleFloatIndex = new Tensor<float>(new float[] { 1.0f }, new[] { 1 });
+        ICompiledPlan<float> plan;
+        using (var scope = GraphMode.Enable())
+        {
+            var graphLoss = DistillationTensorEngineBridge<float>.DistillationKlCrossEntropy(
+                mockEngine, stu, tea, trueTargets: soleFloatIndex, trueTargetIndices: null, temperature: 2.0, alpha: 1.0);
+            plan = scope.CompileInference(graphLoss);
+        }
+        float replayedGraphLoss = plan.Execute().GetFlat(0);
+        plan.Dispose();
+        Assert.True(Math.Abs(replayedGraphLoss - indexOnlyLoss) < 1e-6f,
+            $"GraphMode capture dropped sole Tensor<float> class index: got {replayedGraphLoss:F7}, expected {indexOnlyLoss:F7}");
+
+        var halfOps = MathHelper.GetNumericOperations<Half>();
+        var halfStu = new Tensor<Half>(new[] { halfOps.One, halfOps.Zero }, new[] { 1, 2 });
+        var halfTea = new Tensor<Half>(new[] { halfOps.Zero, halfOps.One }, new[] { 1, 2 });
+        var halfKd = new DistillationLoss<Half>(temperature: 2.0, alpha: 0.0);
+
+        IReadOnlyDictionary<Tensor<Half>, Tensor<Half>> halfGrads;
+        using (var halfTape = new GradientTape<Half>())
+        {
+            var halfLoss = halfKd.ComputeLossTensor(halfStu, halfTea);
+            halfGrads = halfTape.ComputeGradients(halfLoss, new[] { halfStu });
+        }
+        Assert.True(halfGrads.ContainsKey(halfStu), "Expected non-missing Half student gradient from DistillationLoss<Half>.");
+        Assert.True(Math.Abs(halfOps.ToDouble(halfGrads[halfStu][0, 0])) > 1e-2,
+            $"Expected non-zero Half student gradient [0,0], got {halfOps.ToDouble(halfGrads[halfStu][0, 0])}");
+        Assert.True(Math.Abs(halfOps.ToDouble(halfGrads[halfStu][0, 1])) > 1e-2,
+            $"Expected non-zero Half student gradient [0,1], got {halfOps.ToDouble(halfGrads[halfStu][0, 1])}");
+
+        var halfRule = new LayerwiseDistillationCreditRule<Half>(
+            teacherHidden: _ => new[] { new Tensor<Half>(new[] { 1, 2 }) },
+            teacherLogits: _ => halfTea,
+            kdAlpha: 1.0,
+            temperature: 2.0);
+        var halfStep = new LocalObjectiveStep<Half>(
+            input: new Tensor<Half>(new[] { 1, 2 }),
+            target: halfTea,
+            engine: AiDotNetEngine.Current,
+            readout: x => x,
+            loss: (p, _) => new Tensor<Half>(Array.Empty<int>(), new Vector<Half>(new[] { halfOps.Zero })),
+            hiddenLayerCount: 1);
+        IReadOnlyDictionary<Tensor<Half>, Tensor<Half>> halfRuleGrads;
+        using (var halfTape = new GradientTape<Half>())
+        {
+            var obj = halfRule.BuildOutputObjective(halfStep, halfStu, new Tensor<Half>(Array.Empty<int>(), new Vector<Half>(new[] { halfOps.Zero })));
+            Assert.NotNull(obj);
+            halfRuleGrads = halfTape.ComputeGradients(obj, new[] { halfStu });
+        }
+        Assert.True(Math.Abs(halfOps.ToDouble(halfRuleGrads[halfStu][0, 0])) > 1e-2,
+            "Expected non-zero Half gradient from LayerwiseDistillationCreditRule.BuildOutputObjective.");
+
+        var derivedEngine = new DerivedShadowingCustomEngine();
+        _ = DistillationTensorEngineBridge<float>.DistillationKlCrossEntropy(derivedEngine, stu, tea, temperature: 2.0, alpha: 0.0);
+        Assert.Equal(1, derivedEngine.InheritedKlCalls);
+
+        var listener = new CapturingTraceListener();
+        Trace.Listeners.Add(listener);
+        try
+        {
+            var badEngine = new IncompatibleSignatureCustomEngine();
+            float badFallback = DistillationTensorEngineBridge<float>.DistillationKlCrossEntropy(badEngine, stu, tea, temperature: 2.0, alpha: 0.0).GetFlat(0);
+            Assert.False(float.IsNaN(badFallback));
+            Assert.Contains(listener.Messages, m => m.Contains("IncompatibleSignatureCustomEngine.TensorDistillationKlCrossEntropy"));
+        }
+        finally
+        {
+            Trace.Listeners.Remove(listener);
+        }
+    }
+
+    [Fact]
+    public void HybridStrategy_ClonesConfiguredArraysAndResolvesChildLabelsWhenOuterAlphaIsZero()
+    {
+        var childTensor = new DistillationLoss<float>(temperature: 2.0, alpha: 1.0);
+        var inputEntries = new (IDistillationStrategy<float> Strategy, double Weight)[]
+        {
+            (childTensor, 1.0),
+        };
+        var hybrid = new HybridDistillationStrategy<float>(inputEntries, temperature: 2.0, alpha: 0.0);
+        Assert.True(hybrid.SupportsTensorExecution);
+
+        inputEntries[0] = (new MagnitudeStressMatrixStrategy<float>(99f), 1.0);
+        var exported = hybrid.GetStrategies();
+        exported[0] = (new MagnitudeStressMatrixStrategy<float>(99f), 1.0);
+
+        var uniformStu = new Tensor<float>(new float[] { 0f, 0f }, new[] { 1, 2 });
+        var uniformTea = new Tensor<float>(new float[] { 0f, 0f }, new[] { 1, 2 });
+        var adapter = new DistillationLossAdapter<float>(hybrid)
+        {
+            CurrentTrueLabelIndices = new Tensor<int>(new[] { 1 }, new[] { 1 }),
+        };
+
+        Tensor<float> loss;
+        IReadOnlyDictionary<Tensor<float>, Tensor<float>> grads;
+        using (var tape = new GradientTape<float>())
+        {
+            loss = adapter.ComputeTapeLoss(uniformStu, uniformTea);
+            grads = tape.ComputeGradients(loss, new[] { uniformStu });
+        }
+
+        float expectedCe = (float)Math.Log(2.0);
+        Assert.True(Math.Abs(loss.GetFlat(0) - expectedCe) < 1e-5f,
+            $"Expected child Alpha=1 hard CE {expectedCe:F6} despite outer Alpha=0, got {loss.GetFlat(0):F6}");
+        Assert.True(Math.Abs(grads[uniformStu][0, 0] - 0.5f) < 1e-5f);
+        Assert.True(Math.Abs(grads[uniformStu][0, 1] + 0.5f) < 1e-5f);
+    }
+
+    [Fact]
+    public void SparseTopKTailAndLayerwiseCredit_ValidateInputsHandleExtremeLogitsAndPreserveReadoutScale()
+    {
+        var sparseF = new SparseTopKTailBucketDistillationStrategy<float>(topK: 1, temperature: 1.0, alpha: 0.0);
+
+        var stu3 = new Tensor<float>(new float[] { 0.1f, 0.2f, 0.3f }, new[] { 1, 3 });
+        var tea2 = new Tensor<float>(new float[] { 1.0f, -1.0f }, new[] { 1, 2 });
+        Assert.Throws<ArgumentException>(() => sparseF.ComputeLossTensor(stu3, tea2));
+
+        var sparse2 = new SparseTopKTailBucketDistillationStrategy<float>(topK: 2, temperature: 2.0, alpha: 0.0);
+        var dupProbs = new Tensor<float>(new float[] { 0.3f, 0.2f }, new[] { 1, 2 });
+        var dupIdx = new Tensor<int>(new[] { 0, 0 }, new[] { 1, 2 });
+        Assert.Throws<ArgumentException>(() => sparse2.ComputeLossFromSparseTargetsTensor(stu3, dupProbs, dupIdx));
+
+        var validProbs = new Tensor<float>(new float[] { 0.3f, 0.2f }, new[] { 1, 2 });
+        var validIdx = new Tensor<int>(new[] { 0, 1 }, new[] { 1, 2 });
+        using (var scope = GraphMode.Enable())
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+                sparse2.ComputeLossFromSparseTargetsTensor(stu3, validProbs, validIdx));
+        }
+
+        var extremeStu = new Matrix<float>(1, 2);
+        extremeStu[0, 0] = float.MaxValue;
+        extremeStu[0, 1] = -float.MaxValue;
+        var topIdx0 = new Tensor<int>(new[] { 0 }, new[] { 1, 1 });
+        var topProb075 = new Matrix<float>(1, 1);
+        topProb075[0, 0] = 0.75f;
+
+        var extremeGrad = sparseF.ComputeGradientFromSparseTargets(extremeStu, topIdx0, topProb075);
+        Assert.False(float.IsNaN(extremeGrad[0, 0]) || float.IsInfinity(extremeGrad[0, 0]));
+        Assert.False(float.IsNaN(extremeGrad[0, 1]) || float.IsInfinity(extremeGrad[0, 1]));
+        Assert.True(Math.Abs(extremeGrad[0, 0] - 0.25f) < 1e-5f, $"Expected +0.25f grad[0,0], got {extremeGrad[0, 0]}");
+        Assert.True(Math.Abs(extremeGrad[0, 1] + 0.25f) < 1e-5f, $"Expected -0.25f grad[0,1], got {extremeGrad[0, 1]}");
+
+        var halfOps = MathHelper.GetNumericOperations<Half>();
+        var sparseHalf = new SparseTopKTailBucketDistillationStrategy<Half>(topK: 2, temperature: 1.0, alpha: 0.0);
+        var halfStuMat = new Matrix<Half>(1, 3);
+        var halfIdx = new Tensor<int>(new[] { 0, 1 }, new[] { 1, 2 });
+        var halfProbsMat = new Matrix<Half>(1, 2);
+        halfProbsMat[0, 0] = halfOps.One;
+        halfProbsMat[0, 1] = halfOps.FromDouble(Math.Pow(2.0, -22));
+
+        Half halfLossVal = sparseHalf.ComputeLossFromSparseTargets(halfStuMat, halfIdx, halfProbsMat);
+        var halfGradMat = sparseHalf.ComputeGradientFromSparseTargets(halfStuMat, halfIdx, halfProbsMat);
+        Assert.False(halfOps.IsNaN(halfLossVal));
+        Assert.False(halfOps.IsNaN(halfGradMat[0, 0]));
+
+        var uniformPredD = new Tensor<double>(new double[] { 0.0, 0.0 }, new[] { 1, 2 });
+        var uniformTeaD = new Tensor<double>(new double[] { 0.0, 0.0 }, new[] { 1, 2 });
+        var creditRuleD = new LayerwiseDistillationCreditRule<double>(
+            teacherHidden: _ => new[] { new Tensor<double>(new[] { 1, 2 }) },
+            teacherLogits: _ => uniformTeaD,
+            kdAlpha: 1.0,
+            temperature: 2.0);
+        var stepD = new LocalObjectiveStep<double>(
+            input: new Tensor<double>(new[] { 1, 2 }),
+            target: uniformTeaD,
+            engine: AiDotNetEngine.Current,
+            readout: x => x,
+            loss: (p, _) => new Tensor<double>(Array.Empty<int>(), new Vector<double>(new[] { 0.0 })),
+            hiddenLayerCount: 1);
+        var zeroDefaultLoss = new Tensor<double>(Array.Empty<int>(), new Vector<double>(new[] { 0.0 }));
+        var readoutObj = creditRuleD.BuildOutputObjective(stepD, uniformPredD, zeroDefaultLoss);
+        Assert.NotNull(readoutObj);
+        double expectedReadoutScale = 4.0 * Math.Log(2.0);
+        Assert.True(Math.Abs(readoutObj.GetFlat(0) - expectedReadoutScale) < 1e-9,
+            $"Expected LayerwiseDistillationCreditRule readout objective {expectedReadoutScale:F9}, got {readoutObj.GetFlat(0):F9}");
     }
 }

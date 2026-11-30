@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Attributes;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -31,7 +32,7 @@ namespace AiDotNet.Tests.IntegrationTests.Training;
 /// (2) Shared / looped parameter earliest-segment checkpoint gradient accumulation and deferred segment sizing, and
 /// (3) Standalone contiguous (<c>CoversWholeVector</c>) parameter residency and in-place <c>SetParameters</c> / <c>UpdateParameters</c>.
 /// </summary>
-public class StreamingExactGradClipAndCheckpointingTests
+public partial class StreamingExactGradClipAndCheckpointingTests
 {
     private const int InputDim = 6;
     private const int HiddenDim = 8;
@@ -931,4 +932,816 @@ public class StreamingExactGradClipAndCheckpointingTests
                 "SetTrainableParameters outside flat-buffer installation must materialize standalone contiguous tensors.");
         }
     }
+
+    private sealed class FirstSegmentDetachedSharedLayer : DenseLayer<float>
+    {
+        private readonly bool _detachWeightInForward;
+
+        public FirstSegmentDetachedSharedLayer(
+            Tensor<float> sharedWeights,
+            Tensor<float> sharedBias,
+            bool primaryOwner,
+            bool detachWeightInForward)
+            : base(
+                sharedWeights.Shape[1],
+                (IActivationFunction<float>)new TanhActivation<float>(),
+                AiDotNet.Initialization.InitializationStrategies<float>.Eager)
+        {
+            PrimaryOwner = primaryOwner;
+            _ = base.Forward(new Tensor<float>(new[] { 1, sharedWeights.Shape[0] }));
+            SetTrainableParameters(new[] { sharedWeights, sharedBias });
+            _detachWeightInForward = detachWeightInForward;
+        }
+
+        public bool PrimaryOwner { get; }
+
+        public override long ParameterCount => PrimaryOwner ? base.ParameterCount : 0L;
+
+        public override Vector<float> GetParameters()
+            => PrimaryOwner ? base.GetParameters() : new Vector<float>(0);
+
+        protected override Tensor<float> ForwardTraced(Tensor<float> input)
+        {
+            if (!_detachWeightInForward)
+            {
+                return base.ForwardTraced(input);
+            }
+
+            var trainable = GetTrainableParameters();
+            var wStopped = Engine.StopGradient(trainable[0]);
+            var b = Engine.Reshape(trainable[1], new[] { 1, trainable[1].Length });
+            var lin = Engine.TensorAdd(Engine.TensorMatMul(input, wStopped), b);
+            return Engine.Tanh(lin);
+        }
+    }
+
+    [Fact]
+    public void StreamingVsEager_TrailingSingletonOutput_AlignsRank1BatchTargetIdentically()
+    {
+        var rng = RandomHelper.CreateSeededRandom(1616);
+        var x = new Tensor<float>(new[] { BatchSize, InputDim });
+        var yRank1 = new Tensor<float>(new[] { BatchSize });
+        for (int b = 0; b < BatchSize; b++)
+        {
+            for (int d = 0; d < InputDim; d++)
+            {
+                x[new[] { b, d }] = (float)(rng.NextDouble() * 2.0 - 1.0);
+            }
+            yRank1[b] = (float)(rng.NextDouble() * 2.0 - 1.0);
+        }
+
+        static NeuralNetwork<float> CreateSingleOutputNet(int seed)
+        {
+            var r = RandomHelper.CreateSeededRandom(seed);
+            var l0 = CreateSeededDense(InputDim, HiddenDim, new TanhActivation<float>(), r);
+            var l1 = CreateSeededDense(HiddenDim, 1, new IdentityActivation<float>(), r);
+            var arch = new NeuralNetworkArchitecture<float>(
+                inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression,
+                complexity: NetworkComplexity.Simple,
+                inputSize: InputDim,
+                outputSize: 1,
+                layers: new List<ILayer<float>> { l0, l1 });
+            return new NeuralNetwork<float>(arch, lossFunction: new MeanSquaredErrorLoss<float>());
+        }
+
+        using var eagerNet = CreateSingleOutputNet(707);
+        eagerNet.StreamingTraining = StreamingTrainingMode.ForceOff;
+        var eagerSgd = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.05,
+                UseAdaptiveLearningRate = false,
+                EnableGradientClipping = false,
+            });
+        eagerNet.SetBaseTrainOptimizer(eagerSgd);
+        eagerNet.Train(x, yRank1);
+
+        using var streamNet = CreateSingleOutputNet(707);
+        streamNet.StreamingTraining = StreamingTrainingMode.ForceOn;
+        var streamSgd = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.05,
+                UseAdaptiveLearningRate = false,
+                EnableGradientClipping = false,
+            });
+        streamNet.SetBaseTrainOptimizer(streamSgd);
+        streamNet.Train(x, yRank1);
+
+        Assert.True(Math.Abs(eagerNet.GetLastLoss() - streamNet.GetLastLoss()) < 1e-6f,
+            $"Streaming loss ({streamNet.GetLastLoss()}) diverged from eager loss ({eagerNet.GetLastLoss()}) on [B,1] vs [B] target.");
+
+        var eagerParams = eagerNet.GetParameters().ToArray();
+        var streamParams = streamNet.GetParameters().ToArray();
+        for (int i = 0; i < eagerParams.Length; i++)
+        {
+            float diff = Math.Abs(eagerParams[i] - streamParams[i]);
+            Assert.False(float.IsNaN(diff) || float.IsInfinity(diff));
+            Assert.True(diff < 1e-5f, $"Parameter[{i}] mismatch ({diff:E4}) on [B,1] vs [B] target alignment.");
+        }
+    }
+
+    [Fact]
+    public void StagedGradientClipping_LargeFiniteDouble1e200_ScalesDownToMaxNormWithoutOverflow()
+    {
+        var sgd = new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.5,
+                UseAdaptiveLearningRate = false,
+                EnableGradientClipping = true,
+                GradientClippingMethod = GradientClippingMethod.ByNorm,
+                MaxGradientNorm = 1.0,
+            });
+
+        var param = new Tensor<double>(new[] { 1 });
+        param[0] = 10.0;
+        var hugeFiniteGrad = new Tensor<double>(new[] { 1 });
+        hugeFiniteGrad[0] = 1e200;
+
+        var adapter = (AiDotNet.Training.IStagedClippingStreamingOptimizer<double>)sgd.CreateStreamingStepAdapter(
+            StreamingGradientClipMode.ExactStagedGlobalNorm,
+            maxGradNorm: 1.0);
+        adapter.BeginStep();
+        adapter.Apply(param, hugeFiniteGrad);
+        adapter.EndStep();
+
+        Assert.False(double.IsNaN(param[0]) || double.IsInfinity(param[0]));
+        Assert.InRange(Math.Abs(param[0] - 9.5), 0.0, 1e-9);
+    }
+
+    [Fact]
+    public void CheckpointedPersistentTape_TwoForwardsAndOmittedFirstSegmentSharedGrad_MatchesUncheckpointed()
+    {
+        static NeuralNetwork<float> BuildDetachedFirstSegSharedNet(int seed)
+        {
+            var rng = RandomHelper.CreateSeededRandom(seed);
+            var sharedW = new Tensor<float>(new[] { HiddenDim, HiddenDim });
+            var sharedB = new Tensor<float>(new[] { HiddenDim });
+            for (int i = 0; i < sharedW.Length; i++) sharedW[i] = (float)(rng.NextDouble() * 0.4 - 0.2);
+            for (int i = 0; i < sharedB.Length; i++) sharedB[i] = (float)(rng.NextDouble() * 0.1 - 0.05);
+
+            var l0 = CreateSeededDense(InputDim, HiddenDim, new TanhActivation<float>(), rng);
+            var l1 = new FirstSegmentDetachedSharedLayer(sharedW, sharedB, primaryOwner: true, detachWeightInForward: true);
+            var l2 = CreateSeededDense(HiddenDim, HiddenDim, new TanhActivation<float>(), rng);
+            var l3 = new FirstSegmentDetachedSharedLayer(sharedW, sharedB, primaryOwner: false, detachWeightInForward: false);
+            var l4 = CreateSeededDense(HiddenDim, OutputDim, new IdentityActivation<float>(), rng);
+
+            var arch = new NeuralNetworkArchitecture<float>(
+                inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression,
+                complexity: NetworkComplexity.Simple,
+                inputSize: InputDim,
+                outputSize: OutputDim,
+                layers: new List<ILayer<float>> { l0, l1, l2, l3, l4 });
+            return new NeuralNetwork<float>(arch, lossFunction: new MeanSquaredErrorLoss<float>());
+        }
+
+        var dataRng = RandomHelper.CreateSeededRandom(1314);
+        var x1 = new Tensor<float>(new[] { BatchSize, InputDim });
+        var x2 = new Tensor<float>(new[] { BatchSize, InputDim });
+        for (int i = 0; i < x1.Length; i++)
+        {
+            x1[i] = (float)(dataRng.NextDouble() * 2.0 - 1.0);
+            x2[i] = (float)(dataRng.NextDouble() * 2.0 - 1.0);
+        }
+
+        using var refNet = BuildDetachedFirstSegSharedNet(901);
+        using var ckptNet = BuildDetachedFirstSegSharedNet(901);
+        ckptNet.SetGradientCheckpointingSegmentSize(2, autoWhenZero: false);
+
+        var engine = AiDotNetEngine.Current;
+        var refSources = refNet.CollectModelTrainableTensors();
+        var ckptSources = ckptNet.CollectModelTrainableTensors();
+        Assert.Equal(refSources.Count, ckptSources.Count);
+
+        Dictionary<Tensor<float>, Tensor<float>> refGrads;
+        using (var refTape = new GradientTape<float>(new GradientTapeOptions { Persistent = true }))
+        {
+            var y1 = refNet.ForwardForTraining(x1);
+            var y2 = refNet.ForwardForTraining(x2);
+            var sum = engine.ReduceSum(engine.TensorAdd(y1, y2), null);
+            refGrads = refTape.ComputeGradients(sum, refSources);
+        }
+
+        Dictionary<Tensor<float>, Tensor<float>> ckptGrads;
+        using (var ckptTape = new GradientTape<float>(new GradientTapeOptions { Persistent = true }))
+        {
+            var y1 = ckptNet.ForwardForTraining(x1);
+            var y2 = ckptNet.ForwardForTraining(x2);
+            var sum = engine.ReduceSum(engine.TensorAdd(y1, y2), null);
+            ckptGrads = ckptTape.ComputeGradients(sum, ckptSources);
+        }
+
+        var ckptSharedW = ((LayerBase<float>)ckptNet.Layers[1]).GetTrainableParameters()[0];
+        var refSharedW = ((LayerBase<float>)refNet.Layers[1]).GetTrainableParameters()[0];
+        Assert.True(refGrads.ContainsKey(refSharedW));
+        Assert.True(ckptGrads.ContainsKey(ckptSharedW), "First-touch segment omitted shared weight from emission when absent from segGrads.");
+        Assert.Contains(refGrads[refSharedW].ToArray(), v => Math.Abs(v) > 1e-5f);
+
+        for (int s = 0; s < refSources.Count; s++)
+        {
+            var rg = refGrads[refSources[s]].ToArray();
+            var cg = ckptGrads[ckptSources[s]].ToArray();
+            Assert.Equal(rg.Length, cg.Length);
+            for (int i = 0; i < rg.Length; i++)
+            {
+                float d = Math.Abs(rg[i] - cg[i]);
+                Assert.False(float.IsNaN(d) || float.IsInfinity(d));
+                Assert.True(d < 1e-5f, $"Persistent two-forward checkpoint gradient mismatch at param {s}[{i}]: {d:E4}.");
+            }
+        }
+    }
+
+    [Fact]
+    public void NormalizeIncomingTrainableParameters_SharedSliceTieAndCountValidation_PreserveIdentityAndRejectSafely()
+    {
+        var rng = RandomHelper.CreateSeededRandom(2930);
+        var layerA = CreateSeededDense(4, 3, new IdentityActivation<float>(), rng);
+        var layerB = CreateSeededDense(4, 3, new IdentityActivation<float>(), rng);
+
+        var flatBuffer = new ParameterBuffer<float>(new[]
+        {
+            new ParameterLayout(new[] { 4, 3 }),
+            new ParameterLayout(new[] { 3 }),
+            new ParameterLayout(new[] { 3 }),
+        });
+        var views = flatBuffer.CreateAllViews();
+        var sharedWeightSlice = views[0];
+        var biasSliceA = views[1];
+        var biasSliceB = views[2];
+        for (int i = 0; i < sharedWeightSlice.Length; i++)
+        {
+            sharedWeightSlice[i] = i + 1f;
+        }
+
+        ((LayerBase<float>)layerA).SetTrainableParameters(new[] { sharedWeightSlice, biasSliceA });
+        ((LayerBase<float>)layerB).SetTrainableParameters(new[] { sharedWeightSlice, biasSliceB });
+
+        var paramsA = ((LayerBase<float>)layerA).GetTrainableParameters();
+        var paramsB = ((LayerBase<float>)layerB).GetTrainableParameters();
+        Assert.False(DirectGpuTensorEngine.IsFlatParameterView(paramsA[0]));
+        Assert.True(ReferenceEquals(paramsA[0], paramsB[0]),
+            "Shared non-COW slice installed on two layers must normalize to the same standalone Tensor<T> reference.");
+        Assert.False(ReferenceEquals(paramsA[1], paramsB[1]),
+            "Distinct non-COW slices must normalize to distinct standalone Tensor<T> references.");
+
+        var originalWeightRef = paramsA[0];
+        Assert.Throws<ArgumentException>(() => ((LayerBase<float>)layerA).SetTrainableParameters(new[] { sharedWeightSlice }));
+        Assert.True(ReferenceEquals(originalWeightRef, ((LayerBase<float>)layerA).GetTrainableParameters()[0]));
+
+        var trainX = new Tensor<float>(new[] { 1, 4 });
+        for (int i = 0; i < trainX.Length; i++) trainX[i] = 1f;
+        var trainY = new Tensor<float>(new[] { 1, 3 });
+        for (int i = 0; i < trainY.Length; i++) trainY[i] = -5f;
+        _ = AiDotNet.Training.TapeTrainingStep<float>.Step(
+            new ITrainableLayer<float>[] { layerA },
+            trainX,
+            trainY,
+            0.25f,
+            layerA.Forward,
+            (pred, tgt) => new MeanSquaredErrorLoss<float>().ComputeTapeLoss(pred, tgt));
+        Assert.NotEqual(1f, paramsA[0][0]);
+
+        var layerC = CreateSeededDense(4, 3, new IdentityActivation<float>(), rng);
+        ((LayerBase<float>)layerC).SetTrainableParameters(new[] { sharedWeightSlice, biasSliceB });
+        var paramsC = ((LayerBase<float>)layerC).GetTrainableParameters();
+        Assert.False(ReferenceEquals(paramsA[0], paramsC[0]),
+            "Re-installing an un-mutated slice after the previously normalized standalone tensor mutated must allocate a fresh standalone copy.");
+        Assert.Equal(1f, paramsC[0][0], precision: 6);
+        Assert.Equal(2f, paramsC[0][1], precision: 6);
+    }
+
+    [Fact]
+    public void StreamingStepAdapter_SubsetCallbacksAndDuplicateCoalescing_PreserveMomentOrderAcrossCheckpointRoundTrip()
+    {
+        var paramA = new Tensor<float>(new[] { 4 });
+        var paramB = new Tensor<float>(new[] { 7 });
+        for (int i = 0; i < paramA.Length; i++) paramA[i] = 0.2f * (i + 1);
+        for (int i = 0; i < paramB.Length; i++) paramB[i] = -0.15f * (i + 1);
+
+        var gradA = new Tensor<float>(new[] { 4 });
+        var gradB = new Tensor<float>(new[] { 7 });
+        for (int i = 0; i < gradA.Length; i++) gradA[i] = 0.3f + 0.05f * i;
+        for (int i = 0; i < gradB.Length; i++) gradB[i] = -0.25f + 0.04f * i;
+
+        var refAdam = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.02,
+                EnableGradientClipping = false,
+            });
+        var refParamA = paramA.Clone();
+        var refParamB = paramB.Clone();
+        var refDict = new Dictionary<Tensor<float>, Tensor<float>>(TensorReferenceComparer<Tensor<float>>.Instance)
+        {
+            [refParamA] = gradA.Clone(),
+            [refParamB] = gradB.Clone(),
+        };
+        refAdam.Step(new TapeStepContext<float>(new[] { refParamA, refParamB }, refDict, 0f));
+
+        var streamAdam = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.02,
+                EnableGradientClipping = false,
+            });
+        var adapter = (AiDotNet.Training.IStagedClippingStreamingOptimizer<float>)streamAdam.CreateStreamingStepAdapter();
+        adapter.ConfigureStagedClipping(null, 0.0);
+        adapter.RegisterStepParameterOrder(new[] { paramA, paramB });
+        adapter.BeginStep();
+        adapter.Apply(paramB, gradB.Clone());
+        adapter.Apply(paramA, gradA.Clone());
+        adapter.EndStep();
+
+        byte[] payload = streamAdam.Serialize();
+        var resumedAdam = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.02,
+                EnableGradientClipping = false,
+            });
+        resumedAdam.Deserialize(payload);
+
+        var resumedParamA = paramA.Clone();
+        var resumedParamB = paramB.Clone();
+        var step2DictRef = new Dictionary<Tensor<float>, Tensor<float>>(TensorReferenceComparer<Tensor<float>>.Instance)
+        {
+            [refParamA] = gradA.Clone(),
+            [refParamB] = gradB.Clone(),
+        };
+        var step2DictResumed = new Dictionary<Tensor<float>, Tensor<float>>(TensorReferenceComparer<Tensor<float>>.Instance)
+        {
+            [resumedParamA] = gradA.Clone(),
+            [resumedParamB] = gradB.Clone(),
+        };
+        refAdam.Step(new TapeStepContext<float>(new[] { refParamA, refParamB }, step2DictRef, 0f));
+        resumedAdam.Step(new TapeStepContext<float>(new[] { resumedParamA, resumedParamB }, step2DictResumed, 0f));
+
+        for (int i = 0; i < refParamA.Length; i++)
+            Assert.InRange(Math.Abs(refParamA[i] - resumedParamA[i]), 0f, 1e-6f);
+        for (int i = 0; i < refParamB.Length; i++)
+            Assert.InRange(Math.Abs(refParamB[i] - resumedParamB[i]), 0f, 1e-6f);
+
+        var normCheckSgd = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.1,
+                UseAdaptiveLearningRate = false,
+                EnableGradientClipping = false,
+            });
+        normCheckSgd.ComputeGradientNormEveryStep = true;
+        var dupParam = new Tensor<float>(new[] { 1 });
+        dupParam[0] = 5f;
+        var gPos = new Tensor<float>(new[] { 1 }); gPos[0] = 3f;
+        var gNeg = new Tensor<float>(new[] { 1 }); gNeg[0] = -3f;
+        var dupAdapter = (AiDotNet.Training.IStagedClippingStreamingOptimizer<float>)normCheckSgd.CreateStreamingStepAdapter();
+        dupAdapter.ConfigureStagedClipping(null, 0.0);
+        dupAdapter.RegisterStepParameterOrder(new[] { dupParam });
+        dupAdapter.BeginStep();
+        dupAdapter.ApplyBatch(new[] { dupParam, dupParam }, new[] { gPos, gNeg });
+        dupAdapter.EndStep();
+        Assert.Equal(5f, dupParam[0], precision: 6);
+        Assert.Equal(0.0, normCheckSgd.LastStepGradientNorm ?? -1.0, precision: 8);
+    }
+
+    [Fact]
+    public async Task BuilderStreamingMemoryRestore_BfgsResolver_AndBatchNormTwoPassFallback_WorkCleanly()
+    {
+        var (sampleX, sampleY, stackedX, stackedY) = CreateCalmThen50xSpikeDataset(seed: 4455);
+        var loader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
+            sampleX.Length,
+            (idx, _) => Task.FromResult((sampleX[idx], sampleY[idx])),
+            BatchSize);
+
+        using var net = CreateMultiSegmentMlp(seed: 919, maxGradNorm: 0.4);
+        IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(net)
+            .ConfigureOptimizer(CreateOptimizerByName("AdamW", epochs: 1, maxGradNorm: 0.4))
+            .ConfigureDataLoader(loader)
+            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions
+            {
+                Enabled = true,
+                CheckpointEveryNLayers = 1,
+            })
+            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            {
+                Seed = 7,
+                MaxSteps = 1,
+            });
+
+        _ = await builder.BuildAsync();
+        Assert.Equal(1, net.GradientCheckpointingSegmentSize);
+
+        _ = await builder.ConfigureMemoryManagement(null).BuildAsync();
+        Assert.Equal(0, net.GradientCheckpointingSegmentSize);
+
+        var bfgs = new BFGSOptimizer<float, Tensor<float>, Tensor<float>>(null);
+        Assert.False(AiDotNet.Training.StreamingOptimizerResolver<float>.SupportsFullPrecision(bfgs, useStreamingDefaults: false));
+        var resolvedBfgsStream = AiDotNet.Training.StreamingOptimizerResolver<float>.Create(bfgs, false, 1e-3, 0.0, fullPrecision: true);
+        Assert.IsType<AiDotNet.Training.StreamingLBFGS<float>>(resolvedBfgsStream);
+
+        var bnRef = new BatchNormalizationLayer<float>(HiddenDim);
+        var bnCand = new BatchNormalizationLayer<float>(HiddenDim);
+        var rngA = RandomHelper.CreateSeededRandom(333);
+        var rngB = RandomHelper.CreateSeededRandom(333);
+        var bnArchRef = new NeuralNetworkArchitecture<float>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple,
+            inputSize: InputDim, outputSize: OutputDim,
+            layers: new List<ILayer<float>>
+            {
+                CreateSeededDense(InputDim, HiddenDim, new IdentityActivation<float>(), rngA),
+                bnRef,
+                CreateSeededDense(HiddenDim, OutputDim, new IdentityActivation<float>(), rngA),
+            });
+        var bnArchCand = new NeuralNetworkArchitecture<float>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple,
+            inputSize: InputDim, outputSize: OutputDim,
+            layers: new List<ILayer<float>>
+            {
+                CreateSeededDense(InputDim, HiddenDim, new IdentityActivation<float>(), rngB),
+                bnCand,
+                CreateSeededDense(HiddenDim, OutputDim, new IdentityActivation<float>(), rngB),
+            });
+
+        using var bnEagerNet = new NeuralNetwork<float>(bnArchRef, lossFunction: new MeanSquaredErrorLoss<float>());
+        bnEagerNet.StreamingTraining = StreamingTrainingMode.ForceOff;
+        bnEagerNet.SetBaseTrainOptimizer(CreateOptimizerByName("SGD", epochs: 1));
+
+        using var bnTwoPassNet = new NeuralNetwork<float>(bnArchCand, lossFunction: new MeanSquaredErrorLoss<float>());
+        bnTwoPassNet.StreamingTraining = StreamingTrainingMode.ForceOn;
+        bnTwoPassNet.StreamingGradientClipMode = StreamingGradientClipMode.ExactTwoPassCheckpointed;
+        bnTwoPassNet.SetGradientCheckpointingSegmentSize(1, autoWhenZero: false);
+        bnTwoPassNet.SetBaseTrainOptimizer(CreateOptimizerByName("SGD", epochs: 1));
+
+        var batchX = GatherFirstBatch(stackedX);
+        var batchY = GatherFirstBatch(stackedY);
+        bnEagerNet.Train(batchX, batchY);
+        bnTwoPassNet.Train(batchX, batchY);
+        Assert.Equal(StreamingGradientClipMode.ExactStagedGlobalNorm, bnTwoPassNet.LastSelectedStreamingClipMode);
+
+        var refMean = bnRef.GetRunningMean().ToArray();
+        var candMean = bnCand.GetRunningMean().ToArray();
+        for (int i = 0; i < refMean.Length; i++)
+        {
+            Assert.InRange(Math.Abs(refMean[i] - candMean[i]), 0f, 1e-5f);
+        }
+    }
+
+    private static Tensor<float> GatherFirstBatch(Tensor<float> stacked)
+    {
+        int cols = stacked.Shape[1];
+        var slice = new Tensor<float>(new[] { BatchSize, cols });
+        for (int r = 0; r < BatchSize; r++)
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                slice[new[] { r, c }] = stacked[new[] { r, c }];
+            }
+        }
+        return slice;
+    }
+
+    [Fact]
+    public void FoundationRetention_LayerDeferredRecovery_SpikingScope_AndReadonlyGenerator_RegressionsPass()
+    {
+        using var net = new NeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 3, outputSize: 2, layers: new List<ILayer<float>> { new DenseLayer<float>(2) }));
+        var nnBaseType = typeof(NeuralNetworkBase<float>);
+        var beginMethod = nnBaseType.GetMethod("BeginStreamingGradientRetention",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var retainMethod = nnBaseType.GetMethod("RetainStreamingGradient",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var retainedField = nnBaseType.GetField("_retainedStreamingGrads",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        Assert.NotNull(beginMethod);
+        Assert.NotNull(retainMethod);
+        Assert.NotNull(retainedField);
+
+        var source = new Tensor<float>(new[] { 2, 3 });
+        source.Fill(2f);
+        var destination = new Tensor<float>(new[] { 2, 3 });
+        beginMethod?.Invoke(net, null);
+        retainMethod?.Invoke(net, new object[] { destination, source });
+        var retainedDict = retainedField?.GetValue(net) as Dictionary<Tensor<float>, Tensor<float>>;
+        var verifiedDict = retainedDict ?? throw new InvalidOperationException("Expected _retainedStreamingGrads to be non-null.");
+        Assert.True(verifiedDict.ContainsKey(destination));
+        Assert.All(verifiedDict[destination].ToArray(), v => Assert.Equal(2f, v));
+
+        var spiking = new SpikingLayer<float>(2, 2, SpikingNeuronType.LeakyIntegrateAndFire);
+        Assert.Throws<ArgumentException>(() => spiking.UpdateParameters(new Vector<float>(7)));
+        var spkIn = new Tensor<float>(new[] { 2 });
+        spkIn[0] = 1.2f; spkIn[1] = 0.9f;
+        var spkTarget = new Tensor<float>(new[] { 2 });
+        spkTarget[0] = 1f; spkTarget[1] = 0f;
+        for (int step = 0; step < 3; step++)
+        {
+            float stepLoss = AiDotNet.Training.TapeTrainingStep<float>.Step(
+                new ITrainableLayer<float>[] { spiking },
+                spkIn,
+                spkTarget,
+                0.01f,
+                spiking.Forward,
+                (pred, tgt) => new MeanSquaredErrorLoss<float>().ComputeTapeLoss(pred, tgt));
+            Assert.False(float.IsNaN(stepLoss) || float.IsInfinity(stepLoss));
+        }
+
+        var freshGru = new GRULayer<float>(hiddenSize: 2, returnSequences: false);
+        var emptyGruSnapshot = freshGru.GetParameters();
+        Assert.Equal(0, emptyGruSnapshot.Length);
+        freshGru.UpdateParameters(emptyGruSnapshot);
+
+        freshGru.UpdateParameters(new Vector<float>(23));
+        Assert.ThrowsAny<ArgumentException>(() => freshGru.Forward(new Tensor<float>(new[] { 1, 2, 1 })));
+        freshGru.UpdateParameters(new Vector<float>(24));
+        var gruRecovered = freshGru.Forward(new Tensor<float>(new[] { 1, 2, 1 }));
+        Assert.Equal(2, gruRecovered.Length);
+
+        var freshAttn = new AttentionLayer<float>(2, (IActivationFunction<float>?)null);
+        freshAttn.UpdateParameters(new Vector<float>(23));
+        Assert.ThrowsAny<ArgumentException>(() => freshAttn.Forward(new Tensor<float>(new[] { 1, 2, 3 })));
+        var validAttnParams = new Vector<float>(24);
+        for (int i = 0; i < validAttnParams.Length; i++) validAttnParams[i] = 0.1f * (i + 1);
+        freshAttn.UpdateParameters(validAttnParams);
+        var attnInput = new Tensor<float>(new[] { 1, 2, 3 });
+        for (int i = 0; i < attnInput.Length; i++) attnInput[i] = 0.2f * (i + 1);
+        using (var tape = new GradientTape<float>())
+        {
+            var attnOut = freshAttn.Forward(attnInput);
+            var loss = AiDotNetEngine.Current.ReduceSum(attnOut, null);
+            var attnGrads = tape.ComputeGradients(loss, freshAttn.GetTrainableParameters());
+            freshAttn.ScatterParameterGradients(attnGrads);
+        }
+        Assert.Contains(freshAttn.GetParameterGradients().ToArray(), g => Math.Abs(g) > 0f);
+        freshAttn.ClearGradients();
+        Assert.All(freshAttn.GetParameterGradients().ToArray(), g => Assert.Equal(0f, g));
+
+        var backingBuf = new ParameterBuffer<float>(new[]
+        {
+            new ParameterLayout(new[] { 2 }),
+            new ParameterLayout(new[] { 2, 2 }),
+        });
+        var backingViews = backingBuf.CreateAllViews();
+        var readonlyView = backingViews[1];
+        for (int i = 0; i < readonlyView.Length; i++) readonlyView[i] = 0.5f * (i + 1);
+        var roLayer = new ReadonlyViewParameterTestLayer(readonlyView);
+        Assert.Single(roLayer.GetTrainableParameters());
+        roLayer.SetTrainableParameters(roLayer.GetTrainableParameters());
+        Assert.True(ReferenceEquals(roLayer.DirectReadonlyField, roLayer.GetTrainableParameters()[0]));
+    }
+
+    [Fact]
+    public void BfgsStreamingStagedClipping_AndIdempotentEndStep_WorkCleanly()
+    {
+        const double maxNorm = 0.25;
+        const double lr = 0.05;
+        var rng = RandomHelper.CreateSeededRandom(7373);
+        var spikeInput = new Tensor<float>(new[] { BatchSize, InputDim });
+        var spikeTarget = new Tensor<float>(new[] { BatchSize, OutputDim });
+        for (int i = 0; i < spikeInput.Length; i++) spikeInput[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
+        for (int i = 0; i < spikeTarget.Length; i++) spikeTarget[i] = 250.0f;
+
+        using var bfgsModel = CreateMultiSegmentMlp(seed: 8080, maxGradNorm: maxNorm);
+        bfgsModel.StreamingTraining = StreamingTrainingMode.ForceOn;
+        bfgsModel.StreamingGradientClipMode = StreamingGradientClipMode.ExactStagedGlobalNorm;
+        bfgsModel.EnableGradientCheckpointing(segmentSize: 1);
+        var bfgsOpt = new BFGSOptimizer<float, Tensor<float>, Tensor<float>>(
+            null,
+            new BFGSOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = lr,
+                MaxIterations = 1,
+                EnableGradientClipping = false,
+            });
+        bfgsModel.SetBaseTrainOptimizer(bfgsOpt);
+
+        var beforeBfgs = bfgsModel.GetParameters().ToArray();
+        bfgsModel.Train(spikeInput, spikeTarget);
+        var afterBfgs = bfgsModel.GetParameters().ToArray();
+
+        double deltaSq = 0.0;
+        for (int i = 0; i < beforeBfgs.Length; i++)
+        {
+            Assert.False(float.IsNaN(afterBfgs[i]) || float.IsInfinity(afterBfgs[i]));
+            double d = afterBfgs[i] - beforeBfgs[i];
+            deltaSq += d * d;
+        }
+        double deltaNorm = Math.Sqrt(deltaSq);
+        Assert.True(deltaNorm > 1e-4, "BFGS streaming step should make a non-trivial clipped update.");
+        Assert.True(deltaNorm <= lr * maxNorm * 1.02,
+            $"BFGS streaming step under ExactStagedGlobalNorm exceeded lr * maxNorm ({lr * maxNorm:F6}): actual deltaNorm = {deltaNorm:F6}.");
+
+        using var lbfgs = new AiDotNet.Training.StreamingLBFGS<float>(learningRate: 0.1);
+        var pLbfgs = new Tensor<float>(new[] { 2 }); pLbfgs[0] = 1f; pLbfgs[1] = 2f;
+        var gLbfgs = new Tensor<float>(new[] { 2 }); gLbfgs[0] = 30f; gLbfgs[1] = 40f;
+        lbfgs.ConfigureStagedClipping(StreamingGradientClipMode.ExactStagedGlobalNorm, maxGradNorm: 5.0);
+        lbfgs.BeginStep();
+        lbfgs.Apply(pLbfgs, gLbfgs);
+        lbfgs.EndStep();
+        float afterFirstEnd0 = pLbfgs[0];
+        float afterFirstEnd1 = pLbfgs[1];
+        lbfgs.EndStep();
+        Assert.Equal(afterFirstEnd0, pLbfgs[0], precision: 6);
+        Assert.Equal(afterFirstEnd1, pLbfgs[1], precision: 6);
+        Assert.Equal(1f - 0.1f * 3f, pLbfgs[0], precision: 4);
+        Assert.Equal(2f - 0.1f * 4f, pLbfgs[1], precision: 4);
+
+        using var cg = new AiDotNet.Training.StreamingConjugateGradient<float>(learningRate: 0.1);
+        var pCg = new Tensor<float>(new[] { 2 }); pCg[0] = 1f; pCg[1] = 2f;
+        var gCg = new Tensor<float>(new[] { 2 }); gCg[0] = 30f; gCg[1] = 40f;
+        cg.ConfigureStagedClipping(StreamingGradientClipMode.ExactStagedGlobalNorm, maxGradNorm: 5.0);
+        cg.BeginStep();
+        cg.Apply(pCg, gCg);
+        cg.EndStep();
+        float cgFirst0 = pCg[0];
+        cg.EndStep();
+        Assert.Equal(cgFirst0, pCg[0], precision: 6);
+        Assert.Equal(1f - 0.1f * 3f, pCg[0], precision: 4);
+
+        Assert.ThrowsAny<ArgumentException>(() =>
+            new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { MaxSteps = -2 }.Validate());
+    }
+
+    private sealed class GroupedClippingTestNetwork : NeuralNetwork<float>
+    {
+        private readonly bool _splitPerLayerGroups;
+
+        public GroupedClippingTestNetwork(
+            NeuralNetworkArchitecture<float> architecture,
+            bool splitPerLayerGroups)
+            : base(architecture, lossFunction: new MeanSquaredErrorLoss<float>())
+        {
+            _splitPerLayerGroups = splitPerLayerGroups;
+        }
+
+        protected override IReadOnlyList<IReadOnlyList<Tensor<float>>>? GradientClippingGroups(
+            IReadOnlyList<Tensor<float>> trainableParameters)
+        {
+            if (!_splitPerLayerGroups)
+            {
+                return new IReadOnlyList<Tensor<float>>[] { trainableParameters };
+            }
+
+            var groups = new List<IReadOnlyList<Tensor<float>>>(Layers.Count);
+            for (int i = 0; i < Layers.Count; i++)
+            {
+                if (Layers[i] is LayerBase<float> lb)
+                {
+                    groups.Add(lb.GetTrainableParameters());
+                }
+            }
+            return groups;
+        }
+    }
+
+    [Fact]
+    public async Task TrainWithTape_CreditRuleMultiGroupClipping_ClipsEachGroupIndependentlyAndSkipsOptimizerGlobalReclip()
+    {
+        const double maxNorm = 1.0;
+        const double lr = 0.1;
+
+        static NeuralNetworkArchitecture<float> CreateTwoLayerArch(int seed)
+        {
+            var r = RandomHelper.CreateSeededRandom(seed);
+            var l0 = CreateSeededDense(InputDim, HiddenDim, new TanhActivation<float>(), r);
+            var l1 = CreateSeededDense(HiddenDim, OutputDim, new IdentityActivation<float>(), r);
+            return new NeuralNetworkArchitecture<float>(
+                inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression,
+                complexity: NetworkComplexity.Simple,
+                inputSize: InputDim,
+                outputSize: OutputDim,
+                layers: new List<ILayer<float>> { l0, l1 });
+        }
+
+        var rng = RandomHelper.CreateSeededRandom(5252);
+        var x = new Tensor<float>(new[] { 8, InputDim });
+        var ySpike = new Tensor<float>(new[] { 8, OutputDim });
+        for (int i = 0; i < x.Length; i++) x[i] = (float)(rng.NextDouble() * 1.6 - 0.8);
+        for (int i = 0; i < ySpike.Length; i++) ySpike[i] = 120.0f;
+
+        using var multiGroupNet = new GroupedClippingTestNetwork(CreateTwoLayerArch(4141), splitPerLayerGroups: true);
+        using var singleGroupFallbackNet = new GroupedClippingTestNetwork(CreateTwoLayerArch(4141), splitPerLayerGroups: false);
+        using var baselineNet = new NeuralNetwork<float>(CreateTwoLayerArch(4141), lossFunction: new MeanSquaredErrorLoss<float>());
+
+        var optMulti = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = lr,
+                MaxIterations = 1,
+                BatchSize = 8,
+                UseAdaptiveLearningRate = false,
+                UseAdaptiveMomentum = false,
+                InitialMomentum = 0.0,
+                EnableGradientClipping = true,
+                GradientClippingMethod = GradientClippingMethod.ByNorm,
+                MaxGradientNorm = maxNorm,
+            });
+        var optSingle = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = lr,
+                MaxIterations = 1,
+                BatchSize = 8,
+                UseAdaptiveLearningRate = false,
+                UseAdaptiveMomentum = false,
+                InitialMomentum = 0.0,
+                EnableGradientClipping = true,
+                GradientClippingMethod = GradientClippingMethod.ByNorm,
+                MaxGradientNorm = maxNorm,
+            });
+        var optBase = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = lr,
+                MaxIterations = 1,
+                BatchSize = 8,
+                UseAdaptiveLearningRate = false,
+                UseAdaptiveMomentum = false,
+                InitialMomentum = 0.0,
+                EnableGradientClipping = true,
+                GradientClippingMethod = GradientClippingMethod.ByNorm,
+                MaxGradientNorm = maxNorm,
+            });
+
+        var beforeMulti = multiGroupNet.GetParameters().ToArray();
+        var beforeSingle = singleGroupFallbackNet.GetParameters().ToArray();
+
+        _ = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(multiGroupNet)
+            .ConfigureCreditRule(AiDotNet.NeuralNetworks.CreditAssignment.CreditRules.DirectFeedbackAlignment<float>(seed: 42))
+            .ConfigureOptimizer(optMulti)
+            .BuildAsync(x, ySpike);
+
+        _ = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(singleGroupFallbackNet)
+            .ConfigureCreditRule(AiDotNet.NeuralNetworks.CreditAssignment.CreditRules.DirectFeedbackAlignment<float>(seed: 42))
+            .ConfigureOptimizer(optSingle)
+            .BuildAsync(x, ySpike);
+
+        _ = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(baselineNet)
+            .ConfigureCreditRule(AiDotNet.NeuralNetworks.CreditAssignment.CreditRules.DirectFeedbackAlignment<float>(seed: 42))
+            .ConfigureOptimizer(optBase)
+            .BuildAsync(x, ySpike);
+
+        var afterMulti = multiGroupNet.GetParameters().ToArray();
+        var afterSingle = singleGroupFallbackNet.GetParameters().ToArray();
+        var afterBase = baselineNet.GetParameters().ToArray();
+
+        int layer0ParamCount = (int)multiGroupNet.Layers[0].ParameterCount;
+        double group0GradNormSq = 0.0;
+        double group1GradNormSq = 0.0;
+        for (int i = 0; i < afterMulti.Length; i++)
+        {
+            double effectiveGrad = (beforeMulti[i] - afterMulti[i]) / lr;
+            if (i < layer0ParamCount) group0GradNormSq += effectiveGrad * effectiveGrad;
+            else group1GradNormSq += effectiveGrad * effectiveGrad;
+        }
+
+        double group0Norm = Math.Sqrt(group0GradNormSq);
+        double group1Norm = Math.Sqrt(group1GradNormSq);
+        double combinedMultiNorm = Math.Sqrt(group0GradNormSq + group1GradNormSq);
+        Assert.InRange(group0Norm, 0.99, 1.01);
+        Assert.InRange(group1Norm, 0.99, 1.01);
+        Assert.True(combinedMultiNorm > 1.35,
+            $"Expected independent 2-group norm sqrt(2) > 1.35 without global re-clip, got {combinedMultiNorm:F6}.");
+
+        // Single-group fallback (GradientClippingGroups count == 1) must match ungrouped global clipping bit-for-bit.
+        double singleGlobalNormSq = 0.0;
+        for (int i = 0; i < afterSingle.Length; i++)
+        {
+            Assert.InRange(Math.Abs(afterSingle[i] - afterBase[i]), 0f, 1e-6f);
+            double effectiveGrad = (beforeSingle[i] - afterSingle[i]) / lr;
+            singleGlobalNormSq += effectiveGrad * effectiveGrad;
+        }
+        Assert.InRange(Math.Sqrt(singleGlobalNormSq), 0.99, 1.01);
+    }
+}
+
+[ElementWiseShape]
+[AutoParameters]
+internal sealed partial class ReadonlyViewParameterTestLayer : LayerBase<float>
+{
+    [TrainableParameter(Role = PersistentTensorRole.Weights)]
+    private readonly Tensor<float> _readonlyWeights;
+
+    public ReadonlyViewParameterTestLayer(Tensor<float> readonlyWeights)
+        : base(new[] { readonlyWeights.Shape[0] }, new[] { readonlyWeights.Shape[1] }, (IActivationFunction<float>)new IdentityActivation<float>())
+    {
+        _readonlyWeights = readonlyWeights;
+    }
+
+    public override bool SupportsTraining => true;
+
+    public Tensor<float> DirectReadonlyField => _readonlyWeights;
+
+    public override void ResetState()
+    {
+    }
+
+    protected override Tensor<float> ForwardTraced(Tensor<float> input)
+        => Engine.TensorMatMul(input, _readonlyWeights);
 }

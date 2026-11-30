@@ -213,6 +213,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             bool disposeScopedTarget = false;
             Tensor<int>? scopedTopIndices = null;
 
+            bool outerCommitted = false;
             try
             {
                 scopedTeacherForward(inputBatch, rawLogits =>
@@ -227,15 +228,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         && sparse.TopK < classes)
                     {
                         var (topProbs, topIndices) = sparse.ExtractTopKTargetsTensor(rawLogits);
+                        bool innerCommitted = false;
                         try
                         {
                             adp.SetPreExtractedSparseTeacherTargets(topIndices, classes);
+                            innerCommitted = true;
                         }
-                        catch
+                        finally
                         {
-                            topIndices.Dispose();
-                            topProbs.Dispose();
-                            throw;
+                            if (!innerCommitted)
+                            {
+                                topIndices.Dispose();
+                                topProbs.Dispose();
+                            }
                         }
 
                         scopedTarget = topProbs;
@@ -248,16 +253,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     scopedTarget = Inference.CompiledNeuralPredictor<T>.ClonePlanOutput(rawLogits);
                     disposeScopedTarget = true;
                 });
-            }
-            catch
-            {
-                scopedTopIndices?.Dispose();
-                if (disposeScopedTarget && scopedTarget is not null && !ReferenceEquals(scopedTarget, inputBatch))
-                {
-                    scopedTarget.Dispose();
-                }
 
-                throw;
+                outerCommitted = true;
+            }
+            finally
+            {
+                if (!outerCommitted)
+                {
+                    scopedTopIndices?.Dispose();
+                    if (disposeScopedTarget && scopedTarget is not null && !ReferenceEquals(scopedTarget, inputBatch))
+                    {
+                        scopedTarget.Dispose();
+                    }
+                }
             }
 
             teacherWarmedUp = true;
@@ -272,26 +280,53 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             bool ownsCompiledLogits = teacherUsesCompiledPlan;
             var directLogits = teacherForward(inputBatch);
             teacherWarmedUp = true;
-            int directClasses = directLogits.Shape.Length > 0
-                ? directLogits.Shape[directLogits.Shape.Length - 1]
-                : directLogits.Length;
-            var directAdapter = adapterFactory(directClasses);
-            if (allowSparsePreExtraction
-                && directAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } directSparse
-                && directSparse.TopK < directClasses)
+            bool disposeDirectLogitsOnAbort = ownsCompiledLogits && !ReferenceEquals(directLogits, inputBatch);
+            try
             {
-                var (topProbs, topIndices) = directSparse.ExtractTopKTargetsTensor(directLogits);
-                if (ownsCompiledLogits && !ReferenceEquals(directLogits, inputBatch) && !ReferenceEquals(directLogits, topProbs))
+                int directClasses = directLogits.Shape.Length > 0
+                    ? directLogits.Shape[directLogits.Shape.Length - 1]
+                    : directLogits.Length;
+                var directAdapter = adapterFactory(directClasses);
+                if (allowSparsePreExtraction
+                    && directAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } directSparse
+                    && directSparse.TopK < directClasses)
+                {
+                    var (topProbs, topIndices) = directSparse.ExtractTopKTargetsTensor(directLogits);
+                    bool sparseCommitted = false;
+                    try
+                    {
+                        if (disposeDirectLogitsOnAbort && !ReferenceEquals(directLogits, topProbs))
+                        {
+                            directLogits.Dispose();
+                        }
+
+                        disposeDirectLogitsOnAbort = false;
+                        directAdapter.SetPreExtractedSparseTeacherTargets(topIndices, directClasses);
+                        sparseCommitted = true;
+                        return (topProbs, directAdapter, true, topIndices);
+                    }
+                    finally
+                    {
+                        if (!sparseCommitted)
+                        {
+                            topIndices.Dispose();
+                            topProbs.Dispose();
+                        }
+                    }
+                }
+
+                directAdapter.ClearPreExtractedSparseTeacherTargets();
+                bool callerDisposes = disposeDirectLogitsOnAbort;
+                disposeDirectLogitsOnAbort = false;
+                return (directLogits, directAdapter, callerDisposes, null);
+            }
+            finally
+            {
+                if (disposeDirectLogitsOnAbort)
                 {
                     directLogits.Dispose();
                 }
-
-                directAdapter.SetPreExtractedSparseTeacherTargets(topIndices, directClasses);
-                return (topProbs, directAdapter, true, topIndices);
             }
-
-            directAdapter.ClearPreExtractedSparseTeacherTargets();
-            return (directLogits, directAdapter, ownsCompiledLogits && !ReferenceEquals(directLogits, inputBatch), null);
         }
 
         using var teacherScope = TensorScope.Begin();
@@ -307,8 +342,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var (topProbs, topIndices) = sparseStrategy.ExtractTopKTargetsTensor(teacherLogits);
             teacherScope.Keep(topProbs);
             teacherScope.Keep(topIndices);
-            resolvedAdapter.SetPreExtractedSparseTeacherTargets(topIndices, outClasses);
-            return (topProbs, resolvedAdapter, true, topIndices);
+            bool sparseCommitted = false;
+            try
+            {
+                resolvedAdapter.SetPreExtractedSparseTeacherTargets(topIndices, outClasses);
+                sparseCommitted = true;
+                return (topProbs, resolvedAdapter, true, topIndices);
+            }
+            finally
+            {
+                if (!sparseCommitted)
+                {
+                    topIndices.Dispose();
+                    topProbs.Dispose();
+                }
+            }
         }
 
         teacherScope.Keep(teacherLogits);

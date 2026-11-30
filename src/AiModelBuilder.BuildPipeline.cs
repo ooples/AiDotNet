@@ -840,20 +840,47 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             var perRow = new Tensor<T>[rows];
-            for (int r = 0; r < rows; r++)
+            var rawPerRow = usesCompiledPlan ? new Tensor<T>[rows] : null;
+            try
             {
-                var rowLogits = forward(SliceLeadingBatch(engine, input, r, 1));
-                perRow[r] = rowLogits.Shape.Length > 1
-                    ? rowLogits
-                    : engine.Reshape(rowLogits, [1, rowLogits.Length]);
-                if (perRow[r].Shape[0] != 1)
+                for (int r = 0; r < rows; r++)
                 {
-                    throw new InvalidOperationException(
-                        $"The distillation teacher returned {perRow[r].Shape[0]} rows of logits for a single input row.");
+                    var rowInput = SliceLeadingBatch(engine, input, r, 1);
+                    var rowLogits = forward(rowInput);
+                    if (rawPerRow is not null && !ReferenceEquals(rowLogits, rowInput) && !ReferenceEquals(rowLogits, input))
+                    {
+                        rawPerRow[r] = rowLogits;
+                    }
+
+                    perRow[r] = rowLogits.Shape.Length > 1
+                        ? rowLogits
+                        : engine.Reshape(rowLogits, [1, rowLogits.Length]);
+                    if (perRow[r].Shape[0] != 1)
+                    {
+                        throw new InvalidOperationException(
+                            $"The distillation teacher returned {perRow[r].Shape[0]} rows of logits for a single input row.");
+                    }
+                }
+
+                return engine.TensorConcatenate(perRow, 0);
+            }
+            finally
+            {
+                if (rawPerRow is not null)
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        var reshaped = perRow[r];
+                        var raw = rawPerRow[r];
+                        if (reshaped is not null && !ReferenceEquals(reshaped, raw) && !ReferenceEquals(reshaped, input))
+                        {
+                            reshaped.Dispose();
+                        }
+
+                        raw?.Dispose();
+                    }
                 }
             }
-
-            return engine.TensorConcatenate(perRow, 0);
         }
 
         Func<Tensor<T>, Tensor<T>> wrappedForward = input =>
@@ -864,6 +891,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (logitRows == rows)
             {
                 return logits;
+            }
+
+            if (usesCompiledPlan && !ReferenceEquals(logits, input))
+            {
+                logits.Dispose();
             }
 
             if (logitRows != 1 || rows == 0)
@@ -905,15 +937,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     // The stacked tensor is created here and only borrowed by the consumer (the dense path clones it,
                     // the sparse path extracts its own top-K tensors), so release it once the consumer returns.
-                    var stacked = StackSingleRowTeacher(input, rows);
-                    try
-                    {
-                        consumer(stacked);
-                    }
-                    finally
-                    {
-                        stacked.Dispose();
-                    }
+                    using var stacked = StackSingleRowTeacher(input, rows);
+                    consumer(stacked);
                 }
             };
 
@@ -3928,10 +3953,33 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // NOT a training-path defect. So there is no need to force transformers off the optimizer
         // path; doing so would forfeit the optimizer's batching / scheduler / early-stop
         // machinery for the plain case.
-        return model is NeuralNetworks.NeuralNetworkBase<T>
-            && typeof(TInput) == typeof(Tensor<T>)
-            && typeof(TOutput) == typeof(Tensor<T>)
-            && (_mixedPrecisionConfig is not null || _memoryConfig is not null);
+        if (model is not NeuralNetworks.NeuralNetworkBase<T>
+            || typeof(TInput) != typeof(Tensor<T>)
+            || typeof(TOutput) != typeof(Tensor<T>)
+            || (_mixedPrecisionConfig is null && _memoryConfig is null))
+        {
+            return false;
+        }
+
+        if (_optimizer is null || _optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>)
+        {
+            return true;
+        }
+
+        bool requiresDirectGradientLoop =
+            _mixedPrecisionConfig is not null
+            || (_memoryConfig is not null && (
+                _memoryConfig.UseGradientCheckpointing
+                || _memoryConfig.RetainLastStepGradients == true));
+        if (requiresDirectGradientLoop)
+        {
+            throw new InvalidOperationException(
+                $"Mixed-precision and gradient-checkpointing memory settings require a gradient-based tensor optimizer " +
+                $"(IGradientBasedOptimizer<{typeof(T).Name}, Tensor<{typeof(T).Name}>, Tensor<{typeof(T).Name}>>), " +
+                $"but '{_optimizer.GetType().Name}' was explicitly configured. Use a gradient-based optimizer or disable those features.");
+        }
+
+        return false;
     }
 
     private int ResolveConfiguredDirectBatchSize(int defaultBatchSize)

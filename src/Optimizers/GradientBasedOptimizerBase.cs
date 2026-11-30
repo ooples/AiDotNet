@@ -887,6 +887,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         Dictionary<Tensor<T>, Tensor<T>> gradients,
         bool canReuseNormInStep = false)
     {
+        if (_gradientsClippedAhead is not null && ReferenceEquals(_gradientsClippedAhead, gradients))
+        {
+            if (GradientOptions.EnableGradientClipping && GradientOptions.GradientClippingMethod == GradientClippingMethod.ByValue)
+            {
+                LayerBase<T>.SnapshotPublishedGradientsBeforeInPlaceWrite(gradients.Values);
+                ApplyTapeValueGradientClipping(new TapeStepContext<T>(parameters, gradients, NumOps.Zero), GradientOptions.MaxGradientValue);
+            }
+            return;
+        }
+
         _clippedAheadNormSq = null;
         _clippedAheadPreClipNormSq = null;
         TapeClipNormThreadCache.LastPreClipNormSq = null;
