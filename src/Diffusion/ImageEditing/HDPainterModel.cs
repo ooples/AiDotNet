@@ -119,9 +119,11 @@ public partial class HDPainterModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "HD-Painter", Version = "1.0",
+            Name = "HD-Painter",
+            Version = "1.0",
             Description = "High-resolution inpainting with Prompt-Aware Introverted Attention (PAIntA)",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "painta-sd15-inpainting");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

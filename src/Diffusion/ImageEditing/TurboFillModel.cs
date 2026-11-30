@@ -56,7 +56,7 @@ namespace AiDotNet.Diffusion.ImageEditing;
 [ModelTask(ModelTask.Inpainting)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("SDXL-Turbo: Adversarial Diffusion Distillation", "https://arxiv.org/abs/2311.17042")]
+[ResearchPaper("SDXL-Turbo: Adversarial Diffusion Distillation", "https://arxiv.org/abs/2311.17042")]
 public partial class TurboFillModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -117,9 +117,11 @@ public partial class TurboFillModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "TurboFill", Version = "1.0",
+            Name = "TurboFill",
+            Version = "1.0",
             Description = "Fast 4-8 step inpainting via adversarial distillation on SDXL",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "sdxl-turbo-inpainting");
         m.SetProperty("base_model", "SDXL Inpainting (distilled)");

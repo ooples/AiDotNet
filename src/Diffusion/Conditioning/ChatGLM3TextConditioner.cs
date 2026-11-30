@@ -74,7 +74,7 @@ public class ChatGLM3TextConditioner<T> : TextConditioningBase<T>
         _numLayersOverride = numLayers;
         _numHeadsOverride = numHeads;
         _numKvHeadsOverride = numKvHeads;
-    
+
         // Build the layer stack here, where this subclass's own fields are set. The base cannot do
         // it: CreateDefaultLayers is abstract and reads subclass state (CLIP reads _variant), so a
         // call from the base constructor would run before those fields exist - which is why the

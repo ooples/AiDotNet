@@ -117,9 +117,11 @@ public partial class BrushEditModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "BrushEdit", Version = "1.0",
+            Name = "BrushEdit",
+            Version = "1.0",
             Description = "LLM-guided automatic mask generation with BrushNet dual-branch inpainting",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "llm-brushnet-sd15-editing");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

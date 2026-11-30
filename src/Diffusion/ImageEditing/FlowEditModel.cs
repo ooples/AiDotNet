@@ -120,9 +120,11 @@ public partial class FlowEditModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "FlowEdit", Version = "1.0",
+            Name = "FlowEdit",
+            Version = "1.0",
             Description = "Inversion-free text-based editing via rectified flow models",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "flux-flow-inversion-editing");
         m.SetProperty("hidden_size", FLUX_HIDDEN_SIZE);

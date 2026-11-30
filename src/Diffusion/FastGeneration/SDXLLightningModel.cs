@@ -99,8 +99,10 @@ public partial class SDXLLightningModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.00085,
-                BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear,
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.ScaledLinear,
                 DefaultInferenceSteps = DEFAULT_STEPS,
                 // Lin et al. 2024, Sec. 4 (Implementation): "For the first 128 -> 32 stage with
                 // MSE loss, we use learning rate 1e-5 with Adam beta1 = 0.9, beta2 = 0.999" --
@@ -140,9 +142,11 @@ public partial class SDXLLightningModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "SDXL Lightning", Version = "1.0",
+            Name = "SDXL Lightning",
+            Version = "1.0",
             Description = "Progressive adversarial distillation for 2-8 step SDXL-quality generation",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "sdxl-progressive-distilled");
         m.SetProperty("base_model", "Stable Diffusion XL");

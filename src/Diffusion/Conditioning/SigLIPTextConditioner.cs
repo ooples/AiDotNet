@@ -66,7 +66,7 @@ public class SigLIPTextConditioner<T> : TextConditioningBase<T>
         _hiddenSizeOverride = hiddenSize;
         _numLayersOverride = numLayers;
         _numHeadsOverride = numHeads;
-    
+
         // Build the layer stack here, where this subclass's own fields are set. The base cannot do
         // it: CreateDefaultLayers is abstract and reads subclass state (CLIP reads _variant), so a
         // call from the base constructor would run before those fields exist - which is why the

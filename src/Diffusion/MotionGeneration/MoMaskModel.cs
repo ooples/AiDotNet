@@ -112,9 +112,14 @@ public partial class MoMaskModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "MoMask", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "MoMask",
+            Version = "1.0",
             Description = "Masked generative modeling for fast parallel 3D motion generation",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "masked-token-motion-generation");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");
         m.SetProperty("motion_dimensions", MOTION_FEATURE_DIM);

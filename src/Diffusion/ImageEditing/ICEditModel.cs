@@ -117,9 +117,11 @@ public partial class ICEditModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "ICEdit", Version = "1.0",
+            Name = "ICEdit",
+            Version = "1.0",
             Description = "In-context learning based image editing without per-task fine-tuning",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "in-context-flux-editing");
         m.SetProperty("hidden_size", ICEDIT_HIDDEN_SIZE);

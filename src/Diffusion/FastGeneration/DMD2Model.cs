@@ -96,8 +96,10 @@ public partial class DMD2Model<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.00085,
-                BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear,
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.ScaledLinear,
                 DefaultInferenceSteps = DEFAULT_STEPS
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
@@ -130,9 +132,11 @@ public partial class DMD2Model<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "DMD2", Version = "2.0",
+            Name = "DMD2",
+            Version = "2.0",
             Description = "Distribution Matching Distillation v2 for single-step generation without GAN discriminator",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "distribution-matching-distillation");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

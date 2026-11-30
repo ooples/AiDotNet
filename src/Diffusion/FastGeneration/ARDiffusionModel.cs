@@ -50,7 +50,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Autoregressive Image Generation without Vector Quantization", "https://arxiv.org/abs/2406.11838")]
+[ResearchPaper("Autoregressive Image Generation without Vector Quantization", "https://arxiv.org/abs/2406.11838")]
 public partial class ARDiffusionModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -90,8 +90,10 @@ public partial class ARDiffusionModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001,
-                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
@@ -124,9 +126,11 @@ public partial class ARDiffusionModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "AR-Diffusion", Version = "1.0",
+            Name = "AR-Diffusion",
+            Version = "1.0",
             Description = "Autoregressive diffusion combining sequential token generation with continuous diffusion",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "autoregressive-diffusion-dit");
         m.SetProperty("guidance_scale", DEFAULT_GUIDANCE);

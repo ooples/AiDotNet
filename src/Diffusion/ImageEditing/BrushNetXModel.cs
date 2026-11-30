@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.ImageEditing;
 [ModelTask(ModelTask.Inpainting)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("BrushNet: A Plug-and-Play Image Inpainting Model with Decomposed Dual-Branch Diffusion", "https://arxiv.org/abs/2403.06976")]
+[ResearchPaper("BrushNet: A Plug-and-Play Image Inpainting Model with Decomposed Dual-Branch Diffusion", "https://arxiv.org/abs/2403.06976")]
 public partial class BrushNetXModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -114,9 +114,11 @@ public partial class BrushNetXModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "BrushNet-X", Version = "1.0",
+            Name = "BrushNet-X",
+            Version = "1.0",
             Description = "SDXL dual-branch inpainting for high-resolution 1024x1024 generation",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "dual-branch-sdxl-inpainting");
         m.SetProperty("base_model", "Stable Diffusion XL");

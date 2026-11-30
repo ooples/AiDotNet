@@ -94,8 +94,10 @@ public partial class InstaFlowModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001,
-                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear,
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear,
                 // InstaFlow paper (Liu et al. 2023): rectified-flow distillation
                 // generates in a single step by design.
                 DefaultInferenceSteps = 1
@@ -130,9 +132,11 @@ public partial class InstaFlowModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "InstaFlow", Version = "1.0",
+            Name = "InstaFlow",
+            Version = "1.0",
             Description = "Single-step generation via rectified flow straightening and one-step distillation",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "rectified-flow-unet");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

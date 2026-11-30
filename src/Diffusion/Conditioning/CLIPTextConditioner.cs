@@ -87,7 +87,7 @@ public partial class CLIPTextConditioner<T> : TextConditioningBase<T>
         _textProjection = new DenseLayer<T>(
             outputSize: GetProjectionDim(options.Variant),
             activationFunction: new IdentityActivation<T>());
-    
+
         // Build the layer stack here, where this subclass's own fields are set. The base cannot do
         // it: CreateDefaultLayers is abstract and reads subclass state (CLIP reads _variant), so a
         // call from the base constructor would run before those fields exist - which is why the
@@ -99,7 +99,7 @@ public partial class CLIPTextConditioner<T> : TextConditioningBase<T>
         // (InputShape[0] = -1 until resolved), so constructing the layer OBJECTS allocates no
         // weights, and a T5-XXL variant still pays for its parameters only at first forward.
         InitializeLayers();
-}
+    }
 
     /// <summary>
     /// Loads a paper-canonical CLIP text conditioner with its real pretrained

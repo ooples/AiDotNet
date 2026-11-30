@@ -119,9 +119,11 @@ public partial class BrushNetModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "BrushNet", Version = "1.0",
+            Name = "BrushNet",
+            Version = "1.0",
             Description = "Dual-branch plug-and-play inpainting with dense per-layer conditioning",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "dual-branch-sd15-inpainting");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

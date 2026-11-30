@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.ImageEditing;
 [ModelTask(ModelTask.Inpainting)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Free-Form Image Inpainting with Gated Convolution", "https://arxiv.org/abs/1806.03589")]
+[ResearchPaper("Free-Form Image Inpainting with Gated Convolution", "https://arxiv.org/abs/1806.03589")]
 public partial class FreeInpaintModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -114,9 +114,11 @@ public partial class FreeInpaintModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "FreeInpaint", Version = "1.0",
+            Name = "FreeInpaint",
+            Version = "1.0",
             Description = "Free-form inpainting with arbitrary mask shapes and mask-aware attention",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "mask-aware-sd15-inpainting");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

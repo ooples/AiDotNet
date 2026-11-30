@@ -46,7 +46,7 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 [ModelTask(ModelTask.TextToImage)]
 [ModelComplexity(ModelComplexity.VeryHigh)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("FLUX.1", "https://blackforestlabs.ai/announcing-black-forest-labs/")]
+[ResearchPaper("FLUX.1", "https://blackforestlabs.ai/announcing-black-forest-labs/")]
 public class FluxDoubleStreamPredictor<T> : MMDiTNoisePredictor<T>
 {
     // FLUX.1 scale: 19 double-stream (joint) + 38 single-stream blocks,

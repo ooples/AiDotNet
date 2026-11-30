@@ -118,9 +118,11 @@ public partial class SDXLInpaintingModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "SDXL Inpainting", Version = "1.0",
+            Name = "SDXL Inpainting",
+            Version = "1.0",
             Description = "SDXL native 1024x1024 mask-based inpainting with 9-channel input",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "sdxl-unet-inpainting");
         m.SetProperty("base_model", "Stable Diffusion XL");

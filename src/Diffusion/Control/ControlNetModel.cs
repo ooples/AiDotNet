@@ -624,9 +624,11 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "ControlNet", Version = "1.0",
+            Name = "ControlNet",
+            Version = "1.0",
             Description = "Spatial conditioning for diffusion models via trainable encoder copy",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "unet-controlnet");
         m.SetProperty("base_model", "Stable Diffusion 1.5");

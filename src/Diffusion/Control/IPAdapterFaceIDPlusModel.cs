@@ -106,7 +106,10 @@ public partial class IPAdapterFaceIDPlusModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.00085, BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.ScaledLinear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
@@ -152,9 +155,11 @@ public partial class IPAdapterFaceIDPlusModel<T> : LatentDiffusionModelBase<T>
     {
         var metadata = new ModelMetadata<T>
         {
-            Name = "IP-Adapter-FaceID-Plus", Version = "1.0",
+            Name = "IP-Adapter-FaceID-Plus",
+            Version = "1.0",
             Description = "Face-identity-preserving image prompt adapter combining FaceID + CLIP embeddings",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         metadata.SetProperty("architecture", "unet-faceid-ip-adapter");
         metadata.SetProperty("base_model", "Stable Diffusion 1.5");

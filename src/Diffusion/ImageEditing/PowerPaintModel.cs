@@ -121,9 +121,11 @@ public partial class PowerPaintModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "PowerPaint", Version = "2.0",
+            Name = "PowerPaint",
+            Version = "2.0",
             Description = "Versatile task-aware inpainting with learnable task prompts on SD2.1",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "task-prompt-sd21-inpainting");
         m.SetProperty("base_model", "Stable Diffusion 2.1");
