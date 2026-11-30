@@ -2046,7 +2046,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Portfolio.DeepPortfolioManager`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Portfolio.DeepPortfolioManager`1::MaxWeight", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Portfolio.GraphAttentionPortfolio`1::CorrelationWindow", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Portfolio.GraphAttentionPortfolio`1::DropoutRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Portfolio.GraphAttentionPortfolio`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Portfolio.GraphAttentionPortfolio`1::LeakyReLUSlope", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Portfolio.GraphAttentionPortfolio`1::VolatilityLookback", OptionSensitivityOutcome.Insensitive },
