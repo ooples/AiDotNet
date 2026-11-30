@@ -5251,6 +5251,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <summary>True once a training step deliberately declined to retain gradients.</summary>
     private bool _gradientSurfaceUnavailable;
 
+    /// <summary>True when gradient retention was requested via <see cref="RetainLastStepGradients"/> but exceeded <see cref="MaxRetainedGradientScalars"/>.</summary>
+    private bool _gradientRetentionExceededCap;
+
     /// <summary>
     /// Published gradients for raw trainable tensors that live outside layers, keyed by the exact
     /// tensor reference exposed through <see cref="GetExtraTrainableTensors"/>.
@@ -5265,16 +5268,16 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
     /// <summary>
     /// Gets or sets whether streaming steps retain a shadow snapshot of per-parameter gradients for post-step
-    /// inspection via <see cref="GetParameterGradients"/>. Defaults to <c>false</c> so streaming training avoids
-    /// allocating an unscoped shadow copy of all parameter gradients every step.
+    /// inspection via <see cref="GetParameterGradients"/>. Configured through <c>AiModelBuilder</c>; defaults to
+    /// <c>false</c> so streaming training avoids allocating an unscoped shadow copy of all parameter gradients every step.
     /// </summary>
-    public bool RetainLastStepGradients { get; set; } = false;
+    internal bool RetainLastStepGradients { get; set; } = false;
 
     /// <summary>
     /// Gets or sets whether streaming and activation-checkpointed training steps drop the GPU activation cache
-    /// at step end when graph capture is not active. Defaults to <c>true</c>.
+    /// at step end when graph capture is not active. Configured through <c>AiModelBuilder</c>; defaults to <c>true</c>.
     /// </summary>
-    public bool DropGpuActivationCacheEachStep { get; set; } = true;
+    internal bool DropGpuActivationCacheEachStep { get; set; } = true;
 
     private void DropGpuActivationCacheForStreamingOrCheckpointing()
     {
@@ -5284,25 +5287,70 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
     }
 
+    private void ClearUnretainedPublicGradientSurface()
+    {
+        _publishedExtraTensorGradients = null;
+        _publishedFlatParameterGradients = null;
+        _hasPublishedParameterGradients = false;
+        ClearPublishedLayerGradientSlices();
+    }
+
+    private void MarkStreamingGradientSurfaceUnavailable(bool exceededCap)
+    {
+        _retainedStreamingGrads = null;
+        _gradientSurfaceUnavailable = true;
+        _gradientRetentionExceededCap = exceededCap;
+        ClearUnretainedPublicGradientSurface();
+    }
+
+    private void ThrowIfGradientSurfaceUnavailable()
+    {
+        if (!_gradientSurfaceUnavailable) return;
+
+        if (_gradientRetentionExceededCap)
+        {
+            throw new NotSupportedException(
+                $"The most recent streaming step opted into gradient retention, but the model's parameter count ({ParameterCount}) exceeds " +
+                $"MaxRetainedGradientScalars ({MaxRetainedGradientScalars}). Raise MaxRetainedGradientScalars only when the model can afford that retention.");
+        }
+
+        throw new NotSupportedException(
+            "The most recent streaming step did not retain per-parameter gradients because RetainLastStepGradients is false. " +
+            "Enable RetainLastStepGradients = true on StreamingTrainingOptions or GradientCheckpointingOptions " +
+            "(and raise MaxRetainedGradientScalars if the model exceeds the scalar cap).");
+    }
+
     /// <summary>
-    /// Opens gradient retention for one streaming step when explicitly opted in via <see cref="RetainLastStepGradients"/>
-    /// and this model is within <see cref="MaxRetainedGradientScalars"/>.
+    /// Opens gradient retention directly when this model is within <see cref="MaxRetainedGradientScalars"/>.
     /// </summary>
     private void BeginStreamingGradientRetention()
     {
-        bool affordable = RetainLastStepGradients && ParameterCount <= MaxRetainedGradientScalars;
+        bool affordable = ParameterCount <= MaxRetainedGradientScalars;
         if (affordable)
         {
             var pool = _retainedStreamingGradsPool
                 ??= new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
             pool.Clear();
             _retainedStreamingGrads = pool;
+            _gradientSurfaceUnavailable = false;
+            _gradientRetentionExceededCap = false;
         }
         else
         {
-            _retainedStreamingGrads = null;
+            MarkStreamingGradientSurfaceUnavailable(exceededCap: true);
         }
-        _gradientSurfaceUnavailable = !affordable;
+    }
+
+    private void BeginStreamingStepGradientPolicy()
+    {
+        if (RetainLastStepGradients)
+        {
+            BeginStreamingGradientRetention();
+        }
+        else
+        {
+            MarkStreamingGradientSurfaceUnavailable(exceededCap: false);
+        }
     }
 
     /// <summary>
@@ -5769,12 +5817,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <inheritdoc />
     internal IEnumerable<(Vector<T>? Vector, int Length)> EnumerateParameterGradientSegments()
     {
-        if (_gradientSurfaceUnavailable)
-        {
-            throw new NotSupportedException(
-                "The most recent streaming step deliberately did not retain its full gradient set. " +
-                "Raise MaxRetainedGradientScalars only when the model can afford that retention.");
-        }
+        ThrowIfGradientSurfaceUnavailable();
 
         var overrideMethod = GetType().GetMethod(nameof(GetParameterGradients), Type.EmptyTypes);
         if (overrideMethod is not null && overrideMethod.DeclaringType != typeof(NeuralNetworkBase<T>))
@@ -5887,12 +5930,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <inheritdoc/>
     public virtual Vector<T> GetParameterGradients()
     {
-        if (_gradientSurfaceUnavailable)
-        {
-            throw new NotSupportedException(
-                "The most recent streaming step deliberately did not retain its full gradient set. " +
-                "Raise MaxRetainedGradientScalars only when the model can afford that retention.");
-        }
+        ThrowIfGradientSurfaceUnavailable();
 
         if (_publishedFlatParameterGradients is not null) return _publishedFlatParameterGradients;
 
@@ -9155,7 +9193,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             },
             InvalidateLayerWeightCaches);
 
-        PublishParameterGradients(grads);
+        if (useStreamingPath && (!RetainLastStepGradients || ParameterCount > MaxRetainedGradientScalars))
+        {
+            MarkStreamingGradientSurfaceUnavailable(exceededCap: RetainLastStepGradients);
+        }
+        else
+        {
+            PublishParameterGradients(grads);
+        }
         if (stepped)
         {
             InvalidateWeightCachesAfterSuccessfulWeightUpdate();
@@ -9276,7 +9321,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         bool useStreamingDefaults)
     {
         bool fullPrecisionStreaming =
-            StreamingTraining == StreamingTrainingMode.ForceOn
+            (StreamingTraining == StreamingTrainingMode.ForceOn
+                || (!useStreamingDefaults && Training.StreamingOptimizerResolver<T>.SupportsMemoryBoundedNativeAdapter(resolvedOptimizer)))
             && Training.StreamingOptimizerResolver<T>.SupportsFullPrecision(resolvedOptimizer, useStreamingDefaults);
 
         var streamingOptimizer = GetOrCreateStreamingOptimizer(
@@ -9290,21 +9336,38 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             ? clippingOptimizer?.TapeStepGradientClipValue ?? 0.0
             : 0.0;
 
-        streamingOptimizer.BeginStep();
         var parameters = ctx.Parameters;
-        for (int i = 0; i < parameters.Count; i++)
+        if (streamingOptimizer is Training.IStagedClippingStreamingOptimizer<T> stagedFullStep)
         {
-            var source = parameters[i];
-            if (source is null) continue;
-            if (!ctx.Gradients.TryGetValue(source, out var grad) || grad is null || grad.Length == 0)
-                continue;
-            ClampStreamingGradientByValue(grad, optimizerClipValue);
-            MarkTrainMutationStarted();
-            streamingOptimizer.Apply(source, grad);
-            if (Engine is DirectGpuTensorEngine sg && !source.HasPendingGpuData && !sg.IsDeviceAuthoritative(source))
-                sg.InvalidateResidentWeightBuffer(source);
+            stagedFullStep.ConfigureStagedClipping(null, 0.0, 0.0, 0.0, null, null, ctx.Loss);
+            stagedFullStep.RegisterStepParameterOrder(parameters);
         }
-        streamingOptimizer.EndStep();
+        streamingOptimizer.BeginStep();
+        bool stepCommitted = false;
+        try
+        {
+            for (int i = 0; i < parameters.Count; i++)
+            {
+                var source = parameters[i];
+                if (source is null) continue;
+                if (!ctx.Gradients.TryGetValue(source, out var grad) || grad is null || grad.Length == 0)
+                    continue;
+                ClampStreamingGradientByValue(grad, optimizerClipValue);
+                MarkTrainMutationStarted();
+                streamingOptimizer.Apply(source, grad);
+                if (Engine is DirectGpuTensorEngine sg && !source.HasPendingGpuData && !sg.IsDeviceAuthoritative(source))
+                    sg.InvalidateResidentWeightBuffer(source);
+            }
+            streamingOptimizer.EndStep();
+            stepCommitted = true;
+        }
+        finally
+        {
+            if (!stepCommitted)
+            {
+                (streamingOptimizer as Training.IStagedClippingStreamingOptimizer<T>)?.AbortStep();
+            }
+        }
     }
 
     private void TrainWithTapeStreamingDistributed(
@@ -9434,13 +9497,20 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 ctx => ApplyStreamingOptimizerFullStep(ctx, resolvedOptimizer, useStreamingDefaults),
                 InvalidateLayerWeightCaches);
 
-            bool streamingSlotsPersist = streamingRegularizer is null
-                && distCoord.Strategy is Enums.DistributedStrategy.DDP
-                    or Enums.DistributedStrategy.ZeRO1
-                    or Enums.DistributedStrategy.ZeRO2
-                    or Enums.DistributedStrategy.FSDP
-                    or Enums.DistributedStrategy.None;
-            PublishParameterGradients(grads, sourcesOutliveStep: streamingSlotsPersist);
+            if (RetainLastStepGradients && ParameterCount <= MaxRetainedGradientScalars)
+            {
+                bool streamingSlotsPersist = streamingRegularizer is null
+                    && distCoord.Strategy is Enums.DistributedStrategy.DDP
+                        or Enums.DistributedStrategy.ZeRO1
+                        or Enums.DistributedStrategy.ZeRO2
+                        or Enums.DistributedStrategy.FSDP
+                        or Enums.DistributedStrategy.None;
+                PublishParameterGradients(grads, sourcesOutliveStep: streamingSlotsPersist);
+            }
+            else
+            {
+                MarkStreamingGradientSurfaceUnavailable(exceededCap: RetainLastStepGradients);
+            }
 
             if (stepped)
             {
@@ -9467,7 +9537,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             WarmupLazyLayersForInput(input);
         }
 
-        BeginStreamingGradientRetention();
+        BeginStreamingStepGradientPolicy();
         var loss = LossFunction as LossFunctions.LossFunctionBase<T>
             ?? throw new InvalidOperationException(
                 "LossFunction must derive from LossFunctionBase<T> for tape-based training.");
@@ -9643,77 +9713,106 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             T outsideClipSetScale = NumOps.FromDouble(optimizerScale);
 
             bool fullPrecisionStreaming =
-                StreamingTraining == StreamingTrainingMode.ForceOn
+                (StreamingTraining == StreamingTrainingMode.ForceOn
+                    || (!useStreamingDefaults && Training.StreamingOptimizerResolver<T>.SupportsMemoryBoundedNativeAdapter(resolvedOptimizer)))
                 && Training.StreamingOptimizerResolver<T>.SupportsFullPrecision(resolvedOptimizer, useStreamingDefaults);
             var streamingOptimizer = GetOrCreateStreamingOptimizer(
                 resolvedOptimizer,
                 useStreamingDefaults,
                 fullPrecisionStreaming);
-            streamingOptimizer.BeginStep();
-
-            var restoredSet = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-            void RestoreSingleParameterMaster(Tensor<T> source)
+            if (streamingOptimizer is Training.IStagedClippingStreamingOptimizer<T> mpStagedOpt)
             {
-                if (!restoredSet.Add(source)) return;
-                if (snapshotByParam.TryGetValue(source, out var snap)
-                    && (object)source is AiDotNet.Tensors.LinearAlgebra.Tensor<float> paramFloat)
-                {
-                    int copyLen = Math.Min(snap.Length, paramFloat.Length);
-                    snap.AsSpan(0, copyLen).CopyTo(paramFloat.Data.Span.Slice(0, copyLen));
-                }
+                mpStagedOpt.ConfigureStagedClipping(null, 0.0, 0.0, 0.0, null, null, LastLoss);
+                mpStagedOpt.RegisterStepParameterOrder(sources);
             }
-
-            // Pass 2 — stream unscaled, clipped gradients directly into the streaming optimizer onto FP32 master weights.
-            void ApplyStreamedMpGrad(Tensor<T> source, Tensor<T> grad)
+            streamingOptimizer.BeginStep();
+            bool mpStepCommitted = false;
+            try
             {
-                if (source is null || grad is null || grad.Length == 0) return;
-                if ((object)grad is AiDotNet.Tensors.LinearAlgebra.Tensor<float> gradFloat)
+                var restoredSet = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+                void RestoreSingleParameterMaster(Tensor<T> source)
                 {
-                    var span = gradFloat.Data.Span;
-                    for (int i = 0; i < span.Length; i++)
+                    if (!restoredSet.Add(source)) return;
+                    if (snapshotByParam.TryGetValue(source, out var snap)
+                        && (object)source is AiDotNet.Tensors.LinearAlgebra.Tensor<float> paramFloat)
                     {
-                        span[i] *= inverseScaleF;
+                        int copyLen = Math.Min(snap.Length, paramFloat.Length);
+                        snap.AsSpan(0, copyLen).CopyTo(paramFloat.Data.Span.Slice(0, copyLen));
                     }
                 }
 
-                RestoreSingleParameterMaster(source);
-                RetainStreamingGradient(source, grad);
-                if (!regularizeAfterClip) grad = Regularize(source, grad);
-                if (scaleDown)
+                // Pass 2 — stream unscaled, clipped gradients directly into the streaming optimizer onto FP32 master weights.
+                void ApplyStreamedMpGrad(Tensor<T> source, Tensor<T> grad)
                 {
-                    T sourceScale = clipSet.Contains(source) ? combinedClipScale : outsideClipSetScale;
-                    ScaleStreamingGradInPlace(grad, sourceScale);
-                }
-                ClampStreamingGradientByValue(grad, optimizerClipValue);
-                if (regularizeAfterClip) grad = Regularize(source, grad);
-                MarkTrainMutationStarted();
-                streamingOptimizer.Apply(source, grad);
-                if (Engine is DirectGpuTensorEngine sg && !source.HasPendingGpuData && !sg.IsDeviceAuthoritative(source))
-                    sg.InvalidateResidentWeightBuffer(source);
-            }
+                    if (source is null || grad is null || grad.Length == 0) return;
+                    if ((object)grad is AiDotNet.Tensors.LinearAlgebra.Tensor<float> gradFloat)
+                    {
+                        var span = gradFloat.Data.Span.Slice(0, gradFloat.Length);
+                        for (int i = 0; i < span.Length; i++)
+                            span[i] *= inverseScaleF;
+                    }
+                    if (!regularizeAfterClip) grad = Regularize(source, grad);
+                    if (scaleDown)
+                    {
+                        T sourceScale = clipSet.Contains(source) ? combinedClipScale : outsideClipSetScale;
+                        ScaleStreamingGradInPlace(grad, sourceScale);
+                    }
+                    ClampStreamingGradientByValue(grad, optimizerClipValue);
+                    if (regularizeAfterClip) grad = Regularize(source, grad);
 
-            _activeCheckpointGradientConsumer = (source, grad) =>
-            {
-                if (!sourceSet.Contains(source) || grad is null || grad.Length == 0) return false;
-                ApplyStreamedMpGrad(source, grad);
-                return true;
-            };
-            try
-            {
-                tape.ComputeGradientsStreaming(lossForBackward, sources, ApplyStreamedMpGrad);
+                    RestoreSingleParameterMaster(source);
+                    RetainStreamingGradient(source, grad);
+                    MarkTrainMutationStarted();
+                    streamingOptimizer.Apply(source, grad);
+                    if (Engine is DirectGpuTensorEngine sg && !source.HasPendingGpuData && !sg.IsDeviceAuthoritative(source))
+                        sg.InvalidateResidentWeightBuffer(source);
+                }
+
+                _activeCheckpointGradientConsumer = (source, grad) =>
+                {
+                    if (!sourceSet.Contains(source) || grad is null || grad.Length == 0) return false;
+                    ApplyStreamedMpGrad(source, grad);
+                    return true;
+                };
+                try
+                {
+                    using var applyTape = new GradientTape<T>();
+                    Tensor<T> pass2Loss;
+                    if (FusedReadoutForTraining() is { } fusedReadoutPass2)
+                    {
+                        var readoutInput2 = ForwardForTrainingToReadout(input);
+                        pass2Loss = FusedReadoutObjective(fusedReadoutPass2, readoutInput2, expected, loss, input);
+                    }
+                    else
+                    {
+                        var output2 = GuardedTrainingForward(input);
+                        var aligned2 = AlignTargetToOutputShape(output2, expected);
+                        pass2Loss = ApplyCompositeObjective(loss.ComputeTapeLoss(output2, aligned2), input);
+                    }
+                    var pass2Scaled = ScaleLossForMixedPrecision(mpCtx, pass2Loss);
+                    applyTape.ComputeGradientsStreaming(pass2Scaled, sources, ApplyStreamedMpGrad);
+                }
+                finally
+                {
+                    _activeCheckpointGradientConsumer = null;
+                }
+
+                for (int i = 0; i < sources.Count; i++)
+                {
+                    RestoreSingleParameterMaster(sources[i]);
+                }
+                mpRestored = true;
+
+                streamingOptimizer.EndStep();
+                mpStepCommitted = true;
             }
             finally
             {
-                _activeCheckpointGradientConsumer = null;
+                if (!mpStepCommitted)
+                {
+                    (streamingOptimizer as Training.IStagedClippingStreamingOptimizer<T>)?.AbortStep();
+                }
             }
-
-            for (int i = 0; i < sources.Count; i++)
-            {
-                RestoreSingleParameterMaster(sources[i]);
-            }
-            mpRestored = true;
-
-            streamingOptimizer.EndStep();
             EndStreamingGradientRetention();
             InvalidateWeightCachesAfterSuccessfulWeightUpdate();
             StepSchedulerIfSupported(resolvedOptimizer);
@@ -11051,6 +11150,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         GradientCheckpointingSegmentSize = segmentSize;
     }
 
+    internal (int SegmentSize, bool AutoWhenZero) GetGradientCheckpointingSegmentState()
+        => (_gradientCheckpointingSegmentSize, _autoGradientCheckpointingSegmentSize);
+
     private int GetEffectiveCheckpointSegmentSize(int layerCount)
     {
         if (_gradientCheckpointingSegmentSize > 0)
@@ -11187,9 +11289,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 cur = Layers[i].Forward(cur);
             }
         }
-        catch
+        catch (Exception ex) when (
+            ex is not OutOfMemoryException
+            && ex is not StackOverflowException
+            && ex is not AccessViolationException)
         {
-            // Best-effort warmup; if a custom layer cannot forward in eval mode, per-segment resolution handles it below.
+            System.Diagnostics.Trace.TraceWarning(
+                $"Checkpoint warmup failed for {GetType().Name}; continuing with per-segment resolution: {ex}");
         }
         finally
         {
@@ -11278,9 +11384,93 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return size > 0 && layerCount > size ? size : 0;
     }
 
+    private sealed class RecordedCheckpointForwardState : IDisposable
+    {
+        public readonly WeakReference<AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>> OwningTape;
+        public readonly List<AiDotNet.Training.Memory.GradientCheckpointingContext.SegmentState> Segments = new();
+        public readonly Dictionary<Tensor<T>, Tensor<T>> SharedGradAccum =
+            new(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        private bool _disposed;
+
+        public RecordedCheckpointForwardState(AiDotNet.Tensors.Engines.Autodiff.GradientTape<T> owningTape)
+        {
+            OwningTape = new WeakReference<AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>>(owningTape);
+        }
+
+        public bool IsTapeStillActive(AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>? currentTape)
+        {
+            if (_disposed) return false;
+            if (!OwningTape.TryGetTarget(out var target)) return false;
+            if (ReferenceEquals(target, currentTape)) return true;
+            return target.Entries.Count > 0;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            for (int i = 0; i < Segments.Count; i++)
+            {
+                Segments[i].Release();
+            }
+            Segments.Clear();
+            foreach (var accum in SharedGradAccum.Values)
+            {
+                (accum as IDisposable)?.Dispose();
+            }
+            SharedGradAccum.Clear();
+        }
+    }
+
+    private sealed class CheckpointTapeFinalizerAnchor
+    {
+        private readonly List<RecordedCheckpointForwardState> _forwards = new();
+
+        public void Track(RecordedCheckpointForwardState forward)
+        {
+            lock (_forwards)
+            {
+                _forwards.Add(forward);
+            }
+        }
+
+        ~CheckpointTapeFinalizerAnchor()
+        {
+            lock (_forwards)
+            {
+                for (int i = 0; i < _forwards.Count; i++)
+                {
+                    _forwards[i].Dispose();
+                }
+                _forwards.Clear();
+            }
+        }
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<
+        AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>,
+        CheckpointTapeFinalizerAnchor> s_checkpointTapeAnchors = new();
+
     private int _fusedCheckpointSegmentSize = -1;
     private Tensor<T>? _checkpointAuxiliaryLoss;
     private readonly List<AiDotNet.Training.Memory.GradientCheckpointingContext.SegmentState> _retainedCheckpointSegments = new();
+    private readonly List<RecordedCheckpointForwardState> _recordedCheckpointForwards = new();
+
+    private void PruneCompletedCheckpointForwards(AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>? currentTape)
+    {
+        lock (_recordedCheckpointForwards)
+        {
+            for (int i = _recordedCheckpointForwards.Count - 1; i >= 0; i--)
+            {
+                var entry = _recordedCheckpointForwards[i];
+                if (!entry.IsTapeStillActive(currentTape))
+                {
+                    entry.Dispose();
+                    _recordedCheckpointForwards.RemoveAt(i);
+                }
+            }
+        }
+    }
 
     private void ReleaseRetainedCheckpointSegments()
     {
@@ -11289,6 +11479,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             foreach (var state in _retainedCheckpointSegments)
                 state.Release();
             _retainedCheckpointSegments.Clear();
+        }
+
+        lock (_recordedCheckpointForwards)
+        {
+            for (int i = 0; i < _recordedCheckpointForwards.Count; i++)
+                _recordedCheckpointForwards[i].Dispose();
+            _recordedCheckpointForwards.Clear();
         }
 
         lock (_activeCheckpointSharedAccumulators)
@@ -11364,12 +11561,21 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
 
         var replayStates = _replayPass2CheckpointSegmentStates;
+        bool retainForTwoPass = _capturePass1CheckpointSegmentStates;
         if (replayStates is null)
         {
-            ReleaseRetainedCheckpointSegments();
+            if (retainForTwoPass)
+            {
+                lock (_retainedCheckpointSegments)
+                {
+                    foreach (var state in _retainedCheckpointSegments)
+                        state.Release();
+                    _retainedCheckpointSegments.Clear();
+                }
+            }
+            PruneCompletedCheckpointForwards(tape);
         }
 
-        bool retainForTwoPass = _capturePass1CheckpointSegmentStates;
         bool releaseAfterBackward = !tape.Options.Persistent && !retainForTwoPass;
         var engine = Engine;
         int numSegments = (functions.Count + segmentSize - 1) / segmentSize;
@@ -11377,10 +11583,26 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         bool resolvedAtEntry = _checkpointCachedParamsResolved;
         bool rebuiltAfterStepOneForward = false;
 
-        var sharedGradAccum = new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-        lock (_activeCheckpointSharedAccumulators)
+        RecordedCheckpointForwardState? forwardLifetime = null;
+        Dictionary<Tensor<T>, Tensor<T>> sharedGradAccum;
+        if (!releaseAfterBackward && !retainForTwoPass && replayStates is null)
         {
-            _activeCheckpointSharedAccumulators.Add(sharedGradAccum);
+            forwardLifetime = new RecordedCheckpointForwardState(tape);
+            sharedGradAccum = forwardLifetime.SharedGradAccum;
+            lock (_recordedCheckpointForwards)
+            {
+                _recordedCheckpointForwards.Add(forwardLifetime);
+            }
+            var anchor = s_checkpointTapeAnchors.GetOrCreateValue(tape);
+            anchor.Track(forwardLifetime);
+        }
+        else
+        {
+            sharedGradAccum = new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+            lock (_activeCheckpointSharedAccumulators)
+            {
+                _activeCheckpointSharedAccumulators.Add(sharedGradAccum);
+            }
         }
 
         for (int seg = 0; seg < numSegments; seg++)
@@ -11401,9 +11623,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 isReplayForward = false;
                 segmentState = new AiDotNet.Training.Memory.GradientCheckpointingContext.SegmentState();
             }
-            if (!releaseAfterBackward && !isReplayForward)
-                lock (_retainedCheckpointSegments) _retainedCheckpointSegments.Add(segmentState);
 
+            if (!releaseAfterBackward && !isReplayForward)
+            {
+                if (retainForTwoPass)
+                {
+                    lock (_retainedCheckpointSegments) _retainedCheckpointSegments.Add(segmentState);
+                }
+                else if (forwardLifetime is not null)
+                {
+                    forwardLifetime.Segments.Add(segmentState);
+                }
+            }
             Tensor<T> segmentOutput;
             Tensor<T>? segmentAuxiliary = null;
             IReadOnlyList<Tensor<T>> selected;
@@ -11601,6 +11832,51 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                             }
                         }
 
+                        if (sharedGradAccum.Count > 0)
+                        {
+                            List<Tensor<T>>? omittedOwnedKeys = null;
+                            foreach (var pendingKvp in sharedGradAccum)
+                            {
+                                int ownerSeg = firstTouchMap is not null && firstTouchMap.TryGetValue(pendingKvp.Key, out int mappedOwner)
+                                    ? mappedOwner
+                                    : 0;
+                                if (capturedSeg == ownerSeg || (capturedSeg == 0 && ownerSeg < 0))
+                                {
+                                    (omittedOwnedKeys ??= new List<Tensor<T>>(4)).Add(pendingKvp.Key);
+                                }
+                            }
+
+                            if (omittedOwnedKeys is not null)
+                            {
+                                for (int k = 0; k < omittedOwnedKeys.Count; k++)
+                                {
+                                    var omittedParam = omittedOwnedKeys[k];
+                                    var finalSharedGrad = sharedGradAccum[omittedParam];
+                                    sharedGradAccum.Remove(omittedParam);
+                                    bool touchedOutside = outsideSet is not null && outsideSet.Contains(omittedParam);
+
+                                    if (!touchedOutside && tryConsumeParameterGradient is not null)
+                                    {
+                                        bool consumedShared;
+                                        using (TensorScope.Suspend())
+                                        {
+                                            consumedShared = tryConsumeParameterGradient(omittedParam, finalSharedGrad);
+                                        }
+                                        if (consumedShared)
+                                        {
+                                            (disposeAfterFlush ??= new List<Tensor<T>>(4)).Add(finalSharedGrad);
+                                            anyConsumed = true;
+                                            continue;
+                                        }
+                                    }
+
+                                    var boundaryCopy = recomputeGpuScope.Keep(CloneCheckpointBoundary(finalSharedGrad, eng));
+                                    (finalSharedGrad as IDisposable)?.Dispose();
+                                    detachedGradients.Add((omittedParam, boundaryCopy));
+                                }
+                            }
+                        }
+
                         if (anyConsumed && _activeCheckpointSegmentFlush is { } segFlush)
                         {
                             using (TensorScope.Suspend())
@@ -11635,9 +11911,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     auxiliaryGradient[0] = null;
                     if (capturedSeg == 0)
                     {
-                        lock (_activeCheckpointSharedAccumulators)
+                        if (forwardLifetime is null)
                         {
-                            _activeCheckpointSharedAccumulators.Remove(sharedGradAccum);
+                            lock (_activeCheckpointSharedAccumulators)
+                            {
+                                _activeCheckpointSharedAccumulators.Remove(sharedGradAccum);
+                            }
                         }
                         foreach (var leftover in sharedGradAccum.Values)
                             (leftover as IDisposable)?.Dispose();
@@ -14826,7 +15105,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         Guard.NotNull(step);
         // The step may update parameters without advancing their versions (a device-resident optimizer update in a
         // compiled replay): derived inference caches (a recurrent layer's stacked gate weights) rebuild on next use.
-        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteModelMutated(this);
         OnTrainingStepStarting(input, target);
         bool succeeded = false;
         try
@@ -15449,7 +15728,27 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// Gets or sets how global gradient-norm clipping is computed during streaming and checkpointed backward passes.
     /// Defaults to <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/>.
     /// </summary>
-    public StreamingGradientClipMode StreamingGradientClipMode { get; set; } = StreamingGradientClipMode.ExactStagedGlobalNorm;
+    private StreamingGradientClipMode _streamingGradientClipMode = StreamingGradientClipMode.ExactStagedGlobalNorm;
+
+    /// <summary>
+    /// Gets or sets how global gradient-norm clipping is computed during streaming and checkpointed backward passes.
+    /// Configured through <c>AiModelBuilder</c>; defaults to <see cref="StreamingGradientClipMode.ExactStagedGlobalNorm"/>.
+    /// </summary>
+    internal StreamingGradientClipMode StreamingGradientClipMode
+    {
+        get => _streamingGradientClipMode;
+        set
+        {
+            if (!Enum.IsDefined(typeof(StreamingGradientClipMode), value))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "StreamingGradientClipMode must be a defined StreamingGradientClipMode value.");
+            }
+            _streamingGradientClipMode = value;
+        }
+    }
 
     /// <summary>
     /// Explicit opt-in approximate EMA gradient clipping toggle mapped to <see cref="StreamingGradientClipMode.AdaptiveEmaClamped"/>.
@@ -15490,6 +15789,24 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     // across Train calls so the moments accumulate over a multi-step run.
     private Training.IStreamingOptimizer<T>? _streamingOptimizerState;
     private string? _streamingOptimizerKey;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _streamingOptimizerOwner;
+
+    private bool CanExecuteCheckpointedForwardForCurrentStep()
+    {
+        if (!CanUseGradientCheckpointingForCurrentLayerGraph())
+        {
+            return false;
+        }
+
+        int checkpointableLayerCount = FusedReadoutForTraining() is null ? Layers.Count : Layers.Count - 1;
+        if (checkpointableLayerCount <= 0)
+        {
+            return false;
+        }
+
+        int segSize = GetEffectiveCheckpointSegmentSize(checkpointableLayerCount);
+        return segSize > 0 && checkpointableLayerCount > segSize;
+    }
 
     /// <summary>
     /// Autotuner: decides whether this Train step should take the memory-bounded
@@ -15507,9 +15824,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             case StreamingTrainingMode.ForceOn:
                 return true;
             default:
+                if (_distributedCoordinator is { CompiledOptimizerUpdate: true })
+                    return false;
                 if (StreamingGradientClipMode != StreamingGradientClipMode.ExactStagedGlobalNorm)
                     return true;
-                // Auto: engage streaming when the model's estimated full-precision
                 // training footprint (weights + grads + Adam first/second moments)
                 // would not comfortably fit in available memory. TrainWithTapeStreaming
                 // now drives the real topological-min streaming backward
@@ -15556,7 +15874,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             StreamingTrainingWeightDecay,
             fullPrecision);
 
-        if (_streamingOptimizerState is null || _streamingOptimizerKey != key)
+        bool needsOwnerMatch = key.StartsWith("ADAPTER|", StringComparison.Ordinal);
+        if (_streamingOptimizerState is null
+            || _streamingOptimizerKey != key
+            || (needsOwnerMatch && !ReferenceEquals(_streamingOptimizerOwner, resolvedOptimizer)))
         {
             (_streamingOptimizerState as IDisposable)?.Dispose();
             _streamingOptimizerState = Training.StreamingOptimizerResolver<T>.Create(
@@ -15566,6 +15887,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 StreamingTrainingWeightDecay,
                 fullPrecision);
             _streamingOptimizerKey = key;
+            _streamingOptimizerOwner = resolvedOptimizer;
         }
 
         Training.StreamingOptimizerResolver<T>.RefreshLearningRate(
@@ -15724,7 +16046,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             WarmupLazyLayersForInput(input);
         }
 
-        BeginStreamingGradientRetention();
+        BeginStreamingStepGradientPolicy();
+        Training.IStreamingOptimizer<T>? activeStreamingOptForAbort = null;
         try
         {
             var loss = LossFunction as LossFunctions.LossFunctionBase<T>
@@ -15740,6 +16063,17 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             if (double.IsNaN(optimizerClipNorm)) optimizerClipNorm = 0.0;
             bool clip = maxGradNorm > 0.0 || optimizerClipNorm > 0.0;
             var clipMode = StreamingGradientClipMode;
+            if (!Enum.IsDefined(typeof(StreamingGradientClipMode), clipMode))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(StreamingGradientClipMode),
+                    clipMode,
+                    "StreamingGradientClipMode must be a defined StreamingGradientClipMode value.");
+            }
+            var effectiveClipMode = clipMode == StreamingGradientClipMode.ExactTwoPassCheckpointed
+                && !CanExecuteCheckpointedForwardForCurrentStep()
+                ? StreamingGradientClipMode.ExactStagedGlobalNorm
+                : clipMode;
 
             Tensor<T> RunStreamingForwardObjective()
             {
@@ -15750,16 +16084,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 }
 
                 var output = GuardedTrainingForward(input);
-                var alignedExpected = expected;
-                if (output.Rank > alignedExpected.Rank && output.Shape[0] == 1 && output.Length == alignedExpected.Length)
-                {
-                    alignedExpected = Engine.Reshape(alignedExpected, output._shape);
-                }
-                else if (alignedExpected.Rank > output.Rank && alignedExpected.Shape[0] == 1 && alignedExpected.Length == output.Length)
-                {
-                    alignedExpected = Engine.Reshape(alignedExpected, output._shape);
-                }
-
+                var alignedExpected = AlignTargetToOutputShape(output, expected);
                 var rawLoss = loss.ComputeTapeLoss(output, alignedExpected);
                 return ApplyCompositeObjective(rawLoss, input);
             }
@@ -15775,7 +16100,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
             bool fullPrecisionStreaming =
                 (StreamingTraining == StreamingTrainingMode.ForceOn
-                    || (!useStreamingDefaults && resolvedOptimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>))
+                    || (!useStreamingDefaults && Training.StreamingOptimizerResolver<T>.SupportsMemoryBoundedNativeAdapter(resolvedOptimizer)))
                 && Training.StreamingOptimizerResolver<T>.SupportsFullPrecision(resolvedOptimizer, useStreamingDefaults);
 
             Training.IStreamingOptimizer<T> streamingOptimizer;
@@ -15802,7 +16127,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 using (TensorScope.Suspend())
                 {
                     if (streamingOptimizer is Training.IStagedClippingStreamingOptimizer<T> stagedOpt)
+                    {
                         stagedOpt.ConfigureStagedClipping(null, 0.0, 0.0, 0.0, null, null, NumOps.Zero);
+                        stagedOpt.RegisterStepParameterOrder(sources);
+                    }
+                    activeStreamingOptForAbort = streamingOptimizer;
                     streamingOptimizer.BeginStep();
                 }
 
@@ -15883,9 +16212,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 using (TensorScope.Suspend())
                 {
                     streamingOptimizer.EndStep();
+                    activeStreamingOptForAbort = null;
                 }
             }
-            else if (clipMode is StreamingGradientClipMode.ExactStagedGlobalNorm
+            else if (effectiveClipMode is StreamingGradientClipMode.ExactStagedGlobalNorm
                 or StreamingGradientClipMode.ExactHostStagedGlobalNorm)
             {
                 // Single-backward exact current-step global-norm clipping: non-persistent tape frees interior
@@ -15910,14 +16240,22 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     if (streamingOptimizer is Training.IStagedClippingStreamingOptimizer<T> stagedOpt)
                     {
                         stagedOpt.ConfigureStagedClipping(
-                            clipMode,
+                            effectiveClipMode,
                             maxGradNorm,
                             optimizerClipNorm,
                             optimizerClipValue,
                             clipSet,
                             regularizeAfterClip && regularization is not null ? Regularize : null,
                             currentStepLoss);
+                        stagedOpt.RegisterStepParameterOrder(sources);
                     }
+                    else
+                    {
+                        throw new NotSupportedException(
+                            $"Streaming optimizer '{streamingOptimizer.GetType().Name}' does not implement IStagedClippingStreamingOptimizer<T> " +
+                            $"and cannot execute '{effectiveClipMode}' gradient clipping.");
+                    }
+                    activeStreamingOptForAbort = streamingOptimizer;
                     streamingOptimizer.BeginStep();
                 }
 
@@ -15984,11 +16322,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 using (TensorScope.Suspend())
                 {
                     streamingOptimizer.EndStep();
+                    activeStreamingOptForAbort = null;
                 }
             }
-            else if (clipMode == StreamingGradientClipMode.ExactTwoPassCheckpointed)
+            else if (effectiveClipMode == StreamingGradientClipMode.ExactTwoPassCheckpointed)
             {
-                // Zero O(P) gradient staging: Pass 1 accumulates exact per-segment ||g||_2^2 on a non-persistent tape
+                // Zero O(P) gradient staging: Pass 1 accumulates exact per-segment ||g||_2 on a non-persistent tape
                 // via _activeCheckpointGradientConsumer without retaining interior activations; Pass 2 replays preserved
                 // segment state, scales by exact clipScale, and flushes updates via ApplyBatch.
                 var stochasticLayers = CollectStochasticLayers();
@@ -15999,8 +16338,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 List<Tensor<T>> sources;
                 HashSet<Tensor<T>> sourceSet;
                 HashSet<Tensor<T>> clipSet;
-                double totalNormSq = 0.0;
-                double outsideClipSetNormSq = 0.0;
+                Training.ScaledNormAccumulator inSetNormAcc = default;
+                Training.ScaledNormAccumulator outsideClipSetNormAcc = default;
                 List<AiDotNet.Training.Memory.GradientCheckpointingContext.SegmentState>? savedPass1Segments = null;
 
                 _capturePass1CheckpointSegmentStates = true;
@@ -16025,9 +16364,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                         bool inClipSet = clipSet.Contains(source);
                         if (!inClipSet && optimizerClipNorm <= 0.0) return;
                         if (!regularizeAfterClip) grad = Regularize(source, grad);
-                        double normSq = ComputeStreamingGradNormSquared(grad);
-                        if (inClipSet) totalNormSq += normSq;
-                        else outsideClipSetNormSq += normSq;
+                        if (inClipSet) inSetNormAcc.IncludeTensor(grad, NumOps);
+                        else outsideClipSetNormAcc.IncludeTensor(grad, NumOps);
                     }
 
                     _activeCheckpointSegmentFlush = null;
@@ -16060,19 +16398,26 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     _capturePass1CheckpointSegmentStates = false;
                 }
 
-                bool nonFiniteNorm = double.IsNaN(totalNormSq) || double.IsInfinity(totalNormSq)
-                    || double.IsNaN(outsideClipSetNormSq) || double.IsInfinity(outsideClipSetNormSq);
-                double totalNorm = Math.Sqrt(totalNormSq);
-                bool networkClips = !nonFiniteNorm && maxGradNorm > 0.0 && totalNormSq > 0.0 && totalNorm > maxGradNorm;
-                double networkScale = networkClips ? maxGradNorm / (totalNorm + 1e-6) : 1.0;
+                bool nonFiniteNorm = inSetNormAcc.IsNonFinite || (optimizerClipNorm > 0.0 && outsideClipSetNormAcc.IsNonFinite);
+                bool networkClips = false;
+                double networkScale = 1.0;
+                if (!nonFiniteNorm && maxGradNorm > 0.0 && inSetNormAcc.TryComputeClipScale(maxGradNorm, out double computedTwoPassNetScale))
+                {
+                    networkClips = true;
+                    networkScale = computedTwoPassNetScale;
+                }
+
                 bool optimizerClips = false;
                 double optimizerScale = 1.0;
                 if (!nonFiniteNorm && optimizerClipNorm > 0.0)
                 {
-                    double clippedNorm = Math.Sqrt(networkScale * networkScale * totalNormSq + outsideClipSetNormSq);
-                    optimizerClips = clippedNorm > optimizerClipNorm && !double.IsNaN(clippedNorm) && !double.IsInfinity(clippedNorm);
-                    if (optimizerClips)
-                        optimizerScale = optimizerClipNorm / (clippedNorm + 1e-6);
+                    var afterNetInSet = networkClips ? inSetNormAcc.ScaledBy(networkScale) : inSetNormAcc;
+                    var afterNetCombined = Training.ScaledNormAccumulator.Combine(afterNetInSet, outsideClipSetNormAcc);
+                    if (afterNetCombined.TryComputeClipScale(optimizerClipNorm, out double computedTwoPassOptScale))
+                    {
+                        optimizerClips = true;
+                        optimizerScale = computedTwoPassOptScale;
+                    }
                 }
                 bool scaleDown = networkClips || optimizerClips;
                 T scale = NumOps.FromDouble(networkScale * optimizerScale);
@@ -16081,16 +16426,20 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 for (int i = 0; i < stochasticLayers.Count; i++)
                     stochasticLayers[i].StochasticDrawCounter = savedDraws[i];
 
-                using (TensorScope.Suspend())
-                {
-                    if (streamingOptimizer is Training.IStagedClippingStreamingOptimizer<T> stagedOpt)
-                        stagedOpt.ConfigureStagedClipping(null, 0.0, 0.0, 0.0, null, null, LastLoss);
-                    streamingOptimizer.BeginStep();
-                }
-
-                _replayPass2CheckpointSegmentStates = savedPass1Segments;
                 try
                 {
+                    _replayPass2CheckpointSegmentStates = savedPass1Segments;
+                    using (TensorScope.Suspend())
+                    {
+                        if (streamingOptimizer is Training.IStagedClippingStreamingOptimizer<T> stagedOpt)
+                        {
+                            stagedOpt.ConfigureStagedClipping(null, 0.0, 0.0, 0.0, null, null, LastLoss);
+                            stagedOpt.RegisterStepParameterOrder(sources);
+                        }
+                        activeStreamingOptForAbort = streamingOptimizer;
+                        streamingOptimizer.BeginStep();
+                    }
+
                     using var applyScope = TensorScope.Begin();
                     using var applyTape = new GradientTape<T>();
                     var pass2LossTensor = RunStreamingForwardObjective();
@@ -16189,15 +16538,21 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                         for (int i = 0; i < savedPass1Segments.Count; i++)
                             savedPass1Segments[i].Release();
                     }
-                    ReleaseRetainedCheckpointSegments();
+                    lock (_retainedCheckpointSegments)
+                    {
+                        foreach (var state in _retainedCheckpointSegments)
+                            state.Release();
+                        _retainedCheckpointSegments.Clear();
+                    }
                 }
 
                 using (TensorScope.Suspend())
                 {
                     streamingOptimizer.EndStep();
+                    activeStreamingOptForAbort = null;
                 }
             }
-            else
+            else if (effectiveClipMode == StreamingGradientClipMode.AdaptiveEmaClamped)
             {
                 // Explicit opt-in AdaptiveEmaClamped: EMA of prior steps' global norm PLUS mandatory per-segment /
                 // per-batch safety ceiling so single-step spikes NEVER update parameters unclipped.
@@ -16216,25 +16571,36 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 using (TensorScope.Suspend())
                 {
                     if (streamingOptimizer is Training.IStagedClippingStreamingOptimizer<T> stagedOpt)
+                    {
                         stagedOpt.ConfigureStagedClipping(null, 0.0, 0.0, 0.0, null, null, LastLoss);
+                        stagedOpt.RegisterStepParameterOrder(sources);
+                    }
+                    activeStreamingOptForAbort = streamingOptimizer;
                     streamingOptimizer.BeginStep();
                 }
 
-                double fastClipBound = maxGradNorm > 0.0 && optimizerClipNorm > 0.0
+                double inSetBound = maxGradNorm > 0.0 && optimizerClipNorm > 0.0
                     ? Math.Min(maxGradNorm, optimizerClipNorm)
                     : Math.Max(maxGradNorm, optimizerClipNorm);
+                double outsideBound = optimizerClipNorm > 0.0 ? optimizerClipNorm : 0.0;
+                double emaCeiling = inSetBound > 0.0 ? inSetBound : outsideBound;
                 double emaNorm = _fastClipEmaNorm;
                 bool haveEma = emaNorm >= 0.0;
-                bool emaScaleDown = haveEma && emaNorm > fastClipBound;
-                double baseEmaScale = emaScaleDown ? fastClipBound / (emaNorm + 1e-6) : 1.0;
+                double baseInSetEmaScale = haveEma && inSetBound > 0.0 && emaNorm > inSetBound
+                    ? inSetBound / (emaNorm + 1e-6)
+                    : 1.0;
+                double baseOutsideEmaScale = haveEma && outsideBound > 0.0 && emaNorm > outsideBound
+                    ? outsideBound / (emaNorm + 1e-6)
+                    : 1.0;
 
                 double curNormSq = 0.0;
                 var pendingSources = new List<Tensor<T>>(64);
                 var pendingGrads = new List<Tensor<T>>(64);
                 var pendingClipGrads = new List<Tensor<T>>(64);
+                var pendingExtraClipGrads = new List<Tensor<T>>(16);
                 long pendingElements = 0;
 
-                bool AccumulateSingleNormAndScale(Tensor<T> grad)
+                bool AccumulateSingleNormAndScale(Tensor<T> grad, double bound, double baseScale)
                 {
                     double singleNormSq = ComputeStreamingGradNormSquared(grad);
                     if (double.IsNaN(singleNormSq) || double.IsInfinity(singleNormSq))
@@ -16244,10 +16610,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     }
                     curNormSq += singleNormSq;
                     double singleNorm = Math.Sqrt(singleNormSq);
-                    double effectiveScale = baseEmaScale;
-                    if (fastClipBound > 0.0 && singleNorm > fastClipBound)
+                    double effectiveScale = baseScale;
+                    if (bound > 0.0 && singleNorm > bound)
                     {
-                        effectiveScale = Math.Min(effectiveScale, fastClipBound / (singleNorm + 1e-6));
+                        effectiveScale = Math.Min(effectiveScale, bound / (singleNorm + 1e-6));
                     }
                     if (effectiveScale < 1.0)
                     {
@@ -16261,34 +16627,61 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     if (pendingSources.Count == 0) return;
 
                     bool batchFinite = true;
-                    if (pendingClipGrads.Count > 0)
+                    if (pendingClipGrads.Count > 0 || pendingExtraClipGrads.Count > 0)
                     {
-                        double segmentNormSq = 0.0;
+                        double inSetSegNormSq = 0.0;
                         for (int i = 0; i < pendingClipGrads.Count; i++)
                         {
-                            segmentNormSq += ComputeStreamingGradNormSquared(pendingClipGrads[i]);
+                            inSetSegNormSq += ComputeStreamingGradNormSquared(pendingClipGrads[i]);
+                        }
+                        double extraSegNormSq = 0.0;
+                        for (int i = 0; i < pendingExtraClipGrads.Count; i++)
+                        {
+                            extraSegNormSq += ComputeStreamingGradNormSquared(pendingExtraClipGrads[i]);
                         }
 
-                        if (double.IsNaN(segmentNormSq) || double.IsInfinity(segmentNormSq))
+                        if (double.IsNaN(inSetSegNormSq) || double.IsInfinity(inSetSegNormSq)
+                            || double.IsNaN(extraSegNormSq) || double.IsInfinity(extraSegNormSq))
                         {
                             curNormSq = double.PositiveInfinity;
                             batchFinite = false;
                         }
                         else
                         {
-                            curNormSq += segmentNormSq;
-                            double segmentNorm = Math.Sqrt(segmentNormSq);
-                            double effectiveScale = baseEmaScale;
-                            if (fastClipBound > 0.0 && segmentNorm > fastClipBound)
+                            curNormSq += inSetSegNormSq + extraSegNormSq;
+                            if (pendingClipGrads.Count > 0 && inSetBound > 0.0)
                             {
-                                effectiveScale = Math.Min(effectiveScale, fastClipBound / (segmentNorm + 1e-6));
-                            }
-                            if (effectiveScale < 1.0)
-                            {
-                                T segScaleT = NumOps.FromDouble(effectiveScale);
-                                for (int i = 0; i < pendingClipGrads.Count; i++)
+                                double segNorm = Math.Sqrt(inSetSegNormSq + (optimizerClipNorm > 0.0 && maxGradNorm <= 0.0 ? extraSegNormSq : 0.0));
+                                double effectiveScale = baseInSetEmaScale;
+                                if (segNorm > inSetBound)
                                 {
-                                    ScaleStreamingGradInPlace(pendingClipGrads[i], segScaleT);
+                                    effectiveScale = Math.Min(effectiveScale, inSetBound / (segNorm + 1e-6));
+                                }
+                                if (effectiveScale < 1.0)
+                                {
+                                    T segScaleT = NumOps.FromDouble(effectiveScale);
+                                    for (int i = 0; i < pendingClipGrads.Count; i++)
+                                    {
+                                        ScaleStreamingGradInPlace(pendingClipGrads[i], segScaleT);
+                                    }
+                                }
+                            }
+
+                            if (pendingExtraClipGrads.Count > 0 && outsideBound > 0.0)
+                            {
+                                double extraNorm = Math.Sqrt(extraSegNormSq);
+                                double effectiveExtraScale = baseOutsideEmaScale;
+                                if (extraNorm > outsideBound)
+                                {
+                                    effectiveExtraScale = Math.Min(effectiveExtraScale, outsideBound / (extraNorm + 1e-6));
+                                }
+                                if (effectiveExtraScale < 1.0)
+                                {
+                                    T extraScaleT = NumOps.FromDouble(effectiveExtraScale);
+                                    for (int i = 0; i < pendingExtraClipGrads.Count; i++)
+                                    {
+                                        ScaleStreamingGradInPlace(pendingExtraClipGrads[i], extraScaleT);
+                                    }
                                 }
                             }
                         }
@@ -16323,6 +16716,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     pendingSources.Clear();
                     pendingGrads.Clear();
                     pendingClipGrads.Clear();
+                    pendingExtraClipGrads.Clear();
                     pendingElements = 0;
                 }
 
@@ -16335,8 +16729,16 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
                     if (!allowDefer)
                     {
-                        if (inClipSet && !AccumulateSingleNormAndScale(grad))
-                            return;
+                        if (inClipSet && inSetBound > 0.0)
+                        {
+                            if (!AccumulateSingleNormAndScale(grad, inSetBound, baseInSetEmaScale))
+                                return;
+                        }
+                        else if (!inClipSet && outsideBound > 0.0)
+                        {
+                            if (!AccumulateSingleNormAndScale(grad, outsideBound, baseOutsideEmaScale))
+                                return;
+                        }
                         ClampStreamingGradientByValue(grad, optimizerClipValue);
                         if (regularizeAfterClip) grad = Regularize(source, grad);
                         MarkTrainMutationStarted();
@@ -16351,9 +16753,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
                     pendingSources.Add(source);
                     pendingGrads.Add(grad);
-                    if (inClipSet)
+                    if (inClipSet && inSetBound > 0.0)
                     {
                         pendingClipGrads.Add(grad);
+                    }
+                    else if (!inClipSet && outsideBound > 0.0)
+                    {
+                        pendingExtraClipGrads.Add(grad);
                     }
                     pendingElements += grad.Length;
                     if (pendingElements >= MaxStreamBatchElements)
@@ -16383,7 +16789,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 }
 
                 double curNorm = Math.Sqrt(curNormSq);
-                if (!double.IsNaN(curNorm) && !double.IsInfinity(curNorm))
+                if (emaCeiling > 0.0 && !double.IsNaN(curNorm) && !double.IsInfinity(curNorm))
                 {
                     _fastClipEmaNorm = haveEma
                         ? FastClipEmaBeta * emaNorm + (1.0 - FastClipEmaBeta) * curNorm
@@ -16393,13 +16799,25 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 using (TensorScope.Suspend())
                 {
                     streamingOptimizer.EndStep();
+                    activeStreamingOptForAbort = null;
                 }
+            }
+            else
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(StreamingGradientClipMode),
+                    effectiveClipMode,
+                    "Unsupported StreamingGradientClipMode.");
             }
 
             EndStreamingGradientRetention();
         }
         catch
         {
+            if (activeStreamingOptForAbort is Training.IStagedClippingStreamingOptimizer<T> abortable)
+            {
+                abortable.AbortStep();
+            }
             _retainedStreamingGrads?.Clear();
             _retainedStreamingGrads = null;
             throw;
@@ -16625,7 +17043,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // CycleGAN generator step trains both generators) clips them together rather than only the hosting network's.
         // It is absent when the model's layers own none of the trained parameters (VoxtLM trains model-owned
         // language-model layers).
-        var modelClipScope = MaxGradNormValue > 0.0
+        double effectiveModelClip = EffectiveMaxGradNormValue;
+        var modelClipScope = effectiveModelClip > 0.0
             ? CollectLayerOwnedTrainableTensorsForClipping(parameters)
             : (IReadOnlyList<Tensor<T>>)Array.Empty<Tensor<T>>();
         int modelClipped = modelClipScope.Count;
@@ -16643,7 +17062,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             Optimizer = resolvedOptimizer,
             ExtraParameters = parameters,
             Selection = parameters,
-            ModelGradientClip = !clipCustomObjective || modelClipped == 0 ? 0.0 : MaxGradNormValue,
+            ModelGradientClip = !clipCustomObjective || modelClipped == 0 ? 0.0 : effectiveModelClip,
             // Null: the clip covers every gradient of the step, as the plan's one global norm does.
             ModelGradientClipScope = null,
             ExcludesParametersFromWeightDecay = () => DecayExcludedParameters().Count > 0,
@@ -16779,6 +17198,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // StreamingTraining = ForceOn/ForceOff overrides the autotuner.
         // A non-backprop credit rule needs the eager step below: the streaming and fused paths compute ordinary
         // back-propagation gradients and would silently ignore the rule.
+        if (_distributedCoordinator is { CompiledOptimizerUpdate: true } && StreamingTraining == StreamingTrainingMode.ForceOn)
+        {
+            throw new InvalidOperationException(
+                "DataParallelUpdateInCompiledPlan requires executing the distributed update inside the compiled training plan, " +
+                "which is incompatible with StreamingTrainingMode.ForceOn.");
+        }
+
         bool creditRuleActive = _creditRule is { IsExactBackprop: false };
         if (!creditRuleActive && ShouldUseStreamingTraining())
         {
@@ -18948,7 +19374,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (FusedSession.DropAfterCommittedFailure() == Training.CommittedFailureKind.DeviceOutOfMemory)
         {
             StreamingTraining = StreamingTrainingMode.ForceOn;
-            ForceSinglePassStreamingClipAfterFusedOom();
+            ForceSinglePassStreamingClipAfterFusedOom(resolvedOptimizer);
             TrainWithTapeStreaming(input, expected, resolvedOptimizer, useStreamingDefaults);
             EmitFusedPathEventIfEnabled(
                 hit: false,
@@ -18980,9 +19406,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         GC.Collect();
     }
 
-    internal void ForceSinglePassStreamingClipAfterFusedOom()
+    internal void ForceSinglePassStreamingClipAfterFusedOom(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? resolvedOptimizer = null)
     {
-        if (EffectiveMaxGradNormValue <= 0.0)
+        var candidateOptimizer = resolvedOptimizer
+            ?? _externalStepOptimizer
+            ?? (_baseTrainOptimizerExplicitlyConfigured && _baseTrainOptimizer is not null
+                ? _baseTrainOptimizer
+                : TrainingOptimizer ?? _baseTrainOptimizer);
+        var clippingOpt = candidateOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
+        double optClipNorm = clippingOpt?.TapeStepGradientClipNorm ?? 0.0;
+        if (double.IsNaN(optClipNorm)) optClipNorm = 0.0;
+        if (EffectiveMaxGradNormValue <= 0.0 && optClipNorm <= 0.0)
             return;
 
         // On committed fused-plan OOM, fall back to ForceOn streaming with exact current-step global-norm clipping
@@ -19404,7 +19839,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             return RefuseUnsupportedDeclaredBreak("The declared closure step clips model gradients by value.");
         // Group boundaries matter only when the model actually clips by norm. An override may select a GAN's
         // active parameter group even when its paper disables clipping; refusing it then prevents any fused attempt.
-        if (MaxGradNormValue > 0.0 && HasCustomGradientClippingGroups()
+        if (EffectiveMaxGradNormValue > 0.0 && HasCustomGradientClippingGroups()
             && GradientClippingGroups(CollectModelTrainableTensors()) is not null)
             return RefuseUnsupportedDeclaredBreak("The declared closure step uses custom gradient clipping groups.");
         // Settled here, before anything runs, so a step that will decline costs the objective nothing extra (no
@@ -20671,7 +21106,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // probe failure: two models with bit-identical parameters predicted
         // differently because one carried packs from its pre-load init).
         AiDotNet.Tensors.Engines.InferenceWeightCache.InvalidateAll();
-        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteModelMutated(this);
     }
 
     /// <summary>
@@ -25986,6 +26421,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             (_streamingOptimizerState as IDisposable)?.Dispose();
             _streamingOptimizerState = null;
             _streamingOptimizerKey = null;
+            _streamingOptimizerOwner = null;
+            ReleaseRetainedCheckpointSegments();
             DisposeStreamingGradSnapshotBank(ref _publishedStreamingGradSnapshots);
             DisposeStreamingGradSnapshotBank(ref _stagingStreamingGradSnapshots);
             _retainedStreamingGrads = null;

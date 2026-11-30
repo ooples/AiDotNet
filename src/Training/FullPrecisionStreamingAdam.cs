@@ -231,8 +231,9 @@ internal sealed class FullPrecisionStreamingAdam<T> : FullPrecisionStreamingOpti
             (float)LearningRate, (float)_beta1, (float)_beta2, (float)_epsilon, (float)_weightDecay, Math.Max(1, Step));
     }
 
-    public void Dispose()
+    public override void Dispose()
     {
+        base.Dispose();
         foreach (var fp in _gpuState.Values)
         {
             fp.M.Dispose();

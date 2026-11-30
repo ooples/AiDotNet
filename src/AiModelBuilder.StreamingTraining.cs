@@ -258,8 +258,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return (false, $"ignored: {_model?.GetType().Name ?? "null"} does not support mixed precision on the streaming path");
     }
 
-    /// <inheritdoc />
-    public Task<AiModelResult<T, TInput, TOutput>> FitStreamingAsync(
+    private bool _streamingTrainingSetupCompleted;
+
+    /// <summary>
+    /// Trains the configured model through the step-level streaming pipeline against <paramref name="dataLoader"/>
+    /// and returns the resulting <see cref="AiModelResult{T, TInput, TOutput}"/>.
+    /// </summary>
+    /// <param name="dataLoader">The streaming batch data loader supplying training batches.</param>
+    /// <param name="options">
+    /// Optional step-level streaming configuration. When both <see cref="ConfigureMemoryManagement"/> (or
+    /// <see cref="ConfigureGradientCheckpointing"/>) and <paramref name="options"/> are configured, explicitly assigned
+    /// properties on <see cref="StreamingTrainingOptions{T, TInput, TOutput}"/> (<c>GradientClipMode</c>,
+    /// <c>RetainLastStepGradients</c>, <c>DropGpuActivationCacheEachStep</c>) override the memory configuration, while
+    /// unassigned streaming defaults preserve the caller's memory configuration. <c>MaxGradientNorm</c> resolves as
+    /// <c>streamingOptions.MaxGradientNorm ?? memoryConfig.MaxGradientNorm</c> (including an explicit <c>0</c>).
+    /// </param>
+    /// <param name="cancellationToken">A token that cancels the streaming build.</param>
+    /// <returns>A task representing the asynchronous streaming build result.</returns>
+    public async Task<AiModelResult<T, TInput, TOutput>> FitStreamingAsync(
         IStreamingDataLoader<T, TInput, TOutput> dataLoader,
         StreamingTrainingOptions<T, TInput, TOutput>? options = null,
         CancellationToken cancellationToken = default)
@@ -269,41 +285,148 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new ArgumentNullException(nameof(dataLoader));
         }
 
-        ConfigureDataLoader(dataLoader);
+        cancellationToken.ThrowIfCancellationRequested();
+        options?.Validate();
+
+        var effectiveOptions = options ?? _streamingTrainingOptions;
+        NeuralNetworks.NeuralNetworkBase<T>? targetNet = _model as NeuralNetworks.NeuralNetworkBase<T>;
+        bool compiledDistributedRequested =
+            effectiveOptions?.DataParallelUpdateInCompiledPlan == true
+            && ResolveStreamingDistributedBackend() is { WorldSize: > 1 };
+
+        if (compiledDistributedRequested)
+        {
+            if (targetNet is not null && targetNet.StreamingTraining == StreamingTrainingMode.ForceOn)
+            {
+                throw new InvalidOperationException(
+                    "DataParallelUpdateInCompiledPlan requires executing the distributed update inside the compiled training plan, " +
+                    "which is incompatible with StreamingTrainingMode.ForceOn. Use StreamingTrainingMode.Auto or disable DataParallelUpdateInCompiledPlan.");
+            }
+
+            if (effectiveOptions is not null
+                && effectiveOptions.HasExplicitGradientClipMode
+                && effectiveOptions.GradientClipMode != StreamingGradientClipMode.ExactStagedGlobalNorm)
+            {
+                throw new InvalidOperationException(
+                    $"DataParallelUpdateInCompiledPlan cannot be combined with streaming-only GradientClipMode '{effectiveOptions.GradientClipMode}'. " +
+                    "Leave GradientClipMode at ExactStagedGlobalNorm or disable DataParallelUpdateInCompiledPlan.");
+            }
+        }
+
         if (options is not null)
         {
             ConfigureStreamingTraining(options);
         }
 
-        if (_model is NeuralNetworks.NeuralNetworkBase<T> neuralNet
-            && neuralNet.StreamingTraining == StreamingTrainingMode.Auto)
+        ConfigureDataLoader(dataLoader);
+
+        bool switchedFromAuto = false;
+        if (targetNet is not null
+            && targetNet.StreamingTraining == StreamingTrainingMode.Auto
+            && !compiledDistributedRequested)
         {
-            neuralNet.StreamingTraining = StreamingTrainingMode.ForceOn;
+            targetNet.StreamingTraining = StreamingTrainingMode.ForceOn;
+            switchedFromAuto = true;
         }
 
-        return BuildAsync(cancellationToken);
+        _streamingTrainingSetupCompleted = false;
+        try
+        {
+            return await BuildAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            if (switchedFromAuto && !_streamingTrainingSetupCompleted && targetNet is not null)
+            {
+                targetNet.StreamingTraining = StreamingTrainingMode.Auto;
+            }
+            throw;
+        }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Synchronously trains the configured model through the step-level streaming pipeline against <paramref name="dataLoader"/>.
+    /// </summary>
+    /// <remarks>
+    /// When a <see cref="SynchronizationContext"/> is active on the calling thread (such as a UI thread), the streaming
+    /// build is offloaded onto the thread pool so asynchronous loader continuations cannot deadlock the caller.
+    /// Callers in UI or asynchronous contexts should still prefer <c>await FitStreamingAsync(...)</c>.
+    /// </remarks>
+    /// <param name="dataLoader">The streaming batch data loader supplying training batches.</param>
+    /// <param name="options">Optional step-level streaming configuration.</param>
+    /// <returns>The trained <see cref="AiModelResult{T, TInput, TOutput}"/>.</returns>
     public AiModelResult<T, TInput, TOutput> FitStreaming(
         IStreamingDataLoader<T, TInput, TOutput> dataLoader,
-        StreamingTrainingOptions<T, TInput, TOutput>? options = null) =>
-        FitStreamingAsync(dataLoader, options, CancellationToken.None).GetAwaiter().GetResult();
+        StreamingTrainingOptions<T, TInput, TOutput>? options = null)
+    {
+        if (dataLoader is null)
+        {
+            throw new ArgumentNullException(nameof(dataLoader));
+        }
+
+        if (SynchronizationContext.Current is not null)
+        {
+            return Task.Run(() => FitStreamingAsync(dataLoader, options, CancellationToken.None))
+                .GetAwaiter()
+                .GetResult();
+        }
+
+        return FitStreamingAsync(dataLoader, options, CancellationToken.None).GetAwaiter().GetResult();
+    }
 
     private void ApplyStreamingTrainingOptionsToModel()
     {
-        if (_model is not NeuralNetworks.NeuralNetworkBase<T> neuralNet || _streamingTrainingOptions is null)
+        if (_model is not NeuralNetworks.NeuralNetworkBase<T> neuralNet)
         {
             return;
         }
 
-        neuralNet.StreamingGradientClipMode = _streamingTrainingOptions.GradientClipMode;
-        neuralNet.RetainLastStepGradients = _streamingTrainingOptions.RetainLastStepGradients;
-        neuralNet.DropGpuActivationCacheEachStep = _streamingTrainingOptions.DropGpuActivationCacheEachStep;
-        if (_streamingTrainingOptions.MaxGradientNorm.HasValue)
+        double? effectiveMaxGradNorm = _streamingTrainingOptions?.MaxGradientNorm ?? _memoryConfig?.MaxGradientNorm;
+        neuralNet.SetFacadeMaxGradNormOverride(effectiveMaxGradNorm);
+
+        if (_streamingTrainingOptions is null)
         {
-            neuralNet.SetFacadeMaxGradNormOverride(_streamingTrainingOptions.MaxGradientNorm);
+            _streamingTrainingSetupCompleted = true;
+            return;
         }
+
+        bool compiledDistributedRequested =
+            _streamingTrainingOptions.DataParallelUpdateInCompiledPlan
+            && ResolveStreamingDistributedBackend() is { WorldSize: > 1 };
+        if (compiledDistributedRequested)
+        {
+            if (neuralNet.StreamingTraining == StreamingTrainingMode.ForceOn)
+            {
+                throw new InvalidOperationException(
+                    "DataParallelUpdateInCompiledPlan requires executing the distributed update inside the compiled training plan, " +
+                    "which is incompatible with StreamingTrainingMode.ForceOn. Use StreamingTrainingMode.Auto or disable DataParallelUpdateInCompiledPlan.");
+            }
+
+            if (_streamingTrainingOptions.HasExplicitGradientClipMode
+                && _streamingTrainingOptions.GradientClipMode != StreamingGradientClipMode.ExactStagedGlobalNorm)
+            {
+                throw new InvalidOperationException(
+                    $"DataParallelUpdateInCompiledPlan cannot be combined with streaming-only GradientClipMode '{_streamingTrainingOptions.GradientClipMode}'. " +
+                    "Leave GradientClipMode at ExactStagedGlobalNorm or disable DataParallelUpdateInCompiledPlan.");
+            }
+        }
+
+        if (_streamingTrainingOptions.HasExplicitGradientClipMode || _memoryConfig is null)
+        {
+            neuralNet.StreamingGradientClipMode = _streamingTrainingOptions.GradientClipMode;
+        }
+
+        if (_streamingTrainingOptions.HasExplicitRetainLastStepGradients || _memoryConfig is null)
+        {
+            neuralNet.RetainLastStepGradients = _streamingTrainingOptions.RetainLastStepGradients;
+        }
+
+        if (_streamingTrainingOptions.HasExplicitDropGpuActivationCacheEachStep || _memoryConfig is null)
+        {
+            neuralNet.DropGpuActivationCacheEachStep = _streamingTrainingOptions.DropGpuActivationCacheEachStep;
+        }
+
+        _streamingTrainingSetupCompleted = true;
     }
 
     private async Task InitializeStreamingLazyAndDistributedStateAsync(
@@ -1954,5 +2077,100 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_optimizer is IGradientBasedOptimizer<T, TInput, TOutput> gradientOptimizer)
             return gradientOptimizer.GetCurrentLearningRate();
         return _optimizer?.GetOptions().InitialLearningRate ?? double.NaN;
+    }
+}
+
+/// <summary>
+/// Fluent extension methods exposing <c>FitStreaming</c> and <c>FitStreamingAsync</c> on
+/// <see cref="IAiModelBuilder{T, TInput, TOutput}"/> without adding abstract members that would break
+/// external <see cref="IAiModelBuilder{T, TInput, TOutput}"/> implementations.
+/// </summary>
+public static class AiModelBuilderStreamingExtensions
+{
+    /// <summary>
+    /// Trains the configured model through the step-level streaming pipeline against <paramref name="dataLoader"/>
+    /// and returns the resulting <see cref="AiModelResult{T, TInput, TOutput}"/>.
+    /// </summary>
+    /// <typeparam name="T">The numeric type used for calculations.</typeparam>
+    /// <typeparam name="TInput">The input type of the model.</typeparam>
+    /// <typeparam name="TOutput">The output type of the model.</typeparam>
+    /// <param name="builder">The model builder instance.</param>
+    /// <param name="dataLoader">The streaming batch data loader supplying training batches.</param>
+    /// <param name="options">Optional step-level streaming configuration.</param>
+    /// <param name="cancellationToken">A token that cancels the streaming build.</param>
+    /// <returns>A task representing the asynchronous streaming build result.</returns>
+    public static Task<AiModelResult<T, TInput, TOutput>> FitStreamingAsync<T, TInput, TOutput>(
+        this IAiModelBuilder<T, TInput, TOutput> builder,
+        IStreamingDataLoader<T, TInput, TOutput> dataLoader,
+        StreamingTrainingOptions<T, TInput, TOutput>? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (builder is null)
+        {
+            throw new ArgumentNullException(nameof(builder));
+        }
+
+        if (builder is AiModelBuilder<T, TInput, TOutput> concreteBuilder)
+        {
+            return concreteBuilder.FitStreamingAsync(dataLoader, options, cancellationToken);
+        }
+
+        if (dataLoader is null)
+        {
+            throw new ArgumentNullException(nameof(dataLoader));
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        options?.Validate();
+        if (options is not null)
+        {
+            builder.ConfigureStreamingTraining(options);
+        }
+
+        builder.ConfigureDataLoader(dataLoader);
+        return builder.BuildAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Synchronously trains the configured model through the step-level streaming pipeline against <paramref name="dataLoader"/>.
+    /// </summary>
+    /// <remarks>
+    /// When a <see cref="SynchronizationContext"/> is active on the calling thread (such as a UI thread), the streaming
+    /// build is offloaded onto the thread pool to avoid deadlocks. UI callers should still prefer <c>await FitStreamingAsync(...)</c>.
+    /// </remarks>
+    /// <typeparam name="T">The numeric type used for calculations.</typeparam>
+    /// <typeparam name="TInput">The input type of the model.</typeparam>
+    /// <typeparam name="TOutput">The output type of the model.</typeparam>
+    /// <param name="builder">The model builder instance.</param>
+    /// <param name="dataLoader">The streaming batch data loader supplying training batches.</param>
+    /// <param name="options">Optional step-level streaming configuration.</param>
+    /// <returns>The trained <see cref="AiModelResult{T, TInput, TOutput}"/>.</returns>
+    public static AiModelResult<T, TInput, TOutput> FitStreaming<T, TInput, TOutput>(
+        this IAiModelBuilder<T, TInput, TOutput> builder,
+        IStreamingDataLoader<T, TInput, TOutput> dataLoader,
+        StreamingTrainingOptions<T, TInput, TOutput>? options = null)
+    {
+        if (builder is null)
+        {
+            throw new ArgumentNullException(nameof(builder));
+        }
+
+        if (builder is AiModelBuilder<T, TInput, TOutput> concreteBuilder)
+        {
+            return concreteBuilder.FitStreaming(dataLoader, options);
+        }
+
+        if (dataLoader is null)
+        {
+            throw new ArgumentNullException(nameof(dataLoader));
+        }
+
+        if (SynchronizationContext.Current is not null)
+        {
+            return Task.Run(() => FitStreamingAsync(builder, dataLoader, options, CancellationToken.None))
+                .GetAwaiter()
+                .GetResult();
+        }
+
+        return FitStreamingAsync(builder, dataLoader, options, CancellationToken.None).GetAwaiter().GetResult();
     }
 }

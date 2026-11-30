@@ -75,22 +75,27 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         if (strategies == null || strategies.Length == 0)
             throw new ArgumentException("At least one strategy must be provided", nameof(strategies));
 
-        double weightSum = strategies.Sum(s => s.Weight);
+        var snapshot = ((IDistillationStrategy<T> Strategy, double Weight)[])strategies.Clone();
+        double weightSum = 0.0;
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            var (strategy, weight) = snapshot[i];
+            if (strategy is null)
+                throw new ArgumentNullException(nameof(strategies), $"Strategy at index {i} cannot be null.");
+            if (weight < 0 || weight > 1 || double.IsNaN(weight))
+                throw new ArgumentException($"Weights must be between 0 and 1, got {weight}", nameof(strategies));
+            weightSum += weight;
+        }
+
         if (Math.Abs(weightSum - 1.0) > 1e-6)
             throw new ArgumentException($"Strategy weights must sum to 1.0, got {weightSum}", nameof(strategies));
 
-        foreach (var (_, weight) in strategies)
-        {
-            if (weight < 0 || weight > 1)
-                throw new ArgumentException($"Weights must be between 0 and 1, got {weight}", nameof(strategies));
-        }
-
-        _strategies = strategies;
+        _strategies = snapshot;
         bool allTensor = true;
         bool allCompiled = true;
-        for (int i = 0; i < strategies.Length; i++)
+        for (int i = 0; i < _strategies.Length; i++)
         {
-            if (strategies[i].Strategy is ITensorDistillationStrategy<T> tensorStrategy && tensorStrategy.SupportsTensorExecution)
+            if (_strategies[i].Strategy is ITensorDistillationStrategy<T> tensorStrategy && tensorStrategy.SupportsTensorExecution)
             {
                 if (!tensorStrategy.SupportsCompiledTrainingPlan)
                     allCompiled = false;
@@ -106,10 +111,25 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
     }
 
     /// <inheritdoc />
-    public override bool SupportsTensorExecution => _allSupportTensorExecution;
+    public override bool SupportsTensorExecution =>
+        _allSupportTensorExecution && GetType() == typeof(HybridDistillationStrategy<T>);
 
     /// <inheritdoc />
-    public override bool SupportsCompiledTrainingPlan => _allSupportCompiledPlan;
+    public override bool SupportsCompiledTrainingPlan =>
+        _allSupportCompiledPlan && GetType() == typeof(HybridDistillationStrategy<T>);
+
+    internal bool AnyChildMayConsumeLabels()
+    {
+        for (int i = 0; i < _strategies.Length; i++)
+        {
+            var (child, weight) = _strategies[i];
+            if (weight <= 0.0)
+                continue;
+            if (DistillationLossAdapter<T>.StrategyMayConsumeLabels(child))
+                return true;
+        }
+        return false;
+    }
 
     /// <inheritdoc />
     public override Tensor<T> ComputeLossTensor(
@@ -118,7 +138,7 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         Tensor<T>? trueLabelsBatch = null,
         Tensor<int>? trueLabelIndices = null)
     {
-        if (!_allSupportTensorExecution)
+        if (!SupportsTensorExecution)
         {
             return base.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
         }
@@ -199,7 +219,8 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
     }
 
     /// <summary>
-    /// Gets the individual strategies and their weights.
+    /// Gets a copy of the individual strategies and their weights.
     /// </summary>
-    public (IDistillationStrategy<T> Strategy, double Weight)[] GetStrategies() => _strategies;
+    public (IDistillationStrategy<T> Strategy, double Weight)[] GetStrategies() =>
+        ((IDistillationStrategy<T> Strategy, double Weight)[])_strategies.Clone();
 }

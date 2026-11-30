@@ -175,8 +175,11 @@ def resolve_torch_python(explicit_exe: Optional[str]) -> str:
     if env_exe:
         candidates.append(env_exe)
     candidates.append(sys.executable)
-    if os.name == "nt":
-        candidates.append(r"C:\torchbench\venv-win\Scripts\python.exe")
+    venv_dir = os.environ.get("VIRTUAL_ENV", "")
+    if venv_dir:
+        candidates.append(
+            str(Path(venv_dir) / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python"))
+        )
     local_app_data = os.environ.get("LOCALAPPDATA", "")
     if local_app_data:
         for ver in ("Python312", "Python311", "Python313", "Python310"):
@@ -185,6 +188,7 @@ def resolve_torch_python(explicit_exe: Optional[str]) -> str:
     probe_env = dict(os.environ)
     probe_env["CUDA_VISIBLE_DEVICES"] = ""
     seen = set()
+    fallback_torch_only: Optional[str] = None
     for exe in candidates:
         if not exe or exe in seen:
             continue
@@ -193,16 +197,32 @@ def resolve_torch_python(explicit_exe: Optional[str]) -> str:
             continue
         try:
             res = subprocess.run(
-                [exe, "-c", "import torch; print(torch.__version__)"],
+                [
+                    exe,
+                    "-c",
+                    "import torch; has_triton = False\n"
+                    "try:\n"
+                    "    import triton; has_triton = True\n"
+                    "except Exception:\n"
+                    "    pass\n"
+                    "print('TRITON=1' if has_triton else 'TRITON=0')",
+                ],
                 env=probe_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                text=True,
                 timeout=60,
             )
             if res.returncode == 0:
-                return exe
+                if "TRITON=1" in (res.stdout or ""):
+                    return exe
+                if fallback_torch_only is None:
+                    fallback_torch_only = exe
         except Exception:
             continue
+
+    if fallback_torch_only is not None:
+        return fallback_torch_only
 
     raise RuntimeError(
         "Could not find a Python interpreter with 'torch' installed. Pass --python-exe <path-to-python>."
@@ -485,19 +505,23 @@ def main(argv: List[str]) -> int:
             bi_meds = [float(r["batched_inference_latency"]["median_ms"]) for r in recs]
             tr_meds = [float(r["batched_train_step_latency"]["median_ms"]) for r in recs]
             tokens_per_step = int(recs[0].get("tokens_per_step", 0))
-            tok_meds = [
-                float(r.get("tokens_per_sec", {}).get("median", 0.0))
-                if isinstance(r.get("tokens_per_sec"), dict)
-                else (tokens_per_step * 1000.0 / float(r["batched_train_step_latency"]["median_ms"]))
-                for r in recs
-                if tokens_per_step > 0 and float(r["batched_train_step_latency"]["median_ms"]) > 0.0
-            ]
-            all_raw_tok_samples = [
-                tokens_per_step * 1000.0 / float(ms)
-                for r in recs
-                for ms in r.get("batched_train_step_latency", {}).get("samples_ms", [])
-                if tokens_per_step > 0 and float(ms) > 0.0
-            ]
+            tok_meds: List[float] = []
+            all_raw_tok_samples: List[float] = []
+            if tokens_per_step > 0:
+                for r in recs:
+                    raw_ms = r.get("batched_train_step_latency", {}).get("samples_ms", [])
+                    if raw_ms:
+                        pass_tok_samples = [
+                            (tokens_per_step * 1000.0 / float(ms)) if float(ms) > 0.0 else 0.0
+                            for ms in raw_ms
+                        ]
+                        all_raw_tok_samples.extend(pass_tok_samples)
+                        tok_meds.append(float(aggregate_metric(pass_tok_samples)["median"]))
+                    elif isinstance(r.get("tokens_per_sec"), dict):
+                        tok_meds.append(float(r["tokens_per_sec"].get("median", 0.0)))
+                    else:
+                        med_ms = float(r.get("batched_train_step_latency", {}).get("median_ms", 0.0))
+                        tok_meds.append((tokens_per_step * 1000.0 / med_ms) if med_ms > 0.0 else 0.0)
             alloc_kbs = [float(r.get("managed_alloc_bytes_per_step", 0.0)) / 1024.0 for r in recs]
             final_losses = [float(r.get("final_eval_loss", 0.0)) for r in recs]
             overlaps = [int(r.get("train_eval_window_overlap", 0)) for r in recs]

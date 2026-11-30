@@ -857,15 +857,36 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         var current = Engine.Reshape(withBias, new[] { _bias.Shape[0] });
 
         // Update neuron states based on the neuron model
-        return _neuronType switch
+        try
         {
-            SpikingNeuronType.LeakyIntegrateAndFire => UpdateLeakyIntegrateAndFire(current),
-            SpikingNeuronType.IntegrateAndFire => UpdateIntegrateAndFire(current),
-            SpikingNeuronType.Izhikevich => UpdateIzhikevich(current),
-            SpikingNeuronType.HodgkinHuxley => UpdateHodgkinHuxley(current),
-            SpikingNeuronType.AdaptiveExponential => UpdateAdaptiveExponential(current),
-            _ => throw new ArgumentOutOfRangeException("neuronType", _neuronType, $"Neuron type {_neuronType} is not supported."),
-        };
+            return _neuronType switch
+            {
+                SpikingNeuronType.LeakyIntegrateAndFire => UpdateLeakyIntegrateAndFire(current),
+                SpikingNeuronType.IntegrateAndFire => UpdateIntegrateAndFire(current),
+                SpikingNeuronType.Izhikevich => UpdateIzhikevich(current),
+                SpikingNeuronType.HodgkinHuxley => UpdateHodgkinHuxley(current),
+                SpikingNeuronType.AdaptiveExponential => UpdateAdaptiveExponential(current),
+                _ => throw new ArgumentOutOfRangeException("neuronType", _neuronType, $"Neuron type {_neuronType} is not supported."),
+            };
+        }
+        finally
+        {
+            DetachCrossStepState();
+        }
+    }
+
+    private void DetachCrossStepState()
+    {
+        if (_membranePotential is not null) TensorScope.Detach(_membranePotential);
+        if (_refractoryCountdown is not null) TensorScope.Detach(_refractoryCountdown);
+        if (_spikes is not null) TensorScope.Detach(_spikes);
+        if (_cachedOnes is not null) TensorScope.Detach(_cachedOnes);
+        if (_cachedZeros is not null) TensorScope.Detach(_cachedZeros);
+        if (_recoveryVariable is not null) TensorScope.Detach(_recoveryVariable);
+        if (_adaptationVariable is not null) TensorScope.Detach(_adaptationVariable);
+        if (_nGate is not null) TensorScope.Detach(_nGate);
+        if (_mGate is not null) TensorScope.Detach(_mGate);
+        if (_hGate is not null) TensorScope.Detach(_hGate);
     }
 
     /// <summary>
@@ -904,6 +925,9 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         // Cache ones/zeros tensors to avoid per-call allocation (hot loop)
         if (_cachedOnes == null || _cachedOnes.Length != _membranePotential.Length)
         {
+            using var suspendScope = TensorScope.Suspend();
+            using var suspendArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             _cachedOnes = Tensor<T>.CreateDefault([_membranePotential.Length], NumOps.One);
             _cachedZeros = new Tensor<T>([_membranePotential.Length]);
         }
@@ -968,6 +992,9 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         // Cache ones tensor (reuse across calls)
         if (_cachedOnes == null || _cachedOnes.Length != _membranePotential.Length)
         {
+            using var suspendScope = TensorScope.Suspend();
+            using var suspendArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             _cachedOnes = Tensor<T>.CreateDefault([_membranePotential.Length], NumOps.One);
         }
 
@@ -1381,10 +1408,10 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
             return;
         }
 
-        if (parameters.Length < weightsAndBiasLength)
+        if (parameters.Length != weightsAndBiasLength)
         {
             throw new ArgumentException(
-                $"Expected at least {weightsAndBiasLength} parameters for SpikingLayer, got {parameters.Length}.",
+                $"Expected {weightsAndBiasLength} weight and bias values or {ParameterCount} state values for SpikingLayer, got {parameters.Length}.",
                 nameof(parameters));
         }
 

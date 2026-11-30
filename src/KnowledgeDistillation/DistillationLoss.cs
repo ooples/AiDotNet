@@ -91,7 +91,7 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
     /// approaches zero.</para>
     /// </remarks>
     /// <inheritdoc />
-    public override bool SupportsTensorExecution => true;
+    public override bool SupportsTensorExecution => GetType() == typeof(DistillationLoss<T>);
 
     /// <inheritdoc />
     public override Tensor<T> ComputeLossTensor(
@@ -100,6 +100,11 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
         Tensor<T>? trueLabelsBatch = null,
         Tensor<int>? trueLabelIndices = null)
     {
+        if (!SupportsTensorExecution)
+        {
+            return base.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
+        }
+
         return DistillationTensorEngineBridge<T>.DistillationKlCrossEntropy(
             Engine,
             studentBatchOutput,
@@ -112,16 +117,22 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
 
     public override T ComputeLoss(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null)
     {
-        if (typeof(T) != typeof(float) && typeof(T) != typeof(double))
+        ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
+        ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
+
+        if (Strategies.DistillationHelper<T>.RequiresDoubleForTemperature(Temperature))
             return NumOps.FromDouble(new DistillationLoss<double>(Temperature, Alpha).ComputeLoss(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
                 trueLabelsBatch is null ? null : Tensor<T>.FromMatrix(trueLabelsBatch).Cast<double>().ToMatrix()));
 
-        ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
-        ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
-
         int batchSize = studentBatchOutput.Rows;
+        if (trueLabelsBatch != null && Alpha == 1.0)
+        {
+            Matrix<T> hardOnlyProbs = Softmax(studentBatchOutput, temperature: 1.0);
+            Vector<T> hardOnlyPerSample = CrossEntropy(hardOnlyProbs, trueLabelsBatch);
+            return NumOps.Divide(Engine.Sum(hardOnlyPerSample), NumOps.FromDouble(batchSize));
+        }
 
         // Compute soft loss: KL divergence between temperature-scaled distributions
         Matrix<T> studentSoft = Softmax(studentBatchOutput, Temperature);
@@ -180,16 +191,22 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
     /// </remarks>
     public override Matrix<T> ComputeGradient(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null)
     {
-        if (typeof(T) != typeof(float) && typeof(T) != typeof(double))
+        ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
+        ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
+
+        if (Strategies.DistillationHelper<T>.RequiresDoubleForTemperature(Temperature))
             return Tensor<double>.FromMatrix(new DistillationLoss<double>(Temperature, Alpha).ComputeGradient(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
                 trueLabelsBatch is null ? null : Tensor<T>.FromMatrix(trueLabelsBatch).Cast<double>().ToMatrix())).Cast<T>().ToMatrix();
 
-        ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
-        ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
-
         int batchSize = studentBatchOutput.Rows;
+        T oneOverBatchSize = NumOps.Divide(NumOps.One, NumOps.FromDouble(batchSize));
+        if (trueLabelsBatch != null && Alpha == 1.0)
+        {
+            Matrix<T> hardOnlyProbs = Softmax(studentBatchOutput, temperature: 1.0);
+            return Engine.MatrixMultiplyScalar(Engine.MatrixSubtract(hardOnlyProbs, trueLabelsBatch), oneOverBatchSize);
+        }
 
         // Soft gradient: ∂L_soft/∂logits = (student_soft - teacher_soft) × T
         // The T² loss scaling combined with 1/T from the softmax chain rule gives net factor of T
@@ -216,7 +233,6 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
         }
 
         // Average gradients over the batch
-        T oneOverBatchSize = NumOps.Divide(NumOps.One, NumOps.FromDouble(batchSize));
         gradient = Engine.MatrixMultiplyScalar(gradient, oneOverBatchSize);
 
         return gradient;

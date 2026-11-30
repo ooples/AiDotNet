@@ -258,6 +258,27 @@ internal sealed class ResidualSublayerBlock : LayerBase<float>
         }
     }
 }
+internal sealed class TimingHookNeuralNetwork : NeuralNetwork<float>
+{
+    public TimingHookNeuralNetwork(NeuralNetworkArchitecture<float> architecture, ILossFunction<float>? lossFunction = null)
+        : base(architecture, lossFunction: lossFunction)
+    {
+    }
+
+    public Action? OnNextForwardEntry { get; set; }
+
+    public override void SetTrainingMode(bool isTraining)
+    {
+        var hook = OnNextForwardEntry;
+        if (hook is not null)
+        {
+            OnNextForwardEntry = null;
+            hook();
+        }
+
+        base.SetTrainingMode(isTraining);
+    }
+}
 
 public sealed class WorkloadBenchmarkRecord
 {
@@ -273,6 +294,14 @@ public sealed class WorkloadBenchmarkRecord
     [JsonPropertyName("execution_mode")]
     public string ExecutionMode { get; set; } = string.Empty;
 
+    [JsonPropertyName("requested_mode")]
+    public string RequestedMode { get; set; } = string.Empty;
+
+    [JsonPropertyName("inference_execution_mode")]
+    public string InferenceExecutionMode { get; set; } = string.Empty;
+
+    [JsonPropertyName("train_execution_mode")]
+    public string TrainExecutionMode { get; set; } = string.Empty;
     [JsonPropertyName("precision_tier")]
     public string PrecisionTier { get; set; } = string.Empty;
 
@@ -802,6 +831,7 @@ public static class Program
         Tensor<float> batchTrainY,
         Tensor<float> batchEvalX,
         Tensor<float> batchEvalY,
+        int tokensPerStep,
         ICreditRule<float>? creditRule = null,
         string notes = "",
         bool measureB1 = true)
@@ -888,6 +918,9 @@ public static class Program
             WorkloadId = workloadId,
             Wave = wave,
             ExecutionMode = cli.Mode,
+            RequestedMode = cli.Mode,
+            InferenceExecutionMode = cli.Mode,
+            TrainExecutionMode = cli.Mode,
             PrecisionTier = cli.Precision.ToUpperInvariant(),
             Device = cli.Device,
             Seed = cli.Seed,
@@ -900,9 +933,9 @@ public static class Program
             BatchedTrainStepLatency = trainStepSummary,
             BatchedInferItemsPerSec = batchInferSummary.MedianMs > 0 ? (batchSize * 1000.0 / batchInferSummary.MedianMs) : 0.0,
             BatchedTrainItemsPerSec = trainStepSummary.MedianMs > 0 ? (batchSize * 1000.0 / trainStepSummary.MedianMs) : 0.0,
-            TokensPerStep = batchTrainX.Rank >= 3 ? batchSize * batchTrainX.Shape[1] : 0,
-            TokensPerSec = batchTrainX.Rank >= 3
-                ? SummarizeThroughput(trainStepSummary.SamplesMs, batchSize * batchTrainX.Shape[1])
+            TokensPerStep = tokensPerStep,
+            TokensPerSec = tokensPerStep > 0
+                ? SummarizeThroughput(trainStepSummary.SamplesMs, tokensPerStep)
                 : new ThroughputSummary(),
             InitialEvalLoss = initialEvalLoss,
             FinalEvalLoss = finalEvalLoss,
@@ -983,6 +1016,7 @@ public static class Program
             trainY,
             evalX,
             evalY,
+            tokensPerStep: batch * seq,
             creditRule: rule);
     }
 
@@ -1064,7 +1098,7 @@ public static class Program
         int partitionBase = useSparseTopK ? 130 : 120;
 
         var teacherArch = BuildRawLogitCausalTransformerArchitecture(teacherBlocks, dModel, heads, vocab, unchecked(cli.Seed + 1000));
-        var teacher = new NeuralNetwork<float>(teacherArch, lossFunction: new CrossEntropyLoss<float>());
+        using var teacher = new TimingHookNeuralNetwork(teacherArch, lossFunction: new CrossEntropyLoss<float>());
         teacher.SetTrainingMode(false);
 
         int totalSteps = cli.WarmupSteps + cli.MeasureSteps;
@@ -1081,7 +1115,7 @@ public static class Program
                 GradientClippingMethod = GradientClippingMethod.ByNorm,
                 MaxGradientNorm = 1.0,
             });
-        var student = new NeuralNetwork<float>(studentArch, optimizer: opt, lossFunction: new CrossEntropyLoss<float>());
+        using var student = new NeuralNetwork<float>(studentArch, optimizer: opt, lossFunction: new CrossEntropyLoss<float>());
         opt.SetModel(student);
 
         var b1 = CreateDisjointFeatures(new[] { 1, seq, dModel }, cli.Seed, partitionBase);
@@ -1138,10 +1172,9 @@ public static class Program
         // directly through AiModelBuilder.ConfigureKnowledgeDistillation(...).BuildAsync(...).
         double[] trainSamplesMs = new double[cli.MeasureSteps];
         double tickToMs = 1000.0 / Stopwatch.Frequency;
-        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-        long allocAfter = allocBefore;
-        SynchronizeActiveDevice();
-        long lastTick = Stopwatch.GetTimestamp();
+        long allocBefore = 0;
+        long allocAfter = 0;
+        long lastTick = 0;
 
         var kdOptions = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
         {
@@ -1163,6 +1196,7 @@ public static class Program
                 {
                     if (epoch == cli.WarmupSteps - 1)
                     {
+                        AiDotNet.Configuration.TrainingDiagnosticsConfig.ResetFusedOptimizerCounters();
                         allocBefore = GC.GetAllocatedBytesForCurrentThread();
                         lastTick = Stopwatch.GetTimestamp();
                     }
@@ -1196,20 +1230,64 @@ public static class Program
         }
 
         student.SetTrainingMode(true);
-        _ = await kdBuilder.BuildAsync(trainX, trainY);
-        student.SetTrainingMode(false);
+        AiDotNet.Configuration.TrainingDiagnosticsConfig.ResetFusedOptimizerCounters();
+        SynchronizeActiveDevice();
+        allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        allocAfter = allocBefore;
+        lastTick = Stopwatch.GetTimestamp();
+        teacher.OnNextForwardEntry = () =>
+        {
+            SynchronizeActiveDevice();
+            allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            allocAfter = allocBefore;
+            lastTick = Stopwatch.GetTimestamp();
+        };
+        try
+        {
+            _ = await kdBuilder.BuildAsync(trainX, trainY);
+        }
+        finally
+        {
+            teacher.OnNextForwardEntry = null;
+            student.SetTrainingMode(false);
+        }
+
+        int fusedHits = AiDotNet.Configuration.TrainingDiagnosticsConfig.FusedOptimizerHits;
+        int fusedMisses = AiDotNet.Configuration.TrainingDiagnosticsConfig.FusedOptimizerMisses;
+        string? fusedMissReason = AiDotNet.Configuration.TrainingDiagnosticsConfig.LastFusedOptimizerMissReason;
 
         double allocBytesPerStep = cli.MeasureSteps > 0 ? (double)(allocAfter - allocBefore) / cli.MeasureSteps : 0.0;
         var trainStepSummary = SummarizeLatencies(trainSamplesMs);
         var tokSummary = SummarizeThroughput(trainSamplesMs, tokensPerStep);
 
         double finalEvalLoss = EvaluateDistillationLoss(teacher, student, strategy, evalX, evalY);
-        bool compiledKdPlan = strategy is ITensorDistillationStrategy<float> ts
-            && ts.SupportsCompiledTrainingPlan
-            && compilationOptions.Mode != ExecutionMode.Eager;
-        string actualTrainRoute = compiledKdPlan ? $"{cli.Mode}:tensor-compiled" : $"{cli.Mode}:eager";
-        teacher.Dispose();
-        student.Dispose();
+        string inferExecMode = cli.Mode;
+        string actualTrainMode;
+        if (compilationOptions.Mode == ExecutionMode.Eager)
+        {
+            actualTrainMode = fusedHits > 0 ? $"{cli.Mode}:compiled_plan" : cli.Mode;
+        }
+        else if (fusedHits > 0 && fusedMisses == 0)
+        {
+            actualTrainMode = $"{cli.Mode}:compiled_plan";
+        }
+        else if (fusedHits == 0 && fusedMisses > 0)
+        {
+            actualTrainMode = $"{cli.Mode}:eager_fallback";
+        }
+        else if (fusedHits > 0 && fusedMisses > 0)
+        {
+            actualTrainMode = $"{cli.Mode}:mixed_fallback(compiled={fusedHits},eager={fusedMisses})";
+        }
+        else
+        {
+            actualTrainMode = $"{cli.Mode}:unavailable";
+        }
+
+        string combinedExecMode = string.Equals(inferExecMode, actualTrainMode, StringComparison.Ordinal)
+            ? inferExecMode
+            : $"infer={inferExecMode};train={actualTrainMode}";
+        string missNote = string.IsNullOrEmpty(fusedMissReason) ? string.Empty : $"; fused_miss={fusedMissReason}";
 
         if (double.IsNaN(initialEvalLoss) || double.IsInfinity(initialEvalLoss)
             || double.IsNaN(finalEvalLoss) || double.IsInfinity(finalEvalLoss))
@@ -1222,7 +1300,10 @@ public static class Program
         {
             WorkloadId = workloadId,
             Wave = 1,
-            ExecutionMode = cli.Mode,
+            ExecutionMode = combinedExecMode,
+            RequestedMode = cli.Mode,
+            InferenceExecutionMode = inferExecMode,
+            TrainExecutionMode = actualTrainMode,
             PrecisionTier = cli.Precision.ToUpperInvariant(),
             Device = cli.Device,
             Seed = cli.Seed,
@@ -1250,7 +1331,7 @@ public static class Program
             InitialEvalLoss = initialEvalLoss,
             FinalEvalLoss = finalEvalLoss,
             ManagedAllocBytesPerStep = allocBytesPerStep,
-            Notes = $"TeacherParams={teacherParamCount}; T={temperature:F1}; alpha={alpha:F2}; route={actualTrainRoute}",
+            Notes = $"TeacherParams={teacherParamCount}; T={temperature:F1}; alpha={alpha:F2}; route={actualTrainMode}; hits={fusedHits}; misses={fusedMisses}{missNote}",
         };
     }
 
@@ -1311,7 +1392,8 @@ public static class Program
             trainX,
             trainY,
             evalX,
-            evalY);
+            evalY,
+            tokensPerStep: batch * seq);
     }
 
     private static Task<WorkloadBenchmarkRecord> RunHouseholderProjectionAsync(
@@ -1369,6 +1451,7 @@ public static class Program
             trainY,
             evalX,
             evalY,
+            tokensPerStep: batch * seq,
             notes: $"DerivedWeightCaching={compilationOptions.EnableDerivedWeightCaching}");
     }
 
@@ -1550,6 +1633,9 @@ public static class Program
             WorkloadId = workloadId,
             Wave = 1,
             ExecutionMode = cli.Mode,
+            RequestedMode = cli.Mode,
+            InferenceExecutionMode = cli.Mode,
+            TrainExecutionMode = cli.Mode,
             PrecisionTier = cli.Precision.ToUpperInvariant(),
             Device = cli.Device,
             Seed = cli.Seed,
@@ -1634,7 +1720,8 @@ public static class Program
             trainX,
             trainY,
             evalX,
-            evalY);
+            evalY,
+            tokensPerStep: 0);
     }
 
     private static Task<WorkloadBenchmarkRecord> RunVisionViTAsync(
@@ -1695,7 +1782,8 @@ public static class Program
             trainX,
             trainY,
             evalX,
-            evalY);
+            evalY,
+            tokensPerStep: batch * numPatches);
     }
 
     private static Task<WorkloadBenchmarkRecord> RunTabularMlpAsync(
@@ -1751,7 +1839,8 @@ public static class Program
             trainX,
             trainY,
             evalX,
-            evalY);
+            evalY,
+            tokensPerStep: 0);
     }
 
     private static Task<WorkloadBenchmarkRecord> RunDiffusionDenoiserStepAsync(
@@ -1811,7 +1900,8 @@ public static class Program
             trainX,
             trainNoiseTarget,
             evalX,
-            evalNoiseTarget);
+            evalNoiseTarget,
+            tokensPerStep: batch * latentTokens);
     }
 
     private static Task<WorkloadBenchmarkRecord> RunTimeSeriesTcnTransformerAsync(
@@ -1868,7 +1958,8 @@ public static class Program
             trainX,
             trainY,
             evalX,
-            evalY);
+            evalY,
+            tokensPerStep: batch * lookback);
     }
 
     private static Task<WorkloadBenchmarkRecord> RunAudioConformerAsync(
@@ -1933,7 +2024,8 @@ public static class Program
             trainX,
             trainY,
             evalX,
-            evalY);
+            evalY,
+            tokensPerStep: batch * frames);
     }
 
     private static Task<WorkloadBenchmarkRecord> RunGraphNeuralNetworkAsync(
@@ -2007,6 +2099,7 @@ public static class Program
             trainY,
             evalX,
             evalY,
+            tokensPerStep: 0,
             notes: $"FullGraphNodes={totalNodes}; B=1 unavailable (transductive full-graph GCN: every inference covers all {totalNodes} nodes)",
             measureB1: false);
     }

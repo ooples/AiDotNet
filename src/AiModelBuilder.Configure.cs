@@ -1341,6 +1341,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     public AiModelResult<T, TInput, TOutput> Build(TInput features, TOutput labels) =>
         BuildAsync(features, labels, CancellationToken.None).GetAwaiter().GetResult();
 
+    private sealed class PriorModelMemorySettings
+    {
+        public int SegmentSize { get; set; }
+        public bool AutoWhenZero { get; set; }
+        public StreamingGradientClipMode ClipMode { get; set; }
+        public bool RetainLastStepGradients { get; set; }
+        public bool DropGpuActivationCacheEachStep { get; set; }
+    }
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<NeuralNetworks.NeuralNetworkBase<T>, PriorModelMemorySettings>
+        _priorModelMemorySettings = new();
+
     /// <summary>
     /// Pushes the configured gradient-checkpointing segment size onto the
     /// current model. Called from <c>BuildAsync</c> at the top of the build
@@ -1353,15 +1365,48 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
 
         if (_memoryConfig is null)
+        {
+            checkpointingTarget.SetFacadeMaxGradNormOverride(_streamingTrainingOptions?.MaxGradientNorm);
+            if (_priorModelMemorySettings.TryGetValue(checkpointingTarget, out var prior))
+            {
+                checkpointingTarget.SetGradientCheckpointingSegmentSize(prior.SegmentSize, prior.AutoWhenZero);
+                if (_streamingTrainingOptions is null || !_streamingTrainingOptions.HasExplicitGradientClipMode)
+                {
+                    checkpointingTarget.StreamingGradientClipMode = prior.ClipMode;
+                }
+                if (_streamingTrainingOptions is null || !_streamingTrainingOptions.HasExplicitRetainLastStepGradients)
+                {
+                    checkpointingTarget.RetainLastStepGradients = prior.RetainLastStepGradients;
+                }
+                if (_streamingTrainingOptions is null || !_streamingTrainingOptions.HasExplicitDropGpuActivationCacheEachStep)
+                {
+                    checkpointingTarget.DropGpuActivationCacheEachStep = prior.DropGpuActivationCacheEachStep;
+                }
+                _priorModelMemorySettings.Remove(checkpointingTarget);
+            }
             return;
+        }
+
+        _memoryConfig.Validate();
+
+        if (!_priorModelMemorySettings.TryGetValue(checkpointingTarget, out _))
+        {
+            var (priorSegSize, priorAutoWhenZero) = checkpointingTarget.GetGradientCheckpointingSegmentState();
+            _priorModelMemorySettings.Add(checkpointingTarget, new PriorModelMemorySettings
+            {
+                SegmentSize = priorSegSize,
+                AutoWhenZero = priorAutoWhenZero,
+                ClipMode = checkpointingTarget.StreamingGradientClipMode,
+                RetainLastStepGradients = checkpointingTarget.RetainLastStepGradients,
+                DropGpuActivationCacheEachStep = checkpointingTarget.DropGpuActivationCacheEachStep,
+            });
+        }
 
         checkpointingTarget.StreamingGradientClipMode = _memoryConfig.GradientClipMode;
         checkpointingTarget.RetainLastStepGradients = _memoryConfig.RetainLastStepGradients;
         checkpointingTarget.DropGpuActivationCacheEachStep = _memoryConfig.DropGpuActivationCacheEachStep;
-        if (_streamingTrainingOptions?.MaxGradientNorm is null)
-        {
-            checkpointingTarget.SetFacadeMaxGradNormOverride(_memoryConfig.MaxGradientNorm);
-        }
+        double? effectiveMaxGradNorm = _streamingTrainingOptions?.MaxGradientNorm ?? _memoryConfig.MaxGradientNorm;
+        checkpointingTarget.SetFacadeMaxGradNormOverride(effectiveMaxGradNorm);
 
         if (_memoryConfig.UseGradientCheckpointing)
         {

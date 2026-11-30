@@ -27064,14 +27064,9 @@ AiDotNet.Training.Memory.TrainingMemoryConfig.RetainLastStepGradients.set -> voi
 AiDotNet.Training.Memory.TrainingMemoryConfig.DropGpuActivationCacheEachStep.get -> bool
 AiDotNet.Training.Memory.TrainingMemoryConfig.DropGpuActivationCacheEachStep.set -> void
 AiDotNet.Training.Memory.TrainingMemoryConfig.Validate() -> void
-AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.StreamingGradientClipMode.get -> AiDotNet.Models.Options.StreamingGradientClipMode
-AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.StreamingGradientClipMode.set -> void
-AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.RetainLastStepGradients.get -> bool
-AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.RetainLastStepGradients.set -> void
-AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.DropGpuActivationCacheEachStep.get -> bool
-AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.DropGpuActivationCacheEachStep.set -> void
-AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.FitStreamingAsync(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
-AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.FitStreaming(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
+AiDotNet.AiModelBuilderStreamingExtensions
+static AiDotNet.AiModelBuilderStreamingExtensions.FitStreamingAsync<T, TInput, TOutput>(this AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>! builder, AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+static AiDotNet.AiModelBuilderStreamingExtensions.FitStreaming<T, TInput, TOutput>(this AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>! builder, AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.FitStreamingAsync(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.FitStreaming(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
 AiDotNet.Interfaces.ITensorDistillationStrategy<T>
@@ -27087,7 +27082,6 @@ override AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillat
 override AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ComputeLossTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ValidateSparseTargetsEachStep.get -> bool
 AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ValidateSparseTargetsEachStep.set -> void
-AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ExtractTopKTargetsTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! TopProbabilities, AiDotNet.Tensors.LinearAlgebra.Tensor<int>! TopIndices)
 AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ComputeLossFromSparseTargetsTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! topProbabilities, AiDotNet.Tensors.LinearAlgebra.Tensor<int>! topIndices, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.KnowledgeDistillation.Strategies.HybridDistillationStrategy<T>.SupportsTensorExecution.get -> bool
 override AiDotNet.KnowledgeDistillation.Strategies.HybridDistillationStrategy<T>.SupportsCompiledTrainingPlan.get -> bool

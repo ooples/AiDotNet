@@ -1,5 +1,9 @@
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
+using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
@@ -119,11 +123,14 @@ internal sealed class DerivedTensorCache<T> : IDerivedParameterCache
     private readonly int[] _storageMutationVersions = new int[MaxSources];
     private readonly int[] _versions = new int[MaxSources];
     private readonly int[] _gpuCacheVersions = new int[MaxSources];
+    private readonly DerivedTensorCacheGeneration.MutationCounterBox?[] _mutationBoxes = new DerivedTensorCacheGeneration.MutationCounterBox?[MaxSources];
+    private readonly long[] _mutationEpochs = new long[MaxSources];
     private readonly bool _disposeReplacedValues;
     private readonly bool _registerPersistent;
     private readonly PersistentTensorRole _persistentRole;
 
     private long _generation;
+    private long _unscopedGeneration;
     private long _variantKey;
     private int _sourceCount;
     private bool _released;
@@ -206,12 +213,15 @@ internal sealed class DerivedTensorCache<T> : IDerivedParameterCache
                 throw new ObjectDisposedException(GetType().Name,
                     "This derived-tensor cache slot was released with its owning layer and cannot build again.");
             long generation = TrainingGeneration;
+            long unscoped = DerivedTensorCacheGeneration.UnscopedCurrent;
             if (_value is { } cached
-                && _generation == generation
+                && _unscopedGeneration == unscoped
                 && _variantKey == variantKey
                 && ReferenceEquals(_engine, executionEngine)
-                && SourcesMatch(count, source0, source1, source2, source3))
+                && SourcesMatch(count, source0, source1, source2, source3)
+                && (_generation == generation || SourceEpochsMatch(count)))
             {
+                _generation = generation;
                 return cached;
             }
 
@@ -244,18 +254,24 @@ internal sealed class DerivedTensorCache<T> : IDerivedParameterCache
 
             Array.Clear(_sources, 0, MaxSources);
             Array.Clear(_storageIdentities, 0, MaxSources);
+            Array.Clear(_mutationBoxes, 0, MaxSources);
             for (int i = 0; i < count; i++)
             {
                 _sources[i] = sources[i];
+                object storageKey = sources[i].StorageIdentity ?? sources[i];
                 _storageIdentities[i] = sources[i].StorageIdentity;
                 _storageMutationVersions[i] = sources[i].StorageMutationVersion;
                 _versions[i] = sources[i].Version;
                 _gpuCacheVersions[i] = sources[i].GpuCacheVersion;
+                var box = DerivedTensorCacheGeneration.GetBox(storageKey);
+                _mutationBoxes[i] = box;
+                _mutationEpochs[i] = box.Current;
             }
 
             _sourceCount = count;
             _engine = executionEngine;
             _generation = generation;
+            _unscopedGeneration = unscoped;
             _variantKey = variantKey;
             _value = value;
             _registeredPersistent = registeredNew;
@@ -299,6 +315,7 @@ internal sealed class DerivedTensorCache<T> : IDerivedParameterCache
             _sourceCount = 0;
             Array.Clear(_sources, 0, MaxSources);
             Array.Clear(_storageIdentities, 0, MaxSources);
+            Array.Clear(_mutationBoxes, 0, MaxSources);
 
             if (ownsReplaced && replaced is not null)
             {
@@ -313,6 +330,17 @@ internal sealed class DerivedTensorCache<T> : IDerivedParameterCache
         if (count > 1 && !Matches(1, source1)) return false;
         if (count > 2 && !Matches(2, source2)) return false;
         return count < 4 || Matches(3, source3);
+    }
+
+    private bool SourceEpochsMatch(int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            var box = _mutationBoxes[i];
+            if (box is null || box.Current != _mutationEpochs[i])
+                return false;
+        }
+        return true;
     }
 
     private bool Matches(int index, Tensor<T>? source)
@@ -339,11 +367,14 @@ internal sealed class DerivedTensorPairCache<T> : IDerivedParameterCache
     private readonly int[] _storageMutationVersions = new int[MaxSources];
     private readonly int[] _versions = new int[MaxSources];
     private readonly int[] _gpuCacheVersions = new int[MaxSources];
+    private readonly DerivedTensorCacheGeneration.MutationCounterBox?[] _mutationBoxes = new DerivedTensorCacheGeneration.MutationCounterBox?[MaxSources];
+    private readonly long[] _mutationEpochs = new long[MaxSources];
     private readonly bool _disposeReplacedValues;
     private readonly bool _registerPersistent;
     private readonly PersistentTensorRole _persistentRole;
 
     private long _generation;
+    private long _unscopedGeneration;
     private long _variantKey;
     private int _sourceCount;
     private bool _released;
@@ -425,13 +456,16 @@ internal sealed class DerivedTensorPairCache<T> : IDerivedParameterCache
                 throw new ObjectDisposedException(GetType().Name,
                     "This derived-tensor cache slot was released with its owning layer and cannot build again.");
             long generation = DerivedTensorCacheGeneration.Current;
+            long unscoped = DerivedTensorCacheGeneration.UnscopedCurrent;
             if (_hasValue
                 && _first is { } cachedFirst
-                && _generation == generation
+                && _unscopedGeneration == unscoped
                 && _variantKey == variantKey
                 && ReferenceEquals(_engine, executionEngine)
-                && SourcesMatch(count, source0, source1, source2, source3))
+                && SourcesMatch(count, source0, source1, source2, source3)
+                && (_generation == generation || SourceEpochsMatch(count)))
             {
+                _generation = generation;
                 return (cachedFirst, _second);
             }
 
@@ -476,18 +510,24 @@ internal sealed class DerivedTensorPairCache<T> : IDerivedParameterCache
 
             Array.Clear(_sources, 0, MaxSources);
             Array.Clear(_storageIdentities, 0, MaxSources);
+            Array.Clear(_mutationBoxes, 0, MaxSources);
             for (int i = 0; i < count; i++)
             {
                 _sources[i] = sources[i];
+                object storageKey = sources[i].StorageIdentity ?? sources[i];
                 _storageIdentities[i] = sources[i].StorageIdentity;
                 _storageMutationVersions[i] = sources[i].StorageMutationVersion;
                 _versions[i] = sources[i].Version;
                 _gpuCacheVersions[i] = sources[i].GpuCacheVersion;
+                var box = DerivedTensorCacheGeneration.GetBox(storageKey);
+                _mutationBoxes[i] = box;
+                _mutationEpochs[i] = box.Current;
             }
 
             _sourceCount = count;
             _engine = executionEngine;
             _generation = generation;
+            _unscopedGeneration = unscoped;
             _variantKey = variantKey;
             _first = pair.First;
             _second = pair.Second;
@@ -542,6 +582,7 @@ internal sealed class DerivedTensorPairCache<T> : IDerivedParameterCache
             _sourceCount = 0;
             Array.Clear(_sources, 0, MaxSources);
             Array.Clear(_storageIdentities, 0, MaxSources);
+            Array.Clear(_mutationBoxes, 0, MaxSources);
 
             if (retireFirst && oldFirst is not null)
             {
@@ -560,6 +601,17 @@ internal sealed class DerivedTensorPairCache<T> : IDerivedParameterCache
         if (count > 1 && !Matches(1, source1)) return false;
         if (count > 2 && !Matches(2, source2)) return false;
         return count < 4 || Matches(3, source3);
+    }
+
+    private bool SourceEpochsMatch(int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            var box = _mutationBoxes[i];
+            if (box is null || box.Current != _mutationEpochs[i])
+                return false;
+        }
+        return true;
     }
 
     private bool Matches(int index, Tensor<T>? source)
@@ -608,9 +660,120 @@ internal static class DerivedTensorCacheSources
 
 internal static class DerivedTensorCacheGeneration
 {
+    internal sealed class MutationCounterBox
+    {
+        private long _epoch;
+
+        internal long Current => Interlocked.Read(ref _epoch);
+
+        internal void Advance() => Interlocked.Increment(ref _epoch);
+    }
+
+    private static readonly ConditionalWeakTable<object, MutationCounterBox> s_boxes = new();
     private static long s_generation;
+    private static long s_unscopedGeneration;
 
     internal static long Current => Interlocked.Read(ref s_generation);
 
-    internal static void Advance() => Interlocked.Increment(ref s_generation);
+    internal static long UnscopedCurrent => Interlocked.Read(ref s_unscopedGeneration);
+
+    internal static MutationCounterBox GetBox(object key) => s_boxes.GetOrCreateValue(key);
+
+    internal static void Advance()
+    {
+        Interlocked.Increment(ref s_unscopedGeneration);
+        Interlocked.Increment(ref s_generation);
+    }
+
+    internal static void NoteMutated<T>(Tensor<T>? tensor)
+    {
+        if (tensor is not null)
+        {
+            GetBox(tensor.StorageIdentity ?? tensor).Advance();
+        }
+        Interlocked.Increment(ref s_generation);
+    }
+
+    internal static void NoteMutatedMany<T>(IReadOnlyList<Tensor<T>>? tensors)
+    {
+        if (tensors is not null)
+        {
+            for (int i = 0; i < tensors.Count; i++)
+            {
+                var t = tensors[i];
+                if (t is not null)
+                {
+                    GetBox(t.StorageIdentity ?? t).Advance();
+                }
+            }
+        }
+        Interlocked.Increment(ref s_generation);
+    }
+
+    internal static void NoteLayersMutated<T>(
+        IReadOnlyList<ITrainableLayer<T>>? layers,
+        IReadOnlyList<Tensor<T>>? extraTensors = null)
+    {
+        if (layers is not null)
+        {
+            for (int i = 0; i < layers.Count; i++)
+            {
+                NoteLayerTreeMutated(layers[i]);
+            }
+        }
+
+        if (extraTensors is not null)
+        {
+            for (int i = 0; i < extraTensors.Count; i++)
+            {
+                var t = extraTensors[i];
+                if (t is not null)
+                {
+                    GetBox(t.StorageIdentity ?? t).Advance();
+                }
+            }
+        }
+
+        Interlocked.Increment(ref s_generation);
+    }
+
+    internal static void NoteModelMutated<T>(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? model)
+    {
+        if (model is not null)
+        {
+            foreach (var chunk in model.GetParameterStateChunks())
+            {
+                var t = chunk.Tensor;
+                if (t is not null)
+                {
+                    GetBox(t.StorageIdentity ?? t).Advance();
+                }
+            }
+        }
+
+        Interlocked.Increment(ref s_generation);
+    }
+
+    private static void NoteLayerTreeMutated<T>(ILayer<T>? layer)
+    {
+        if (layer is null) return;
+        if (layer is Interfaces.ITrainableLayer<T> trainableLayer)
+        {
+            var trainable = trainableLayer.GetTrainableParameters();
+            for (int i = 0; i < trainable.Count; i++)
+            {
+                var t = trainable[i];
+                if (t is not null)
+                {
+                    GetBox(t.StorageIdentity ?? t).Advance();
+                }
+            }
+        }
+
+        var subs = layer.GetSubLayers();
+        for (int i = 0; i < subs.Count; i++)
+        {
+            NoteLayerTreeMutated(subs[i]);
+        }
+    }
 }
