@@ -8393,7 +8393,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             arena.Reset();
             var lastMb = preparedMicroBatches[count - 1];
             using var lastMbScope = TensorScope.Begin();
-            using var lastTape = new GradientTape<T>();
+            using var lastTape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
             var (lastLossTensor, lastAlignedTarget) = ComputeAccumulationMicroBatchObjective(
                 lastMb.Input, lastMb.Target, loss);
 
@@ -8691,7 +8691,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         ref AccumulationStepState state)
     {
         using var mbScope = TensorScope.Begin();
-        using var tape = new GradientTape<T>();
+        using var tape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
         var (lossTensor, alignedTarget) = ComputeAccumulationMicroBatchObjective(mbInput, mbTarget, loss);
         long mbTokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(alignedTarget, loss);
         if (mbTokens <= 0) return;
@@ -9369,6 +9369,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             PrepareMixedPrecisionWorkingWeights(mpCtx, sources, out mpSnapshots, out mpTargets, ref mpRestored);
 
+            // Plain tape: this step backpropagates with ComputeGradientsStreaming, which already drops each node's
+            // activations as the walk passes it (StreamingGraphRetentionMode.ReleaseAfterBackward). Freeing at last use
+            // (TrainingTapeOptions.Step) is read only by ComputeGradients, so opting in here would change nothing.
             using var tape = new GradientTape<T>();
             Tensor<T> lossTensor;
             if (FusedReadoutForTraining() is { } fusedStreamingReadout)
@@ -9502,7 +9505,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             PrepareMixedPrecisionWorkingWeights(mpCtx, sources, out mpSnapshots, out mpTargets, ref mpRestored);
 
-            using var tape = new GradientTape<T>();
+            // Two streaming walks of one graph (pass 1 inspects overflow and the global norm, pass 2 applies), so the
+            // tape keeps its graph until disposal, as the non-mixed-precision two-pass step below does. With the default
+            // ReleaseAfterBackward, pass 1 dropped the graph and pass 2 threw. Freeing at last use
+            // (TrainingTapeOptions.Step) is read only by ComputeGradients, and a retained graph could not use it anyway.
+            using var tape = new GradientTape<T>(new GradientTapeOptions
+            {
+                Persistent = true,
+                StreamingGraphRetention = StreamingGraphRetentionMode.RetainUntilTapeDisposal,
+            });
             Tensor<T> lossTensor;
             if (FusedReadoutForTraining() is { } fusedStreamingReadout)
             {
@@ -9854,7 +9865,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 var xChunk = SliceAlongAxis0(input, start, end);
                 var yChunk = SliceAlongAxis0(target, start, end);
 
-                using var tape = new GradientTape<T>();
+                using var tape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
                 Tensor<T> lossTensor;
                 if (FusedReadoutForTraining() is { } fusedChunkReadout)
                 {
@@ -25729,6 +25740,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 this, input, target, _creditRule, _creditRuleRandom, lossFunction ?? LossFunction);
         }
 
+        // Plain tape on purpose: ComputeGradients is a public entry point, not a step the library owns. Its caller may
+        // read what the forward left in the layers afterwards, so intermediates are not freed at their last backward use.
         using var tape = new GradientTape<T>();
 
         // Build the SAME objective used by finite-difference conformance. This performs the
