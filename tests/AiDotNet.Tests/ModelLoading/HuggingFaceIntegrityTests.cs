@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using AiDotNet.ModelLoading;
 using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.NeuralNetworks;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -69,7 +70,10 @@ public sealed class HuggingFaceIntegrityTests : IDisposable
         var expected = JArray.Parse(File.ReadAllText(Path.Combine(fixture, "pytorch_logits.json"))).ToObject<float[]>()!;
         for (int load = 0; load < 2; load++)
         {
-            var model = await PretrainedLoader<float>.FromPretrainedAsync("test-org/tiny-llama", hub);
+            var model = Assert.IsType<NeuralNetwork<float>>(
+                await PretrainedLoader<float>.FromPretrainedAsync("test-org/tiny-llama", hub));
+            foreach (var name in names)
+                Assert.Equal(files[name], File.ReadAllBytes(Path.Combine(hub.GetCachePath("test-org/tiny-llama"), name)));
             var actual = model.Predict(tokens).ToArray();
             Assert.Equal(expected.Length, actual.Length);
             for (int i = 0; i < actual.Length; i++)
