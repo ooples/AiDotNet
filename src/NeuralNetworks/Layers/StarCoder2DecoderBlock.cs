@@ -72,14 +72,29 @@ public partial class StarCoder2DecoderBlock<T> : LayerBase<T>, IShapeContract
     /// <summary>Construction state: the 'layerNormEpsilon' the layer was built with.</summary>
     private readonly double _layerNormEpsilon;
 
+    /// <summary>Construction state: the 'ffnActivation' the layer was built with.</summary>
+    private readonly IActivationFunction<T> _ffnActivation;
+
     /// <summary>Creates a StarCoder2 decoder block.</summary>
     /// <param name="hiddenSize">Input/output feature dimension.</param>
     /// <param name="ffnDim">FFN inner dimension.</param>
     /// <param name="attention">Pre-constructed self-attention sublayer (with projection biases).</param>
     /// <param name="layerNormEpsilon">LayerNorm epsilon.</param>
     public StarCoder2DecoderBlock(int hiddenSize, int ffnDim, LayerBase<T> attention, double layerNormEpsilon = 1e-5)
+        : this(hiddenSize, ffnDim, attention, layerNormEpsilon, new GELUActivation<T>())
+    {
+    }
+
+    /// <summary>Creates the block with the feed-forward activation its checkpoint's <c>hidden_act</c> names.</summary>
+    /// <param name="hiddenSize">Input/output feature dimension.</param>
+    /// <param name="ffnDim">FFN inner dimension.</param>
+    /// <param name="attention">Pre-constructed self-attention sublayer.</param>
+    /// <param name="layerNormEpsilon">LayerNorm epsilon.</param>
+    /// <param name="ffnActivation">The feed-forward activation after <c>c_fc</c> (tanh GELU for released StarCoder2 checkpoints).</param>
+    internal StarCoder2DecoderBlock(int hiddenSize, int ffnDim, LayerBase<T> attention, double layerNormEpsilon, IActivationFunction<T> ffnActivation)
         : base(new[] { -1, hiddenSize }, new[] { -1, hiddenSize })
     {
+        _ffnActivation = ffnActivation ?? throw new ArgumentNullException(nameof(ffnActivation));
         _layerNormEpsilon = layerNormEpsilon;
         _ffnDim = ffnDim;
         Guard.NotNull(attention);
@@ -89,7 +104,7 @@ public partial class StarCoder2DecoderBlock<T> : LayerBase<T>, IShapeContract
         _norm2 = new LayerNormalizationLayer<T>(hiddenSize, layerNormEpsilon);
 
         // Non-gated MLP: c_fc (GELU, with bias) then c_proj (linear, with bias).
-        _cFc = new DenseLayer<T>(ffnDim, activationFunction: new GELUActivation<T>());
+        _cFc = new DenseLayer<T>(ffnDim, activationFunction: _ffnActivation);
         _cProj = new DenseLayer<T>(hiddenSize, activationFunction: new IdentityActivation<T>());
 
         foreach (var l in SubLayers()) RegisterSubLayer(l);

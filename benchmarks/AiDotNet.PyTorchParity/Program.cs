@@ -151,6 +151,12 @@ if (hifiReferenceAt >= 0)
 }
 
 
+if (args is ["--ddp-iris-cpu", var irisFixture, var irisOutput])
+{
+    await IrisDdpBenchmark.RunAsync(irisFixture, irisOutput);
+    return 0;
+}
+
 var benchOptions = BenchmarkOptions.Parse(args);
 if (benchOptions.LstmNumerics is not null)
 {

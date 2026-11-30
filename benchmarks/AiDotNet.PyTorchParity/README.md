@@ -1,5 +1,9 @@
 # AiDotNet ⇄ PyTorch parity benchmark
 
+### Reserved RTX 3080 run
+
+During the approved exclusive runner window, dispatch **Manual RTX 3080 parity qualification** from `master` and enter a supported graphics clock in MHz from `nvidia-smi -q -d SUPPORTED_CLOCKS`. The workflow measures the 11 core and eight family rows on CPU and CUDA with nine launches. The eight-hour job limit includes setup and artifact upload. The artifact contains raw reports, clock receipts, environment details, and any partial results when time expires. Qualification requires complete comparisons, equal parameter counts, falling training losses and under-load clock evidence.
+
 ## Run the model families
 
 This command builds this checkout in Release and runs its models against Python PyTorch: MLP, CNN, LSTM, Transformer, GRU, ResNet-18, ResNet-50, VGG-11, MobileNetV2, DenseNet-121 and ViT, on CPU and on an NVIDIA GPU.
@@ -575,3 +579,18 @@ python pytorch/benchmark.py --models lstm --device cpu --inference-batches 1,8,1
 The numerical run writes the logits, scalar loss, gradients and learned parameters from three successive AdamW updates, followed by inference logits for each batch size. The raw FP32 arrays are in `observations.safetensors`. For timing, omit `--lstm-numerics`, set `--output`, and pass `--lstm-workload-receipt` with a fresh path. The normal timing loop makes 60 updates and each receipt binds the tensors actually used. For CUDA, select `--device cuda` on both commands and omit the CPU setting.
 
 On Windows with PyTorch 2.14.1+cu126, the default oneDNN CPU LSTM decomposition sets the recurrent primitive's training flag to false. Its absent workspace fails Inductor's alignment check and AOT autograd's saved-tensor check during training. The explicit `--lstm-cpu-mkldnn disabled` setting selects the installed ATen decomposition and preserves full-graph Inductor compilation and its assertions. Both the compiler and the backend settings are recorded in the workload receipt. Passing `enabled` reproduces the oneDNN control on the affected runtime. Omitting the option preserves the installed PyTorch setting.
+
+### Two-rank Iris CPU comparison
+
+Run this command from the benchmark directory with NumPy, PyTorch distributed with Gloo, and the corrected 150-row `sklearn/datasets/data/iris.csv` from scikit-learn. The runner verifies the source file's hash and works offline. Supply a fresh output directory.
+
+```sh
+dotnet build -c Release
+python pytorch/ddp_iris.py --iris-csv /path/to/iris.csv --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/iris-ddp
+```
+
+The three-layer FP32 MLP has widths 4, 16, 16, and 3, with ReLU between layers. A fixed stratified split reserves 10 flowers of each class for evaluation. Both runtimes use the same training-set standardization and initial weights. Two AiDotNet replicas train through the streaming builder and in-memory DDP. Two PyTorch Gloo processes replay the observed per-rank row order. Each rank processes six rows per update, giving ten synchronous SGD updates over one complete epoch, with learning rate 0.05 and zero momentum.
+
+The dataset is R. A. Fisher's Iris dataset, distributed by UCI under CC BY 4.0. Scikit-learn documents two corrected measurements. The runner checks the LF-normalized CSV SHA-256 against `f13ffa8fdd56fd8e6c8d16d4081a3fbd3114bcd0aae4256c43205169cd9d1449`. The input comes from the caller's local copy. [UCI dataset and license](https://doi.org/10.24432/C56C76) · [scikit-learn data and provenance](https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_iris.html)
+
+The runner checks the complete training membership, identical final replicas within each runtime, cross-runtime FP32 parameter and logit agreement, and the held-out classifications and loss improvement. It saves the initial fixture, exact rank schedules, raw rank outputs and binary hashes. Training wall time begins when both prepared workers reach the start barrier and spans distributed model synchronization through completion of the training call on the slower worker. Cold process time separately includes runtime and worker startup, evaluation, output and teardown. This one-epoch CPU check measures agreement during training. An accuracy or speed target requires separate qualification.

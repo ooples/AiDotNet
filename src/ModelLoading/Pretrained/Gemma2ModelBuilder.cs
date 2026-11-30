@@ -61,6 +61,8 @@ public static class Gemma2ModelBuilder<T>
                 headDimension: explicitHeadDim ? headDim : null,
                 attnLogitSoftcap: config.AttnLogitSoftcapping ?? 0.0, useCausalMask: true);
             attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPos);
+            if (config.QueryPreAttnScalar is { } queryScalar)
+                attention.ConfigureQueryPreAttentionScalar(queryScalar);
 
             var block = new Gemma2DecoderBlock<T>(hidden, intermediate, attention, config.RmsNormEps);
             blocks[i] = block;

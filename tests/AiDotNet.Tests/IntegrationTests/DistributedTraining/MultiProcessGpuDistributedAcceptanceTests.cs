@@ -40,9 +40,10 @@ namespace AiDotNet.Tests.IntegrationTests.DistributedTraining;
 /// (<c>GPU 0 = RTX 3080</c> 12 GB, <c>GPU 1 = RTX 3090</c> 24 GB).
 /// </summary>
 [Collection("SequentialMultiProcessGpuDistributed")]
-public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
+public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposable
 {
     private readonly ITestOutputHelper _output;
+    private readonly string _workerEvidenceDirectory;
     private readonly string _tempRoot = Path.Combine(
         Path.GetTempPath(),
         "aidotnet-mp-gpu-" + Guid.NewGuid().ToString("N"));
@@ -51,6 +52,11 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
     {
         _output = output;
         Directory.CreateDirectory(_tempRoot);
+        var ledger = Environment.GetEnvironmentVariable("AIDOTNET_DDP_ACCEPTANCE_OUT");
+        _workerEvidenceDirectory = string.IsNullOrWhiteSpace(ledger)
+            ? _tempRoot
+            : Path.Combine(ledger, Path.GetFileName(_tempRoot));
+        Directory.CreateDirectory(_workerEvidenceDirectory);
     }
 
     // Every worker process this instance started and has not yet disposed. The CPU tests bound their total running
@@ -159,6 +165,7 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
         public int MasterPort { get; set; } = 29500;
         public string Strategy { get; set; } = "DDP";
         public bool UseGpu { get; set; } = true;
+        public GpuDeviceType DeviceType { get; set; } = GpuDeviceType.CUDA;
         public int PhysicalGpuIndex { get; set; }
         public int SampleCount { get; set; } = 32;
         public int LocalBatchSize { get; set; } = 8;
@@ -190,6 +197,8 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
         public bool CompiledUpdate { get; set; }
         // Mixed precision (the library default: FP16 matmuls, dynamic loss scaling).
         public bool MixedPrecision { get; set; }
+        public bool CaptureRankInvariantSteps { get; set; }
+        public bool RankInvariantGradients { get; set; }
         public string ResultPath { get; set; } = string.Empty;
     }
 
@@ -232,6 +241,8 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
         public long GradientExchanges { get; set; }
         public long UpdateGraphLaunches { get; set; }
         public bool SplitStepGraph { get; set; }
+        public bool DeterministicMode { get; set; }
+        public List<RankInvariantStep> RankInvariantSteps { get; set; } = new();
     }
 
     #endregion
@@ -357,7 +368,7 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
             timeoutMilliseconds: 30_000);
     }
 
-    private static GpuAccelerationConfig BuildGpuConfig(bool useGpu)
+    private static GpuAccelerationConfig BuildGpuConfig(bool useGpu, GpuDeviceType deviceType)
     {
         if (!useGpu)
         {
@@ -370,7 +381,7 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
 
         return new GpuAccelerationConfig
         {
-            DeviceType = GpuDeviceType.CUDA,
+            DeviceType = deviceType,
             UsageLevel = GpuUsageLevel.AlwaysGpu,
             EnableGpuPersistence = true,
         };
@@ -391,13 +402,15 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
             UseAdaptiveLearningRate = false,
             UseEarlyStopping = false,
             Tolerance = 0.0,
-            EnableGradientClipping = true,
+            EnableGradientClipping = !spec.CaptureRankInvariantSteps,
             MaxGradientNorm = 0.5,
             LearningRateScheduler = scheduler,
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
             FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(),
         };
-        var optimizer = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, optOpts);
+        var optimizer = spec.CaptureRankInvariantSteps
+            ? new RecordingAdam(optOpts, result.RankInvariantSteps)
+            : new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, optOpts);
 
         var layers = new List<ILayer<float>>
         {
@@ -439,6 +452,9 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
         }
 
         result.InitialMse = EvaluateDatasetMse(model, inputs, targets);
+        // Capturing optimizer inputs requires the reference update path. The existing compiled-update
+        // and throughput tests keep their original routing and carry no capture overhead.
+        if (spec.CaptureRankInvariantSteps) model.FusedSession.IsDisabled = true;
 
         var loader = new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
             sampleCount: spec.SampleCount,
@@ -463,13 +479,14 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
                 .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
                 .ConfigureDataLoader(loader)
-                .ConfigureGpuAcceleration(BuildGpuConfig(spec.UseGpu))
+                .ConfigureGpuAcceleration(BuildGpuConfig(spec.UseGpu, spec.DeviceType))
                 .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                 {
                     Seed = spec.DataSeed,
                     MaxSteps = spec.MaxSteps,
                     ResumeFromLatestCheckpoint = spec.ResumeFromCheckpoint,
                     DataParallelUpdateInCompiledPlan = spec.CompiledUpdate,
+                    RankInvariantGradients = spec.RankInvariantGradients,
                 });
 
             if (spec.MixedPrecision) builder.ConfigureMixedPrecision();
@@ -498,6 +515,7 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
             await builder.BuildAsync().ConfigureAwait(false);
 
             result.EngineName = AiDotNetEngine.Current.Name;
+            result.DeterministicMode = AiDotNet.Tensors.Engines.AiDotNetEngine.DeterministicMode;
             result.SupportsGpu = AiDotNetEngine.Current.SupportsGpu;
             result.FinalWeights = model.GetParameters().ToArray();
             result.FinalMse = EvaluateDatasetMse(model, inputs, targets);
@@ -536,6 +554,14 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
                 }
             }
         }
+    }
+
+    private static FileStream? OpenBenchmarkFixture(string name)
+    {
+        string? directory = Environment.GetEnvironmentVariable("AIDOTNET_DIST_BENCH_FIXTURES");
+        if (string.IsNullOrWhiteSpace(directory)) return null;
+        Directory.CreateDirectory(directory);
+        return File.Create(Path.Combine(directory, name));
     }
 
     private static void RunFourLayerMlpBenchmarkWorker(WorkerSpec spec, WorkerResult result)
@@ -608,6 +634,12 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
                     initArr[i] = (float)(initRng.NextDouble() * 2.0 - 1.0) * scale;
                 }
 
+                if (spec.Rank == 0)
+                {
+                    using var weights = OpenBenchmarkFixture($"weights-{seed}.f32");
+                    weights?.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(initArr.AsSpan()));
+                }
+
                 model.SetParameters(new Vector<float>(initArr));
                 model.SetBaseTrainOptimizer(optimizer);
                 model.FusedSession.IsDisabled = spec.DisableFusedSession; // Set after Predict/SetParameters so InvalidateParameterCountCache cannot reset it
@@ -629,6 +661,7 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
                 var dataRng = RandomHelper.CreateSeededRandom(seed * 1000 + spec.Rank * 97 + 17);
                 var xBatches = new Tensor<float>[totalIters];
                 var yBatches = new Tensor<float>[totalIters];
+                using var inputs = OpenBenchmarkFixture($"batches-{seed}-{spec.Rank}-{localBs}.f32");
                 for (int s = 0; s < totalIters; s++)
                 {
                     var xArr = new float[localBs * inputDim];
@@ -643,9 +676,13 @@ public sealed class MultiProcessGpuDistributedAcceptanceTests : IDisposable
                         yArr[i] = (float)(dataRng.NextDouble() * 2.0 - 1.0);
                     }
 
+                    inputs?.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(xArr.AsSpan()));
+                    inputs?.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(yArr.AsSpan()));
                     xBatches[s] = new Tensor<float>(new[] { localBs, inputDim }, new Vector<float>(xArr));
                     yBatches[s] = new Tensor<float>(new[] { localBs, outputDim }, new Vector<float>(yArr));
                 }
+
+                inputs?.Flush();
 
                 var stepMs = new double[spec.TimedSteps];
                 var commMs = new double[spec.TimedSteps];
@@ -1016,8 +1053,8 @@ public static class Program
     private RunningWorker StartWorkerProcess(WorkerSpec spec)
     {
         string id = Guid.NewGuid().ToString("N");
-        string specPath = Path.Combine(_tempRoot, $"worker_spec_r{spec.Rank}_{id}.json");
-        string resultPath = Path.Combine(_tempRoot, $"worker_result_r{spec.Rank}_{id}.json");
+        string specPath = Path.Combine(_workerEvidenceDirectory, $"worker_spec_r{spec.Rank}_{id}.json");
+        string resultPath = Path.Combine(_workerEvidenceDirectory, $"worker_result_r{spec.Rank}_{id}.json");
         spec.ResultPath = resultPath;
         File.WriteAllText(specPath, JsonConvert.SerializeObject(spec));
 
@@ -2577,30 +2614,36 @@ public static class Program
         Assert.Equal(uninterrupted.FinalLearningRate, resumed0.FinalLearningRate, 9);
     }
 
-    [Fact(Timeout = 240000)]
-    public async Task TwoProcessCpu_RankKilledMidRun_ResumesFromTheLastCheckpoint()
+    [Theory(Timeout = 240000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TwoProcessCpu_RankKilledMidRun_ResumesFromTheLastCheckpoint(bool rankInvariant)
     {
         ArmWorkerBudget(CpuTestWorkerBudget);
         const int dataSeed = 7171;
         const int initSeed = 444;
 
+        WorkerSpec Spec(int rank, string session, string? checkpoint = null, int saveFrequency = 0, bool resume = false)
+        {
+            var worker = CpuSpec(rank, 2, "SharedMemory", session, 0, 4, 10, dataSeed, initSeed,
+                sampleCount: 40, checkpointDir: checkpoint, saveFrequency: saveFrequency, resume: resume);
+            worker.RankInvariantGradients = rankInvariant;
+            return worker;
+        }
         string referenceSession = "mp_cpu_kill_ref_" + Guid.NewGuid().ToString("N");
         var (reference, _) = await RunTwoCpuProcessesAsync(
-            CpuSpec(0, 2, "SharedMemory", referenceSession, 0, 4, maxSteps: 10, dataSeed, initSeed, sampleCount: 40),
-            CpuSpec(1, 2, "SharedMemory", referenceSession, 0, 4, maxSteps: 10, dataSeed, initSeed, sampleCount: 40),
+            Spec(0, referenceSession), Spec(1, referenceSession),
             "Uninterrupted two-process CPU");
 
         string checkpointDir = Path.Combine(_tempRoot, "cpu_kill_ckpt");
         string killSession = "mp_cpu_kill_" + Guid.NewGuid().ToString("N");
         string holdMarker = Path.Combine(_tempRoot, "cpu_kill_hold");
-        var rank1Spec = CpuSpec(1, 2, "SharedMemory", killSession, 0, 4, maxSteps: 10, dataSeed, initSeed,
-            sampleCount: 40, checkpointDir: checkpointDir, saveFrequency: 2);
+        var rank1Spec = Spec(1, killSession, checkpointDir, saveFrequency: 2);
 
         // Rank 1 stops reading samples once the first checkpoint (step 2 of 10) is on disk and stays stopped, so
         // the run cannot finish and the kill below cannot come too late, however slow this machine is.
         rank1Spec.HoldAfterFirstCheckpointMarker = holdMarker;
-        using (var rank0 = StartWorkerProcess(CpuSpec(0, 2, "SharedMemory", killSession, 0, 4, maxSteps: 10, dataSeed, initSeed,
-            sampleCount: 40, checkpointDir: checkpointDir, saveFrequency: 2)))
+        using (var rank0 = StartWorkerProcess(Spec(0, killSession, checkpointDir, saveFrequency: 2)))
         using (var rank1 = StartWorkerProcess(rank1Spec))
         {
             TimeSpan holdLimit = PhaseTimeout(CpuPhaseLimit);
@@ -2628,10 +2671,8 @@ public static class Program
 
         string resumeSession = "mp_cpu_kill_resume_" + Guid.NewGuid().ToString("N");
         var (recovered0, recovered1) = await RunTwoCpuProcessesAsync(
-            CpuSpec(0, 2, "SharedMemory", resumeSession, 0, 4, maxSteps: 10, dataSeed, initSeed,
-                sampleCount: 40, checkpointDir: checkpointDir, saveFrequency: 100, resume: true),
-            CpuSpec(1, 2, "SharedMemory", resumeSession, 0, 4, maxSteps: 10, dataSeed, initSeed,
-                sampleCount: 40, checkpointDir: checkpointDir, saveFrequency: 100, resume: true),
+            Spec(0, resumeSession, checkpointDir, saveFrequency: 100, resume: true),
+            Spec(1, resumeSession, checkpointDir, saveFrequency: 100, resume: true),
             "Resumed two-process CPU");
 
         Assert.Equal(0.0, MaxAbsDiff(recovered0.FinalWeights, recovered1.FinalWeights));

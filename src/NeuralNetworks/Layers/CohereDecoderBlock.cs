@@ -78,14 +78,29 @@ public partial class CohereDecoderBlock<T> : LayerBase<T>, IShapeContract
     /// <summary>Construction state: the 'layerNormEpsilon' the layer was built with.</summary>
     private readonly double _layerNormEpsilon;
 
+    /// <summary>Construction state: the 'ffnActivation' the layer was built with.</summary>
+    private readonly IActivationFunction<T> _ffnActivation;
+
     /// <summary>Creates a Cohere parallel-residual decoder block.</summary>
     /// <param name="hiddenSize">Input/output feature dimension.</param>
     /// <param name="ffnDim">FFN inner dimension.</param>
     /// <param name="attention">Pre-constructed self-attention sublayer.</param>
     /// <param name="layerNormEpsilon">LayerNorm epsilon.</param>
     public CohereDecoderBlock(int hiddenSize, int ffnDim, LayerBase<T> attention, double layerNormEpsilon = 1e-5)
+        : this(hiddenSize, ffnDim, attention, layerNormEpsilon, new SiLUActivation<T>())
+    {
+    }
+
+    /// <summary>Creates the block with the feed-forward activation its checkpoint's <c>hidden_act</c> names.</summary>
+    /// <param name="hiddenSize">Input/output feature dimension.</param>
+    /// <param name="ffnDim">FFN inner dimension.</param>
+    /// <param name="attention">Pre-constructed self-attention sublayer.</param>
+    /// <param name="layerNormEpsilon">LayerNorm epsilon.</param>
+    /// <param name="ffnActivation">The feed-forward activation on the gate projection (SiLU for released Command-R checkpoints).</param>
+    internal CohereDecoderBlock(int hiddenSize, int ffnDim, LayerBase<T> attention, double layerNormEpsilon, IActivationFunction<T> ffnActivation)
         : base(new[] { -1, hiddenSize }, new[] { -1, hiddenSize })
     {
+        _ffnActivation = ffnActivation ?? throw new ArgumentNullException(nameof(ffnActivation));
         _layerNormEpsilon = layerNormEpsilon;
         _ffnDim = ffnDim;
         Guard.NotNull(attention);
@@ -93,7 +108,7 @@ public partial class CohereDecoderBlock<T> : LayerBase<T>, IShapeContract
         _attention = attention;
         _norm = new LayerNormalizationLayer<T>(hiddenSize, layerNormEpsilon);
 
-        _ffnGate = new DenseLayer<T>(ffnDim, activationFunction: new SiLUActivation<T>());
+        _ffnGate = new DenseLayer<T>(ffnDim, activationFunction: _ffnActivation);
         _ffnUp = new DenseLayer<T>(ffnDim, activationFunction: new IdentityActivation<T>());
         _ffnDown = new DenseLayer<T>(hiddenSize, activationFunction: new IdentityActivation<T>());
 

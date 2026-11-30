@@ -1,0 +1,62 @@
+[
+  {
+    "modelId": "HuggingFaceTB/SmolLM2-360M",
+    "description": "A 360-million-parameter base causal language model for text generation.",
+    "revision": "f8027fd0eaeea54caa13c31d31b9fdc459c38b49"
+  },
+  {
+    "modelId": "hf-internal-testing/tiny-random-LlamaForCausalLM",
+    "description": "A tiny randomly initialized Llama decoder for testing model loading and inference.",
+    "revision": "9fb191250dd56d0ba7ec9785a025ed29c03d5998"
+  },
+  {
+    "modelId": "HuggingFaceTB/SmolLM2-135M",
+    "description": "A 135-million-parameter base causal language model for text generation on small devices.",
+    "revision": "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
+  },
+  {
+    "modelId": "HuggingFaceTB/SmolLM2-135M-Instruct",
+    "description": "A 135-million-parameter instruction-tuned chat model.",
+    "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac"
+  },
+  {
+    "modelId": "HuggingFaceTB/SmolLM2-360M-Instruct",
+    "description": "A 360-million-parameter instruction-tuned chat model.",
+    "revision": "a10cc1512eabd3dde888204e902eca88bddb4951"
+  },
+  {
+    "modelId": "Qwen/Qwen2.5-0.5B",
+    "description": "A 0.5-billion-parameter Qwen2.5 base causal language model with a 32K context.",
+    "revision": "060db6499f32faf8b98477b0a26969ef7d8b9987"
+  },
+  {
+    "modelId": "Qwen/Qwen2.5-0.5B-Instruct",
+    "description": "A 0.5-billion-parameter Qwen2.5 instruction-tuned chat model.",
+    "revision": "7ae557604adf67be50417f59c2c2f167def9a775"
+  },
+  {
+    "modelId": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+    "description": "A 1.1-billion-parameter Llama-architecture chat model.",
+    "revision": "fe8a4ea1ffedaf415f4da2f062534de366a451e6"
+  },
+  {
+    "modelId": "hf-internal-testing/tiny-random-Gemma2ForCausalLM",
+    "description": "A tiny randomly initialized Gemma 2 decoder for testing model loading and inference.",
+    "revision": "de7c11b6c25d26ddd1bf4324fcf479b61d18e440"
+  },
+  {
+    "modelId": "hf-internal-testing/tiny-random-Starcoder2ForCausalLM",
+    "description": "A tiny randomly initialized StarCoder2 decoder for testing model loading and inference.",
+    "revision": "86ab733369644233017c5c0b9303f0b22182fce5"
+  },
+  {
+    "modelId": "hf-internal-testing/tiny-random-CohereForCausalLM",
+    "description": "A tiny randomly initialized Cohere decoder for testing model loading and inference.",
+    "revision": "04f0cff1fcad846b71fb51932a4071286ca856de"
+  },
+  {
+    "modelId": "hf-internal-testing/tiny-random-Qwen2MoeForCausalLM",
+    "description": "A tiny randomly initialized Qwen2-MoE mixture-of-experts decoder for testing model loading and inference.",
+    "revision": "f736f270816032b3c721f7422c62dea1381f49d7"
+  }
+]

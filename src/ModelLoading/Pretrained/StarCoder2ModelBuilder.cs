@@ -54,7 +54,7 @@ public static class StarCoder2ModelBuilder<T>
                 headDimension: explicitHeadDim ? headDim : null, useProjectionBias: true, useCausalMask: true);
             attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPos);
 
-            var block = new StarCoder2DecoderBlock<T>(hidden, intermediate, attention, normEps);
+            var block = new StarCoder2DecoderBlock<T>(hidden, intermediate, attention, normEps, HuggingFaceActivations.Create<T>(config.HiddenActivation));
             blocks[i] = block;
             layers.Add(block);
         }

@@ -52,6 +52,7 @@ Counts come from the compiled assemblies: a model is a public concrete type with
 [Getting Started](#installation) •
 [Samples](https://github.com/ooples/AiDotNet/tree/master/samples) •
 [Documentation](https://aidotnet.dev/docs) •
+[Pretrained models](catalog/v1/) •
 [API Reference](https://ooples.github.io/AiDotNet/api/) •
 [Contributing](#contributing)
 

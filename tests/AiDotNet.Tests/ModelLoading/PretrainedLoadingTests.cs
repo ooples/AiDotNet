@@ -980,6 +980,43 @@ namespace AiDotNet.Tests.ModelLoading
             Assert.Equal(new[] { 1, 2, vocab }, net.Predict(tokens).Shape.ToArray());
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void LoadAttentionBiased_PutsEachBiasOnItsOwnProjection(bool withOutputBias)
+        {
+            // Zero q/k/v weights and an identity o_proj: every position attends uniformly over identical values, so
+            // the output is exactly the value bias (one KV head shared by both query heads) plus the output bias.
+            // Large, distinct q/k biases would land in the output if the bias blocks were concatenated out of order.
+            int h = 8, heads = 2, kvHeads = 1, headDim = 4, qDim = heads * headDim, kvDim = kvHeads * headDim;
+            var attn = new GroupedQueryAttentionLayer<double>(sequenceLength: 16, embeddingDimension: h, numHeads: heads,
+                numKVHeads: kvHeads, useProjectionBias: true, useCausalMask: true);
+            attn.Forward(new Tensor<double>(new[] { 1, 3, h }));
+
+            var identity = new double[h * qDim];
+            for (int i = 0; i < h; i++) identity[i * qDim + i] = 1;
+            double[] vBias = { 1, 2, 3, 4 }, oBias = withOutputBias ? new double[] { 10, 20, 30, 40, 50, 60, 70, 80 } : new double[h];
+            var t = new Dictionary<string, double[]>
+            {
+                ["l.self_attn.q_proj.weight"] = new double[qDim * h],
+                ["l.self_attn.q_proj.bias"] = Enumerable.Range(0, qDim).Select(i => 1000.0 + i).ToArray(),
+                ["l.self_attn.k_proj.weight"] = new double[kvDim * h],
+                ["l.self_attn.k_proj.bias"] = Enumerable.Range(0, kvDim).Select(i => -500.0 - i).ToArray(),
+                ["l.self_attn.v_proj.weight"] = new double[kvDim * h],
+                ["l.self_attn.v_proj.bias"] = vBias,
+                ["l.self_attn.o_proj.weight"] = identity,
+            };
+            if (withOutputBias) t["l.self_attn.o_proj.bias"] = oBias;
+            LlamaModelBuilder<double>.LoadAttentionBiased(attn, new InMemorySource(t), "l.", heads, kvHeads, headDim, h, permuteRope: true);
+
+            var x = new Tensor<double>(new[] { 1, 3, h });
+            for (int i = 0; i < x.Length; i++) x.SetFlat(i, Math.Sin(i));
+            var y = attn.Forward(x);
+            for (int p = 0; p < 3; p++)
+                for (int c = 0; c < h; c++)
+                    Assert.Equal(vBias[c % headDim] + oBias[c], y[0, p, c], 9);
+        }
+
         [Fact]
         public void Builder_Qwen2Moe_SharedExpert_BuildsAndForwards()
         {

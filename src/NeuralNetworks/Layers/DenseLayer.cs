@@ -289,6 +289,8 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
     /// </remarks>
     public bool UseBias => _biasMode != BiasMode.Never;
 
+    internal bool UseRankInvariantContractions { get; set; }
+
     /// <summary>The bias handed to the fused kernels: the bias tensor, or null when there is none.</summary>
     private Tensor<T>? BiasOrNull() => UseBias ? _biases : null;
 
@@ -1515,7 +1517,13 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
         if (IsTrainingMode || AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is not null
             || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
             DropQuantizedWeights();
-        if (_weightsQ8 is not null && _weightScalesQ8 is not null && IsQuantizedWeightCurrent()
+        if (UseRankInvariantContractions)
+        {
+            var linear = RankInvariantDenseContraction<T>.Forward(flattenedInput, _weights, Engine);
+            if (UseBias) linear = Engine.TensorAdd(linear, Engine.Reshape(_biases, [1, _biases.Length]));
+            result = ApplyActivation(linear);
+        }
+        else if (_weightsQ8 is not null && _weightScalesQ8 is not null && IsQuantizedWeightCurrent()
             && Q8SpeedFavorable
             && !IsTrainingMode && !DeterministicForward
             && typeof(T) == typeof(float)
