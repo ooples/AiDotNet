@@ -1,4 +1,10 @@
 #nullable enable
+AiDotNet.ModelLoading.ModelHub
+AiDotNet.ModelLoading.ModelInfo
+AiDotNet.ModelLoading.ModelInfo.Description.get -> string!
+AiDotNet.ModelLoading.ModelInfo.ModelId.get -> string!
+AiDotNet.ModelLoading.ModelInfo.Revision.get -> string!
+static AiDotNet.ModelLoading.ModelHub.SearchAsync(string! query) -> System.Threading.Tasks.Task<System.Collections.Generic.IEnumerable<AiDotNet.ModelLoading.ModelInfo!>!>!
 override AiDotNet.NeuralNetworks.Layers.GraphConvolutionalLayer<T>.Dispose(bool disposing) -> void
 virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ReportsRetainedOutputUpdateOutcome.get -> bool
 AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ReportRetainedOutputUpdateAccepted() -> void

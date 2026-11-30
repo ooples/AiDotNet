@@ -1,0 +1,12 @@
+[
+  {
+    "modelId": "HuggingFaceTB/SmolLM2-360M",
+    "description": "A 360-million-parameter base causal language model for text generation.",
+    "revision": "f8027fd0eaeea54caa13c31d31b9fdc459c38b49"
+  },
+  {
+    "modelId": "hf-internal-testing/tiny-random-LlamaForCausalLM",
+    "description": "A tiny randomly initialized Llama decoder for testing model loading and inference.",
+    "revision": "9fb191250dd56d0ba7ec9785a025ed29c03d5998"
+  }
+]
