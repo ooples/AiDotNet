@@ -23054,8 +23054,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     }
 
                     ILayer<T> result;
+                    // In place keeps the constructed layer's constructor constants (a dropout rate held only in a
+                    // readonly field): only a layer whose construction metadata equals the saved metadata may keep
+                    // them. Any other layer is rebuilt from the saved metadata, as the whole group used to be.
+                    bool sameConstruction = !canReplace || ConstructionMetadataMatches(layer, item.Metadata);
                     // A lazy layer not yet resolved (-1 dimensions) is the saved layer before its first forward.
-                    if (!canReplace || (ShapeAdmitsSaved(layer.GetInputShape(), item.InputShape)
+                    if (!canReplace || (sameConstruction
+                            && ShapeAdmitsSaved(layer.GetInputShape(), item.InputShape)
                             && ShapeAdmitsSaved(layer.GetOutputShape(), item.OutputShape)))
                     {
                         DeserializeAdditionalLayer(layer, item);
@@ -23063,7 +23068,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     }
                     // A layer the source re-resolved at its first forward (a projection sized from the features it
                     // first saw) takes the saved geometry from its own state when its persistence contract allows.
-                    else if (TryDeserializeAdditionalLayerInPlace(layer, item))
+                    else if (sameConstruction && TryDeserializeAdditionalLayerInPlace(layer, item))
                     {
                         result = layer;
                     }
@@ -23146,6 +23151,23 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             return false;
         }
+    }
+
+    // The metadata a rebuild would construct the layer from (WriteGeneratedAdditionalLayerState saves GetMetadata).
+    private static bool ConstructionMetadataMatches(ILayer<T> layer, Dictionary<string, object>? saved)
+    {
+        var constructed = layer is LayerBase<T> layerBase
+            ? layerBase.GetMetadata()
+            : new Dictionary<string, string>(StringComparer.Ordinal);
+        int savedCount = saved?.Count ?? 0;
+        if (constructed.Count != savedCount) return false;
+        foreach (var pair in constructed)
+        {
+            if (saved is null || !saved.TryGetValue(pair.Key ?? string.Empty, out var value)
+                || !string.Equals(pair.Value ?? string.Empty, value as string, StringComparison.Ordinal))
+                return false;
+        }
+        return true;
     }
 
     // A constructed shape admits a saved one when they agree on every dimension the constructed layer has resolved.
