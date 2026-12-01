@@ -158,8 +158,9 @@ internal static class CifarDdpBenchmark
                     for (int row = 0; row < count; row++) FillImage(test, first + row, images.AsSpan(row * Pixels, Pixels));
                     var output = model.Predict(new Tensor<float>(new[] { count, 3, 32, 32 }, new Vector<float>(images)));
                     if (output.Length != count * 10)
-                        throw new InvalidDataException($"Prediction gave {output.Length} logits for {count} images.");
-                    Array.Copy(output.ToArray(), 0, logits, first * 10, count * 10);
+                        throw new InvalidDataException($"Rank {rank}: prediction for held-out images {first}..{first + count - 1} " +
+                            $"gave {output.Length} logits; expected {count * 10} ({prefix}).");
+                    output.CopyTo(logits.AsSpan(first * 10, count * 10));
                 }
                 WriteFloats(prefix + "-logits.f32", logits);
                 File.WriteAllText(prefix + ".json", JsonSerializer.Serialize(new { Rows = rows, TrainStartTicks = start,
