@@ -149,6 +149,7 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         return true;
     }
 
+    /// <inheritdoc />
     protected override bool SupportsModelOwnStep => true;
 
     /// <inheritdoc />

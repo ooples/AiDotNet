@@ -3,6 +3,8 @@
 using System;
 using System.Collections.Generic;
 using AiDotNet.Helpers;
+using AiDotNet.Models.Options;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Interfaces;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -28,15 +30,18 @@ namespace AiDotNet.Training;
 /// intentionally not provided — they don't fit memory-bounded large-model training.
 /// </para>
 /// </remarks>
-internal sealed class StreamingLBFGS<T> : IStreamingOptimizer<T>, IStreamingOptimizerLearningRate
+internal sealed class StreamingLBFGS<T> : IStagedClippingStreamingOptimizer<T>, IStreamingOptimizerLearningRate, IDisposable
 {
     private readonly INumericOperations<T> _ops = MathHelper.GetNumericOperations<T>();
     private readonly int _memorySize;
     private readonly int _blockSize;
     private double _learningRate;
+    private StreamingStagedGradientBuffer<T>? _stagedBuffer;
+    private bool _flushingStagedEndStep;
 
     // Stable per-step layout of the parameter tensors + their slices in the flat buffers.
     private readonly List<(Tensor<T> Param, int Offset, int Length)> _layout = new();
+    private readonly StreamingFlatLayout<T> _flatLayout = new();
     private double[] _gradFlat = Array.Empty<double>();
     private double[] _paramFlat = Array.Empty<double>();
     private int _writeOffset;
@@ -64,17 +69,64 @@ internal sealed class StreamingLBFGS<T> : IStreamingOptimizer<T>, IStreamingOpti
             _learningRate = learningRate;
     }
 
+    public void ConfigureStagedClipping(
+        StreamingGradientClipMode? clipMode,
+        double maxGradNorm,
+        double optimizerClipNorm = 0.0,
+        double optimizerClipValue = 0.0,
+        HashSet<Tensor<T>>? clipSet = null,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>>? postClipRegularizer = null,
+        T? stepLoss = default)
+    {
+        if (clipMode is StreamingGradientClipMode.ExactStagedGlobalNorm
+            or StreamingGradientClipMode.ExactHostStagedGlobalNorm)
+        {
+            _stagedBuffer ??= new StreamingStagedGradientBuffer<T>();
+            _stagedBuffer.Configure(clipMode, maxGradNorm, optimizerClipNorm, optimizerClipValue, clipSet, postClipRegularizer, stepLoss);
+        }
+        else if (_stagedBuffer is not null)
+        {
+            _stagedBuffer.ResetStep();
+            _stagedBuffer.Configure(null, 0.0, 0.0, 0.0, null, null, stepLoss);
+        }
+    }
+
+    public void RegisterStepParameterOrder(IReadOnlyList<Tensor<T>>? modelParameters)
+        => _flatLayout.Register(modelParameters);
+
     public void BeginStep()
     {
         _layout.Clear();
         _writeOffset = 0;
+        _stagedBuffer?.ResetStep();
     }
+
+    public void AbortStep()
+    {
+        _flushingStagedEndStep = false;
+        _layout.Clear();
+        _writeOffset = 0;
+        _stagedBuffer?.AbortStep();
+    }
+
+    public void Dispose() => AbortStep();
 
     public void ApplyBatch(IReadOnlyList<Tensor<T>> parameters, IReadOnlyList<Tensor<T>> gradients)
     {
         if (parameters is null) throw new ArgumentNullException(nameof(parameters));
         if (gradients is null) throw new ArgumentNullException(nameof(gradients));
-        for (int i = 0; i < parameters.Count; i++)
+        int count = parameters.Count;
+        if (gradients.Count != count)
+            throw new ArgumentException("Parameters and gradients must have identical counts.", nameof(gradients));
+        if (count == 0) return;
+
+        if (!_flushingStagedEndStep && _stagedBuffer is { IsStagedActive: true } staged)
+        {
+            staged.StageBatch(parameters, gradients);
+            return;
+        }
+
+        for (int i = 0; i < count; i++)
             Apply(parameters[i], gradients[i]);
     }
 
@@ -85,6 +137,13 @@ internal sealed class StreamingLBFGS<T> : IStreamingOptimizer<T>, IStreamingOpti
         int len = param.Length;
         if (grad.Length != len)
             throw new ArgumentException($"StreamingLBFGS.Apply: gradient length {grad.Length} does not match param length {len}.", nameof(grad));
+        if (len == 0) return;
+
+        if (!_flushingStagedEndStep && _stagedBuffer is { IsStagedActive: true } staged)
+        {
+            staged.Stage(param, grad);
+            return;
+        }
 
         EnsureFlatCapacity(_writeOffset + len);
         _layout.Add((param, _writeOffset, len));
@@ -98,32 +157,90 @@ internal sealed class StreamingLBFGS<T> : IStreamingOptimizer<T>, IStreamingOpti
 
     public void EndStep()
     {
+        if (_stagedBuffer is { IsStagedActive: true } staged)
+        {
+            _flushingStagedEndStep = true;
+            try
+            {
+                if (staged.Count > 0)
+                {
+                    var (parameters, gradients, _, _) = staged.ClipInPlaceAndMaterialize();
+                    ApplyBatch(parameters, gradients);
+                }
+            }
+            catch
+            {
+                // A partial flush must not survive into a later EndStep as if it were a whole gradient.
+                _writeOffset = 0;
+                _layout.Clear();
+                throw;
+            }
+            finally
+            {
+                _flushingStagedEndStep = false;
+                staged.AbortStep();
+            }
+        }
+
         int n = _writeOffset;
-        if (n == 0) return;
-        EnsureScratch(n);
-
-        // Search direction d = H_k * g (gradient descent on the first step, before any history).
-        var d = TwoLoopDirection(n);
-
-        // s = x_new - x = -lr*d (computed into _tmpS); write x_new = x + s back to the live tensors.
-        for (int i = 0; i < n; i++)
+        if (n == 0)
         {
-            double step = _learningRate * d[i];
-            _tmpS[i] = (double.IsNaN(step) || double.IsInfinity(step)) ? 0.0 : -step;
-        }
-        Scatter(_tmpS);
-
-        // Curvature pair: y = g - g_prev. Only store a positive-curvature (s·y > 0) pair so the
-        // implicit Hessian approximation stays positive-definite (standard L-BFGS skip rule).
-        if (_prevGrad is not null)
-        {
-            for (int i = 0; i < n; i++) _tmpY[i] = _gradFlat[i] - _prevGrad[i];
-            if (Dot(_tmpS, _tmpY, n) > 1e-12)
-                PushHistory(_tmpS, _tmpY, n);
+            _layout.Clear();
+            return;
         }
 
-        if (_prevGrad is null || _prevGrad.Length < n) _prevGrad = new double[n];
-        Array.Copy(_gradFlat, _prevGrad, n);
+        try
+        {
+            EnsureScratch(n);
+
+            // Pack gradient and parameters in registered order, and reuse curvature history only for the identical layout.
+            _flatLayout.Canonicalize(_layout, n, _gradFlat, _paramFlat);
+            if (!_flatLayout.HistoryMatches(_layout))
+            {
+                _sHist.Clear();
+                _yHist.Clear();
+                _prevGrad = null;
+            }
+
+            // Search direction d = H_k * g (gradient descent on the first step, before any history).
+            var d = TwoLoopDirection(n);
+
+            // s = x_new - x = -lr*d (computed into _tmpS); write x_new = x + s back to the live tensors.
+            for (int i = 0; i < n; i++)
+            {
+                double step = _learningRate * d[i];
+                _tmpS[i] = (double.IsNaN(step) || double.IsInfinity(step)) ? 0.0 : -step;
+            }
+            Scatter(_tmpS);
+
+            if (AiDotNetEngine.Current is DirectGpuTensorEngine sg)
+            {
+                for (int i = 0; i < _layout.Count; i++)
+                {
+                    var p = _layout[i].Param;
+                    if (!p.HasPendingGpuData && !sg.IsDeviceAuthoritative(p))
+                        sg.InvalidateResidentWeightBuffer(p);
+                }
+            }
+
+            // Curvature pair: y = g - g_prev. Only store a positive-curvature (s·y > 0) pair so the
+            // implicit Hessian approximation stays positive-definite (standard L-BFGS skip rule).
+            if (_prevGrad is not null)
+            {
+                for (int i = 0; i < n; i++) _tmpY[i] = _gradFlat[i] - _prevGrad[i];
+                if (Dot(_tmpS, _tmpY, n) > 1e-12)
+                    PushHistory(_tmpS, _tmpY, n);
+            }
+
+            if (_prevGrad is null || _prevGrad.Length < n) _prevGrad = new double[n];
+            Array.Copy(_gradFlat, _prevGrad, n);
+            _flatLayout.CommitHistoryLayout(_layout);
+        }
+        finally
+        {
+            _writeOffset = 0;
+            _layout.Clear();
+        }
     }
 
     private double[] TwoLoopDirection(int n)

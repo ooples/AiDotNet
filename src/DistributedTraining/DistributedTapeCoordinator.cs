@@ -705,7 +705,13 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                     DisposeInternalCoordinatorTensor(slot, invalidateResidentWeight: true);
                 }
 
-                slot = new Tensor<T>(parameter._shape);
+                // The slot persists across steps, so it must not be owned by whatever TensorScope is active
+                // (the last micro-batch scope would free it at the end of this step while the map still holds it).
+                using (AiDotNet.Tensors.Engines.TensorScope.Suspend())
+                {
+                    slot = new Tensor<T>(parameter._shape);
+                }
+
                 _persistentGradSlots[parameter] = slot;
             }
 
@@ -934,18 +940,18 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         // (c) & (d) Regularization + Global-Norm Clipping BEFORE optimizer step, followed by DDP or sharded step.
         if (!IsShardedStrategy)
         {
-            if (gradOptBase is { RegularizesAfterClip: true })
+            // Match the single-process update: clip ahead only when a regularizer must
+            // run between clipping and Step. Otherwise Step applies the optimizer's
+            // own clipping, including its norm-reduction arithmetic.
+            if (regularizeGradients is not null && gradOptBase is { RegularizesAfterClip: true })
             {
                 if (maxGradNorm > 0.0)
                 {
                     ClipReducedGradients(trainableParameters, uniqueParams, gradients, maxGradNorm);
                 }
 
-                gradOptBase.ClipTapeGradientsAhead(
-                    uniqueParams,
-                    gradients,
-                    canReuseNormInStep: regularizeGradients is null);
-                regularizeGradients?.Invoke(trainableParameters, gradients);
+                gradOptBase.ClipTapeGradientsAhead(uniqueParams, gradients);
+                regularizeGradients(trainableParameters, gradients);
             }
             else
             {

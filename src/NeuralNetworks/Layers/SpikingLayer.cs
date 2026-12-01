@@ -857,15 +857,36 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         var current = Engine.Reshape(withBias, new[] { _bias.Shape[0] });
 
         // Update neuron states based on the neuron model
-        return _neuronType switch
+        try
         {
-            SpikingNeuronType.LeakyIntegrateAndFire => UpdateLeakyIntegrateAndFire(current),
-            SpikingNeuronType.IntegrateAndFire => UpdateIntegrateAndFire(current),
-            SpikingNeuronType.Izhikevich => UpdateIzhikevich(current),
-            SpikingNeuronType.HodgkinHuxley => UpdateHodgkinHuxley(current),
-            SpikingNeuronType.AdaptiveExponential => UpdateAdaptiveExponential(current),
-            _ => throw new ArgumentOutOfRangeException("neuronType", _neuronType, $"Neuron type {_neuronType} is not supported."),
-        };
+            return _neuronType switch
+            {
+                SpikingNeuronType.LeakyIntegrateAndFire => UpdateLeakyIntegrateAndFire(current),
+                SpikingNeuronType.IntegrateAndFire => UpdateIntegrateAndFire(current),
+                SpikingNeuronType.Izhikevich => UpdateIzhikevich(current),
+                SpikingNeuronType.HodgkinHuxley => UpdateHodgkinHuxley(current),
+                SpikingNeuronType.AdaptiveExponential => UpdateAdaptiveExponential(current),
+                _ => throw new ArgumentOutOfRangeException("neuronType", _neuronType, $"Neuron type {_neuronType} is not supported."),
+            };
+        }
+        finally
+        {
+            DetachCrossStepState();
+        }
+    }
+
+    private void DetachCrossStepState()
+    {
+        if (_membranePotential is not null) TensorScope.Detach(_membranePotential);
+        if (_refractoryCountdown is not null) TensorScope.Detach(_refractoryCountdown);
+        if (_spikes is not null) TensorScope.Detach(_spikes);
+        if (_cachedOnes is not null) TensorScope.Detach(_cachedOnes);
+        if (_cachedZeros is not null) TensorScope.Detach(_cachedZeros);
+        if (_recoveryVariable is not null) TensorScope.Detach(_recoveryVariable);
+        if (_adaptationVariable is not null) TensorScope.Detach(_adaptationVariable);
+        if (_nGate is not null) TensorScope.Detach(_nGate);
+        if (_mGate is not null) TensorScope.Detach(_mGate);
+        if (_hGate is not null) TensorScope.Detach(_hGate);
     }
 
     /// <summary>
@@ -904,6 +925,9 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         // Cache ones/zeros tensors to avoid per-call allocation (hot loop)
         if (_cachedOnes == null || _cachedOnes.Length != _membranePotential.Length)
         {
+            using var suspendScope = TensorScope.Suspend();
+            using var suspendArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             _cachedOnes = Tensor<T>.CreateDefault([_membranePotential.Length], NumOps.One);
             _cachedZeros = new Tensor<T>([_membranePotential.Length]);
         }
@@ -968,6 +992,9 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
         // Cache ones tensor (reuse across calls)
         if (_cachedOnes == null || _cachedOnes.Length != _membranePotential.Length)
         {
+            using var suspendScope = TensorScope.Suspend();
+            using var suspendArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             _cachedOnes = Tensor<T>.CreateDefault([_membranePotential.Length], NumOps.One);
         }
 
@@ -1369,12 +1396,42 @@ public partial class SpikingLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public override void UpdateParameters(Vector<T> parameters)
     {
-        int inputSize = _weights.Shape[0];
-        int outputSize = _weights.Shape[1];
-        int weightCount = inputSize * outputSize;
+        if (parameters is null)
+            throw new ArgumentNullException(nameof(parameters));
 
-        _weights = new Tensor<T>([inputSize, outputSize], parameters.Slice(0, weightCount));
-        _bias = new Tensor<T>([_bias.Shape[0]], parameters.Slice(weightCount, _bias.Shape[0]));
+        int weightCount = _weights.Length;
+        int biasCount = _bias.Length;
+        int weightsAndBiasLength = weightCount + biasCount;
+        if (parameters.Length == ParameterCount && ParameterCount != weightsAndBiasLength)
+        {
+            SetParameters(parameters);
+            return;
+        }
+
+        if (parameters.Length != weightsAndBiasLength)
+        {
+            throw new ArgumentException(
+                $"Expected {weightsAndBiasLength} weight and bias values or {ParameterCount} state values for SpikingLayer, got {parameters.Length}.",
+                nameof(parameters));
+        }
+
+        ReadOnlySpan<T> src = parameters.AsSpan();
+        if (weightCount > 0)
+        {
+            src.Slice(0, weightCount).CopyTo(_weights.AsWritableSpan());
+            _weights.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_weights);
+        }
+
+        if (biasCount > 0)
+        {
+            src.Slice(weightCount, biasCount).CopyTo(_bias.AsWritableSpan());
+            _bias.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_bias);
+        }
+
+        InvalidateDerivedParameterCaches();
+        BumpParameterEpoch();
     }
 
     /// <inheritdoc />

@@ -1288,6 +1288,9 @@ public class TrainableParameterGenerator : IIncrementalGenerator
             // slot, with the sparse-leaf downcast when the field's concrete type
             // is a Tensor<T> subclass. indexExpr may be a literal index (fixed path)
             // or a post-increment cursor (optional path).
+            bool hasReadOnly = paramFields.Any(pf => pf.IsReadOnly);
+            string typeParamName = GetTypeParamName(classSymbol);
+
             void EmitFieldAssign(ParameterFieldInfo pf, string indexExpr, string idxLabel)
             {
                 // A READONLY field cannot be REASSIGNED outside its constructor, so the assignment below
@@ -1295,11 +1298,9 @@ public class TrainableParameterGenerator : IIncrementalGenerator
                 // these are genuine trainable weights, and dropping them from the surface is exactly the
                 // silent weight loss this generator exists to prevent.
                 //
-                // So the VALUES are copied into the tensor the constructor already built. That is not
-                // merely a workaround for readonly -- it is the better restore in general, because
-                // replacing the tensor breaks the REFERENCE IDENTITY the tape and ParameterBuffer align
-                // on, which is the hazard CifAlignmentLayer's own remarks describe. A shape
-                // disagreement is a real disagreement and says so rather than silently resizing.
+                // So the VALUES are copied into the tensor the constructor already built, and __installed
+                // keeps that installed field reference so Forward and _registeredTensors always reference
+                // the exact same tensor.
                 if (pf.IsReadOnly)
                 {
                     sb.AppendLine("        {");
@@ -1307,6 +1308,9 @@ public class TrainableParameterGenerator : IIncrementalGenerator
                     sb.AppendLine($"            if (__src.Length != {pf.Name}.Length)");
                     sb.AppendLine($"                throw new System.ArgumentException($\"Parameter at index {idxLabel} has {{__src.Length}} values but '{pf.Name}' holds {{{pf.Name}.Length}}.\", nameof(parameters));");
                     sb.AppendLine($"            for (int __c = 0; __c < {pf.Name}.Length; __c++) {{ {pf.Name}[__c] = __src[__c]; }}");
+                    sb.AppendLine($"            {pf.Name}.IncrementVersion();");
+                    sb.AppendLine($"            Engine.InvalidatePersistentTensor({pf.Name});");
+                    sb.AppendLine($"            __installed[{indexExpr}] = {pf.Name};");
                     sb.AppendLine("        }");
                     if (pf.LowPrecisionBacking is not null)
                         sb.AppendLine($"        {pf.LowPrecisionBacking} = null;");
@@ -1355,6 +1359,7 @@ public class TrainableParameterGenerator : IIncrementalGenerator
                 // between here and the loop, so the values are stable).
                 sb.AppendLine("        if (parameters is null)");
                 sb.AppendLine("            throw new System.ArgumentNullException(nameof(parameters));");
+                sb.AppendLine("        parameters = NormalizeIncomingTrainableParameters(parameters);");
                 sb.AppendLine("        int __expected = 0;");
                 foreach (var pf in paramFields)
                 {
@@ -1386,6 +1391,11 @@ public class TrainableParameterGenerator : IIncrementalGenerator
                 sb.AppendLine("        bool __materializeOptional = parameters.Count == __withAllOptional && __expected != __withAllOptional;");
                 sb.AppendLine("        if (parameters.Count != __expected && !__materializeOptional)");
                 sb.AppendLine("            throw new System.ArgumentException($\"Expected {__expected} parameters (currently-present trainable tensors) or {__withAllOptional} (all optional present), got {parameters.Count}.\", nameof(parameters));");
+                if (hasReadOnly)
+                {
+                    sb.AppendLine($"        var __installed = new Tensor<{typeParamName}>[parameters.Count];");
+                    sb.AppendLine("        for (int __k = 0; __k < parameters.Count; __k++) __installed[__k] = parameters[__k];");
+                }
                 sb.AppendLine("        int __i = 0;");
                 foreach (var pf in paramFields)
                 {
@@ -1414,7 +1424,7 @@ public class TrainableParameterGenerator : IIncrementalGenerator
                     sb.AppendLine("        __aidnRefreshTrainableParameterViewIfCreated();");
                 sb.AppendLine("        if (RegisteredTrainableParameterCount == parameters.Count)");
                 sb.AppendLine("        {");
-                sb.AppendLine("            base.SetTrainableParameters(parameters);");
+                sb.AppendLine(hasReadOnly ? "            base.SetTrainableParameters(__installed);" : "            base.SetTrainableParameters(parameters);");
                 sb.AppendLine("            MarkTrainableParametersRebound();");
                 sb.AppendLine("            return;");
                 sb.AppendLine("        }");
@@ -1426,8 +1436,16 @@ public class TrainableParameterGenerator : IIncrementalGenerator
             }
             else
             {
+                sb.AppendLine("        if (parameters is null)");
+                sb.AppendLine("            throw new System.ArgumentNullException(nameof(parameters));");
+                sb.AppendLine("        parameters = NormalizeIncomingTrainableParameters(parameters);");
                 sb.AppendLine($"        if (parameters.Count != {paramFields.Count})");
                 sb.AppendLine($"            throw new System.ArgumentException($\"Expected {paramFields.Count} parameters, got {{parameters.Count}}.\");");
+                if (hasReadOnly)
+                {
+                    sb.AppendLine($"        var __installed = new Tensor<{typeParamName}>[parameters.Count];");
+                    sb.AppendLine("        for (int __k = 0; __k < parameters.Count; __k++) __installed[__k] = parameters[__k];");
+                }
                 for (int i = 0; i < paramFields.Count; i++)
                 {
                     EmitFieldAssign(paramFields[i], i.ToString(), i.ToString());
@@ -1452,7 +1470,7 @@ public class TrainableParameterGenerator : IIncrementalGenerator
                 // (e.g. 4 x Weights) that replace-by-role logic would collapse to one.
                 sb.AppendLine($"        if (RegisteredTrainableParameterCount == {paramFields.Count})");
                 sb.AppendLine("        {");
-                sb.AppendLine("            base.SetTrainableParameters(parameters);");
+                sb.AppendLine(hasReadOnly ? "            base.SetTrainableParameters(__installed);" : "            base.SetTrainableParameters(parameters);");
                 sb.AppendLine("            MarkTrainableParametersRebound();");
                 sb.AppendLine("            return;");
                 sb.AppendLine("        }");

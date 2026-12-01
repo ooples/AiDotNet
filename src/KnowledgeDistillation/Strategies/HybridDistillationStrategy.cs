@@ -43,6 +43,8 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
 {
     private readonly (IDistillationStrategy<T> Strategy, double Weight)[] _strategies;
+    private readonly bool _allSupportTensorExecution;
+    private readonly bool _allSupportCompiledPlan;
 
     /// <summary>
     /// Initializes a new instance of the HybridDistillationStrategy class.
@@ -73,18 +75,82 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
         if (strategies == null || strategies.Length == 0)
             throw new ArgumentException("At least one strategy must be provided", nameof(strategies));
 
-        double weightSum = strategies.Sum(s => s.Weight);
+        var snapshot = ((IDistillationStrategy<T> Strategy, double Weight)[])strategies.Clone();
+        double weightSum = 0.0;
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            var (strategy, weight) = snapshot[i];
+            if (strategy is null)
+                throw new ArgumentNullException(nameof(strategies), $"Strategy at index {i} cannot be null.");
+            if (weight < 0 || weight > 1 || double.IsNaN(weight))
+                throw new ArgumentException($"Weights must be between 0 and 1, got {weight}", nameof(strategies));
+            weightSum += weight;
+        }
+
         if (Math.Abs(weightSum - 1.0) > 1e-6)
             throw new ArgumentException($"Strategy weights must sum to 1.0, got {weightSum}", nameof(strategies));
 
-        foreach (var (_, weight) in strategies)
+        // A private snapshot: the cached capabilities below describe these children, so a caller's later write to its
+        // array must not swap a child under them.
+        _strategies = snapshot;
+        bool allTensor = true;
+        bool allCompiled = true;
+        for (int i = 0; i < _strategies.Length; i++)
         {
-            if (weight < 0 || weight > 1)
-                throw new ArgumentException($"Weights must be between 0 and 1, got {weight}", nameof(strategies));
+            if (_strategies[i].Strategy is ITensorDistillationStrategy<T> tensorStrategy && tensorStrategy.SupportsTensorExecution)
+            {
+                if (!tensorStrategy.SupportsCompiledTrainingPlan)
+                    allCompiled = false;
+            }
+            else
+            {
+                allTensor = false;
+                allCompiled = false;
+            }
+        }
+        _allSupportTensorExecution = allTensor;
+        _allSupportCompiledPlan = allCompiled;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Only this type's own tensor objective is known to match its matrix <c>ComputeLoss</c>/<c>ComputeGradient</c>. A
+    /// derived strategy that overrides those would otherwise be trained against this type's objective instead, so a
+    /// subclass opts in by overriding this property once its tensor path matches its matrix overrides.
+    /// </remarks>
+    public override bool SupportsTensorExecution => _allSupportTensorExecution && GetType() == typeof(HybridDistillationStrategy<T>);
+
+    /// <inheritdoc />
+    public override bool SupportsCompiledTrainingPlan => SupportsTensorExecution && _allSupportCompiledPlan;
+
+    /// <inheritdoc />
+    public override Tensor<T> ComputeLossTensor(
+        Tensor<T> studentBatchOutput,
+        Tensor<T> teacherBatchOutput,
+        Tensor<T>? trueLabelsBatch = null,
+        Tensor<int>? trueLabelIndices = null)
+    {
+        if (!SupportsTensorExecution)
+        {
+            return base.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
         }
 
-        _strategies = strategies;
+        Tensor<T>? totalLoss = null;
+        for (int i = 0; i < _strategies.Length; i++)
+        {
+            if (_strategies[i].Weight == 0.0)
+                continue;
+            var tensorSub = (ITensorDistillationStrategy<T>)_strategies[i].Strategy;
+            var subLoss = tensorSub.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
+            var weighted = ScaleTensorLoss(subLoss, _strategies[i].Weight);
+            totalLoss = totalLoss is null ? weighted : Engine.TensorAdd(totalLoss, weighted);
+        }
+
+        return totalLoss ?? new Tensor<T>(Array.Empty<int>());
     }
+
+    private Tensor<T> ScaleTensorLoss(Tensor<T> loss, double weight)
+        => weight == 1.0 ? loss : Engine.TensorMultiplyScalar(loss, NumOps.FromDouble(weight));
 
     /// <summary>
     /// Computes combined loss from all strategies.
@@ -147,5 +213,7 @@ public class HybridDistillationStrategy<T> : DistillationStrategyBase<T>
     /// <summary>
     /// Gets the individual strategies and their weights.
     /// </summary>
-    public (IDistillationStrategy<T> Strategy, double Weight)[] GetStrategies() => _strategies;
+    /// <returns>A copy: the hybrid's configuration is fixed at construction.</returns>
+    public (IDistillationStrategy<T> Strategy, double Weight)[] GetStrategies()
+        => ((IDistillationStrategy<T> Strategy, double Weight)[])_strategies.Clone();
 }

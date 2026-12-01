@@ -1,5 +1,9 @@
+using System;
+using System.Collections.Generic;
 using AiDotNet.Helpers;
 using AiDotNet.MixedPrecision;
+using AiDotNet.Models.Options;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Interfaces;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -9,7 +13,8 @@ namespace AiDotNet.Training;
 /// Shared per-parameter block-quantized state machinery for streaming optimizers.
 /// Concrete optimizers only provide the per-element update rule and moment layout.
 /// </summary>
-internal abstract class BlockQuantizedStreamingOptimizer<T> : IStreamingOptimizer<T>, IStreamingOptimizerLearningRate
+internal abstract class BlockQuantizedStreamingOptimizer<T>
+    : IStagedClippingStreamingOptimizer<T>, IStreamingOptimizerLearningRate, IDisposable
 {
     protected sealed class QuantizedState
     {
@@ -56,6 +61,8 @@ internal abstract class BlockQuantizedStreamingOptimizer<T> : IStreamingOptimize
         new(TensorReferenceComparer<Tensor<T>>.Instance);
     private readonly Dictionary<Tensor<T>, float[][]> _fp32State =
         new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private StreamingStagedGradientBuffer<T>? _stagedBuffer;
+    private bool _flushingStagedEndStep;
 
     protected readonly int BlockSize;
     protected readonly double MaxUpdateRatio;
@@ -101,10 +108,52 @@ internal abstract class BlockQuantizedStreamingOptimizer<T> : IStreamingOptimize
         }
     }
 
+    public void ConfigureStagedClipping(
+        StreamingGradientClipMode? clipMode,
+        double maxGradNorm,
+        double optimizerClipNorm = 0.0,
+        double optimizerClipValue = 0.0,
+        HashSet<Tensor<T>>? clipSet = null,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>>? postClipRegularizer = null,
+        T? stepLoss = default)
+    {
+        if (clipMode is StreamingGradientClipMode.ExactStagedGlobalNorm
+            or StreamingGradientClipMode.ExactHostStagedGlobalNorm)
+        {
+            _stagedBuffer ??= new StreamingStagedGradientBuffer<T>();
+            _stagedBuffer.Configure(clipMode, maxGradNorm, optimizerClipNorm, optimizerClipValue, clipSet, postClipRegularizer, stepLoss);
+        }
+        else if (_stagedBuffer is not null)
+        {
+            _stagedBuffer.ResetStep();
+            _stagedBuffer.Configure(null, 0.0, 0.0, 0.0, null, null, stepLoss);
+        }
+    }
+
+    protected bool TryStageIfActive(Tensor<T> param, Tensor<T> grad)
+    {
+        if (!_flushingStagedEndStep && _stagedBuffer is { IsStagedActive: true } staged)
+        {
+            staged.Stage(param, grad);
+            return true;
+        }
+        return false;
+    }
+
+    private IReadOnlyList<Tensor<T>>? _stepParameters;
+
     public void BeginStep()
     {
         Step++;
-        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+        _stagedBuffer?.ResetStep();
+        if (_stepParameters is not null)
+        {
+            AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteMutatedMany(_stepParameters);
+        }
+        else
+        {
+            AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+        }
         OnBeginStep();
     }
 
@@ -112,10 +161,51 @@ internal abstract class BlockQuantizedStreamingOptimizer<T> : IStreamingOptimize
     {
     }
 
-    // First-order optimizers update in place during Apply, so the post-step hook is a no-op.
+    public void RegisterStepParameterOrder(IReadOnlyList<Tensor<T>>? modelParameters)
+    {
+        _stepParameters = modelParameters;
+    }
+
+    public void AbortStep()
+    {
+        _flushingStagedEndStep = false;
+        _stagedBuffer?.AbortStep();
+    }
+
     public virtual void EndStep()
     {
+        if (_stagedBuffer is not { IsStagedActive: true } staged)
+            return;
+
+        if (staged.Count == 0)
+        {
+            staged.AbortStep();
+            return;
+        }
+
+        _flushingStagedEndStep = true;
+        try
+        {
+            var (parameters, gradients, _, _) = staged.ClipInPlaceAndMaterialize();
+            ApplyBatch(parameters, gradients);
+            if (AiDotNetEngine.Current is DirectGpuTensorEngine sg)
+            {
+                for (int i = 0; i < parameters.Count; i++)
+                {
+                    var p = parameters[i];
+                    if (!p.HasPendingGpuData && !sg.IsDeviceAuthoritative(p))
+                        sg.InvalidateResidentWeightBuffer(p);
+                }
+            }
+        }
+        finally
+        {
+            _flushingStagedEndStep = false;
+            staged.AbortStep();
+        }
     }
+
+    public virtual void Dispose() => AbortStep();
 
     public virtual void ApplyBatch(IReadOnlyList<Tensor<T>> parameters, IReadOnlyList<Tensor<T>> gradients)
     {
@@ -125,6 +215,12 @@ internal abstract class BlockQuantizedStreamingOptimizer<T> : IStreamingOptimize
         if (gradients.Count != count)
             throw new ArgumentException("Parameters and gradients must have identical counts.", nameof(gradients));
         if (count == 0) return;
+
+        if (!_flushingStagedEndStep && _stagedBuffer is { IsStagedActive: true } staged)
+        {
+            staged.StageBatch(parameters, gradients);
+            return;
+        }
 
         if (TryApplyBatchOnGpu(parameters, gradients))
             return;
@@ -258,6 +354,9 @@ internal abstract class BlockQuantizedStreamingOptimizer<T> : IStreamingOptimize
                 $"{_optimizerName}.Apply: gradient length {grad.Length} does not match param length {length}.",
                 nameof(grad));
         }
+
+        if (TryStageIfActive(param, grad))
+            return;
 
         if (UseBf16Moments || length < Min8BitSize)
         {

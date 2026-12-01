@@ -1965,6 +1965,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureMemoryManagement(
         Training.Memory.TrainingMemoryConfig? configuration = null)
     {
+        configuration?.Validate();
         _trainingCore.ConfigureMemoryManagement(configuration);
         _memoryConfig = _trainingCore.MemoryConfig;
         return this;

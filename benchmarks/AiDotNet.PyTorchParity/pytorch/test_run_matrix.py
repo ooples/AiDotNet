@@ -1,5 +1,6 @@
 """Tests for run_matrix.py's per-row schedules, median/IQR summary, loss evidence and classical summary."""
 import json
+import io
 import sys
 import tempfile
 import unittest
@@ -91,6 +92,37 @@ class ClockSampleTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_overrides_survive_protocol_roundtrip_and_preserve_other_row_defaults(self):
+        cases = [
+            ("mobilenetv2", ["--batch-size", "32"], [("train", 32), ("inference", 1), ("inference", 8), ("inference", 16)]),
+            ("vit", ["--inference-batches", "1,128"], [("train", 64), ("inference", 1), ("inference", 128)]),
+            ("ddpm", ["--batch-size", "2", "--inference-batches", "4,1"], [("train", 2), ("inference", 4), ("inference", 1)]),
+            ("faster-rcnn", ["--batch-size", "1", "--inference-batches", "1"], [("train", 1), ("inference", 1)]),
+        ]
+        for model, flags, expected in cases:
+            with self.subTest(model=model):
+                _, options = rm.parse_arguments(["--models", model, *flags])
+                args = rm.row_arguments(model, options.smoke, options.batch_size, options.inference_batches)
+                saved = json.dumps(dict(common=rm.row_arguments("mlp", False), rowArguments={model: args}))
+                self.assertEqual(rm.schedule(rm.row_common(json.loads(saved), model))[2], expected)
+
+    def test_cli_rejects_invalid_overrides_before_starting_a_run(self):
+        cases = [
+            ["--batch-size", "32"], ["--models", "families", "--batch-size", "32"],
+            ["--models", "cnn", "vit", "--batch-size", "32"], ["--models", "vit", "--batch-size", "0"],
+            *[["--models", model, "--batch-size", "2"] for model in ("hifigan-v1", "gat", "faster-rcnn")],
+            ["--models", "faster-rcnn", "--inference-batches", "1,2"],
+            *[["--models", "vit", "--inference-batches", value] for value in ("1,1", "1,0", "1,x", "")],
+            *[["--models", "cnn", "--batch-size", "32", mode, "."] for mode in ("--resume", "--summarize", "--scale")],
+            ["--models", "cnn", "--batch-size", "32", "--classical"],
+        ]
+        for argv in cases:
+            with self.subTest(argv=argv), mock.patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+                with self.assertRaises(SystemExit) as stopped:
+                    rm.parse_arguments(argv)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertNotIn("unrecognized arguments", stderr.getvalue())
+
     def test_core_rows_keep_the_shared_schedule(self):
         epochs, batches, operations = rm.schedule(rm.row_arguments("resnet18", smoke=False))
         self.assertEqual((epochs, batches), (3, 20))
@@ -145,16 +177,46 @@ def completed_process(returncode, output=""):
 
 
 class ClockTests(unittest.TestCase):
-    def tearDown(self):
-        rm.REQUESTED_CLOCKS.clear()
+    def setUp(self):
+        gpu = mock.patch.object(rm, "GPU_ID", "GPU-test")
+        gpu.start()
+        self.addCleanup(gpu.stop)
+
+    def test_ambiguous_gpu_never_locks_or_resets_all_devices(self):
+        with mock.patch.object(rm, "GPU_ID", None), mock.patch.object(rm.subprocess, "run") as smi:
+            with self.assertRaisesRegex(RuntimeError, "benchmark GPU UUID"):
+                rm.lock_clocks(1500, None, {})
+            with self.assertRaisesRegex(RuntimeError, "benchmark GPU UUID"):
+                rm.reset_clocks({"sm": {"exitCode": 0}})
+            smi.assert_not_called()
 
     def test_clock_flags(self):
         steady = dict(loadedSamples=5, smMedianMhz=1500, smMinMhz=1495, smMaxMhz=1505, memMedianMhz=7000)
-        self.assertEqual(rm.clock_flags(steady), set())
-        self.assertEqual(rm.clock_flags(dict(steady, smMinMhz=1200)), {"clock-varied"})
-        rm.REQUESTED_CLOCKS["sm"] = 1800
-        self.assertEqual(rm.clock_flags(steady), {"clock-unlocked"})
-        self.assertEqual(rm.clock_flags(dict(loadedSamples=0)), set())
+        self.assertEqual(rm.clock_flags(steady, {}), set())
+        self.assertEqual(rm.clock_flags(dict(steady, smMinMhz=1200), {}), {"clock-varied"})
+        self.assertEqual(rm.clock_flags(steady, {"sm": 1800}), {"clock-unlocked"})
+        self.assertEqual(rm.clock_flags(dict(loadedSamples=0), {}), {"clock-unmeasured"})
+
+    def test_regenerated_rows_use_the_lock_attempt_active_for_that_launch(self):
+        info = {"clockLocks": [
+            {"time": "2026-11-21T07:00:00", "sm": {"mhz": 1500, "exitCode": 1}},
+            {"time": "2026-11-21T09:00:00", "sm": {"mhz": 1500, "exitCode": 0}}]}
+        clocks = dict(loadedSamples=5, smMedianMhz=1500, smMinMhz=1500, smMaxMhz=1500, memMedianMhz=7000)
+        early = dict(started="2026-11-21T08:00:00", clocks=clocks)
+        self.assertEqual(rm.measurement_flags(early, "cuda", info), "clock-lock-refused")
+        self.assertEqual(rm.measurement_flags(dict(early, started="2026-11-21T10:00:00"), "cuda", info), "")
+        self.assertEqual(rm.measurement_flags(dict(early, clocks=None), "cuda", info),
+                         "clock-lock-refused;clock-unmeasured")
+        self.assertEqual(rm.measurement_flags(early, "cpu", info), "")
+        self.assertEqual(rm.measurement_flags({}, "cuda", {}), "clock-unmeasured")
+
+    def test_cuda_table_discloses_refusal_and_missing_clock_evidence(self):
+        rows = launch_rows("gcn", "aidotnet", [1] * 9) + launch_rows("gcn", "torch-compile", [1] * 9)
+        for row in rows:
+            row.update(device="cuda", flags="clock-lock-refused;clock-unmeasured")
+        table = rm.markdown(rm.summarize(rows, 9))
+        self.assertIn("driver refused", table)
+        self.assertIn("no under-load clock measurements", table)
 
     def test_a_refused_lock_still_checks_the_requested_clock(self):
         steady = dict(loadedSamples=5, smMedianMhz=1500, smMinMhz=1495, smMaxMhz=1505, memMedianMhz=7000)
@@ -163,10 +225,9 @@ class ClockTests(unittest.TestCase):
                 mock.patch("builtins.print"):
             rm.lock_clocks(1800, None, result)
         self.assertEqual(result["sm"]["exitCode"], 1)
-        rm.REQUESTED_CLOCKS["sm"] = 1800
-        self.assertEqual(rm.clock_flags(steady), {"clock-unlocked"})
-        rm.REQUESTED_CLOCKS["sm"] = 1510  # refused, but the GPU ran within tolerance: the refusal alone is no flag
-        self.assertEqual(rm.clock_flags(steady), set())
+        self.assertEqual(rm.clock_flags(steady, {"sm": 1800}), {"clock-unlocked"})
+        # A refusal and an observed miss are reported separately.
+        self.assertEqual(rm.clock_flags(steady, {"sm": 1510}), set())
 
     def test_reset_only_the_locks_that_were_taken(self):
         locked = dict(sm=dict(mhz=1800, exitCode=0, output=""), mem=dict(mhz=7001, exitCode=1, output="refused"))

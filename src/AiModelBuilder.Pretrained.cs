@@ -87,4 +87,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         return ConfigureModel(typed);
     }
+
+    /// <summary>Downloads a pretrained model by its Hugging Face repository ID and restores its verified weights.</summary>
+    /// <param name="modelId">The Hugging Face repository ID.</param>
+    /// <param name="hub">Optional caller-owned client for a custom cache or access token.</param>
+    /// <param name="cancellationToken">Cancels the download.</param>
+    public static async Task<IFullModel<T, TInput, TOutput>> FromPretrainedAsync(string modelId,
+        ModelLoading.HuggingFaceModelLoader<T>? hub = null, CancellationToken cancellationToken = default)
+    {
+        if (typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>))
+            throw new InvalidOperationException("Pretrained decoder models require Tensor<T> input and output.");
+
+        var source = PretrainedSource.HuggingFace(modelId);
+        var model = hub is null
+            ? await PretrainedLoader<T>.LoadAsync(source, cancellationToken).ConfigureAwait(false)
+            : await PretrainedLoader<T>.LoadFromHubAsync(source, hub, cancellationToken).ConfigureAwait(false);
+        return (IFullModel<T, TInput, TOutput>)model;
+    }
 }

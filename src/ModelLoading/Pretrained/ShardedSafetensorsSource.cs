@@ -34,7 +34,8 @@ public sealed class ShardedSafetensorsSource : INamedTensorSource, IDisposable
     /// <exception cref="InvalidDataException">Thrown when the index weight-map references a missing shard.</exception>
     public static ShardedSafetensorsSource Open(string directory) => Open(directory, null);
 
-    internal static ShardedSafetensorsSource Open(string directory, IReadOnlyDictionary<string, string>? verifiedFiles)
+    internal static ShardedSafetensorsSource Open(string directory, IReadOnlyDictionary<string, string>? verifiedFiles,
+        string? packageWeights = null)
     {
         if (string.IsNullOrWhiteSpace(directory))
             throw new ArgumentException("Directory must be non-empty.", nameof(directory));
@@ -44,6 +45,11 @@ public sealed class ShardedSafetensorsSource : INamedTensorSource, IDisposable
         var source = new ShardedSafetensorsSource();
         try
         {
+            if (packageWeights is not null)
+            {
+                source.AddShard(packageWeights);
+                return source;
+            }
             string indexPath = Path.Combine(directory, "model.safetensors.index.json");
             if (verifiedFiles?.ContainsKey("model.safetensors.index.json") ?? File.Exists(indexPath))
                 source.LoadFromIndex(directory, indexPath, verifiedFiles);
@@ -124,11 +130,14 @@ public sealed class ShardedSafetensorsSource : INamedTensorSource, IDisposable
             throw new FileNotFoundException($"No .safetensors files found in {directory}.");
 
         foreach (var shardPath in shardPaths)
-        {
-            var file = OpenShard(shardPath);
-            foreach (var name in file.Names)
-                _tensorToFile[name] = file; // last writer wins on the rare duplicate; shards are disjoint in practice
-        }
+            AddShard(shardPath);
+    }
+
+    private void AddShard(string path)
+    {
+        var file = OpenShard(path);
+        foreach (var name in file.Names)
+            _tensorToFile[name] = file;
     }
 
     private SafetensorsFile OpenShard(string path)

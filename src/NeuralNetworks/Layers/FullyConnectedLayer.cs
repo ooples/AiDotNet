@@ -627,6 +627,12 @@ public partial class FullyConnectedLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
+    /// Its forward writes no tensor into the layer (the tape holds what backward needs), so it keeps nothing between
+    /// calls. Only this exact type has been checked: a derived layer may keep more, so it counts as keeping a result.
+    /// </summary>
+    protected internal override bool KeepsResultsBetweenCalls => GetType() != typeof(FullyConnectedLayer<T>);
+
+    /// <summary>
     /// Performs the forward pass of the fully connected layer.
     /// </summary>
     /// <param name="input">The input tensor to process. Shape: [batchSize, inputSize].</param>
@@ -655,12 +661,6 @@ public partial class FullyConnectedLayer<T> : LayerBase<T>, IShapeContract
     /// used as the final network output.
     /// </para>
     /// </remarks>
-    /// <summary>
-    /// Its forward writes no tensor into the layer (the tape holds what backward needs), so it keeps nothing between
-    /// calls. Only this exact type has been checked: a derived layer may keep more, so it counts as keeping a result.
-    /// </summary>
-    protected internal override bool KeepsResultsBetweenCalls => GetType() != typeof(FullyConnectedLayer<T>);
-
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         EnsureInitializedFromInput(input);
