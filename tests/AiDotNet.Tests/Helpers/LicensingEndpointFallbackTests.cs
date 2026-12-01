@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -194,6 +195,9 @@ public class LicensingEndpointFallbackTests : IDisposable
     [InlineData("   ")]
     [InlineData("not a url")]
     [InlineData("ftp://licensing.example.test")]
+    // The endpoint path is appended to the base; after a fragment or query it would never reach the server's path.
+    [InlineData("https://licensing.example.test/#region")]
+    [InlineData("https://licensing.example.test/?region=eu")]
     public async Task ResolveHosts_NoUsableOverride_PrimaryThenLegacy(string? raw)
     {
         await Task.Yield();
@@ -293,6 +297,57 @@ public class LicensingEndpointFallbackTests : IDisposable
             }
 
             return Task.FromResult(_respond(url));
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task LicensingHttpClient_DoesNotFollowRedirects_SoAPrimary3xxIsFinal()
+    {
+        // A loopback server: /primary answers 307 -> /moved, and /moved answers 503. Following the redirect would
+        // surface the 503 and send the request on to the legacy host; the primary's own 3xx must be the answer.
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var served = new List<string>();
+        var server = Task.Run(async () =>
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                TcpClient tcp;
+                try { tcp = await listener.AcceptTcpClientAsync().ConfigureAwait(false); }
+                catch (ObjectDisposedException) { return; }
+                catch (SocketException) { return; }
+                using (tcp)
+                using (var stream = tcp.GetStream())
+                {
+                    var reader = new StreamReader(stream, Encoding.ASCII);
+                    string requestLine = await reader.ReadLineAsync().ConfigureAwait(false) ?? string.Empty;
+                    while (!string.IsNullOrEmpty(await reader.ReadLineAsync().ConfigureAwait(false))) { }
+                    string path = requestLine.Split(' ').Length > 1 ? requestLine.Split(' ')[1] : string.Empty;
+                    lock (served) served.Add(path);
+                    string response = path == "/primary"
+                        ? "HTTP/1.1 307 Temporary Redirect\r\nLocation: /moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        : "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    byte[] bytes = Encoding.ASCII.GetBytes(response);
+                    await stream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+                }
+            }
+        });
+
+        try
+        {
+            using var client = LicensingHttp.CreateHttpClient(TimeSpan.FromSeconds(20));
+            var response = await LicensingHttp.SendAsync(
+                client, HttpMethod.Get, $"http://127.0.0.1:{port}/primary", null, null, CancellationToken.None);
+
+            Assert.Equal(307, response.StatusCode);
+            Assert.False(LicensingHttp.IsRetryableStatus(response.StatusCode));
+            lock (served) Assert.Equal(new[] { "/primary" }, served);
+        }
+        finally
+        {
+            listener.Stop();
+            await Task.WhenAny(server, Task.Delay(5000));
         }
     }
 }

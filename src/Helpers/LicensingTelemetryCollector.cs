@@ -72,7 +72,8 @@ internal sealed class LicensingTelemetryCollector : IDisposable
         _enabled = ResolveTelemetryEnabled();
         _flushIntervalMs = DefaultFlushIntervalSeconds * 1000;
 
-        _httpClient = new HttpClient();
+        // HttpClient's default timeout; redirects off so a host's 3xx stays final for the fallback rule.
+        _httpClient = LicensingHttp.CreateHttpClient(TimeSpan.FromSeconds(100));
         _httpClient.DefaultRequestHeaders.Add("Accept", "application/json");
 
         // Timer fires at the flush interval; the callback drains the queue

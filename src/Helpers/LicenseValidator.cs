@@ -32,10 +32,8 @@ internal sealed class LicenseValidator
     private readonly object _cacheLock = new();
 
 #if !AIDN_LEGACY_TFM
-    private static readonly System.Net.Http.HttpClient SharedHttpClient = new()
-    {
-        Timeout = TimeSpan.FromSeconds(15)
-    };
+    private static readonly System.Net.Http.HttpClient SharedHttpClient =
+        LicensingHttp.CreateHttpClient(TimeSpan.FromSeconds(15));
 #endif
 
     /// <summary>

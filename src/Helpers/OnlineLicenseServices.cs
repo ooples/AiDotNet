@@ -35,7 +35,7 @@ internal static class OnlineLicenseServices
     private static string? _cacheDirOverrideForTests;
 
 #if !AIDN_LEGACY_TFM
-    private static readonly System.Net.Http.HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private static readonly System.Net.Http.HttpClient Http = LicensingHttp.CreateHttpClient(TimeSpan.FromSeconds(10));
 #endif
 
     private static string CacheDir => _cacheDirOverrideForTests ?? Path.Combine(

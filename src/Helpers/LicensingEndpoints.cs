@@ -99,7 +99,9 @@ internal static class LicensingEndpoints
     /// <summary>
     /// Normalises an override value to a base URL: trims it, drops a trailing slash, and drops any
     /// <c>/functions/v1/…</c> or <c>/rest/v1/…</c> suffix, so both <c>https://host</c> and
-    /// <c>https://host/functions/v1/validate-license</c> work. Returns null when it is not an absolute http(s) URL.
+    /// <c>https://host/functions/v1/validate-license</c> work. Returns null when it is not an absolute http(s) URL, or
+    /// when it carries a query or fragment: the endpoint path is appended to the base, and appended after a <c>?</c> or
+    /// <c>#</c> it would never reach the server's path.
     /// </summary>
     internal static string? NormalizeBaseUrl(string raw)
     {
@@ -121,7 +123,7 @@ internal static class LicensingEndpoints
 
         bool isHttp = string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)
             || string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase);
-        return isHttp ? value : null;
+        return isHttp && uri.Query.Length == 0 && uri.Fragment.Length == 0 ? value : null;
     }
 
     private static string? ReadEnvironment(string name)
@@ -213,6 +215,14 @@ internal static class LicensingHttp
 
     /// <summary>The HttpClient installed by <see cref="OverrideClientForTesting"/> on this flow, if any.</summary>
     internal static HttpClient? OverrideClient => ClientOverride.Value;
+
+    /// <summary>
+    /// Creates an HttpClient for the licensing and telemetry hosts with automatic redirects off. The fallback rule
+    /// treats a host's own 3xx as its final answer; following it would let the redirect target's 5xx send the request
+    /// on to the legacy host.
+    /// </summary>
+    internal static HttpClient CreateHttpClient(TimeSpan timeout) =>
+        new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true) { Timeout = timeout };
 
     /// <summary>True when the response should make the caller try the next host.</summary>
     internal static bool IsRetryableStatus(int statusCode) => statusCode >= 500 && statusCode <= 599;
@@ -344,11 +354,13 @@ internal static class LicensingHttp
         {
             if (jsonBody is null)
             {
-                return new LicensingHttpResponse(200, client.DownloadString(url));
+                string downloaded = client.DownloadString(url);
+                return new LicensingHttpResponse(client.LastStatusCode ?? 200, downloaded);
             }
 
             client.Headers[System.Net.HttpRequestHeader.ContentType] = "application/json";
-            return new LicensingHttpResponse(200, client.UploadString(url, method, jsonBody));
+            string uploaded = client.UploadString(url, method, jsonBody);
+            return new LicensingHttpResponse(client.LastStatusCode ?? 200, uploaded);
         }
         catch (System.Net.WebException ex) when (ex.Response is System.Net.HttpWebResponse httpResponse)
         {
