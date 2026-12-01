@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.FitnessCalculators;
 using AiDotNet.Interfaces;
@@ -139,6 +142,63 @@ public class CompiledGradientAccumulationTests
     [Fact]
     public void CompiledAccumulation_Double_MatchesEager()
         => AssertParity<double>(Repeat(new[] { 3, 3, 3, 3 }, 3), 12);
+
+    [Theory]
+    [InlineData(DistributedStrategy.DDP, true)]
+    [InlineData(DistributedStrategy.DDP, false)]
+    [InlineData(DistributedStrategy.ZeRO2, true)]
+    public async Task DistributedAccumulation_UnevenAndIdleRanks_MatchOneEagerUpdatePerGroup(
+        DistributedStrategy strategy, bool compileSecondRank)
+    {
+        static List<(Tensor<float> Input, Tensor<float> Target)> LocalGroup(int step, int rank)
+            => Group<float>(2 * step + rank, rank == 0 ? new[] { 2, 1 }
+                : step == 1 ? Array.Empty<int>() : new[] { 3, 2 });
+
+        var reference = Model<float>(compile: false);
+        var initial = reference.GetParameters();
+        var expectedWeights = new List<Vector<float>>();
+        var expectedLosses = new List<float>();
+        for (int step = 0; step < 3; step++)
+        {
+            reference.TrainWithTapeAccumulated(LocalGroup(step, 0).Concat(LocalGroup(step, 1)).ToList());
+            expectedWeights.Add(reference.GetParameters());
+            expectedLosses.Add(reference.GetLastLoss());
+        }
+
+        string session = Guid.NewGuid().ToString("N");
+        await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(() =>
+        {
+            var backend = new InMemoryCommunicationBackend<float>(rank, 2, session);
+            backend.Initialize();
+            try
+            {
+                using var coordinator = new DistributedTapeCoordinator<float>(backend, strategy);
+                bool compile = rank == 0 || compileSecondRank;
+                var model = Model<float>(compile);
+                model.SetParameters(initial.Clone());
+                model.DistributedCoordinator = coordinator;
+                var weights = new List<Vector<float>>();
+                var losses = new List<float>();
+                for (int step = 0; step < expectedWeights.Count; step++)
+                {
+                    model.TrainWithTapeAccumulated(LocalGroup(step, rank));
+                    weights.Add(model.GetParameters());
+                    losses.Add(model.GetLastLoss());
+                }
+
+                Assert.Equal(compile ? (rank == 0 ? 6L : 4L) : 0L, model.CompiledAccumulationMicroBatches);
+                for (int step = 0; step < weights.Count; step++)
+                {
+                    Assert.InRange(Math.Abs(losses[step] - expectedLosses[step]), 0f, 1e-5f);
+                    Assert.InRange(MaxRel(expectedWeights[step], weights[step]), 0.0, 1e-4);
+                }
+            }
+            finally
+            {
+                backend.Shutdown();
+            }
+        })));
+    }
 
     private static AiDotNet.MixedPrecision.MixedPrecisionConfig MixedPrecisionConfig(MixedPrecisionType type, double initialScale)
         => new() { PrecisionType = type, InitialLossScale = initialScale, EnableDynamicScaling = true };

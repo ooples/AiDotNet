@@ -8544,45 +8544,6 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
             if (_distributedCoordinator is { } activeCoord)
             {
-                var (rankWeight, globalLoss, _) = activeCoord.SynchronizeStepMetadata(localTotalTokens, localMeanUnscaledLoss);
-                T globalLossT = NumOps.FromDouble(globalLoss);
-                LastLoss = globalLossT;
-                activeCoord.BeginBackwardStep(selectedParameters, rankWeight);
-
-                var finalGrads = ComputeFinalAccumulatedGradientsForDistributed(
-                    activeCoord,
-                    lastTape,
-                    lastLossForBackward,
-                    selectedParameters,
-                    accumWeightedGrads,
-                    lastTokens,
-                    localTotalTokens);
-
-                MarkTrainMutationStarted();
-                bool stepped = activeCoord.SynchronizeUnscaleClipAndStep(
-                    selectedParameters,
-                    finalGrads,
-                    resolvedOptimizer,
-                    mpCtx,
-                    () => RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored),
-                    syncFp32MastersFromWorking: null,
-                    OptimizerRegularizer(resolvedOptimizer),
-                    EffectiveMaxGradNormValue,
-                    ctx =>
-                    {
-                        var reevalCtx = new TapeStepContext<T>(
-                            ctx.Parameters,
-                            ctx.Gradients,
-                            globalLossT,
-                            lastMb.Input,
-                            lastAlignedTarget,
-                            (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, activeCoord),
-                            (recomputedLoss, _) => recomputedLoss,
-                            parameterBuffer: null);
-                        ExecuteDistributedOptimizerContextStep(reevalCtx, resolvedOptimizer, selectedParameters);
-                    },
-                    InvalidateLayerWeightCaches);
-
                 bool accumGradsPersist = accumWeightedGrads is null
                     && OptimizerRegularizer(resolvedOptimizer) is null
                     && activeCoord.Strategy is Enums.DistributedStrategy.DDP
@@ -8590,12 +8551,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                         or Enums.DistributedStrategy.ZeRO2
                         or Enums.DistributedStrategy.FSDP
                         or Enums.DistributedStrategy.None;
-                PublishParameterGradients(finalGrads, sourcesOutliveStep: accumGradsPersist);
-                if (stepped)
-                {
-                    InvalidateWeightCachesAfterSuccessfulWeightUpdate();
-                    StepSchedulerIfSupported(resolvedOptimizer);
-                }
+                CompleteDistributedAccumulatedUpdate(
+                    activeCoord, preparedMicroBatches, loss, lastAlignedTarget, selectedParameters, resolvedOptimizer,
+                    localTotalTokens, localMeanUnscaledLoss,
+                    () => ComputeFinalAccumulatedGradientsForDistributed(activeCoord, lastTape, lastLossForBackward,
+                        selectedParameters, accumWeightedGrads, lastTokens, localTotalTokens),
+                    () => RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored),
+                    gradientsPersist: accumGradsPersist);
                 DropGpuActivationCacheForEagerStep();
                 return;
             }
@@ -8641,6 +8603,60 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
             if (!wasTraining) SetTrainingMode(false);
+        }
+    }
+
+    /// <summary>Reduces token-weighted rank means and applies one distributed optimizer update for the group.</summary>
+    private void CompleteDistributedAccumulatedUpdate(
+        DistributedTraining.DistributedTapeCoordinator<T> activeCoord,
+        IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> preparedMicroBatches,
+        LossFunctions.LossFunctionBase<T> loss,
+        Tensor<T> lastAlignedTarget,
+        IReadOnlyList<Tensor<T>> selectedParameters,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> resolvedOptimizer,
+        long localTotalTokens,
+        double localMeanUnscaledLoss,
+        Func<Dictionary<Tensor<T>, Tensor<T>>> localGradients,
+        Action? restoreFp32Masters,
+        bool gradientsPersist)
+    {
+        var (rankWeight, globalLoss, _) = activeCoord.SynchronizeStepMetadata(localTotalTokens, localMeanUnscaledLoss);
+        T globalLossT = NumOps.FromDouble(globalLoss);
+        LastLoss = globalLossT;
+        activeCoord.BeginBackwardStep(selectedParameters, rankWeight);
+
+        var finalGrads = localGradients();
+
+        MarkTrainMutationStarted();
+        bool stepped = activeCoord.SynchronizeUnscaleClipAndStep(
+            selectedParameters,
+            finalGrads,
+            resolvedOptimizer,
+            _mixedPrecisionContext,
+            restoreFp32Masters,
+            syncFp32MastersFromWorking: null,
+            OptimizerRegularizer(resolvedOptimizer),
+            EffectiveMaxGradNormValue,
+            ctx =>
+            {
+                var reevalCtx = new TapeStepContext<T>(
+                    ctx.Parameters,
+                    ctx.Gradients,
+                    globalLossT,
+                    preparedMicroBatches[preparedMicroBatches.Count - 1].Input,
+                    lastAlignedTarget,
+                    (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, activeCoord),
+                    (recomputedLoss, _) => recomputedLoss,
+                    parameterBuffer: null);
+                ExecuteDistributedOptimizerContextStep(reevalCtx, resolvedOptimizer, selectedParameters);
+            },
+            InvalidateLayerWeightCaches);
+
+        PublishParameterGradients(finalGrads, sourcesOutliveStep: gradientsPersist);
+        if (stepped)
+        {
+            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+            StepSchedulerIfSupported(resolvedOptimizer);
         }
     }
 

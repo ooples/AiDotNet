@@ -51,8 +51,8 @@ public abstract partial class NeuralNetworkBase<T>
 
     /// <summary>
     /// Runs an accumulated step with compiled per-micro-batch forward/backward when the configuration allows it, and
-    /// returns false (having changed nothing) when it does not, so the caller runs the eager tape path. Only the
-    /// single-rank back-propagation case compiles here; distributed accumulation keeps the eager path for now. T = float
+    /// returns false (having changed nothing) when it does not, so the caller runs the eager tape path. Distributed ranks replay
+    /// locally, then reduce their token-weighted gradients with the same coordinator as eager ranks. T = float
     /// and T = double both compile: the gradient plan uses no fused optimizer kernel, so it carries no float-only
     /// restriction. Mixed precision (FP16/BF16, float only) compiles under the GPU engine's matmul autocast, the
     /// precision the eager mixed-precision step multiplies in: the plan scales the loss by the step's loss scale (an
@@ -90,7 +90,7 @@ public abstract partial class NeuralNetworkBase<T>
         }
         T lossScaleT = NumOps.FromDouble(lossScale);
 
-        var perMicroBatch = new List<(long Tokens, double Loss, Dictionary<Tensor<T>, Tensor<T>> Grads)>(microBatches.Count);
+        var state = default(AccumulationStepState);
         Tensor<T>? lastAlignedTarget = null;
         try
         {
@@ -116,8 +116,10 @@ public abstract partial class NeuralNetworkBase<T>
                     if (planGrads[i] is { } g) grads[parameters[i]] = g;
                 SparseEmbeddingOptimizerHelpers.MaterializeSparseGradients(selectedParameters, grads, Engine);
                 // The plan reuses its gradient buffers on the next replay: accumulate (copy) now.
-                perMicroBatch.Add((tokens, lossValue, grads));
-                AccumulateCompiledMicroBatch(selectedParameters, perMicroBatch, perMicroBatch.Count - 1);
+                state.LocalTotalTokens += tokens;
+                state.LocalWeightedUnscaledLossSum += lossValue * tokens;
+                using (TensorScope.Suspend())
+                    AccumulateWeightedMicroBatchGradients(selectedParameters, grads, tokens, ref state.WeightedGrads);
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -126,7 +128,6 @@ public abstract partial class NeuralNetworkBase<T>
             ResetAccumulationPlans(null);
             _compiledAccumulationFailure = "compiled accumulation failed: " + ex.GetType().Name + ": " + ex.Message;
             LastCompiledAccumulationMiss = _compiledAccumulationFailure;
-            _accumulatedWeighted = null;
             return false;
         }
         finally
@@ -135,24 +136,33 @@ public abstract partial class NeuralNetworkBase<T>
             autocast?.Dispose();
         }
 
-        long totalTokens = 0; double weightedLoss = 0;
-        foreach (var mb in perMicroBatch) { totalTokens += mb.Tokens; weightedLoss += mb.Loss * mb.Tokens; }
-        var accumulated = _accumulatedWeighted;
-        _accumulatedWeighted = null;
-        if (totalTokens <= 0 || accumulated is null) return true;
-
-        T invTotal = NumOps.FromDouble(1.0 / totalTokens);
-        using (new NoGradScope<T>())
-            foreach (var kvp in accumulated) Engine.TensorMultiplyScalarInPlace(kvp.Value, invTotal);
-
-        bool skipUpdate = mpCtx is not null && UnscaleAndCheckMixedPrecisionGradients(mpCtx, selectedParameters, accumulated);
-
-        T meanLoss = NumOps.FromDouble(weightedLoss / totalTokens);
-        LastLoss = meanLoss;
         CompiledAccumulationMicroBatches += microBatches.Count;
         LastTrainingRoute = "compiled accumulation (per-micro-batch plan)";
         var lastInput = microBatches[microBatches.Count - 1].Input;
         var finalTarget = lastAlignedTarget ?? microBatches[microBatches.Count - 1].Target;
+        var accumulated = state.WeightedGrads;
+        double mean = state.LocalTotalTokens > 0 ? state.LocalWeightedUnscaledLossSum / state.LocalTotalTokens : 0;
+        if (accumulated is not null)
+        {
+            T invTotal = NumOps.FromDouble(1.0 / state.LocalTotalTokens);
+            using (new NoGradScope<T>())
+                foreach (var kvp in accumulated) Engine.TensorMultiplyScalarInPlace(kvp.Value, invTotal);
+        }
+
+        if (_distributedCoordinator is { } coord)
+        {
+            // A rank with no valid targets still participates in the global loss and gradient reductions.
+            CompleteDistributedAccumulatedUpdate(coord, microBatches, loss, finalTarget, selectedParameters, optimizer,
+                state.LocalTotalTokens, mean,
+                () => accumulated ?? new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance),
+                restoreFp32Masters: null, gradientsPersist: false);
+            return true;
+        }
+
+        if (accumulated is null) return true;
+        bool skipUpdate = mpCtx is not null && UnscaleAndCheckMixedPrecisionGradients(mpCtx, selectedParameters, accumulated);
+        T meanLoss = NumOps.FromDouble(mean);
+        LastLoss = meanLoss;
         CompleteAccumulatedUpdate(optimizer, selectedParameters, accumulated, meanLoss,
             skipUpdate: skipUpdate,
             createContext: () => new TapeStepContext<T>(
@@ -165,20 +175,6 @@ public abstract partial class NeuralNetworkBase<T>
                 (recomputedLoss, _) => recomputedLoss,
                 parameterBuffer: null));
         return true;
-    }
-
-    private Dictionary<Tensor<T>, Tensor<T>>? _accumulatedWeighted;
-
-    private void AccumulateCompiledMicroBatch(
-        IReadOnlyList<Tensor<T>> selectedParameters,
-        List<(long Tokens, double Loss, Dictionary<Tensor<T>, Tensor<T>> Grads)> perMicroBatch,
-        int index)
-    {
-        var mb = perMicroBatch[index];
-        using (TensorScope.Suspend())
-            AccumulateWeightedMicroBatchGradients(selectedParameters, mb.Grads, mb.Tokens, ref _accumulatedWeighted);
-        // The dictionary only referenced the plan's reusable buffers; drop it so nothing reads them after the next replay.
-        perMicroBatch[index] = (mb.Tokens, mb.Loss, new Dictionary<Tensor<T>, Tensor<T>>());
     }
 
     // Set once a compiled accumulation step has failed; later steps run eagerly instead of recompiling every step.
@@ -201,7 +197,6 @@ public abstract partial class NeuralNetworkBase<T>
             return "a declared term loss decodes its target on the host";
         if (IsGradientCheckpointingEnabled && Engine is not DirectGpuTensorEngine) return "gradient checkpointing on a host engine";
         if (AuxiliaryInput is not null) return "auxiliary-input training requires the eager tape";
-        if (_distributedCoordinator is not null) return "distributed accumulation runs eagerly";
         if (_mixedPrecisionContext is not null && typeof(T) != typeof(float)) return "mixed precision trains float models only";
         if (_creditRule is { IsExactBackprop: false }) return "non-backprop credit rule";
         if (selectedParameters.Count == 0) return "no trainable parameters";
