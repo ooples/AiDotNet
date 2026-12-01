@@ -96,6 +96,11 @@ public static class MoEModelBuilder<T>
         // Mixtral always renormalizes the kept probabilities; OlmoeConfig's norm_topk_prob defaults to false.
         bool normalizeTopK = !olmoe || (config.NormTopKProb ?? false);
 
+        // A streamed (inference) load packs each block's experts into one bank run by the fused expert op, so a forward
+        // computes only each token's top-k experts and reads each projection as one weight (one bf16 device copy per
+        // projection under a bf16 store) instead of one dense layer per expert projection.
+        bool packed = weightStore is not null;
+
         var embedding = new EmbeddingLayer<T>(vocab, hidden);
         var layers = new List<ILayer<T>> { embedding };
 
@@ -108,7 +113,9 @@ public static class MoEModelBuilder<T>
             attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, config.RopeTheta, maxPos);
 
             var moe = new MoEFeedForwardLayer<T>(hidden, intermediate, numExperts, topK, new SiLUActivation<T>(),
-                sharedFfnDim: 0, normalizeTopK: normalizeTopK);
+                sharedFfnDim: 0, normalizeTopK: normalizeTopK, packedExperts: packed);
+            // The shape-discovery forward below must not allocate (or upload) every block's bank at full precision.
+            moe.DeferPackedExperts = packed;
             var block = new MoEDecoderBlock<T>(hidden, attention, moe, config.RmsNormEps);
             blocks[i] = block;
             layers.Add(block);
@@ -172,6 +179,7 @@ public static class MoEModelBuilder<T>
         int numExperts = config.NumLocalExperts;
         bool olmoe = IsOlmoe(config);
         var scratch = new WeightLoadScratch<T>();
+        T[]? packedGate = null, packedUp = null, packedDown = null;
 
         // ---- load pretrained weights ----
         embedding.SetParameters(new Vector<T>(
@@ -182,7 +190,12 @@ public static class MoEModelBuilder<T>
         {
             var block = blocks[i];
             string p = $"model.layers.{i}.";
-            if (incremental) block.Moe.Materialize();
+            // A packed bank is written whole below: allocate it without the random init the writes would overwrite.
+            if (incremental)
+            {
+                if (block.Moe.PackedExperts) block.Moe.MaterializeForLoad();
+                else block.Moe.Materialize();
+            }
 
             LlamaModelBuilder<T>.LoadGamma(block.Norm1, weights, p + "input_layernorm.weight", hidden, addOne: false);
             LlamaModelBuilder<T>.LoadGamma(block.Norm2, weights, p + "post_attention_layernorm.weight", hidden, addOne: false);
@@ -210,6 +223,23 @@ public static class MoEModelBuilder<T>
             string moePrefix = p + (olmoe ? "mlp." : "block_sparse_moe.");
             string gateName = olmoe ? "gate_proj" : "w1", upName = olmoe ? "up_proj" : "w3", downName = olmoe ? "down_proj" : "w2";
             LlamaModelBuilder<T>.LoadDense(block.Moe.Router, weights, moePrefix + "gate.weight", outDim: numExperts, inDim: hidden, scratch);
+            if (block.Moe.PackedExperts)
+            {
+                int slice = checked(hidden * intermediate);
+                packedGate ??= new T[slice];
+                packedUp ??= new T[slice];
+                packedDown ??= new T[slice];
+                for (int e = 0; e < numExperts; e++)
+                {
+                    string ep = moePrefix + $"experts.{e}.";
+                    LlamaModelBuilder<T>.DecodeTransposed(weights, ep + gateName + ".weight", intermediate, hidden, packedGate);
+                    LlamaModelBuilder<T>.DecodeTransposed(weights, ep + upName + ".weight", intermediate, hidden, packedUp);
+                    LlamaModelBuilder<T>.DecodeTransposed(weights, ep + downName + ".weight", hidden, intermediate, packedDown);
+                    block.Moe.SetPackedExpertWeights(e, packedGate, packedUp, packedDown);
+                }
+                if (incremental) network.RegisterLoadedLayerWeights(block);
+                continue;
+            }
             for (int e = 0; e < numExperts; e++)
             {
                 string ep = moePrefix + $"experts.{e}.";
