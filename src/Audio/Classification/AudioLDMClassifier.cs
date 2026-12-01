@@ -104,7 +104,7 @@ public partial class AudioLDMClassifier<T> : AudioClassifierBase<T>, IAudioEvent
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("audioldm_classifier", "audioldm_classifier.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("audioldm_classifier", "audioldm_classifier.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         int numLabels = options.CustomLabels is not null ? options.CustomLabels.Length : BEATs<T>.AudioSetLabels.Length;

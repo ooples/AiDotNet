@@ -232,13 +232,13 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
             prevDeviance = deviance;
         }
 
-        await CalculateFeatureImportancesAsync(x.Columns);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        var distributions = await PredictDistributionsAsync(input);
+        var distributions = await PredictDistributionsAsync(input).ConfigureAwait(false);
         if (distributions.Length == 0)
         {
             return new Vector<T>(0);
@@ -278,7 +278,7 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
                 distributions[i] = CreateDistribution(location, scale, shape);
             }
-        });
+        }).ConfigureAwait(false);
 
         return distributions;
     }
@@ -291,7 +291,7 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <returns>Tuple of (lower bounds, upper bounds).</returns>
     public async Task<(Vector<T> Lower, Vector<T> Upper)> PredictIntervalAsync(Matrix<T> input, double confidenceLevel = 0.95)
     {
-        var distributions = await PredictDistributionsAsync(input);
+        var distributions = await PredictDistributionsAsync(input).ConfigureAwait(false);
 
         double alpha = 1 - confidenceLevel;
         T alphaLower = NumOps.FromDouble(alpha / 2);

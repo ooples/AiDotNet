@@ -219,7 +219,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             sampleWeights = UpdateSampleWeights(sampleWeights, errors, beta, maxError);
         }
 
-        await CalculateFeatureImportancesAsync(x.Columns);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -286,7 +286,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             return (prediction, weight);
         }));
 
-        var predictions = await ParallelProcessingHelper.ProcessTasksInParallel(tasks);
+        var predictions = await ParallelProcessingHelper.ProcessTasksInParallel(tasks).ConfigureAwait(false);
 
         var result = Engine.FillZero<T>(input.Rows);
         foreach (var (prediction, weight) in predictions)
@@ -454,7 +454,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             return Engine.Multiply(treeImportances, NumOps.Divide(weight, totalWeight));
         }));
 
-        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(tasks);
+        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(tasks).ConfigureAwait(false);
 
         var importances = Engine.FillZero<T>(numFeatures);
         foreach (var treeImportance in allImportances)

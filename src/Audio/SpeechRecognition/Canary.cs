@@ -131,7 +131,7 @@ public partial class Canary<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("canary", $"canary_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("canary", $"canary_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.EncoderDim, outputSize: options.VocabSize);

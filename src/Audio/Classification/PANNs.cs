@@ -124,7 +124,7 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     internal static async Task<PANNs<T>> CreateAsync(PANNsOptions? options = null, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
     {
         options ??= new PANNsOptions(); string mp = options.ModelPath ?? string.Empty;
-        if (string.IsNullOrEmpty(mp)) { var dl = new OnnxModelDownloader(); mp = await dl.DownloadAsync("panns", "cnn14_audioset.onnx", progress: progress, cancellationToken); options.ModelPath = mp; }
+        if (string.IsNullOrEmpty(mp)) { var dl = new OnnxModelDownloader(); mp = await dl.DownloadAsync("panns", "cnn14_audioset.onnx", progress: progress, cancellationToken).ConfigureAwait(false); options.ModelPath = mp; }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.EmbeddingDim, outputSize: (options.CustomLabels ?? AudioSetLabels).Length);
         return new PANNs<T>(arch, mp, options);
     }

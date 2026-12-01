@@ -141,7 +141,7 @@ public partial class MadmomBeatTracker<T> : AudioNeuralNetworkBase<T>, IBeatTrac
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("madmom_beat", "madmom_beat_tracker.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("madmom_beat", "madmom_beat_tracker.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumBands, outputSize: 1);

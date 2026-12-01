@@ -110,7 +110,7 @@ public class SupervisedFineTuning<T, TInput, TOutput> : FineTuningBase<T, TInput
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                double batchLoss = await ProcessBatchAsync(model, batch, lossFunction, learningRate);
+                double batchLoss = await ProcessBatchAsync(model, batch, lossFunction, learningRate).ConfigureAwait(false);
                 step++;
 
                 UpdateMetrics(batchLoss, step);
@@ -205,7 +205,7 @@ public class SupervisedFineTuning<T, TInput, TOutput> : FineTuningBase<T, TInput
         metrics.CustomMetrics["accuracy"] = total > 0 ? (double)correctPredictions / total : 0.0;
         metrics.TrainingEndTime = DateTime.UtcNow;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>

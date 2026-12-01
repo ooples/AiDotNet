@@ -105,7 +105,7 @@ public partial class RobustDirectPreferenceOptimization<T, TInput, TOutput> : Fi
                     break;
                 }
 
-                var batchLoss = await ComputeRDPOLossAndUpdateAsync(policyModel, batch, beta, cancellationToken);
+                var batchLoss = await ComputeRDPOLossAndUpdateAsync(policyModel, batch, beta, cancellationToken).ConfigureAwait(false);
                 currentStep++;
 
                 UpdateMetrics(batchLoss, currentStep);
@@ -178,7 +178,7 @@ public partial class RobustDirectPreferenceOptimization<T, TInput, TOutput> : Fi
         metrics.RejectedLogProb = evaluationData.Count > 0 ? totalRejectedLogProb / evaluationData.Count : 0.0;
         metrics.LogProbMargin = metrics.ChosenLogProb - metrics.RejectedLogProb;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -244,7 +244,7 @@ public partial class RobustDirectPreferenceOptimization<T, TInput, TOutput> : Fi
             totalWeight += robustnessWeight;
         }
 
-        return await Task.FromResult(totalWeight > 0 ? totalLoss / totalWeight : 0.0);
+        return await Task.FromResult(totalWeight > 0 ? totalLoss / totalWeight : 0.0).ConfigureAwait(false);
     }
 
     /// <summary>

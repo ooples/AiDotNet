@@ -133,7 +133,7 @@ public partial class Tempogram<T> : AudioNeuralNetworkBase<T>, IBeatTracker<T>
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("tempogram", "tempogram.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("tempogram", "tempogram.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.FftSize, outputSize: options.NumTempoBins);

@@ -119,7 +119,7 @@ public partial class MelodyExtractor<T> : AudioNeuralNetworkBase<T>, IPitchDetec
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("melody_extractor", "melody_extractor.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("melody_extractor", "melody_extractor.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.NumPitchBins);

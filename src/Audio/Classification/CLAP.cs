@@ -174,7 +174,7 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         {
             var dl = new OnnxModelDownloader();
             mp = await dl.DownloadAsync("clap", "clap_audio_encoder.onnx",
-                progress: progress, cancellationToken);
+                progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
 

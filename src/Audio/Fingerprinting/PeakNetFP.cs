@@ -122,7 +122,7 @@ public partial class PeakNetFP<T> : AudioNeuralNetworkBase<T>, IAudioFingerprint
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("peaknet_fp", "peaknet_fp.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("peaknet_fp", "peaknet_fp.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.EmbeddingDim);

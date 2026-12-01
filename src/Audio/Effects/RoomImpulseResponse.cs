@@ -194,7 +194,7 @@ public partial class RoomImpulseResponse<T> : AudioNeuralNetworkBase<T>, IAudioE
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("rir_estimator", "rir_estimator.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("rir_estimator", "rir_estimator.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.RIRLength, outputSize: options.RIRLength);

@@ -126,7 +126,7 @@ public partial class Qwen2Audio<T> : AudioNeuralNetworkBase<T>, IAudioLanguageMo
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("qwen2_audio", "qwen2_audio.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("qwen2_audio", "qwen2_audio.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.AudioEncoderDim, outputSize: options.LMHiddenDim);

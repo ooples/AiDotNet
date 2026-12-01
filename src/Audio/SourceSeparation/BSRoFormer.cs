@@ -104,7 +104,7 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
     {
         options ??= new BSRoFormerOptions();
         string mp = options.ModelPath ?? string.Empty;
-        if (string.IsNullOrEmpty(mp)) { var dl = new OnnxModelDownloader(); mp = await dl.DownloadAsync("bsroformer", "bs_roformer.onnx", progress: progress, cancellationToken); options.ModelPath = mp; }
+        if (string.IsNullOrEmpty(mp)) { var dl = new OnnxModelDownloader(); mp = await dl.DownloadAsync("bsroformer", "bs_roformer.onnx", progress: progress, cancellationToken).ConfigureAwait(false); options.ModelPath = mp; }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins * options.NumStems);
         return new BSRoFormer<T>(arch, mp, options);
     }

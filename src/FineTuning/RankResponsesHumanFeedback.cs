@@ -108,7 +108,7 @@ public class RankResponsesHumanFeedback<T, TInput, TOutput> : FineTuningBase<T, 
                 }
 
                 var batchLoss = await ComputeRRHFLossAndUpdateAsync(
-                    policyModel, batch, margin, temperature, cancellationToken);
+                    policyModel, batch, margin, temperature, cancellationToken).ConfigureAwait(false);
                 currentStep++;
 
                 UpdateMetrics(batchLoss, currentStep);
@@ -190,7 +190,7 @@ public class RankResponsesHumanFeedback<T, TInput, TOutput> : FineTuningBase<T, 
         metrics.WinRate = metrics.PreferenceAccuracy;
         metrics.CustomMetrics["kendall_tau"] = evaluationData.Count > 0 ? totalKendallTau / evaluationData.Count : 0.0;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -263,7 +263,7 @@ public class RankResponsesHumanFeedback<T, TInput, TOutput> : FineTuningBase<T, 
             count++;
         }
 
-        return await Task.FromResult(count > 0 ? totalLoss / count : 0.0);
+        return await Task.FromResult(count > 0 ? totalLoss / count : 0.0).ConfigureAwait(false);
     }
 
     /// <summary>

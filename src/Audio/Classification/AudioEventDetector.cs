@@ -281,7 +281,7 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
                 "audio-event-detector",
                 "model.onnx",
                 progress: progress,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
             options.ModelPath = modelPath;
         }
 
@@ -493,7 +493,7 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
         Tensor<T> audio,
         CancellationToken cancellationToken = default)
     {
-        var result = await DetectAsync(audio, cancellationToken);
+        var result = await DetectAsync(audio, cancellationToken).ConfigureAwait(false);
 
         return ToLegacyEvents(result.Events);
     }
