@@ -153,7 +153,8 @@ internal static class CifarDdpBenchmark
                 for (int first = 0; first < fixture.HeldOut; first += PredictChunk)
                 {
                     int count = Math.Min(PredictChunk, fixture.HeldOut - first);
-                    var images = Enumerable.Range(first, count).SelectMany(row => Image(test, row)).ToArray();
+                    var images = new float[count * Pixels];
+                    for (int row = 0; row < count; row++) FillImage(test, first + row, images.AsSpan(row * Pixels, Pixels));
                     logits.AddRange(model.Predict(new Tensor<float>(new[] { count, 3, 32, 32 }, new Vector<float>(images))).ToArray());
                 }
                 WriteFloats(prefix + "-logits.f32", logits.ToArray());
@@ -184,9 +185,14 @@ internal static class CifarDdpBenchmark
     private static float[] Image(byte[] records, int row)
     {
         var image = new float[Pixels];
+        FillImage(records, row, image);
+        return image;
+    }
+
+    private static void FillImage(byte[] records, int row, Span<float> image)
+    {
         int offset = checked(row * (Pixels + 1) + 1);
         for (int i = 0; i < image.Length; i++) image[i] = records[offset + i] / 255f;
-        return image;
     }
 
     private static float[] ReadFloats(string path)

@@ -92,6 +92,9 @@ def prepare(out, archive, local_batch, steps, held_out, seed=None):
                 if split in images or info.size != 10000 * RECORD:
                     raise ValueError(f"Invalid official CIFAR-10 member {info.name}.")
                 stream = tar.extractfile(info)
+                # Every record is still read and validated (the archive checksum needs the whole stream), but a
+                # training batch buffers only the records within train_count.
+                keep = 10000 if split == "test" else min(10000, train_count - (int(split[5:]) - 1) * 10000)
                 indices = []
                 records = bytearray()
                 per_class = [0] * 10
@@ -101,6 +104,8 @@ def prepare(out, archive, local_batch, steps, held_out, seed=None):
                         raise ValueError("Invalid CIFAR-10 record.")
                     label = data[0]
                     if split == "test" and per_class[label] >= held_out // 10:
+                        continue
+                    if row >= keep:
                         continue
                     per_class[label] += 1
                     indices.append(row)
@@ -580,6 +585,31 @@ def verify_results(out, pinned_hashes, cold, fixture, fixture_hash, states, refe
         raise ValueError("CIFAR-10 qualification failed; see comparison.json for each failed gate.")
 
 
+def share(source, target):
+    """Hard link, else symbolic link, else copy (with a warning): load_fixture re-verifies the bytes either way."""
+    try:
+        os.link(source, target)
+        return
+    except OSError:
+        pass
+    try:
+        os.symlink(source.resolve(), target)
+        return
+    except OSError:
+        pass
+    print(f"Warning: no hard or symbolic links here; copying {source.name} ({source.stat().st_size:,} bytes) "
+          f"into {target.parent.name}.", file=sys.stderr)
+    shutil.copyfile(source, target)
+
+
+def seed_list(value):
+    try:
+        seeds = [int(part) for part in value.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected comma-separated integers, got {value!r}") from None
+    return seeds
+
+
 def held_out_scores(out, name):
     """Per rank: cross-entropy and accuracy of the trained model (its own BN statistics) on the held-out set."""
     _, labels = dataset(out, "test")
@@ -606,10 +636,7 @@ def quality(root, archive, dll, seeds, local_batch, steps, held_out):
         out = root / f"seed-{seed}"
         out.mkdir()
         for split in ("train", "test"):
-            try:
-                os.link(data / f"{split}.bin", out / f"{split}.bin")
-            except OSError:   # no hard links on this file system: copy (load_fixture re-verifies the bytes)
-                shutil.copyfile(data / f"{split}.bin", out / f"{split}.bin")
+            share(data / f"{split}.bin", out / f"{split}.bin")
         (out / "fixture.json").write_text(json.dumps(dict(base, Seed=seed)), encoding="utf8")
         fixture, _ = load_fixture(out)
         cold, _ = free_runs(out, dll, fixture, env, verify_binaries)
@@ -654,7 +681,7 @@ if __name__ == "__main__":
         actions.add_argument("--run-prepared", action="store_true")
         actions.add_argument("--held-out-quality", action="store_true",
                              help="One epoch over the 50,000 training images per seed; the held-out accuracy gate.")
-        parser.add_argument("--seeds", type=lambda v: [int(s) for s in v.split(",")], default=[1, 2, 3],
+        parser.add_argument("--seeds", type=seed_list, default=[1, 2, 3],
                             help="Seeds of --held-out-quality (comma-separated).")
         args = parser.parse_args()
         if args.held_out_quality:
