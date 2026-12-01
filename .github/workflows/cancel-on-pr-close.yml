@@ -44,7 +44,9 @@ jobs:
   evict-ci-website-group:
     name: Evict ci-website concurrency group
     # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
+    # The one routing expression for every job here (the YAML anchor control-runner; the jobs below reuse it), so the
+    # fork/bot gate that keeps untrusted code off self-hosted machines cannot drift between copies.
+    runs-on: &control-runner ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
     timeout-minutes: 2
     concurrency:
       group: ci-website-${{ github.event.pull_request.head.ref }}
@@ -55,20 +57,22 @@ jobs:
   evict-codacy-group:
     name: Evict codacy concurrency group
     # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
+    runs-on: *control-runner
     timeout-minutes: 2
     concurrency:
       # On a merged close github.ref is the target branch, while PR scans used the synthetic merge ref.
       group: codacy-refs/pull/${{ github.event.pull_request.number }}/merge
       cancel-in-progress: true
     steps:
-      - run: |
-          echo "Evicted the Codacy PR group for #${{ github.event.pull_request.number }}."
+      - env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          echo "Evicted the Codacy PR group for #$PR_NUMBER."
 
   evict-pr-title-group:
     name: Evict Auto-Fix PR Title concurrency group
     # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
+    runs-on: *control-runner
     timeout-minutes: 2
     concurrency:
       # The literal form of that workflow's group for this PR: its own key embeds a value (the workflow name or the PR
@@ -77,13 +81,15 @@ jobs:
       group: Auto-Fix PR Title-refs/pull/${{ github.event.pull_request.number }}/merge
       cancel-in-progress: true
     steps:
-      - run: |
-          echo "Evicted the Auto-Fix PR Title PR group for #${{ github.event.pull_request.number }}."
+      - env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          echo "Evicted the Auto-Fix PR Title PR group for #$PR_NUMBER."
 
   evict-copilot-gate-group:
     name: Evict Copilot Review Gate concurrency group
     # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
+    runs-on: *control-runner
     timeout-minutes: 2
     concurrency:
       # The literal form of that workflow's group for this PR: its own key embeds a value (the workflow name or the PR
@@ -92,13 +98,15 @@ jobs:
       group: Copilot Review Gate-refs/pull/${{ github.event.pull_request.number }}/merge
       cancel-in-progress: true
     steps:
-      - run: |
-          echo "Evicted the Copilot Review Gate PR group for #${{ github.event.pull_request.number }}."
+      - env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          echo "Evicted the Copilot Review Gate PR group for #$PR_NUMBER."
 
   evict-website-claims-group:
     name: Evict Website Performance Claims concurrency group
     # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
+    runs-on: *control-runner
     timeout-minutes: 2
     concurrency:
       # The literal form of that workflow's group for this PR: its own key embeds a value (the workflow name or the PR
@@ -107,8 +115,10 @@ jobs:
       group: website-claims-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
-      - run: |
-          echo "Evicted the Website Performance Claims PR group for #${{ github.event.pull_request.number }}."
+      - env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          echo "Evicted the Website Performance Claims PR group for #$PR_NUMBER."
 
   # ── API sweep (defense-in-depth) ──────────────────────────────────────────
   # Catches workflows whose group keys can't be reproduced here (group strings
@@ -117,19 +127,19 @@ jobs:
   cancel:
     name: Cancel orphaned PR runs
     # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
+    runs-on: *control-runner
     timeout-minutes: 5
+    permissions:
+      actions: write   # cancel the PR's runs
+      contents: read   # check out the ensure-ci-tools action
     steps:
-      - name: Ensure gh is installed
-        run: |
-          set -euo pipefail
-          command -v gh >/dev/null && exit 0
-          v=2.104.0
-          archive="$RUNNER_TEMP/gh.tar.gz"
-          curl -fsSL "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_amd64.tar.gz" -o "$archive"
-          echo "98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e  $archive" | sha256sum -c -
-          tar xzf "$archive" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/gh_${v}_linux_amd64/bin" >> "$GITHUB_PATH"
+      # Only for the local ensure-ci-tools action, from the default branch (a closed PR's merge ref may be gone).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.github/actions/ensure-ci-tools
 
       - name: Cancel in-progress workflow runs for this PR
         env:

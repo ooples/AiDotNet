@@ -28,26 +28,18 @@ jobs:
     # hosted queue.
     # CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool, e.g. '"ubuntu-latest"' while no
     # aidotnet-control runner is online (control-runner-watchdog.yml maintains it); see cancel-on-pr-close.yml.
-    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') }}
+    # A dispatch from any other branch runs that branch's Resume-DeferredCi.ps1 (checkout uses github.sha) with an
+    # actions: write token, so it stays on ubuntu-latest: only default-branch code runs on the self-hosted runners.
+    runs-on: ${{ fromJSON((github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
-      - name: Ensure gh is installed
-        run: |
-          set -euo pipefail
-          command -v gh >/dev/null && exit 0
-          v=2.104.0
-          archive="$RUNNER_TEMP/gh.tar.gz"
-          curl -fsSL "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_amd64.tar.gz" -o "$archive"
-          echo "98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e  $archive" | sha256sum -c -
-          tar xzf "$archive" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/gh_${v}_linux_amd64/bin" >> "$GITHUB_PATH"
-
       # workflow_run is privileged: never check out the triggering PR or consume its artifacts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
           # Only an authorized manual dispatch may test proposed reconciler code.
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}
           persist-credentials: false
+      - uses: ./.github/actions/ensure-ci-tools
       - name: Reconcile explicitly deferred validation
         shell: pwsh
         env:

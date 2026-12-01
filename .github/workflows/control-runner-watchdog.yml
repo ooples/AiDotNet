@@ -50,24 +50,41 @@ jobs:
           fi
           fallback='"ubuntu-latest"'
 
-          online=$(gh api "repos/$REPO/actions/runners?per_page=100" --paginate \
-            --jq '[.runners[] | select(.status == "online" and any(.labels[]; .name == "aidotnet-control"))] | length' \
-            | awk '{ s += $1 } END { print s + 0 }')
+          # Every online runner's labels, one JSON array per line. Any API failure (a token without
+          # Administration: read) stops the job.
+          online_labels=$(gh api "repos/$REPO/actions/runners?per_page=100" --paginate \
+            --jq '.runners[] | select(.status == "online") | [.labels[].name | ascii_downcase] | tojson')
+          online=$(printf '%s\n' "$online_labels" | grep -c '"aidotnet-control"' || true)
 
-          if current=$(gh api "repos/$REPO/actions/variables/CI_CONTROL_RUNS_ON" --jq .value 2>/dev/null); then
-            present=true
-          else
-            # A missing variable is a 404; anything else (a token without Variables: read) must fail loudly.
-            status=$(gh api "repos/$REPO/actions/variables/CI_CONTROL_RUNS_ON" -i 2>/dev/null | head -1 || true)
-            case "$status" in
-              *404*) present=false; current='' ;;
-              *) echo "::error::Cannot read CI_CONTROL_RUNS_ON ($status). The token needs Variables: read and write."; exit 1 ;;
-            esac
-          fi
+          # Read the variable from the repository's variable LIST: a failed list call (a token without Variables:
+          # read) stops the job, and only a successful list without the name means the variable is absent. A 404 on
+          # the single-variable endpoint could not tell those apart.
+          listed=$(gh api "repos/$REPO/actions/variables?per_page=30" --paginate \
+            --jq '.variables[] | select(.name == "CI_CONTROL_RUNS_ON") | "present:" + .value')
+          if [ -n "$listed" ]; then present=true; current=${listed#present:}; else present=false; current=''; fi
           echo "Online aidotnet-control runners: $online. CI_CONTROL_RUNS_ON: ${current:-<unset>}."
 
+          # The four control workflows read the variable with fromJSON at queue time: a value that is not JSON (an
+          # override typed without its inner quotes) fails every one of them.
+          if [ "$present" = true ] && ! printf '%s' "$current" | jq -e . >/dev/null 2>&1; then
+            echo "::error::CI_CONTROL_RUNS_ON is not valid JSON ($current); every control workflow fails to queue. Set it to '\"ubuntu-latest\"' or a JSON label array, or delete it."
+            exit 1
+          fi
+
+          # A label-array override that no online runner can take leaves the control jobs queued forever.
+          if [ "$present" = true ] && [ "$current" != "$fallback" ] \
+             && printf '%s' "$current" | jq -e 'type == "array" and (map(ascii_downcase) | index("self-hosted") != null)' >/dev/null; then
+            wanted=$(printf '%s' "$current" | jq -c 'map(ascii_downcase)')
+            servable=$(printf '%s\n' "$online_labels" | jq -s --argjson want "$wanted" \
+              '[.[] | select(. as $have | $want | all(. as $l | $have | index($l) != null))] | length')
+            if [ "$servable" -eq 0 ]; then
+              echo "::error::CI_CONTROL_RUNS_ON ($current) names self-hosted labels no online runner has; the control jobs will stay queued. Delete it or set it to '\"ubuntu-latest\"'."
+              exit 1
+            fi
+          fi
+
           if [ "$CHECK_ONLY" = "true" ]; then
-            echo "Check mode (pull request): the token can list runners and read the variable; nothing changed."
+            echo "Check mode (pull request): the token listed the runners and the repository variables; nothing changed."
             exit 0
           fi
 
@@ -79,6 +96,4 @@ jobs:
           elif [ "$present" = false ]; then
             gh api -X POST "repos/$REPO/actions/variables" -f name=CI_CONTROL_RUNS_ON -f value="$fallback" >/dev/null
             echo "::warning::No aidotnet-control runner is online: control jobs now run on ubuntu-latest."
-          elif [ "$current" != "$fallback" ]; then
-            echo "::warning::No aidotnet-control runner is online, but CI_CONTROL_RUNS_ON holds a manual override ($current); left as is."
           fi

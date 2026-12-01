@@ -35,22 +35,12 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') }}
     timeout-minutes: 5
     steps:
-      - name: Ensure gh is installed
-        run: |
-          set -euo pipefail
-          command -v gh >/dev/null && exit 0
-          v=2.104.0
-          archive="$RUNNER_TEMP/gh.tar.gz"
-          curl -fsSL "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_amd64.tar.gz" -o "$archive"
-          echo "98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e  $archive" | sha256sum -c -
-          tar xzf "$archive" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/gh_${v}_linux_amd64/bin" >> "$GITHUB_PATH"
-
       # workflow_run is privileged: check out the default branch, never the triggering PR's code.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      - uses: ./.github/actions/ensure-ci-tools
 
       - name: Publish the cancellation report
         shell: pwsh

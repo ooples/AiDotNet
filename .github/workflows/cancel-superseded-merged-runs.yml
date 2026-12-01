@@ -47,27 +47,13 @@ jobs:
       contents: read        # read master's tip
       pull-requests: read   # resolve a run's commit to its merged pull request
     steps:
-      - name: Ensure gh is installed
-        run: |
-          set -euo pipefail
-          command -v gh >/dev/null && exit 0
-          v=2.104.0
-          archive="$RUNNER_TEMP/gh.tar.gz"
-          curl -fsSL "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_amd64.tar.gz" -o "$archive"
-          echo "98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e  $archive" | sha256sum -c -
-          tar xzf "$archive" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/gh_${v}_linux_amd64/bin" >> "$GITHUB_PATH"
-
-      - name: Ensure jq is installed
-        run: |
-          set -euo pipefail
-          command -v jq >/dev/null && exit 0
-          dir="$RUNNER_TEMP/jq-bin"
-          mkdir -p "$dir"
-          curl -fsSL "https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64" -o "$dir/jq"
-          echo "5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5  $dir/jq" | sha256sum -c -
-          chmod +x "$dir/jq"
-          echo "$dir" >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.github/actions/ensure-ci-tools
+        with:
+          jq: 'true'
 
       - name: Cancel runs no master push can reuse
         env:
