@@ -3057,23 +3057,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // The pending update of a model the loop steps itself (anything that is not a tape-trained network).
             var gradientStepState = new StreamingGradientStepState(numOps.Zero);
 
-            // Knowledge distillation replaces the ordinary step: each sample is trained against the teacher.
-            Func<TInput[], TOutput[], T>? distillationStep = CreateStreamingDistillationStep();
-
-            // Start a training-monitor session for this streaming run (the streaming path did not
-            // previously open one, so the configured monitor never received per-epoch metrics).
+            // Opened inside the guarded try below (with distillation setup and OnTrainBegin) so any setup failure
+            // still closes opened sessions cleanly in finally without firing orphan OnTrainEnd callbacks.
             string? streamingMonitorSessionId = null;
-            if (_trainingMonitor is not null)
-            {
-                streamingMonitorSessionId = _trainingMonitor.StartSession(
-                    sessionName: $"streaming-training-{_model.GetType().Name}",
-                    metadata: new Dictionary<string, object>
-                    {
-                        ["model_type"] = _model.GetType().Name,
-                        ["optimizer_type"] = _optimizer?.GetType().Name ?? "none",
-                        ["start_time"] = DateTime.UtcNow
-                    });
-            }
+            KnowledgeDistillation.DistillationTrainingMetrics<T>? streamingDistillationMetrics = null;
+            Func<TInput[], TOutput[], T>? distillationStep = null;
+            Action? endStreamingDistillationSession = null;
 
             // Per-epoch callback + abort-tracking state for the streaming loop.
             var streamingStart = DateTime.UtcNow;
@@ -3239,18 +3228,63 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 await activeLoader.LoadAsync(cancellationToken);
             }
 
-            InvokeTrainingCallbacksBegin(epochs);
-
-            // Step-level monitor reporting (MonitorEveryNSteps). Defaults apply when no streaming options were set.
-            var (stepReporter, restoreGradNormFlag) = CreateStreamingStepReporter(
-                streamingOptions, streamingMonitorSessionId, rawLoader, distBackend is not null,
-                gradientAccumulationSteps, epochs, globalStep);
+            int monitorEpochs = ResolveStreamingMonitorEpochCount(
+                rawLoader,
+                distBackend is not null,
+                gradientAccumulationSteps,
+                epochs,
+                streamingOptions,
+                startEpoch,
+                cursorSamplesInEpoch,
+                globalStep);
+            TrainingMonitoring.StreamingStepMonitorReporter<T>? stepReporter = null;
+            Action? restoreGradNormFlag = null;
+            bool callbacksBegun = false;
             long monitorSamplesSeen = 0L;
 
-            // #1790: guarantee OnTrainEnd fires (and the monitor session closes) even if the streaming loop
-            // throws — the "always called" contract, symmetric with the non-streaming path.
+            // #1790: guarantee OnTrainEnd fires once OnTrainBegin has succeeded (and the monitor/distillation sessions
+            // close even when setup throws before the loop) — symmetric with the non-streaming path.
             try
             {
+                if (_trainingMonitor is not null)
+                {
+                    streamingMonitorSessionId = _trainingMonitor.StartSession(
+                        sessionName: $"streaming-training-{_model.GetType().Name}",
+                        metadata: new Dictionary<string, object>
+                        {
+                            ["model_type"] = _model.GetType().Name,
+                            ["optimizer_type"] = _optimizer?.GetType().Name ?? "none",
+                            ["start_time"] = DateTime.UtcNow
+                        });
+                }
+
+                bool streamingDistillationRequested = _knowledgeDistillationOptions is not null || _configuredDistillationStrategy is not null;
+                bool streamingMonitorOrCallbacksActive = (_trainingMonitor is not null && streamingMonitorSessionId is not null)
+                    || _trainingCallbacks.Count > 0;
+                if (streamingDistillationRequested && streamingMonitorOrCallbacksActive)
+                {
+                    streamingDistillationMetrics = new KnowledgeDistillation.DistillationTrainingMetrics<T>(AiDotNetEngine.Current);
+                }
+
+                distillationStep = CreateStreamingDistillationStep(
+                    streamingDistillationMetrics,
+                    out endStreamingDistillationSession);
+
+                InvokeTrainingCallbacksBegin(monitorEpochs);
+                callbacksBegun = true;
+
+                // Step-level monitor reporting (MonitorEveryNSteps). Defaults apply when no streaming options were set.
+                (stepReporter, restoreGradNormFlag) = CreateStreamingStepReporter(
+                    streamingOptions,
+                    streamingMonitorSessionId,
+                    rawLoader,
+                    distBackend is not null,
+                    gradientAccumulationSteps,
+                    monitorEpochs,
+                    globalStep,
+                    streamingDistillationMetrics is not null ? () => streamingDistillationMetrics.TakeInterval() : null,
+                    startEpoch,
+                    cursorSamplesInEpoch);
                 // Train for the specified number of epochs
                 for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
                 {
@@ -3573,7 +3607,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             CurrentStreamingLearningRate(),
                             stepReporter.TotalSteps,
                             epoch + 1,
-                            epochs,
+                            monitorEpochs,
                             stepUpdates);
                         T runningEpochLoss = epochBatches > 0
                             ? numOps.Divide(epochLoss, numOps.FromDouble(epochBatches))
@@ -3658,7 +3692,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 CurrentStreamingLearningRate(),
                                 stepReporter.TotalSteps,
                                 epoch + 1,
-                                epochs);
+                                monitorEpochs);
                         }
                         cursorEpoch = epoch;
                         cursorBatchInEpoch = batchInEpoch;
@@ -3726,19 +3760,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         : numOps.Zero;
                     streamingLastEpoch = epoch;
                     streamingLastLoss = avgEpochLoss;
-                    stepReporter?.OnEpochEnd(globalStep, epoch + 1, epochs);
+                    _knowledgeDistillationOptions?.OnEpochComplete?.Invoke(epoch, avgEpochLoss);
+                    stepReporter?.OnEpochEnd(globalStep, epoch + 1, monitorEpochs);
 
                     // Stream this epoch's metrics to the monitor, invoke user callbacks, and evaluate
                     // the abort signals (callback veto / cancellation / monitor issue).
                     bool continueTraining = InvokeTrainingEpoch(
                         epoch,
-                        epochs,
+                        monitorEpochs,
                         avgEpochLoss,
                         streamingMonitorSessionId,
                         DateTime.UtcNow - streamingStart,
                         cancellationToken,
                         out var epochStopReason,
-                        stepProgressReported: stepReporter is not null);
+                        stepProgressReported: stepReporter is not null,
+                        extraMetrics: streamingDistillationMetrics?.TakeEpoch());
                     if (SynchronizeDistributedStopSignal(distBackend, !continueTraining))
                     {
                         streamingEarlyStopTriggered = true;
@@ -3796,13 +3832,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             finally
             {
+                endStreamingDistillationSession?.Invoke();
                 restoreGradNormFlag?.Invoke();
 
-                // Notify callbacks that training has ended, then close the monitor session — always, even on
-                // throw. Isolate the two so a throwing OnTrainEnd callback can't leak the monitor session.
+                // Notify callbacks that training has ended once OnTrainBegin succeeded, then close the monitor
+                // session — always, even on throw. Isolate the two so a throwing OnTrainEnd can't leak the session.
                 try
                 {
-                    InvokeTrainingCallbacksEnd(streamingLastEpoch, epochs, streamingLastLoss, DateTime.UtcNow - streamingStart);
+                    if (callbacksBegun)
+                    {
+                        InvokeTrainingCallbacksEnd(streamingLastEpoch, monitorEpochs, streamingLastLoss, DateTime.UtcNow - streamingStart);
+                    }
                 }
                 finally
                 {

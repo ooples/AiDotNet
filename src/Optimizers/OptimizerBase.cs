@@ -475,9 +475,20 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </summary>
     protected static bool IsEmbeddingBasedModel(IFullModel<T, TInput, TOutput> model)
     {
-        return model is NeuralNetworks.NeuralNetworkBase<T> nn
-            && nn.Layers.Count > 0
-            && nn.Layers[0] is NeuralNetworks.Layers.EmbeddingLayer<T>;
+        if (model is not NeuralNetworks.NeuralNetworkBase<T> nn)
+            return false;
+
+        if (nn.Architecture.TaskType is Enums.NeuralNetworkTaskType.TextGeneration
+            or Enums.NeuralNetworkTaskType.SequenceToSequence
+            or Enums.NeuralNetworkTaskType.Translation
+            or Enums.NeuralNetworkTaskType.TokenClassification)
+        {
+            return true;
+        }
+
+        return nn.Layers.Count > 0
+            && (nn.Layers[0] is NeuralNetworks.Layers.EmbeddingLayer<T>
+                || nn.Layers[0] is Interfaces.ITokenEmbedding<T>);
     }
 
     /// <summary>
