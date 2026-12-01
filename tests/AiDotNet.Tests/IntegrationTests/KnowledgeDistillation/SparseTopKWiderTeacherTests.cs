@@ -139,7 +139,38 @@ public class SparseTopKWiderTeacherTests
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Facade_TeacherWiderThanStudent_TrainsWithSparseTargets(bool gpu)
+    public void ClassLimit_KeepsTinyRetainedMass_WhenTheExcludedClassesHoldAlmostAll(bool gpu)
+    {
+        // Row: ten classes at 0, an excluded class at 20 and one at -20. Each kept class has full-width probability
+        // e^-20 / (10 + e^20 + e^-20 + ...) ~= 2.06e-9, representable in float, while the excluded mass rounds to 1 in
+        // float, so a retained mass computed as 1 - excluded would cancel to zero.
+        using var engine = new EngineScope(gpu);
+        const int cols = 12, limit = 10, k = 4;
+        var logits = new Tensor<float>(new[] { 1, cols });
+        logits[0, 10] = 20f;
+        logits[0, 11] = -20f;
+
+        var strategy = new SparseTopKTailBucketDistillationStrategy<float>(k, temperature: 1.0, alpha: 0.5);
+        var (probs, indices) = strategy.ExtractTopKTargetsTensor(logits, limit);
+
+        double expected = 1.0 / (10.0 + Math.Exp(20.0) + Math.Exp(-20.0));
+        for (int j = 0; j < k; j++)
+        {
+            Assert.InRange(indices[0, j], 0, limit - 1);
+            double got = probs[0, j];
+            Assert.True(Math.Abs(got - expected) <= expected * 1e-3,
+                $"slot {j}: probability {got}, expected {expected} (retained mass lost to cancellation?)");
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(false, 4)]
+    [InlineData(true, 4)]
+    // TopK equal to, and past, the student's width: the targets must still be restricted to the student's classes.
+    [InlineData(false, 10)]
+    [InlineData(true, 10)]
+    [InlineData(false, 12)]
+    public async Task Facade_TeacherWiderThanStudent_TrainsWithSparseTargets(bool gpu, int topK)
     {
         using var engine = new EngineScope(gpu);
         const int rows = 32, inputDim = 8, studentClasses = 10, teacherClasses = 12, epochs = 4;
@@ -195,8 +226,8 @@ public class SparseTopKWiderTeacherTests
         var kd = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
         {
             TeacherForward = Teacher,
-            Strategy = new SparseTopKTailBucketDistillationStrategy<float>(4, temperature: 1.0, alpha: 0.5),
-            SparseTopK = 4,
+            Strategy = new SparseTopKTailBucketDistillationStrategy<float>(topK, temperature: 1.0, alpha: 0.5),
+            SparseTopK = topK,
             SparseTopKMinimumClasses = 4,
             Temperature = 1.0,
             Alpha = 0.5,

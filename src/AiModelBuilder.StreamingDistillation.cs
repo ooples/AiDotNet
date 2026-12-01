@@ -207,6 +207,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // teacher's full-width softmax with indices below the student's width, the excluded mass left to the tail bucket.
         int TargetClasses(int teacherClasses) =>
             studentClasses > 0 && studentClasses < teacherClasses ? studentClasses : teacherClasses;
+        // Sparse targets are extracted up front when they are a strict subset of the teacher's classes: either TopK is
+        // below the target width, or the teacher is wider than the student. In the second case the full-width logits
+        // cannot reach the strategy (its loss requires matching widths), even when TopK covers every student class.
+        bool PreExtracts(int topK, int teacherClasses) =>
+            topK < TargetClasses(teacherClasses) || TargetClasses(teacherClasses) < teacherClasses;
 
         if (!freezeTeacher)
         {
@@ -239,7 +244,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     scopedAdapter = adp;
                     if (allowSparsePreExtraction
                         && adp.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparse
-                        && sparse.TopK < TargetClasses(classes))
+                        && PreExtracts(sparse.TopK, classes))
                     {
                         var (topProbs, topIndices) = sparse.ExtractTopKTargetsTensor(rawLogits, TargetClasses(classes));
                         bool innerCommitted = false;
@@ -303,7 +308,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 var directAdapter = adapterFactory(TargetClasses(directClasses));
                 if (allowSparsePreExtraction
                     && directAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } directSparse
-                    && directSparse.TopK < TargetClasses(directClasses))
+                    && PreExtracts(directSparse.TopK, directClasses))
                 {
                     var (topProbs, topIndices) = directSparse.ExtractTopKTargetsTensor(directLogits, TargetClasses(directClasses));
                     bool sparseCommitted = false;
@@ -351,7 +356,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var resolvedAdapter = adapterFactory(TargetClasses(outClasses));
         if (allowSparsePreExtraction
             && resolvedAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparseStrategy
-            && sparseStrategy.TopK < TargetClasses(outClasses))
+            && PreExtracts(sparseStrategy.TopK, outClasses))
         {
             var (topProbs, topIndices) = sparseStrategy.ExtractTopKTargetsTensor(teacherLogits, TargetClasses(outClasses));
             teacherScope.Keep(topProbs);

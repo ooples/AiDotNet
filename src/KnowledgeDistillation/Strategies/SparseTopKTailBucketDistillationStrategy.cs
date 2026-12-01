@@ -180,11 +180,11 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
         var scaled = Temperature == 1.0
             ? teacherBatchOutput
             : Engine.TensorMultiplyScalar(teacherBatchOutput, NumOps.FromDouble(1.0 / Temperature));
-        // Mass of the excluded classes under the full-width softmax, per row: [..., 1].
+        // Mass of the kept classes under the full-width softmax, per row: [..., 1]. Summed directly rather than as
+        // 1 - excluded, which cancels to zero when the excluded classes hold all but a sliver of the mass.
         var logProbs = Engine.TensorLogSoftmax(scaled, axis);
-        var excluded = Engine.TensorNarrow(logProbs, axis, classLimit, cols - classLimit);
-        var excludedMass = Engine.ReduceSum(Engine.TensorExp(excluded), new[] { axis }, keepDims: true);
-        var keptMass = Engine.TensorAddScalar(Engine.TensorNegate(excludedMass), NumOps.One);
+        var retained = Engine.TensorNarrow(logProbs, axis, 0, classLimit);
+        var keptMass = Engine.ReduceSum(Engine.TensorExp(retained), new[] { axis }, keepDims: true);
 
         // Top-K of the kept classes (renormalised over them by the extraction), scaled back to full-width mass.
         var kept = Engine.TensorNarrow(teacherBatchOutput, axis, 0, classLimit);
