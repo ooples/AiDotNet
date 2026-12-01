@@ -108,7 +108,7 @@ public sealed class DistributedTapeCoordinatorAgreementTests
     }
 }
 
-/// <summary>The streaming options' copy keeps every setting (ConfigureStreamingTraining stores a copy).</summary>
+/// <summary>The streaming options' copy keeps every setting (ConfigureDataLoader stores a copy).</summary>
 public sealed class StreamingTrainingOptionsCopyTests
 {
     [Fact]

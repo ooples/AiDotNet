@@ -24,7 +24,7 @@ using Xunit;
 namespace AiDotNet.Tests.IntegrationTests.Training;
 
 /// <summary>
-/// Step-level streaming training through the facade (<c>ConfigureStreamingTraining</c>): the resumed run must be
+/// Step-level streaming training through the facade (<c>ConfigureDataLoader(loader, StreamingTrainingOptions)</c>): the resumed run must be
 /// indistinguishable from an uninterrupted one, a WSD run must be extendable, held-out validation must be logged,
 /// and a configured learning-rate scheduler must actually drive training.
 /// </summary>
@@ -144,8 +144,7 @@ public class StreamingStepTrainingTests : IDisposable
         var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(Loader(1))
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(Loader(1), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = seed,
                 MaxSteps = maxSteps,
@@ -731,8 +730,9 @@ public class StreamingStepTrainingTests : IDisposable
         var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(Model(optimizer))
             .ConfigureOptimizer(optimizer)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1 });
+            .ConfigureDataLoader(Loader(seed: 1), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1 });
 
+        // In-memory data bypasses the streaming loop, so its options would be silently ignored: refused instead.
         Assert.Throws<NotSupportedException>(() => builder.Build(x, y));
     }
 
@@ -859,15 +859,14 @@ public class StreamingStepTrainingTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(ClassLoader(1, oneHot))
-            .ConfigureTrainingMonitor(monitor)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(ClassLoader(1, oneHot), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 3,
                 MaxSteps = 6,
                 ValidationLoader = ClassLoader(99, oneHot),
                 ValidateEveryNSteps = 6,
             })
+            .ConfigureTrainingMonitor(monitor)
             .BuildAsync();
 
         var history = monitor.GetMetricHistory(monitor.SessionId, "validation_loss");
@@ -904,9 +903,8 @@ public class StreamingStepTrainingTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(Loader(1))
+            .ConfigureDataLoader(Loader(1), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1, MaxSteps = 10 })
             .ConfigureLearningRateScheduler(scheduler)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1, MaxSteps = 10 })
             .BuildAsync();
 
         Assert.Same(scheduler, optimizer.LearningRateScheduler);

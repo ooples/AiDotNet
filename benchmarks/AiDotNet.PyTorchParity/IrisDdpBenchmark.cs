@@ -78,10 +78,9 @@ internal static class IrisDdpBenchmark
                 return Task.FromResult((new Tensor<float>(new[] { 4 }, new Vector<float>(fixture.Features[row])), target));
             }, batchSize: localBatch, prefetchCount: 1, numWorkers: 1);
         var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
-            .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader)
+            .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1369, MaxSteps = 10 })
             .ConfigureGpuAcceleration(new GpuAccelerationConfig { DeviceType = GpuDeviceType.CPU, UsageLevel = GpuUsageLevel.AlwaysCpu })
-            .ConfigureDistributedTraining(backend, DistributedStrategy.DDP)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1369, MaxSteps = 10 });
+            .ConfigureDistributedTraining(backend, DistributedStrategy.DDP);
         if (!ready.SignalAndWait(TimeSpan.FromSeconds(30)))
             throw new TimeoutException("The two Iris training workers did not reach the starting barrier.");
         long start = Stopwatch.GetTimestamp();

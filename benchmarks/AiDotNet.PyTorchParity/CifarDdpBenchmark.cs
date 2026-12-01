@@ -114,11 +114,10 @@ internal static class CifarDdpBenchmark
                     return Task.FromResult(training[index]);
                 }, batchSize: fixture.LocalBatch, prefetchCount: 1, numWorkers: 1);
                 var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
-                    .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader)
+                    .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                        { Seed = seed, MaxSteps = probeStep is null ? fixture.Steps : 1 })
                     .ConfigureGpuAcceleration(new GpuAccelerationConfig { DeviceType = GpuDeviceType.CPU, UsageLevel = GpuUsageLevel.AlwaysCpu })
-                    .ConfigureDistributedTraining(backend, DistributedStrategy.DDP)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
-                        { Seed = seed, MaxSteps = probeStep is null ? fixture.Steps : 1 });
+                    .ConfigureDistributedTraining(backend, DistributedStrategy.DDP);
                 if (!ready.SignalAndWait(TimeSpan.FromMinutes(2))) throw new TimeoutException("ResNet-18 rank startup timed out.");
                 long start = Stopwatch.GetTimestamp();
                 await builder.BuildAsync();

@@ -248,14 +248,13 @@ public class LargeFusedOptimizerCheckpointTests : IDisposable
         var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(Loader(1))
-            .ConfigureCheckpointManager(checkpoints)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(Loader(1), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 1234,
                 MaxSteps = maxSteps,
                 ResumeFromLatestCheckpoint = resume,
-            });
+            })
+            .ConfigureCheckpointManager(checkpoints);
         await builder.BuildAsync();
         return (model, optimizer);
     }

@@ -478,16 +478,15 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
             var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
-                .ConfigureDataLoader(loader)
-                .ConfigureGpuAcceleration(BuildGpuConfig(spec.UseGpu, spec.DeviceType))
-                .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                .ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                 {
                     Seed = spec.DataSeed,
                     MaxSteps = spec.MaxSteps,
                     ResumeFromLatestCheckpoint = spec.ResumeFromCheckpoint,
                     DataParallelUpdateInCompiledPlan = spec.CompiledUpdate,
                     RankInvariantGradients = spec.RankInvariantGradients,
-                });
+                })
+                .ConfigureGpuAcceleration(BuildGpuConfig(spec.UseGpu, spec.DeviceType));
 
             if (spec.MixedPrecision) builder.ConfigureMixedPrecision();
 
