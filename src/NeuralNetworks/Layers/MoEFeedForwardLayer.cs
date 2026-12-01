@@ -147,6 +147,9 @@ public partial class MoEFeedForwardLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     internal bool DeferPackedExperts { get; set; }
 
+    /// <summary>Values of the packed bank given a random initial value so far (diagnostics, tests).</summary>
+    internal long PackedRandomFillValues { get; private set; }
+
     /// <summary>Creates a sparse MoE feed-forward layer.</summary>
     /// <param name="hiddenSize">Model (residual stream) dimension.</param>
     /// <param name="ffnDim">Each expert's inner (intermediate) dimension.</param>
@@ -336,6 +339,7 @@ public partial class MoEFeedForwardLayer<T> : LayerBase<T>, IShapeContract
     private void FillUniform(Tensor<T> weight, int fanIn)
     {
         var span = weight.AsWritableSpan();
+        PackedRandomFillValues += span.Length;
         double bound = 1.0 / Math.Sqrt(fanIn);
         var random = Random;
         for (int i = 0; i < span.Length; i++) span[i] = Ops.FromDouble((random.NextDouble() * 2 - 1) * bound);

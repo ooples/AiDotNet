@@ -115,6 +115,71 @@ public class MoEPackedExpertsTests
             packed.SetPackedExpertWeights(0, new float[3], new float[Hidden * Ffn], new float[Hidden * Ffn]));
     }
 
+    private static MoEFeedForwardLayer<float> Packed()
+        => new MoEFeedForwardLayer<float>(Hidden, Ffn, Experts, TopK, new SiLUActivation<float>(), 0, true, packedExperts: true);
+
+    [Fact]
+    public void A_bank_a_loader_writes_whole_is_not_random_filled_first()
+    {
+        // A loader writes every expert: the random initial values would all be overwritten, so none are drawn.
+        using var cpu = AiDotNetEngine.UseInCurrentContext(new CpuEngine());
+        var packed = Packed();
+        for (int e = 0; e < Experts; e++)
+            packed.SetPackedExpertWeights(e, Values(Hidden * Ffn, 10 + e), Values(Hidden * Ffn, 30 + e), Values(Ffn * Hidden, 50 + e));
+        packed.SetTrainingMode(false);
+        packed.Forward(new Tensor<float>(new[] { 1, Tokens, Hidden }, new Vector<float>(Values(Tokens * Hidden, 99))));
+        Assert.Equal(0, packed.PackedRandomFillValues);
+    }
+
+    [Fact]
+    public void Experts_a_loader_leaves_unwritten_get_their_random_init_before_use()
+    {
+        using var cpu = AiDotNetEngine.UseInCurrentContext(new CpuEngine());
+        var packed = Packed();
+        int slice = Hidden * Ffn;
+        var written = new float[Experts - 1][];
+        for (int e = 0; e < Experts - 1; e++)
+        {
+            written[e] = Values(slice, 10 + e);
+            packed.SetPackedExpertWeights(e, written[e], written[e], written[e]);
+        }
+        packed.Materialize();
+        // Only the last expert's three projections are drawn, within the dense layers' default bound.
+        Assert.Equal(3L * slice, packed.PackedRandomFillValues);
+        double bound = 1.0 / Math.Sqrt(Hidden);
+        foreach (var field in new[] { "_packedGate", "_packedUp" })
+        {
+            var bank = Bank(packed, field);
+            for (int e = 0; e < Experts - 1; e++)
+                for (int i = 0; i < slice; i++) Assert.Equal(written[e][i], bank[e * slice + i]);
+            bool anyNonZero = false;
+            for (int i = 0; i < slice; i++)
+            {
+                float v = bank[(Experts - 1) * slice + i];
+                Assert.True(Math.Abs(v) <= bound, $"{field} init {v} outside +-{bound}");
+                anyNonZero |= v != 0;
+            }
+            Assert.True(anyNonZero, $"{field}: the unwritten expert was left zero");
+        }
+    }
+
+    private static float[] Bank(MoEFeedForwardLayer<float> layer, string field)
+    {
+        var info = typeof(MoEFeedForwardLayer<float>).GetField(field,
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        Assert.NotNull(info);
+        var tensor = Assert.IsType<Tensor<float>>(info?.GetValue(layer));
+        return tensor.ToVector().ToArray();
+    }
+
+    [Fact]
+    public void A_bank_no_loader_writes_is_random_filled_whole_as_before()
+    {
+        var packed = Packed();
+        packed.Materialize();
+        Assert.Equal(3L * Experts * Hidden * Ffn, packed.PackedRandomFillValues);
+    }
+
     [Fact]
     public void Packed_experts_require_a_silu_gate()
     {
