@@ -62,7 +62,7 @@ public class SquadDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
             }
         }
 
-        string jsonContent = await FilePolyfill.ReadAllTextAsync(jsonFile, cancellationToken);
+        string jsonContent = await FilePolyfill.ReadAllTextAsync(jsonFile, cancellationToken).ConfigureAwait(false);
 
         // Parse SQuAD JSON to extract context, question, answer_start
         var samples = new List<(string Context, string Question, int AnswerStart, int AnswerLength)>();

@@ -107,7 +107,7 @@ public class ParquetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
             throw new FileNotFoundException("Parquet file not found.", _options.FilePath);
 
         using var stream = File.OpenRead(_options.FilePath);
-        using var reader = await ParquetReader.CreateAsync(stream);
+        using var reader = await ParquetReader.CreateAsync(stream).ConfigureAwait(false);
 
         var schema = reader.Schema;
         var dataFields = schema.GetDataFields();
@@ -159,7 +159,7 @@ public class ParquetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
 
             for (int c = 0; c < _featureCount; c++)
             {
-                var column = await groupReader.ReadColumnAsync(featureFields[c], cancellationToken);
+                var column = await groupReader.ReadColumnAsync(featureFields[c], cancellationToken).ConfigureAwait(false);
                 var values = ConvertColumnToDoubles(column);
                 groupFeatureArrays.Add(values);
                 groupRowCount = values.Length;
@@ -169,7 +169,7 @@ public class ParquetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
             double[]? groupLabelValues = null;
             if (labelField is not null)
             {
-                var labelColumn = await groupReader.ReadColumnAsync(labelField, cancellationToken);
+                var labelColumn = await groupReader.ReadColumnAsync(labelField, cancellationToken).ConfigureAwait(false);
                 groupLabelValues = ConvertColumnToDoubles(labelColumn);
             }
 

@@ -56,7 +56,7 @@ public class VctkDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         string root = ResolveDataDir();
         if (!Directory.Exists(root) && _options.AutoDownload)
         {
-            await DatasetDownloader.DownloadAndExtractZipAsync(DownloadUrl, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractZipAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             root = ResolveDataDir();
         }
         if (!Directory.Exists(root))
@@ -101,7 +101,7 @@ public class VctkDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
                 if (!canonicalWav.StartsWith(canonicalWavRoot, StringComparison.Ordinal)) continue;
                 if (!txtPath.StartsWith(canonicalTxtRoot, StringComparison.Ordinal)) continue;
                 if (!File.Exists(txtPath)) continue;
-                string text = (await FilePolyfill.ReadAllTextAsync(txtPath, cancellationToken)).Trim();
+                string text = (await FilePolyfill.ReadAllTextAsync(txtPath, cancellationToken).ConfigureAwait(false)).Trim();
                 if (string.IsNullOrEmpty(text)) continue;
                 pairs.Add((canonicalWav, text));
             }

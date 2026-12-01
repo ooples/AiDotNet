@@ -117,7 +117,7 @@ public class SemanticKittiDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
             cancellationToken.ThrowIfCancellationRequested();
 
             // Read point cloud
-            byte[] bytes = await FilePolyfill.ReadAllBytesAsync(binFiles[i], cancellationToken);
+            byte[] bytes = await FilePolyfill.ReadAllBytesAsync(binFiles[i], cancellationToken).ConfigureAwait(false);
             int floatsPerPoint = 4;
             int bytesPerFloat = 4;
             int totalPoints = bytes.Length / (floatsPerPoint * bytesPerFloat);
@@ -141,7 +141,7 @@ public class SemanticKittiDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
             int lblOff = i * pps;
             if (!string.IsNullOrEmpty(labelFiles[i]) && File.Exists(labelFiles[i]))
             {
-                byte[] lblBytes = await FilePolyfill.ReadAllBytesAsync(labelFiles[i], cancellationToken);
+                byte[] lblBytes = await FilePolyfill.ReadAllBytesAsync(labelFiles[i], cancellationToken).ConfigureAwait(false);
                 int lblPoints = lblBytes.Length / 4;
                 int lblToRead = Math.Min(lblPoints, pps);
                 for (int p = 0; p < lblToRead; p++)

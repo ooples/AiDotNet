@@ -88,7 +88,7 @@ public class PascalVocDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
             string url = _options.Year == "2007"
                 ? "https://host.robots.ox.ac.uk/pascal/VOC/voc2007/VOCtrainval_06-Nov-2007.tar"
                 : "https://host.robots.ox.ac.uk/pascal/VOC/voc2012/VOCtrainval_11-May-2012.tar";
-            await DatasetDownloader.DownloadAndExtractTarGzAsync(url, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractTarGzAsync(url, _dataPath, cancellationToken).ConfigureAwait(false);
             vocDir = FindVocDirectory(_dataPath, _options.Year);
         }
 
@@ -114,7 +114,7 @@ public class PascalVocDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
         List<string> imageIds;
         if (File.Exists(splitFile))
         {
-            imageIds = (await FilePolyfill.ReadAllLinesAsync(splitFile, cancellationToken))
+            imageIds = (await FilePolyfill.ReadAllLinesAsync(splitFile, cancellationToken).ConfigureAwait(false))
                 .Select(l => l.Trim())
                 .Where(l => l.Length > 0)
                 .ToList();

@@ -91,9 +91,9 @@ public class MnistDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
         if (_options.AutoDownload)
         {
             await DatasetDownloader.DownloadAndDecompressGzipAsync(
-                BaseUrl + imagesFileName + ".gz", imagesPath, cancellationToken);
+                BaseUrl + imagesFileName + ".gz", imagesPath, cancellationToken).ConfigureAwait(false);
             await DatasetDownloader.DownloadAndDecompressGzipAsync(
-                BaseUrl + labelsFileName + ".gz", labelsPath, cancellationToken);
+                BaseUrl + labelsFileName + ".gz", labelsPath, cancellationToken).ConfigureAwait(false);
         }
 
         if (!File.Exists(imagesPath))
@@ -108,8 +108,8 @@ public class MnistDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
 
         // Parse IDX file format
 #if NET6_0_OR_GREATER
-        byte[] imageBytes = await File.ReadAllBytesAsync(imagesPath, cancellationToken);
-        byte[] labelBytes = await File.ReadAllBytesAsync(labelsPath, cancellationToken);
+        byte[] imageBytes = await File.ReadAllBytesAsync(imagesPath, cancellationToken).ConfigureAwait(false);
+        byte[] labelBytes = await File.ReadAllBytesAsync(labelsPath, cancellationToken).ConfigureAwait(false);
 #else
         byte[] imageBytes = File.ReadAllBytes(imagesPath);
         byte[] labelBytes = File.ReadAllBytes(labelsPath);

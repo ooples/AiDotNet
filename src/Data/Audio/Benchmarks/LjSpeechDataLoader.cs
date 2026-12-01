@@ -69,7 +69,7 @@ public class LjSpeechDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
         string root = ResolveDataDir();
         if (!Directory.Exists(root) && _options.AutoDownload)
         {
-            await DatasetDownloader.DownloadAndExtractTarBz2Async(DownloadUrl, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractTarBz2Async(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             root = ResolveDataDir();
         }
         if (!Directory.Exists(root))
@@ -83,7 +83,7 @@ public class LjSpeechDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
         // metadata.csv: pipe-separated, no header. id|raw_text|normalized_text
         var ids = new List<string>();
         var texts = new List<string>();
-        foreach (string line in await FilePolyfill.ReadAllLinesAsync(metaPath, cancellationToken))
+        foreach (string line in await FilePolyfill.ReadAllLinesAsync(metaPath, cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(line)) continue;

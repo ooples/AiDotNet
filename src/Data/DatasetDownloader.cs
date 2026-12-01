@@ -73,7 +73,7 @@ internal static class DatasetDownloader
         string tempPath = destinationPath + ".tmp";
         try
         {
-            using (var response = await SharedHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
+            using (var response = await SharedHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
             {
                 response.EnsureSuccessStatusCode();
 
@@ -83,8 +83,8 @@ internal static class DatasetDownloader
                 // the move attempt.
                 using var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None);
 #if NET6_0_OR_GREATER
-                await response.Content.CopyToAsync(fileStream, cancellationToken);
-                await fileStream.FlushAsync(cancellationToken);
+                await response.Content.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
+                await fileStream.FlushAsync(cancellationToken).ConfigureAwait(false);
 #else
                 await AiDotNet.Helpers.SharedHttp.CopyBodyAsync(response, fileStream, cancellationToken);
                 fileStream.Flush();
@@ -101,7 +101,7 @@ internal static class DatasetDownloader
             // briefly locked by antivirus (Defender) or the search indexer,
             // which makes File.Move fail with a sharing violation even after
             // the writer's handle is closed. Short backoff tolerates that.
-            await RobustFileOps.MoveWithRetryAsync(tempPath, destinationPath, cancellationToken);
+            await RobustFileOps.MoveWithRetryAsync(tempPath, destinationPath, cancellationToken).ConfigureAwait(false);
             return true;
         }
         finally
@@ -130,7 +130,7 @@ internal static class DatasetDownloader
         string tempZip = Path.Combine(Path.GetTempPath(), $"aidotnet_{Guid.NewGuid()}.zip");
         try
         {
-            await DownloadFileAsync(url, tempZip, cancellationToken);
+            await DownloadFileAsync(url, tempZip, cancellationToken).ConfigureAwait(false);
             SafeZipExtractor.ExtractToDirectory(tempZip, extractDirectory);
         }
         finally
@@ -159,7 +159,7 @@ internal static class DatasetDownloader
         string tempFile = Path.Combine(Path.GetTempPath(), $"aidotnet_{Guid.NewGuid()}.tar.gz");
         try
         {
-            await DownloadFileAsync(url, tempFile, cancellationToken);
+            await DownloadFileAsync(url, tempFile, cancellationToken).ConfigureAwait(false);
             ExtractTarGz(tempFile, extractDirectory);
         }
         finally
@@ -189,7 +189,7 @@ internal static class DatasetDownloader
         string tempFile = Path.Combine(Path.GetTempPath(), $"aidotnet_{Guid.NewGuid()}.tar.bz2");
         try
         {
-            await DownloadFileAsync(url, tempFile, cancellationToken);
+            await DownloadFileAsync(url, tempFile, cancellationToken).ConfigureAwait(false);
             ExtractTarBz2(tempFile, extractDirectory);
         }
         finally
@@ -396,13 +396,13 @@ internal static class DatasetDownloader
         string tempGz = destinationPath + ".gz.tmp";
         try
         {
-            using var response = await SharedHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await SharedHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
 
             using (var fileStream = new FileStream(tempGz, FileMode.Create, FileAccess.Write, FileShare.None))
             {
 #if NET6_0_OR_GREATER
-                await response.Content.CopyToAsync(fileStream, cancellationToken);
+                await response.Content.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
 #else
                 await AiDotNet.Helpers.SharedHttp.CopyBodyAsync(response, fileStream, cancellationToken);
 #endif
@@ -414,7 +414,7 @@ internal static class DatasetDownloader
                 inputStream, System.IO.Compression.CompressionMode.Decompress))
             using (var outputStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                await gzStream.CopyToAsync(outputStream);
+                await gzStream.CopyToAsync(outputStream).ConfigureAwait(false);
             }
         }
         finally

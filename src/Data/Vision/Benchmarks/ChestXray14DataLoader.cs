@@ -82,7 +82,7 @@ public class ChestXray14DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
         HashSet<string>? splitImages = null;
         if (File.Exists(splitFile))
         {
-            var splitLines = await FilePolyfill.ReadAllLinesAsync(splitFile, cancellationToken);
+            var splitLines = await FilePolyfill.ReadAllLinesAsync(splitFile, cancellationToken).ConfigureAwait(false);
             splitImages = new HashSet<string>(splitLines.Select(l => l.Trim()).Where(l => l.Length > 0),
                 StringComparer.OrdinalIgnoreCase);
         }
@@ -101,7 +101,7 @@ public class ChestXray14DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
                 "Download from https://nihcc.app.box.com/v/ChestXray-NIHCC.");
         }
 
-        var csvLines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken);
+        var csvLines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string ImageFile, int[] Labels)>();
 
         // Skip header

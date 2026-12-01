@@ -497,7 +497,7 @@ public abstract class RLDataLoaderBase<T> : DataLoaderBase<T>, IRLDataLoader<T>
                     foreach (var experience in samples)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        await channel.Writer.WriteAsync(experience, cancellationToken);
+                        await channel.Writer.WriteAsync(experience, cancellationToken).ConfigureAwait(false);
                     }
                 }
             }
@@ -508,7 +508,7 @@ public abstract class RLDataLoaderBase<T> : DataLoaderBase<T>, IRLDataLoader<T>
         }, cancellationToken);
 
         // Consume experiences (net471 compatible - no ReadAllAsync)
-        while (await channel.Reader.WaitToReadAsync(cancellationToken))
+        while (await channel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
             while (channel.Reader.TryRead(out var experience))
             {
@@ -517,7 +517,7 @@ public abstract class RLDataLoaderBase<T> : DataLoaderBase<T>, IRLDataLoader<T>
         }
 
         // Ensure producer task completed without errors
-        await producerTask;
+        await producerTask.ConfigureAwait(false);
     }
 
     #endregion

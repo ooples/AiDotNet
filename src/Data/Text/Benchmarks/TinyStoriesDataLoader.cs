@@ -68,7 +68,7 @@ public class TinyStoriesDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
             try
             {
                 Directory.CreateDirectory(_dataPath);
-                await DatasetDownloader.DownloadFileAsync(url, filePath, cancellationToken);
+                await DatasetDownloader.DownloadFileAsync(url, filePath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -83,7 +83,7 @@ public class TinyStoriesDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
                 $"TinyStories not found at {filePath}. Enable AutoDownload or place the file manually.");
         }
 
-        string text = await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken);
+        string text = await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
         var tokens = TextLoaderHelper.Tokenize(text);
         if (tokens.Count < 2)
             throw new InvalidDataException(

@@ -73,12 +73,12 @@ public class CocoDetectionDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
             // Download annotations first
             if (!File.Exists(annotationFile))
             {
-                await DatasetDownloader.DownloadAndExtractZipAsync(AnnotationsUrl, _dataPath, cancellationToken);
+                await DatasetDownloader.DownloadAndExtractZipAsync(AnnotationsUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             }
 
             // Download images
             string imagesUrl = isVal ? ValImagesUrl : TrainImagesUrl;
-            await DatasetDownloader.DownloadAndExtractZipAsync(imagesUrl, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractZipAsync(imagesUrl, _dataPath, cancellationToken).ConfigureAwait(false);
         }
 
         if (!File.Exists(annotationFile))
@@ -89,7 +89,7 @@ public class CocoDetectionDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
 
         // Parse COCO JSON annotations
         using var stream = File.OpenRead(annotationFile);
-        var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
         var root = doc.RootElement;
 
         // Build image ID -> (file_name, width, height) map

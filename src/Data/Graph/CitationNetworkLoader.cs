@@ -152,10 +152,10 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
         string datasetDir = Path.Combine(_dataPath, _dataset.ToString().ToLowerInvariant());
 
         // Ensure data exists (download if needed)
-        await EnsureDataExistsAsync(datasetDir, cancellationToken);
+        await EnsureDataExistsAsync(datasetDir, cancellationToken).ConfigureAwait(false);
 
         // Parse the dataset files
-        LoadedGraphData = await ParseDatasetFilesAsync(datasetDir, cancellationToken);
+        LoadedGraphData = await ParseDatasetFilesAsync(datasetDir, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -185,7 +185,7 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
         }
 
         // Download and extract the dataset
-        await DownloadAndExtractDatasetAsync(datasetDir, cancellationToken);
+        await DownloadAndExtractDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false);
 
         // Verify files exist after extraction
         if (!File.Exists(contentFile))
@@ -218,16 +218,16 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
             // Download the archive
             using (var download = AiDotNet.Helpers.SharedHttp.WithTimeout(TimeSpan.FromMinutes(10), cancellationToken))
             {
-                using var response = await AiDotNet.Helpers.SharedHttp.Downloads.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, download.Token);
+                using var response = await SharedHttp.Downloads.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, download.Token).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
 
                 using var fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None);
                 // The timeout must bound the body too: ResponseHeadersRead completes the request at the headers (#2363).
-                await AiDotNet.Helpers.SharedHttp.CopyBodyAsync(response, fileStream, download.Token);
+                await SharedHttp.CopyBodyAsync(response, fileStream, download.Token).ConfigureAwait(false);
             }
 
             // Extract the archive
-            await ExtractTarGzAsync(tempFile, datasetDir, cancellationToken);
+            await ExtractTarGzAsync(tempFile, datasetDir, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -249,7 +249,7 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
         using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
 
         // Read tar entries
-        await ExtractTarAsync(gzipStream, destinationDir, cancellationToken);
+        await ExtractTarAsync(gzipStream, destinationDir, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -263,7 +263,7 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
             cancellationToken.ThrowIfCancellationRequested();
 
             // Read header
-            int bytesRead = await ReadExactAsync(tarStream, buffer, 0, 512, cancellationToken);
+            int bytesRead = await ReadExactAsync(tarStream, buffer, 0, 512, cancellationToken).ConfigureAwait(false);
             if (bytesRead == 0 || buffer.All(b => b == 0))
             {
                 break; // End of archive
@@ -308,12 +308,12 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
                 while (remaining > 0)
                 {
                     int toRead = (int)Math.Min(fileBuffer.Length, remaining);
-                    bytesRead = await ReadExactAsync(tarStream, fileBuffer, 0, toRead, cancellationToken);
+                    bytesRead = await ReadExactAsync(tarStream, fileBuffer, 0, toRead, cancellationToken).ConfigureAwait(false);
                     if (bytesRead == 0)
                     {
                         throw new InvalidOperationException("Unexpected end of tar stream");
                     }
-                    await outputStream.WriteAsync(fileBuffer, 0, bytesRead, cancellationToken);
+                    await outputStream.WriteAsync(fileBuffer, 0, bytesRead, cancellationToken).ConfigureAwait(false);
                     remaining -= bytesRead;
                 }
             }
@@ -323,7 +323,7 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
             if (padding > 0)
             {
                 byte[] paddingBuffer = new byte[padding];
-                await ReadExactAsync(tarStream, paddingBuffer, 0, padding, cancellationToken);
+                await ReadExactAsync(tarStream, paddingBuffer, 0, padding, cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -333,7 +333,7 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
         int totalRead = 0;
         while (totalRead < count)
         {
-            int bytesRead = await stream.ReadAsync(buffer, offset + totalRead, count - totalRead, cancellationToken);
+            int bytesRead = await stream.ReadAsync(buffer, offset + totalRead, count - totalRead, cancellationToken).ConfigureAwait(false);
             if (bytesRead == 0)
             {
                 break;
@@ -352,10 +352,10 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
         string citesFile = GetCitesFilePath(datasetDir);
 
         // Parse content file to get node features, labels, and paper ID mapping
-        var (paperIdToIndex, features, labels, classLabels) = await ParseContentFileAsync(contentFile, cancellationToken);
+        var (paperIdToIndex, features, labels, classLabels) = await ParseContentFileAsync(contentFile, cancellationToken).ConfigureAwait(false);
 
         // Parse cites file to get edges
-        var edges = await ParseCitesFileAsync(citesFile, paperIdToIndex, cancellationToken);
+        var edges = await ParseCitesFileAsync(citesFile, paperIdToIndex, cancellationToken).ConfigureAwait(false);
 
         int numNodes = features.Count;
         int numFeatures = features[0].Length;
@@ -411,7 +411,7 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
         var classLabelToIndex = new Dictionary<string, int>();
         var classLabels = new List<string>();
 
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(contentFile, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(contentFile, cancellationToken).ConfigureAwait(false);
 
         foreach (string line in lines)
         {
@@ -474,7 +474,7 @@ public class CitationNetworkLoader<T> : GraphDataLoaderBase<T>
     {
         var edges = new List<(int source, int target)>();
 
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(citesFile, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(citesFile, cancellationToken).ConfigureAwait(false);
 
         foreach (string line in lines)
         {

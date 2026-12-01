@@ -83,7 +83,7 @@ public class CheXpertDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
                 "Download from https://stanfordaimi.azurewebsites.net/datasets/8cbd9ed4-2eb9-4565-affc-111cf4f7ebe2.");
         }
 
-        var csvLines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken);
+        var csvLines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string ImagePath, double[] Labels)>();
 
         // Skip header and parse
