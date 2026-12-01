@@ -56,15 +56,15 @@ internal sealed class LicensingTelemetryCollector : IDisposable
     private int _flushIntervalMs;
 
     /// <summary>
-    /// The telemetry endpoint URL. Can be overridden for testing.
+    /// The anon key sent to the primary (or <c>AIDOTNET_LICENSE_ENDPOINT</c> override) host. This is a public key
+    /// that only has INSERT permission on the telemetry_events table via RLS. When empty, that host is skipped.
     /// </summary>
-    internal string EndpointUrl { get; set; } = "https://yfkqwpgjahoamlgckjib.supabase.co/rest/v1/telemetry_events";
+    internal string PrimaryAnonKey { get; set; } = LicensingEndpoints.PrimaryAnonKey;
 
     /// <summary>
-    /// The Supabase anon key for telemetry insertion. This is a public key
-    /// that only has INSERT permission on the telemetry_events table via RLS.
+    /// The anon key sent to the legacy Supabase host. When empty, that host is skipped.
     /// </summary>
-    internal string AnonKey { get; set; } = string.Empty;
+    internal string LegacyAnonKey { get; set; } = LicensingEndpoints.LegacyAnonKey;
 
     private LicensingTelemetryCollector()
     {
@@ -72,7 +72,8 @@ internal sealed class LicensingTelemetryCollector : IDisposable
         _enabled = ResolveTelemetryEnabled();
         _flushIntervalMs = DefaultFlushIntervalSeconds * 1000;
 
-        _httpClient = new HttpClient();
+        // HttpClient's default timeout; redirects off so a host's 3xx stays final for the fallback rule.
+        _httpClient = LicensingHttp.CreateHttpClient(TimeSpan.FromSeconds(100));
         _httpClient.DefaultRequestHeaders.Add("Accept", "application/json");
 
         // Timer fires at the flush interval; the callback drains the queue
@@ -288,7 +289,24 @@ internal sealed class LicensingTelemetryCollector : IDisposable
 
     private async Task SendBatchAsync(List<TelemetryEvent> batch)
     {
-        if (string.IsNullOrWhiteSpace(AnonKey) || string.IsNullOrWhiteSpace(EndpointUrl))
+        // Each host gets its own anon key; a host whose key is not configured is skipped (fail closed on that
+        // host only), so with no primary key the batch goes straight to the legacy host.
+        var keysByUrl = new Dictionary<string, string>(StringComparer.Ordinal);
+        var urls = new List<string>();
+        foreach (var host in LicensingEndpoints.ResolveHosts())
+        {
+            string key = host.Kind == LicensingHostKind.Legacy ? LegacyAnonKey : PrimaryAnonKey;
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                continue;
+            }
+
+            string url = LicensingEndpoints.TelemetryUrl(host.BaseUrl);
+            keysByUrl[url] = key;
+            urls.Add(url);
+        }
+
+        if (urls.Count == 0)
         {
             return;
         }
@@ -303,15 +321,23 @@ internal sealed class LicensingTelemetryCollector : IDisposable
         });
 
         string json = JsonConvert.SerializeObject(payload);
-        using var content = new StringContent(json, Encoding.UTF8, "application/json");
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, EndpointUrl);
-        request.Content = content;
-        request.Headers.Add("apikey", AnonKey);
-        request.Headers.Add("Prefer", "return=minimal");
-
-        using var response = await _httpClient.SendAsync(request).ConfigureAwait(false);
-        // We don't check response — telemetry is fire-and-forget
+        // Same fallback rule as licensing: only a transport failure or 5xx moves on to the next host. The final
+        // response is not inspected — telemetry is fire-and-forget.
+        await LicensingHttp.SendWithFallbackAsync(
+            urls,
+            (url, ct) => LicensingHttp.SendAsync(
+                _httpClient,
+                HttpMethod.Post,
+                url,
+                json,
+                new[]
+                {
+                    new KeyValuePair<string, string>("apikey", keysByUrl[url]),
+                    new KeyValuePair<string, string>("Prefer", "return=minimal")
+                },
+                ct),
+            CancellationToken.None).ConfigureAwait(false);
     }
 
     private void FlushCallback(object? state)

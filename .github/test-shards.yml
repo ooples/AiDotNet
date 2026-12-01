@@ -1528,6 +1528,8 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Generators.PaperTestDetectionTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.TestScaffoldCoverageReportTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.LicenseServerEndpointTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.LicensingEndpointFallbackTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.SelfHostedLicenseKeyTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.OnlineLicenseServicesTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.TrialStateManagerTests.|
       FullyQualifiedName~AiDotNet.Tests.IntegrationTests.ComputerVision.ConcertoPretrainingTests.|
