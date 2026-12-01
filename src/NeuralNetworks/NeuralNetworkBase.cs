@@ -8926,6 +8926,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 Engine.TensorAddInPlace(existing, weighted);
             }
+            else if (weighted.IsGpuResident || weighted.HasPendingGpuData)
+            {
+                // A device-resident gradient gets a device-resident running sum. A pinned host sum made every later
+                // in-place add, the final scale, and clipping download it, run on the host, and upload it again.
+                using (TensorScope.Suspend())
+                {
+                    accumWeightedGrads[param] = AiDotNet.Training.TensorCheckpoint<T>.Capture(new[] { weighted })[0];
+                }
+            }
             else
             {
                 var acc = AiDotNet.Tensors.Helpers.TensorAllocator.RentPinned<T>(grad._shape);
