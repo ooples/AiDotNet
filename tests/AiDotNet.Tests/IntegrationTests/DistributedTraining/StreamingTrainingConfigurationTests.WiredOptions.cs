@@ -571,9 +571,7 @@ public sealed partial class StreamingTrainingConfigurationTests
         Vector<float> Initial(int length) => CreateInitialWeights(length, seed: 462);
 
         // One process, two micro-batches of 4 per update: the same two shards, in the same order, that two ranks
-        // of 4 samples each reduce. The two are one rounding apart, not bit for bit: the ranks multiply each shard's
-        // gradient by its share of the samples before the sum, the accumulating process sums first and divides
-        // once. That is one unit in the last place of a float per step (3e-8 measured over these six steps).
+        // of 4 samples each reduce. Adam's gradient clipping is enabled in both runs.
         var referenceOptimizer = CreateAdam();
         var reference = CreateMlp(referenceOptimizer);
         reference.SetParameters(Initial(reference.GetParameters().Length));
@@ -616,7 +614,7 @@ public sealed partial class StreamingTrainingConfigurationTests
             double moved = MaxAbsDiff(Initial(reference.GetParameters().Length), reference.GetParameters());
             Assert.True(moved > 1e-3, $"The one-process reference barely trained (largest weight change {moved:R}).");
             double diff = MaxAbsDiff(reference.GetParameters(), models[0].GetParameters());
-            Assert.True(diff < 1e-6,
+            Assert.True(diff == 0.0,
                 $"Two ranks differ from one process accumulating the same two shards by {diff:R}.");
         }
         finally

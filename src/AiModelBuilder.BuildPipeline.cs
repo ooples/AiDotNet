@@ -89,14 +89,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// <param name="epoch">The completed epoch index.</param>
         /// <param name="totalEpochs">The reporter's epoch budget, or 0 when unknown (falls back to the seeded total).</param>
         /// <param name="epochLoss">The epoch's monitored loss.</param>
-        public bool OnEpoch(int epoch, int totalEpochs, T epochLoss)
+        public bool OnEpoch(int epoch, int totalEpochs, T epochLoss) => OnEpoch(epoch, totalEpochs, epochLoss, null);
+
+        /// <summary>
+        /// Drives one completed epoch that also reports metrics beyond the loss (for distillation: the soft KL, hard
+        /// cross-entropy, teacher entropy and top-1 agreement), streamed to the monitor and passed to callbacks.
+        /// </summary>
+        public bool OnEpoch(int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics)
         {
             LastEpoch = epoch;
             LastLoss = epochLoss;
             EpochsObserved++;
             int effectiveTotal = totalEpochs > 0 ? totalEpochs : _totalEpochs;
             bool shouldContinue = _owner.InvokeTrainingEpoch(
-                epoch, effectiveTotal, epochLoss, _monitorSessionId, Elapsed, _cancellationToken, out var reason);
+                epoch, effectiveTotal, epochLoss, _monitorSessionId, Elapsed, _cancellationToken, out var reason,
+                extraMetrics: extraMetrics);
             if (!shouldContinue)
             {
                 EarlyStopTriggered = true;
@@ -587,7 +594,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void RunKnowledgeDistillationTraining(
         IGradientComputable<T, TInput, TOutput> student,
         TInput xTrain, TOutput yTrain,
-        IOptimizer<T, TInput, TOutput> optimizer)
+        IOptimizer<T, TInput, TOutput> optimizer,
+        EpochProgressBridge? epochBridge = null,
+        string? monitorSessionId = null)
     {
         var kd = _knowledgeDistillationOptions;
 
@@ -599,19 +608,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var validatedKd = kd ?? throw new InvalidOperationException("kd is null where it is required.");
-        var teacherForward = ResolveTeacherForward(validatedKd);
+        var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = ResolveTeacherForward(validatedKd);
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var engine = AiDotNetEngine.Current;
+
+        // Observed runs report the distillation loss components: per epoch to the monitor and callbacks, and every
+        // monitor interval of optimizer steps to the monitor. The steps add them into one engine tensor (on the device
+        // for a GPU engine), so only those reads synchronize.
+        bool monitored = _trainingMonitor is not null && monitorSessionId is not null;
+        int monitorEveryNSteps = monitored ? ResolveMonitorEveryNSteps() : 0;
+        var componentMetrics = epochBridge is not null || monitorEveryNSteps > 0
+            ? new KnowledgeDistillation.DistillationTrainingMetrics<T>(engine)
+            : null;
+
         KnowledgeDistillation.DistillationLossAdapter<T>? lossAdapterSlot = null;
-        KnowledgeDistillation.DistillationLossAdapter<T> AdapterFor(Tensor<T> teacherOutput)
+        KnowledgeDistillation.DistillationLossAdapter<T> AdapterForClasses(int outputClasses)
             => lossAdapterSlot ??= new KnowledgeDistillation.DistillationLossAdapter<T>(
                 KnowledgeDistillation.DistillationStrategyFactory<T>.ResolveStrategyForOutputWidth(
                     validatedKd.Strategy, validatedKd.Temperature, validatedKd.Alpha,
-                    outputClasses: teacherOutput.Shape.Length > 0
-                        ? teacherOutput.Shape[teacherOutput.Shape.Length - 1]
-                        : teacherOutput.Length,
-                    validatedKd.SparseTopK, validatedKd.SparseTopKMinimumClasses));
-
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var engine = AiDotNetEngine.Current;
+                    outputClasses: outputClasses,
+                    validatedKd.SparseTopK, validatedKd.SparseTopKMinimumClasses))
+            {
+                ComponentAccumulator = componentMetrics?.Accumulator,
+            };
         int rows = studentInputs.Shape.Length > 0 ? studentInputs.Shape[0] : 0;
         int targetRows = studentTargets.Shape.Length > 0 ? studentTargets.Shape[0] : 0;
         int batchSize = Math.Max(1, validatedKd.BatchSize);
@@ -623,60 +642,147 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var tensorGradOptimizer = (object?)optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         var typedGradOptimizer = optimizer as IGradientBasedOptimizer<T, TInput, TOutput>;
         var fullStudent = student as IFullModel<T, TInput, TOutput>;
+        bool allowSparsePreExtraction = validatedKd.FreezeTeacher && nnStudent is not null && tensorGradOptimizer is not null;
+        bool teacherWarmedUp = false;
+        bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
+        long optimizerSteps = 0L;
+        double intervalLossSum = 0.0;
+        int intervalLossCount = 0;
 
-        for (int epoch = 0; epoch < epochs; epoch++)
+        // Logs the component metrics (and the mean step loss) of the steps since the previous report, at the optimizer
+        // step. Step-level names carry the "train_" prefix, as the streaming loop's step reporter does, so they never
+        // share a history with the epoch-indexed metrics.
+        void ReportInterval(int epoch)
         {
-            T epochLossSum = numOps.Zero;
-            int batchCount = 0;
+            var intervalMetrics = new Dictionary<string, T>();
+            foreach (var metric in componentMetrics!.TakeInterval())
+                intervalMetrics["train_" + metric.Key] = metric.Value;
+            if (intervalLossCount > 0)
+                intervalMetrics["train_loss_avg"] = numOps.FromDouble(intervalLossSum / intervalLossCount);
+            intervalLossSum = 0.0;
+            intervalLossCount = 0;
+            int step = optimizerSteps > int.MaxValue ? int.MaxValue : (int)optimizerSteps;
+            _trainingMonitor!.LogMetrics(monitorSessionId!, intervalMetrics, step);
+            _trainingMonitor.UpdateProgress(monitorSessionId!, step, 0, epoch + 1, epochs);
+        }
 
-            for (int start = 0; start < rows; start += batchSize)
+        try
+        {
+            for (int epoch = 0; epoch < epochs; epoch++)
             {
-                int count = Math.Min(batchSize, rows - start);
-                Tensor<T> inputBatch = SliceLeadingBatch(engine, studentInputs, start, count);
-                Tensor<T> teacherOutput = teacherForward(inputBatch);
-                var lossAdapter = AdapterFor(teacherOutput);
+                T epochLossSum = numOps.Zero;
+                int batchCount = 0;
 
-                lossAdapter.CurrentTrueLabel = null;
-                lossAdapter.CurrentTrueLabelBatch = targetRows == rows
-                    ? SliceLeadingBatch(engine, studentTargets, start, count)
-                    : null;
-
-                if (validatedKd.OnEpochComplete is not null && fullStudent is not null)
+                for (int start = 0; start < rows; start += batchSize)
                 {
-                    if (fullStudent.Predict((TInput)(object)inputBatch) is Tensor<T> predTensor)
+                    int count = Math.Min(batchSize, rows - start);
+                    Tensor<T> inputBatch = SliceLeadingBatch(engine, studentInputs, start, count);
+                    var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) =
+                        ExecuteTeacherForDistillationBatch(
+                            teacherForward,
+                            scopedTeacherForward,
+                            teacherUsesCompiledPlan,
+                            AdapterForClasses,
+                            inputBatch,
+                            validatedKd.FreezeTeacher,
+                            allowSparsePreExtraction,
+                            ref teacherWarmedUp);
+
+                    try
                     {
-                        epochLossSum = AddLossScalars(
-                            epochLossSum,
-                            lossAdapter.CalculateBatchLoss(predTensor, teacherOutput));
-                        batchCount++;
+                        lossAdapter.CurrentTrueLabel = null;
+                        lossAdapter.CurrentTrueLabelIndices = null;
+                        lossAdapter.CurrentTrueLabelBatch = targetRows == rows
+                            ? SliceLeadingBatch(engine, studentTargets, start, count)
+                            : null;
+
+                        if (nnStudent is not null && tensorGradOptimizer is not null)
+                        {
+                            T stepLoss = nnStudent.TrainDistillationBatch(
+                                inputBatch,
+                                effectiveTeacherOutput,
+                                lossAdapter,
+                                tensorGradOptimizer);
+                            if (reportEpochLoss)
+                            {
+                                epochLossSum = AddLossScalars(epochLossSum, stepLoss);
+                                batchCount++;
+                            }
+                            if (monitorEveryNSteps > 0)
+                            {
+                                intervalLossSum += numOps.ToDouble(stepLoss);
+                                intervalLossCount++;
+                            }
+                        }
+                        else
+                        {
+                            if (reportEpochLoss && fullStudent is not null)
+                            {
+                                if (fullStudent.Predict((TInput)(object)inputBatch) is Tensor<T> predTensor)
+                                {
+                                    epochLossSum = AddLossScalars(
+                                        epochLossSum,
+                                        lossAdapter.CalculateBatchLoss(predTensor, effectiveTeacherOutput));
+                                    batchCount++;
+                                }
+                            }
+
+                            var gradients = student.ComputeGradients(
+                                (TInput)(object)inputBatch, (TOutput)(object)effectiveTeacherOutput, lossAdapter);
+                            if (typedGradOptimizer is not null && fullStudent is not null)
+                            {
+                                typedGradOptimizer.ApplyGradients(gradients, fullStudent);
+                            }
+                            else
+                            {
+                                student.ApplyGradients(gradients, lr);
+                            }
+                        }
                     }
+                    finally
+                    {
+                        if (disposableTopIndices is not null)
+                        {
+                            lossAdapter.ClearPreExtractedSparseTeacherTargets();
+                            disposableTopIndices.Dispose();
+                        }
+
+                        if (disposeEffectiveTarget && !ReferenceEquals(effectiveTeacherOutput, inputBatch))
+                        {
+                            effectiveTeacherOutput.Dispose();
+                        }
+                    }
+
+                    optimizerSteps++;
+                    if (monitorEveryNSteps > 0 && optimizerSteps % monitorEveryNSteps == 0)
+                        ReportInterval(epoch);
                 }
 
-                if (nnStudent is not null && tensorGradOptimizer is not null)
+                if (reportEpochLoss)
                 {
-                    nnStudent.TrainDistillationBatch(inputBatch, teacherOutput, lossAdapter, tensorGradOptimizer);
-                }
-                else
-                {
-                    var gradients = student.ComputeGradients(
-                        (TInput)(object)inputBatch, (TOutput)(object)teacherOutput, lossAdapter);
-                    if (typedGradOptimizer is not null && fullStudent is not null)
+                    T epochLoss = ResolveEpochDistillationLoss(numOps, epochLossSum, batchCount, nnStudent);
+                    validatedKd.OnEpochComplete?.Invoke(epoch, epochLoss);
+                    if (epochBridge is not null
+                        && !epochBridge.OnEpoch(epoch, epochs, epochLoss, componentMetrics?.TakeEpoch()))
                     {
-                        typedGradOptimizer.ApplyGradients(gradients, fullStudent);
-                    }
-                    else
-                    {
-                        student.ApplyGradients(gradients, lr);
+                        // A callback, stopping criterion, cancellation or monitor issue asked to stop.
+                        break;
                     }
                 }
-            }
-
-            if (validatedKd.OnEpochComplete is not null)
-            {
-                validatedKd.OnEpochComplete(epoch, ResolveEpochDistillationLoss(numOps, epochLossSum, batchCount, nnStudent));
             }
         }
+        finally
+        {
+            nnStudent?.EndDistillationTrainingSession();
+        }
     }
+
+    /// <summary>
+    /// The monitor's step-reporting interval (optimizer steps between step-level reports; 0 turns them off): the same
+    /// setting the streaming loop's step reporter uses.
+    /// </summary>
+    private int ResolveMonitorEveryNSteps()
+        => (_streamingTrainingOptions ?? new StreamingTrainingOptions<T, TInput, TOutput>()).MonitorEveryNSteps;
 
     private static T ResolveEpochDistillationLoss(
         INumericOperations<T> numOps,
@@ -712,31 +818,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// The distillation loops hand the teacher a batch of rows. A teacher written for one sample at a time (it returns
     /// a single row whatever the batch) is run once per row and its rows stacked, so it distills against each row's
     /// own output instead of failing the batch-size check (with one warning, since that costs a teacher call per row);
-    /// any other row-count mismatch is an error.
+    /// any other row-count mismatch is an error. A neural-network teacher is put in evaluation mode and, when frozen,
+    /// runs with no gradient tape recording (through a compiled plan with borrowed device output when compilation is on).
     /// </remarks>
-    private Func<Tensor<T>, Tensor<T>> ResolveTeacherForward(
+    private (Func<Tensor<T>, Tensor<T>> Forward, Action<Tensor<T>, Action<Tensor<T>>>? ScopedForward, bool UsesCompiledPlan) ResolveTeacherForward(
         KnowledgeDistillationOptions<T, TInput, TOutput> kd)
     {
-        var forward = ResolveRawTeacherForward(kd);
+        var (forward, rawScopedForward, usesCompiledPlan) = ResolveRawTeacherForward(kd);
         var engine = AiDotNetEngine.Current;
         bool warnedPerRow = false;
-        return input =>
+
+        Tensor<T> StackSingleRowTeacher(Tensor<T> input, int rows)
         {
-            var logits = forward(input);
-            int rows = input.Shape.Length > 1 ? input.Shape[0] : 1;
-            int logitRows = logits.Shape.Length > 1 ? logits.Shape[0] : 1;
-            if (logitRows == rows)
-            {
-                return logits;
-            }
-
-            if (logitRows != 1 || rows == 0)
-            {
-                throw new InvalidOperationException(
-                    $"The distillation teacher returned {logitRows} rows of logits for a batch of {rows} rows; " +
-                    "it must return one row per input row (or a single row for a single-sample input).");
-            }
-
             if (!warnedPerRow)
             {
                 warnedPerRow = true;
@@ -747,45 +840,224 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             var perRow = new Tensor<T>[rows];
-            for (int r = 0; r < rows; r++)
+            var rawPerRow = usesCompiledPlan ? new Tensor<T>[rows] : null;
+            try
             {
-                var rowLogits = forward(SliceLeadingBatch(engine, input, r, 1));
-                perRow[r] = rowLogits.Shape.Length > 1
-                    ? rowLogits
-                    : engine.Reshape(rowLogits, [1, rowLogits.Length]);
-                if (perRow[r].Shape[0] != 1)
+                for (int r = 0; r < rows; r++)
                 {
-                    throw new InvalidOperationException(
-                        $"The distillation teacher returned {perRow[r].Shape[0]} rows of logits for a single input row.");
+                    var rowInput = SliceLeadingBatch(engine, input, r, 1);
+                    var rowLogits = forward(rowInput);
+                    if (rawPerRow is not null && !ReferenceEquals(rowLogits, rowInput) && !ReferenceEquals(rowLogits, input))
+                    {
+                        rawPerRow[r] = rowLogits;
+                    }
+
+                    perRow[r] = rowLogits.Shape.Length > 1
+                        ? rowLogits
+                        : engine.Reshape(rowLogits, [1, rowLogits.Length]);
+                    if (perRow[r].Shape[0] != 1)
+                    {
+                        throw new InvalidOperationException(
+                            $"The distillation teacher returned {perRow[r].Shape[0]} rows of logits for a single input row.");
+                    }
+                }
+
+                return engine.TensorConcatenate(perRow, 0);
+            }
+            finally
+            {
+                if (rawPerRow is not null)
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        var reshaped = perRow[r];
+                        var raw = rawPerRow[r];
+                        if (reshaped is not null && !ReferenceEquals(reshaped, raw) && !ReferenceEquals(reshaped, input))
+                        {
+                            reshaped.Dispose();
+                        }
+
+                        raw?.Dispose();
+                    }
                 }
             }
+        }
 
-            return engine.TensorConcatenate(perRow, 0);
+        Func<Tensor<T>, Tensor<T>> wrappedForward = input =>
+        {
+            var logits = forward(input);
+            int rows = input.Shape.Length > 1 ? input.Shape[0] : 1;
+            int logitRows = logits.Shape.Length > 1 ? logits.Shape[0] : 1;
+            if (logitRows == rows)
+            {
+                return logits;
+            }
+
+            if (usesCompiledPlan && !ReferenceEquals(logits, input))
+            {
+                logits.Dispose();
+            }
+
+            if (logitRows != 1 || rows == 0)
+            {
+                throw new InvalidOperationException(
+                    $"The distillation teacher returned {logitRows} rows of logits for a batch of {rows} rows; " +
+                    "it must return one row per input row (or a single row for a single-sample input).");
+            }
+
+            return StackSingleRowTeacher(input, rows);
         };
+
+        Action<Tensor<T>, Action<Tensor<T>>>? wrappedScopedForward = rawScopedForward is null
+            ? null
+            : (input, consumer) =>
+            {
+                int rows = input.Shape.Length > 1 ? input.Shape[0] : 1;
+                bool fallbackPerRow = false;
+                rawScopedForward(input, logits =>
+                {
+                    int logitRows = logits.Shape.Length > 1 ? logits.Shape[0] : 1;
+                    if (logitRows == rows)
+                    {
+                        consumer(logits);
+                        return;
+                    }
+
+                    if (logitRows != 1 || rows == 0)
+                    {
+                        throw new InvalidOperationException(
+                            $"The distillation teacher returned {logitRows} rows of logits for a batch of {rows} rows; " +
+                            "it must return one row per input row (or a single row for a single-sample input).");
+                    }
+
+                    fallbackPerRow = true;
+                });
+
+                if (fallbackPerRow)
+                {
+                    // The stacked tensor is created here and only borrowed by the consumer (the dense path clones it,
+                    // the sparse path extracts its own top-K tensors), so release it once the consumer returns.
+                    using var stacked = StackSingleRowTeacher(input, rows);
+                    consumer(stacked);
+                }
+            };
+
+        return (wrappedForward, wrappedScopedForward, usesCompiledPlan);
     }
 
-    private Func<Tensor<T>, Tensor<T>> ResolveRawTeacherForward(
+    private (Func<Tensor<T>, Tensor<T>> Forward, Action<Tensor<T>, Action<Tensor<T>>>? ScopedForward, bool UsesCompiledPlan) ResolveRawTeacherForward(
         KnowledgeDistillationOptions<T, TInput, TOutput> kd)
     {
+        bool freeze = kd.FreezeTeacher;
         if (kd.TeacherForward is not null)
         {
-            return input => kd.TeacherForward((TInput)(object)input) is Tensor<T> logits
-                ? logits
-                : throw new InvalidOperationException("The distillation TeacherForward did not return a Tensor<T>.");
+            var forwardFn = kd.TeacherForward;
+            return (input =>
+            {
+                using var _ = freeze ? new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>() : null;
+                return forwardFn((TInput)(object)input) is Tensor<T> logits
+                    ? logits
+                    : throw new InvalidOperationException("The distillation TeacherForward did not return a Tensor<T>.");
+            }, null, false);
+        }
+
+        if (kd.TeacherModel is NeuralNetworks.NeuralNetworkBase<T> nnTeacher)
+        {
+            if (freeze)
+            {
+                if (_compilationOptions.Mode != Enums.ExecutionMode.Eager
+                    && (_jitCompilationConfig?.Enabled ?? true))
+                {
+                    var teacherJitConfig = _jitCompilationConfig ?? Configuration.JitCompilationConfig.Default;
+                    var compiledTeacher = new Inference.CompiledNeuralPredictor<T>(nnTeacher, teacherJitConfig);
+                    bool teacherEvalInitialized = false;
+                    Func<Tensor<T>, Tensor<T>> ownedForward = input =>
+                    {
+                        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+                        bool priorTrainingMode = nnTeacher.IsTrainingMode;
+                        try
+                        {
+                            if (priorTrainingMode || !teacherEvalInitialized)
+                            {
+                                nnTeacher.SetTrainingMode(false);
+                                teacherEvalInitialized = true;
+                            }
+                            var compiledOut = compiledTeacher.Predict(new[] { input });
+                            return compiledOut.Length > 0 ? compiledOut[0] : nnTeacher.Predict(input);
+                        }
+                        finally
+                        {
+                            if (priorTrainingMode)
+                            {
+                                nnTeacher.SetTrainingMode(true);
+                            }
+                        }
+                    };
+                    Action<Tensor<T>, Action<Tensor<T>>> scopedForward = (input, consumer) =>
+                    {
+                        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+                        bool priorTrainingMode = nnTeacher.IsTrainingMode;
+                        try
+                        {
+                            if (priorTrainingMode || !teacherEvalInitialized)
+                            {
+                                nnTeacher.SetTrainingMode(false);
+                                teacherEvalInitialized = true;
+                            }
+                            compiledTeacher.PredictWithScopedOutput(input, consumer);
+                        }
+                        finally
+                        {
+                            if (priorTrainingMode)
+                            {
+                                nnTeacher.SetTrainingMode(true);
+                            }
+                        }
+                    };
+                    return (ownedForward, scopedForward, true);
+                }
+
+                return (input =>
+                {
+                    using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+                    bool priorTrainingMode = nnTeacher.IsTrainingMode;
+                    try
+                    {
+                        nnTeacher.SetTrainingMode(false);
+                        return nnTeacher.Predict(input);
+                    }
+                    finally
+                    {
+                        nnTeacher.SetTrainingMode(priorTrainingMode);
+                    }
+                }, null, false);
+            }
+
+            return (input => nnTeacher.PredictWithGradients(input), null, false);
         }
 
         if (kd.TeacherModel is not null)
         {
-            return input => kd.TeacherModel.Predict((TInput)(object)input) is Tensor<T> logits
-                ? logits
-                : throw new InvalidOperationException("The distillation TeacherModel did not predict a Tensor<T>.");
+            var teacherModel = kd.TeacherModel;
+            return (input =>
+            {
+                using var _ = freeze ? new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>() : null;
+                return teacherModel.Predict((TInput)(object)input) is Tensor<T> logits
+                    ? logits
+                    : throw new InvalidOperationException("The distillation TeacherModel did not predict a Tensor<T>.");
+            }, null, false);
         }
 
         if (kd.Teacher is not null)
         {
-            return input => kd.Teacher.GetLogits((TInput)(object)input) is Tensor<T> logits
-                ? logits
-                : throw new InvalidOperationException("The distillation Teacher did not return Tensor<T> logits.");
+            var teacher = kd.Teacher;
+            return (input =>
+            {
+                using var _ = freeze ? new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>() : null;
+                return teacher.GetLogits((TInput)(object)input) is Tensor<T> logits
+                    ? logits
+                    : throw new InvalidOperationException("The distillation Teacher did not return Tensor<T> logits.");
+            }, null, false);
         }
 
         throw new InvalidOperationException(
@@ -2462,6 +2734,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </param>
     /// <param name="stepProgressReported">True when a step reporter already published optimizer-step progress at this
     /// epoch boundary; the epoch-count progress write is then skipped so it does not overwrite the step counts.</param>
+    /// <param name="extraMetrics">Metrics beyond the loss for this epoch, or null.</param>
     /// <returns><c>true</c> to continue training; <c>false</c> to abort.</returns>
     private bool InvokeTrainingEpoch(
         int epoch,
@@ -2471,7 +2744,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TimeSpan elapsed,
         CancellationToken cancellationToken,
         out string? stopReason,
-        bool stepProgressReported = false)
+        bool stepProgressReported = false,
+        IReadOnlyDictionary<string, T>? extraMetrics = null)
     {
         stopReason = null;
         double? stepsPerSecond = elapsed.TotalSeconds > 0 ? (epoch + 1) / elapsed.TotalSeconds : (double?)null;
@@ -2481,6 +2755,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_trainingMonitor is not null && monitorSessionId is not null)
         {
             _trainingMonitor.LogMetric(monitorSessionId, "loss", epochLoss, epoch);
+            if (extraMetrics is not null)
+            {
+                foreach (var metric in extraMetrics)
+                    _trainingMonitor.LogMetric(monitorSessionId, metric.Key, metric.Value, epoch);
+            }
             // A streaming run whose step reporter already published step progress at this epoch boundary keeps it:
             // writing epoch counts into the same current/total step fields would replace step 50/100 with 1/2.
             if (totalEpochs > 0 && !stepProgressReported)
@@ -2494,6 +2773,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_trainingCallbacks.Count > 0)
         {
             var metrics = new Dictionary<string, T> { ["loss"] = epochLoss };
+            if (extraMetrics is not null)
+            {
+                foreach (var metric in extraMetrics)
+                    metrics[metric.Key] = metric.Value;
+            }
             var progress = new TrainingProgress<T>(
                 epoch: epoch,
                 totalEpochs: totalEpochs,
@@ -3669,8 +3953,33 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // NOT a training-path defect. So there is no need to force transformers off the optimizer
         // path; doing so would forfeit the optimizer's batching / scheduler / early-stop
         // machinery for the plain case.
-        return model is NeuralNetworks.Transformer<T>
-            && (_mixedPrecisionConfig is not null || _memoryConfig is not null);
+        if (model is not NeuralNetworks.NeuralNetworkBase<T>
+            || typeof(TInput) != typeof(Tensor<T>)
+            || typeof(TOutput) != typeof(Tensor<T>)
+            || (_mixedPrecisionConfig is null && _memoryConfig is null))
+        {
+            return false;
+        }
+
+        if (_optimizer is null || _optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>)
+        {
+            return true;
+        }
+
+        bool requiresDirectGradientLoop =
+            _mixedPrecisionConfig is not null
+            || (_memoryConfig is not null && (
+                _memoryConfig.UseGradientCheckpointing
+                || _memoryConfig.RetainLastStepGradients == true));
+        if (requiresDirectGradientLoop)
+        {
+            throw new InvalidOperationException(
+                $"Mixed-precision and gradient-checkpointing memory settings require a gradient-based tensor optimizer " +
+                $"(IGradientBasedOptimizer<{typeof(T).Name}, Tensor<{typeof(T).Name}>, Tensor<{typeof(T).Name}>>), " +
+                $"but '{_optimizer.GetType().Name}' was explicitly configured. Use a gradient-based optimizer or disable those features.");
+        }
+
+        return false;
     }
 
     private int ResolveConfiguredDirectBatchSize(int defaultBatchSize)
@@ -3703,14 +4012,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Tensor<T> xTrain,
         Tensor<T> yTrain,
         int epochs,
-        EpochProgressBridge? epochBridge = null)
+        EpochProgressBridge? epochBridge = null,
+        IOptimizer<T, TInput, TOutput>? resolvedOptimizer = null)
     {
-        if (_optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> gbo
+        var effectiveOpt = (_optimizer ?? resolvedOptimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
+        if (effectiveOpt is not null
             && neuralNetwork is NeuralNetworks.NeuralNetworkBase<T> neuralNetworkBase)
         {
-            neuralNetworkBase.SetBaseTrainOptimizer(gbo);
+            neuralNetworkBase.SetBaseTrainOptimizer(effectiveOpt);
         }
-
         var numOps = MathHelper.GetNumericOperations<T>();
         int rows = xTrain.Rank >= 1 ? xTrain.Shape[0] : 1;
         // Train in MINIBATCHES, not one row at a time. Per-row (batch=1) training was both
@@ -5288,7 +5598,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // gradient matching, which those don't do.
                     if (model is IGradientComputable<T, TInput, TOutput> directDistillable)
                     {
-                        RunKnowledgeDistillationTraining(directDistillable, XTrain, yTrain, finalOptimizer);
+                        RunKnowledgeDistillationTraining(directDistillable, XTrain, yTrain, finalOptimizer, epochBridge, monitorSessionId);
                         int distInputSize = InputHelper<T, TInput>.GetInputSize(XTrain);
                         optimizationResult = new OptimizationResult<T, TInput, TOutput>
                         {
@@ -5302,6 +5612,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 Predictions = model.Predict(XTrain),
                             },
                         };
+                        // Leaving the try through the goto skips the line that marks the dispatch complete, and the
+                        // finally would then end the monitor session the final-metrics path below still writes to.
+                        trainingDispatchCompleted = true;
                         goto knowledgeDistillationHandled;
                     }
 
@@ -5504,6 +5817,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         },
                     };
 
+                    trainingDispatchCompleted = true;
                     goto knowledgeDistillationHandled;
                 }
 
@@ -5527,7 +5841,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             "AiModelResult.KnowledgeDistillationOptions.");
                     }
 
-                    RunKnowledgeDistillationTraining(distillableStudent, XTrain, yTrain, finalOptimizer);
+                    RunKnowledgeDistillationTraining(distillableStudent, XTrain, yTrain, finalOptimizer, epochBridge, monitorSessionId);
 
                     // The student is trained in place; report it as the built model, mirroring the other
                     // in-place training branches.
@@ -5546,6 +5860,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         },
                     };
 
+                    trainingDispatchCompleted = true;
                     goto knowledgeDistillationHandled;
                 }
 
@@ -5678,7 +5993,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && yTrain is Tensor<T> neuralY)
                 {
                     int epochs = finalOptimizer.GetOptions()?.MaxIterations ?? 100;
-                    optimizationResult = TrainTensorNeuralNetworkRows(model, neuralNetwork, neuralX, neuralY, epochs, epochBridge);
+                    optimizationResult = TrainTensorNeuralNetworkRows(model, neuralNetwork, neuralX, neuralY, epochs, epochBridge, finalOptimizer);
+                    // Direct training reports no evaluation, so configured regression/classification metrics would
+                    // have nothing to score: evaluate the trained model on the existing train/validation/test splits.
+                    int featureCount = InputHelper<T, TInput>.GetInputSize(XTrain);
+                    var trainEval = BuildDirectBranchDatasetResult(model, XTrain, yTrain, featureCount);
+                    if (trainEval is not null)
+                    {
+                        optimizationResult.TrainingResult = trainEval;
+                        optimizationResult.ValidationResult =
+                            BuildDirectBranchDatasetResult(model, XVal, yVal, featureCount) ?? trainEval;
+                        optimizationResult.TestResult =
+                            BuildDirectBranchDatasetResult(model, XTest, yTest, featureCount) ?? trainEval;
+                    }
                 }
                 // Register the per-epoch driver so the optimizer's internal epoch loop streams
                 // metrics to the monitor and consults user callbacks. Scoped to this Optimize

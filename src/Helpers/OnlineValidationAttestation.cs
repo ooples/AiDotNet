@@ -46,11 +46,20 @@ internal static class OnlineValidationAttestation
 
     /// <summary>Records a successful ONLINE validation of <paramref name="licenseKey"/>. Best-effort: an IO failure
     /// never breaks the validation that just succeeded.</summary>
-    public static void Record(string licenseKey)
+    public static void Record(string licenseKey) => RecordUnlessRevoked(licenseKey);
+
+    /// <summary>
+    /// Records a successful online validation unless a revocation for the key has been recorded in the meantime.
+    /// The revocation check runs under the receipt lock, and a revocation always records its denial before it
+    /// invalidates the receipt, so a validation that passed its revocation check earlier can never write a receipt
+    /// after a concurrent revocation has invalidated it.
+    /// </summary>
+    /// <returns>False only when a recorded revocation blocked the receipt; IO failures stay best-effort (true).</returns>
+    internal static bool RecordUnlessRevoked(string licenseKey)
     {
         if (string.IsNullOrWhiteSpace(licenseKey))
         {
-            return;
+            return true;
         }
 
         try
@@ -60,8 +69,14 @@ internal static class OnlineValidationAttestation
             string payload = data + "\n" + Sign(data);
             string path = GetPath();
             string? dir = Path.GetDirectoryName(path);
+            using var mutex = AcquireReceiptMutex(path);
             lock (FileLock)
             {
+                if (OnlineLicenseServices.HasRecordedRevocation(licenseKey))
+                {
+                    return false;
+                }
+
                 if (!string.IsNullOrEmpty(dir))
                 {
                     Directory.CreateDirectory(dir);
@@ -75,6 +90,8 @@ internal static class OnlineValidationAttestation
             System.Diagnostics.Trace.TraceWarning(
                 "OnlineValidationAttestation: failed to record: " + ex.GetType().Name + ": " + ex.Message);
         }
+
+        return true;
     }
 
     /// <summary>Returns true when a valid, machine-matched, key-matched attestation exists whose timestamp is within
@@ -147,6 +164,37 @@ internal static class OnlineValidationAttestation
         {
             return false;
         }
+    }
+
+    /// <summary>Invalidates this key's prior-success receipt without deleting another license's receipt.</summary>
+    internal static bool TryInvalidate(string licenseKey)
+    {
+        try
+        {
+            string path = GetPath();
+            using var mutex = AcquireReceiptMutex(path);
+            lock (FileLock)
+            {
+                if (File.ReadAllText(path).StartsWith(KeyHash(licenseKey) + "|", StringComparison.Ordinal))
+                    File.Delete(path);
+                return true;
+            }
+        }
+        catch (FileNotFoundException) { return true; }
+        catch (DirectoryNotFoundException) { return true; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("Unable to invalidate the license attestation: " + ex.Message);
+            return false;
+        }
+    }
+
+    private static LicenseCacheMutex AcquireReceiptMutex(string path)
+    {
+        string fullPath = Path.GetFullPath(path);
+        bool windows = Path.DirectorySeparatorChar == '\\';
+        string hash = KeyHash(windows ? fullPath.ToUpperInvariant() : fullPath).Replace('/', '-');
+        return LicenseCacheMutex.Acquire((windows ? "Global\\" : "") + "AiDotNet-license-receipt-" + hash);
     }
 
     /// <summary>SHA-256 hash of the key (domain-separated) so the plaintext key never touches disk.</summary>

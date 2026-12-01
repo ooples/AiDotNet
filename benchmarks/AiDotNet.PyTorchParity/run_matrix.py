@@ -184,8 +184,10 @@ def on_external_power():
 GPU_ID = None
 
 
-def gpu_selector():
+def gpu_selector(*, required=False):
     """nvidia-smi arguments that restrict a query, lock or reset to the benchmark GPU."""
+    if required and not GPU_ID:
+        raise RuntimeError("Clock locks require the benchmark GPU UUID; nvidia-smi without --id targets every GPU.")
     return [f"--id={GPU_ID}"] if GPU_ID else []
 
 
@@ -371,17 +373,17 @@ def stop_clock_sampler(sampler, stem):
                                     default=None))
 
 
-def clock_flags(clocks):
+def clock_flags(clocks, requested):
     """clock-varied when the SM clock under load moved; clock-unlocked when it missed the requested lock, including a
     lock the driver refused."""
     flags = set()
     if not clocks or not clocks.get("loadedSamples"):
-        return flags
+        return {"clock-unmeasured"}
     if clocks["smMaxMhz"] / clocks["smMinMhz"] - 1 > CLOCK_TOLERANCE:
         flags.add("clock-varied")
-    if REQUESTED_CLOCKS.get("sm") and abs(clocks["smMedianMhz"] / REQUESTED_CLOCKS["sm"] - 1) > CLOCK_TOLERANCE:
+    if requested.get("sm") and abs(clocks["smMedianMhz"] / requested["sm"] - 1) > CLOCK_TOLERANCE:
         flags.add("clock-unlocked")
-    if REQUESTED_CLOCKS.get("mem") and abs(clocks["memMedianMhz"] / REQUESTED_CLOCKS["mem"] - 1) > CLOCK_TOLERANCE:
+    if requested.get("mem") and abs(clocks["memMedianMhz"] / requested["mem"] - 1) > CLOCK_TOLERANCE:
         flags.add("clock-unlocked")
     return flags
 
@@ -392,7 +394,7 @@ def lock_clocks(sm, mem, result):
     refused lock is recorded, not fatal, and every CUDA launch still records its clocks."""
     for key, flag, value in (("sm", "-lgc", sm), ("mem", "-lmc", mem)):
         if value:
-            done = subprocess.run(["nvidia-smi", *gpu_selector(), flag, f"{value},{value}"], text=True, capture_output=True)
+            done = subprocess.run(["nvidia-smi", *gpu_selector(required=True), flag, f"{value},{value}"], text=True, capture_output=True)
             result[key] = dict(mhz=value, exitCode=done.returncode, output=(done.stdout + done.stderr).strip())
             if done.returncode != 0:
                 print(f"nvidia-smi {flag} {value},{value} was refused: {result[key]['output']}", flush=True)
@@ -406,7 +408,7 @@ def reset_clocks(locked):
     for key, flag in (("sm", "-rgc"), ("mem", "-rmc")):
         if (locked.get(key) or {}).get("exitCode") != 0:
             continue
-        done = subprocess.run(["nvidia-smi", *gpu_selector(), flag], text=True, capture_output=True)
+        done = subprocess.run(["nvidia-smi", *gpu_selector(required=True), flag], text=True, capture_output=True)
         results[key] = dict(exitCode=done.returncode, output=(done.stdout + done.stderr).strip())
         if done.returncode != 0:
             failures.append(f"nvidia-smi {flag} exited {done.returncode}; the GPU's clocks may still be locked: "
@@ -431,7 +433,7 @@ def run(cmd, stem, env, device=None, allow_battery=False):
         clocks = stop_clock_sampler(sampler, stem)
     finished = now()
     after = conditions(device)
-    flags = sorted(set(condition_flags(before, after)) | clock_flags(clocks))
+    flags = sorted(set(condition_flags(before, after)) | (clock_flags(clocks, REQUESTED_CLOCKS) if device == "cuda" else set()))
     receipt = dict(command=cmd, started=started, finished=finished, exitCode=code, before=before, after=after, flags=flags)
     if clocks is not None:
         receipt["clocks"] = clocks
@@ -472,12 +474,13 @@ def clock_lock_path(gpu_id):
     return HERE / f".run_matrix.clocks-{name}.lock"
 
 
-def row_arguments(model, smoke):
+def row_arguments(model, smoke, batch_size=None, inference_batches=None):
     """The benchmark arguments for one row: the core rows' shared schedule, or a family row's own shape."""
     spec = FAMILIES.get(model, {})
-    inference = spec.get("inference", BATCHES)
+    batch = spec.get("batch", 64) if batch_size is None else batch_size
+    inference = spec.get("inference", BATCHES) if inference_batches is None else inference_batches
     epochs, batches, iters, warm = (2, 2, 3, 1) if smoke else (3, spec.get("train_batches", 20), spec.get("iterations", 100), 10)
-    return ["--epochs", str(epochs), "--train-batches", str(batches), "--batch-size", str(spec.get("batch", 64)),
+    return ["--epochs", str(epochs), "--train-batches", str(batches), "--batch-size", str(batch),
             "--inference-batches", ",".join(map(str, inference)), "--inference-iterations", str(iters),
             "--warmup-iterations", str(warm), "--warmup-min-ms", "1000", "--seed", "1234"]
 
@@ -675,6 +678,12 @@ def markdown(summary):
                          f"{ms(s['ai_median_ms'], s['ai_q1_ms'], s['ai_q3_ms'])} | "
                          f"{ms(s['torch_median_ms'], s['torch_q1_ms'], s['torch_q3_ms'])} {s['torch_configuration']} | "
                          f"{ratio}{' ⚑' if s['flags'] else ''} | {s['ai_parameters']:,} / {s['torch_parameters']:,} | {loss} |")
+        if device == "cuda":
+            flags = {flag for s in rows for flag in s["flags"].split(";")}
+            if "clock-lock-refused" in flags:
+                lines.extend(["", "The driver refused a requested clock lock for one or more launches."])
+            if "clock-unmeasured" in flags:
+                lines.extend(["", "One or more CUDA launches have no under-load clock measurements."])
         lines.append("")
     return "\n".join(lines)
 
@@ -700,6 +709,20 @@ def scale_jobs(info):
                     yield launch, device, model, dataset, epochs, sides[shift:] + sides[:shift]
 
 
+def measurement_flags(receipt, device, info):
+    """Recover each launch's clock evidence from its own receipt and the lock attempt preceding it."""
+    flags = set(receipt.get("flags", []))
+    if device == "cuda":
+        started = receipt.get("started", "")
+        lock = next((attempt for attempt in reversed(info.get("clockLocks", []))
+                     if attempt.get("time") and attempt["time"] <= started), {})
+        requested = {key: lock[key]["mhz"] for key in ("sm", "mem") if key in lock}
+        flags.update(clock_flags(receipt.get("clocks"), requested))
+        if any(lock[key]["exitCode"] != 0 for key in requested):
+            flags.add("clock-lock-refused")
+    return ";".join(sorted(flags))
+
+
 def collect_scale(dest, info):
     rows, problems = [], []
     for launch, device, model, dataset, epochs, sides in scale_jobs(info):
@@ -716,11 +739,12 @@ def collect_scale(dest, info):
             except (KeyError, ValueError, OSError, RuntimeError, TypeError) as error:
                 problems.append(f"{tag.name}: {error}")
                 continue
+            flags = measurement_flags(receipt, device, info)
             for epoch in result["epochs"]:
                 rows.append(dict(model=model, device=device, dataset=dataset, launch=launch,
                                  framework="AiDotNet" if side == "aidotnet" else "PyTorch", configuration=side, **epoch,
                                  parameters=result["parameters"], rss_mb_peak=result["rss_mb_peak"],
-                                 gpu_mem_mb_peak=result["gpu_mem_mb_peak"], flags=";".join(receipt.get("flags", []))))
+                                 gpu_mem_mb_peak=result["gpu_mem_mb_peak"], flags=flags))
     return rows, problems
 
 
@@ -744,6 +768,7 @@ def collect(dest):
                     except (KeyError, ValueError, OSError, RuntimeError, TypeError) as error:
                         problems.append(f"{tag.name}: {error}")
                         continue
+                    flags = measurement_flags(receipt, device, info)
                     for (operation, batch), ms in zip(schedule(common)[2], times):
                         train = operation == "train"
                         rows.append(dict(model=model, device=device, launch=launch,
@@ -751,7 +776,7 @@ def collect(dest):
                                          operation=operation, batch=batch, parameters=parameters, ms=ms,
                                          first_loss=losses[0] if train else None, last_loss=losses[1] if train else None,
                                          sm_mhz=(receipt.get("clocks") or {}).get("smMedianMhz"),
-                                         flags=";".join(receipt.get("flags", []))))
+                                         flags=flags))
     return rows, problems
 
 
@@ -965,12 +990,15 @@ def require_cpp_tools(parser, classical):
         parser.error("Use Developer PowerShell for Visual Studio with the x64 C++ build tools.")
 
 
-def main():
+def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--devices", nargs="+", choices=["cuda", "cpu"], default=["cuda", "cpu"])
     parser.add_argument("--models", nargs="+", choices=MODELS + list(GROUPS), default=["core"],
                         help="Rows or groups: core (the 11 original rows, the default), families (the A-6 rows: "
                              + ", ".join(FAMILIES) + ") or all")
+    parser.add_argument("--batch-size", type=int, help="Training batch size for a single explicitly selected model")
+    parser.add_argument("--inference-batches", metavar="B1,B2,...",
+                        help="Comma-separated inference batch sizes for a single explicitly selected model")
     parser.add_argument("--torch-configurations", nargs="+", choices=list(ARMS), default=list(ARMS),
                         help="PyTorch configurations to run (each device runs those that apply to it)")
     parser.add_argument("--launches", type=int,
@@ -1004,8 +1032,32 @@ def main():
                              "summary.csv (default: every configuration)")
     parser.add_argument("--resume", type=Path, metavar="RUN_DIR",
                         help="Continue an interrupted run with its recorded settings and binaries; completed processes are kept")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.batch_size is not None or args.inference_batches is not None:
+        if args.resume or args.summarize or args.scale or args.classical:
+            parser.error("Batch overrides apply only to a new model matrix run.")
+        if len(args.models) != 1 or args.models[0] in GROUPS:
+            parser.error("Batch overrides require one explicit model name with --models.")
+        if args.batch_size is not None and args.batch_size < 1:
+            parser.error("--batch-size must be positive.")
+        model = args.models[0]
+        if model in ("hifigan-v1", "gat", "faster-rcnn") and args.batch_size is not None and args.batch_size > 1:
+            parser.error(f"{model} supports training only at batch size 1.")
+        if args.inference_batches is not None:
+            try:
+                args.inference_batches = [int(value) for value in args.inference_batches.split(",")]
+            except ValueError:
+                parser.error("--inference-batches requires comma-separated integers.")
+            if min(args.inference_batches) < 1 or len(set(args.inference_batches)) != len(args.inference_batches):
+                parser.error("--inference-batches requires distinct positive sizes.")
+            if model in ("gat", "faster-rcnn") and max(args.inference_batches) > 1:
+                parser.error(f"{model} supports inference only at batch size 1.")
     args.models = list(dict.fromkeys(m for name in args.models for m in GROUPS.get(name, [name])))
+    return parser, args
+
+
+def main():
+    parser, args = parse_arguments()
     if args.summarize:
         sys.exit(regenerate(args.summarize.resolve()))
     import torch
@@ -1063,7 +1115,7 @@ def main():
         dest = Path(tempfile.mkdtemp(dir=args.output.resolve(), prefix=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-")))
         print(f"Results: {dest}", flush=True)
         info = dict(started=now(), models=args.models, devices=args.devices, launches=launches, smoke=args.smoke, common=common,
-                    rowArguments={m: row_arguments(m, args.smoke) for m in args.models},
+                    rowArguments={m: row_arguments(m, args.smoke, args.batch_size, args.inference_batches) for m in args.models},
                     families={m: FAMILIES[m]["family"] for m in args.models if m in FAMILIES},
                     scale=scale, gpuClockLock=args.gpu_clock_lock,
                     threads=THREADS, referenceModels=[m for m in REFERENCE if m in args.models],

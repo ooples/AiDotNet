@@ -227,7 +227,7 @@ public partial class WeightNormConv1DLayer<T> : LayerBase<T>, IShapeContract
             Engine.InvalidatePersistentTensor(tensor);
         }
         InvalidateDerivedParameterCaches();
-        DerivedTensorCacheGeneration.Advance();
+        DerivedTensorCacheGeneration.NoteMutatedMany(new[] { _direction, _length, _bias });
     }
 
     /// <inheritdoc />

@@ -197,6 +197,10 @@ public partial class NeuralNetwork<T> : SequentialVectorModelLayoutBase<T>
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
+    /// <inheritdoc/>
+    /// <remarks>This type's <see cref="PredictCore"/> runs every layer in order (its compiled replay computes the same).</remarks>
+    protected override bool InferenceForwardIsLayerChain => InferenceForwardDeclaredBy(typeof(NeuralNetwork<T>));
+
     /// <summary>
     /// Makes a prediction using the neural network.
     /// </summary>
@@ -220,10 +224,6 @@ public partial class NeuralNetwork<T> : SequentialVectorModelLayoutBase<T>
     /// you would use this method to classify new digit images.
     /// </para>
     /// </remarks>
-    /// <inheritdoc/>
-    /// <remarks>This type's <see cref="PredictCore"/> runs every layer in order (its compiled replay computes the same).</remarks>
-    protected override bool InferenceForwardIsLayerChain => InferenceForwardDeclaredBy(typeof(NeuralNetwork<T>));
-
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         try

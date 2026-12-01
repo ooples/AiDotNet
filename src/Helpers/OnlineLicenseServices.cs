@@ -32,6 +32,7 @@ internal static class OnlineLicenseServices
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromHours(12);
 
     private static readonly object FileLock = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> VolatileRevocations = new();
     private static string? _cacheDirOverrideForTests;
 
 #if !AIDN_LEGACY_TFM
@@ -47,6 +48,100 @@ internal static class OnlineLicenseServices
     // one machine don't clobber each other's offline tokens.
     private static string TokenPath(string licenseKey) =>
         Path.Combine(CacheDir, "offline-" + ShortHash(licenseKey) + ".token");
+
+    private static bool IsRevokedAt(string path) => VolatileRevocations.ContainsKey(path) || File.Exists(path + ".revoked");
+
+    internal static bool HasRecordedRevocation(string licenseKey) => IsRevokedAt(TokenPath(licenseKey));
+
+    internal static (string? Memory, string? Durable) ReadRevocationVersion(string licenseKey)
+    {
+        string path = TokenPath(licenseKey);
+        VolatileRevocations.TryGetValue(path, out string? memory);
+        string marker = path + ".revoked";
+        if (!File.Exists(marker)) return (memory, null);
+        try { return (memory, File.ReadAllText(marker)); }
+        catch (FileNotFoundException) { return (memory, null); }
+        catch (DirectoryNotFoundException) { return (memory, null); }
+        catch (IOException) { return (memory, UnreadableMarker); }
+        catch (UnauthorizedAccessException) { return (memory, UnreadableMarker); }
+    }
+
+    private const string UnreadableMarker = "unreadable";
+
+    internal static LicenseValidationResult RecordedRevocation() =>
+        new(LicenseKeyStatus.Revoked, message: "License was revoked by the server.");
+
+    // An authoritative server revocation also takes precedence over the older machine attestation
+    // used by the persistence guard on a fresh process. Reactivation requires a successful online check.
+    internal static bool RecordRevocation(string licenseKey)
+    {
+        string path = TokenPath(licenseKey);
+        string version = Guid.NewGuid().ToString("N");
+        try
+        {
+            using var mutex = LicenseCacheMutex.Acquire("AiDotNet-license-revocation-" + ShortHash(licenseKey));
+            lock (FileLock)
+            {
+                Directory.CreateDirectory(CacheDir);
+                File.WriteAllText(path + ".revoked", version);
+                VolatileRevocations.TryRemove(path, out _);
+                TryDeleteToken(path);
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("Unable to persist license revocation: " + ex.Message);
+            // Preserve the denial in this process even if the credential cache has become read-only.
+            // Attempt both independent invalidations: either surviving grant can authorize offline use.
+            lock (FileLock)
+            {
+                VolatileRevocations[path] = version;
+                bool tokenRemoved = TryDeleteToken(path);
+                bool receiptRemoved = OnlineValidationAttestation.TryInvalidate(licenseKey);
+                // A self-contained signed key can still be presented after restart without either file.
+                return tokenRemoved && receiptRemoved && !LicenseValidator.IsOfflineVerifiableKeyFormat(licenseKey);
+            }
+        }
+    }
+
+    private static bool TryDeleteToken(string path)
+    {
+        try { File.Delete(path); return true; }
+        catch (DirectoryNotFoundException) { return true; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("Unable to invalidate the offline license token: " + ex.Message);
+            return false;
+        }
+    }
+
+    // Only a validation begun after observing the current denial may reactivate the key. The
+    // version and per-key mutex keep overlapping validators and SDK processes from clearing a newer denial.
+    internal static bool TryClearRevocation(string licenseKey, (string? Memory, string? Durable) observed)
+    {
+        if (!HasRecordedRevocation(licenseKey)) return true;
+        if (observed == default || observed.Durable == UnreadableMarker) return false;
+        try
+        {
+            string path = TokenPath(licenseKey);
+            using var mutex = LicenseCacheMutex.Acquire("AiDotNet-license-revocation-" + ShortHash(licenseKey));
+            lock (FileLock)
+            {
+                if (!IsRevokedAt(path)) return true;
+                if (ReadRevocationVersion(licenseKey) != observed) return false;
+                if (!TryDeleteToken(path)) return false;
+                if (File.Exists(path + ".revoked")) File.Delete(path + ".revoked");
+                VolatileRevocations.TryRemove(path, out _);
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("Unable to clear previous license revocation: " + ex.Message);
+            return false;
+        }
+    }
 
     /// <summary>TEST-ONLY: redirects the cache directory so tests don't touch the real user profile.</summary>
     internal static IDisposable OverrideCacheDirForTesting(string dir)
@@ -141,7 +236,11 @@ internal static class OnlineLicenseServices
                     if (token is not null &&
                         AsymmetricLicenseVerifier.Verify(token, DateTimeOffset.UtcNow).Status == LicenseKeyStatus.Active)
                     {
-                        WriteAtomic(TokenPath(licenseKey), token);
+                        string path = TokenPath(licenseKey);
+                        lock (FileLock)
+                        {
+                            if (!IsRevokedAt(path)) WriteAtomic(path, token);
+                        }
                     }
                 }
             }
@@ -157,10 +256,8 @@ internal static class OnlineLicenseServices
 
     /// <summary>
     /// Offline fallback used when the license server is unreachable: returns the cached offline <c>aidn2</c>
-    /// token's validation result if one exists and verifies (Active) against the embedded public key on THIS
-    /// machine, else null. Because it delegates to <see cref="AsymmetricLicenseVerifier"/>, all v2 bindings
-    /// (signature, exp, machine-lock, CRL revocation) are enforced — a leaked or expired cached token yields
-    /// a non-Active result and is ignored by the caller.
+    /// token's active or revoked status, or a recorded server revocation. Returns null when no usable
+    /// token or revocation is available. An explicit revocation outranks earlier offline entitlements.
     /// </summary>
     internal static LicenseValidationResult? TryValidateCachedOfflineToken(string licenseKey)
     {
@@ -170,6 +267,9 @@ internal static class OnlineLicenseServices
             string token;
             lock (FileLock)
             {
+                if (IsRevokedAt(path))
+                    return RecordedRevocation();
+
                 if (!File.Exists(path))
                 {
                     return null;
@@ -184,7 +284,7 @@ internal static class OnlineLicenseServices
             }
 
             var result = AsymmetricLicenseVerifier.Verify(token, DateTimeOffset.UtcNow);
-            return result.Status == LicenseKeyStatus.Active ? result : null;
+            return result.Status is LicenseKeyStatus.Active or LicenseKeyStatus.Revoked ? result : null;
         }
         catch (Exception ex)
         {

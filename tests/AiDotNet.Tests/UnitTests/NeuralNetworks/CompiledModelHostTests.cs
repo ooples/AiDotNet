@@ -136,6 +136,32 @@ public class CompiledModelHostTests
         }
     }
 
+    [Fact]
+    public void Predict_FailedTraceForOneWidthDoesNotDisableAnotherWidth()
+    {
+        using var host = new CompiledModelHost<float>(SymbolicShapeMode.Static);
+        var narrow = MakeInput(new[] { 1, 1, 1, 1 });
+        var wide = MakeInput(new[] { 1, 1, 1, 1025 });
+        var previousOptions = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            Assert.Throws<NotSupportedException>(() =>
+                host.Predict(narrow, 0, () => throw new NotSupportedException()));
+            long callsAfterFailure = host.SlowPathCalls;
+            Assert.Same(narrow, host.Predict(narrow, 0, () => narrow));
+            Assert.Equal(callsAfterFailure, host.SlowPathCalls);
+
+            var result = host.Predict(wide, 0, () => wide.Add(wide));
+            Assert.Equal(callsAfterFailure + 1, host.SlowPathCalls);
+            Assert.Equal(wide.Add(wide).ToArray(), result.ToArray());
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(previousOptions);
+        }
+    }
+
     /// <summary>
     /// Explicit Invalidate() must drop cached plans so the NEXT Predict triggers a
     /// re-trace (observed via the eager lambda being invoked again).

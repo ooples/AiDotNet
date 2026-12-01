@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -7,18 +8,33 @@ namespace AiDotNet.Training;
 internal static class StreamingOptimizerResolver<T>
 {
     /// <summary>
-    /// #1662 lever #1: whether a BIT-IDENTICAL full-precision streaming variant exists for this
-    /// configured optimizer. The common-case fused-in-backward default (§5a) engages only when
-    /// this is true, so a model that fits in memory never silently switches to a non-bit-identical
-    /// streaming update. Currently Adam-family (plain Adam + the streaming default); other families
-    /// keep the classic path until their full-precision streaming variant lands.
+    /// Whether a full-precision (or native base-class adapter) streaming variant exists for this
+    /// configured optimizer. Every <see cref="GradientBasedOptimizerBase{T, TInput, TOutput}"/>
+    /// exposes <c>CreateStreamingStepAdapter</c>, so all 35+ gradient-based optimizers support
+    /// exact streaming/checkpointed execution without silently falling back to 8-bit quantization.
     /// </summary>
+    /// <summary>
+    /// Whether this optimizer executes with <c>O(P)</c> memory-bounded state on its native
+    /// <see cref="GradientBasedOptimizerBase{T, TInput, TOutput}"/> tape step rather than allocating
+    /// dense <c>O(P^2)</c> second-order Hessian matrices (which must map to <see cref="StreamingLBFGS{T}"/>).
+    /// </summary>
+    public static bool SupportsMemoryBoundedNativeAdapter(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        return optimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>
+            and not (BFGSOptimizer<T, Tensor<T>, Tensor<T>>
+                or DFPOptimizer<T, Tensor<T>, Tensor<T>>
+                or NewtonMethodOptimizer<T, Tensor<T>, Tensor<T>>
+                or TrustRegionOptimizer<T, Tensor<T>, Tensor<T>>
+                or LevenbergMarquardtOptimizer<T, Tensor<T>, Tensor<T>>);
+    }
+
     public static bool SupportsFullPrecision(
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
         bool useStreamingDefaults)
     {
-        if (optimizer is Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>) return false; // preserve requested 8-bit / BF16 compressed moments
-        if (useStreamingDefaults) return true; // streaming default is Adam
+        if (useStreamingDefaults) return true;
+        if (SupportsMemoryBoundedNativeAdapter(optimizer)) return true;
         return Resolve(optimizer, 0.0).Kind == StreamingKind.Adam;
     }
 
@@ -28,6 +44,12 @@ internal static class StreamingOptimizerResolver<T>
         double streamingWeightDecay,
         bool fullPrecision = false)
     {
+        if (fullPrecision && !useStreamingDefaults && SupportsMemoryBoundedNativeAdapter(optimizer)
+            && optimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gbo)
+        {
+            return "ADAPTER|" + (gbo.GetType().FullName ?? gbo.GetType().Name) + "|" + RuntimeHelpers.GetHashCode(gbo);
+        }
+
         string prec = fullPrecision ? "FP|" : "Q8|";
         if (useStreamingDefaults)
             return prec + "DefaultAdam|" + streamingWeightDecay;
@@ -56,6 +78,12 @@ internal static class StreamingOptimizerResolver<T>
             return fullPrecision
                 ? new FullPrecisionStreamingAdam<T>(lr, weightDecay: fallbackWeightDecay)
                 : new StreamingAdam8Bit<T>(lr, weightDecay: fallbackWeightDecay, decoupledWeightDecay: true);
+        }
+
+        if (fullPrecision && SupportsMemoryBoundedNativeAdapter(optimizer)
+            && optimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientBased)
+        {
+            return gradientBased.CreateStreamingStepAdapter();
         }
 
         StreamingConfig c = Resolve(optimizer, fallbackWeightDecay);

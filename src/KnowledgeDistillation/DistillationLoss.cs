@@ -90,9 +90,55 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
     /// distributions are. When the student's soft predictions match the teacher's, KL divergence
     /// approaches zero.</para>
     /// </remarks>
+    /// <inheritdoc />
+    /// <remarks>
+    /// Only this type's own tensor objective is known to match its matrix <c>ComputeLoss</c>/<c>ComputeGradient</c>. A
+    /// derived strategy that overrides those would otherwise be trained against this type's objective instead, so a
+    /// subclass opts in by overriding this property once its tensor path matches its matrix overrides.
+    /// </remarks>
+    public override bool SupportsTensorExecution => GetType() == typeof(DistillationLoss<T>);
+
+    /// <inheritdoc />
+    public override Tensor<T> ComputeLossTensor(
+        Tensor<T> studentBatchOutput,
+        Tensor<T> teacherBatchOutput,
+        Tensor<T>? trueLabelsBatch = null,
+        Tensor<int>? trueLabelIndices = null)
+    {
+        if (!SupportsTensorExecution)
+        {
+            return base.ComputeLossTensor(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, trueLabelIndices);
+        }
+
+        return DistillationTensorEngineBridge<T>.DistillationKlCrossEntropy(
+            Engine,
+            studentBatchOutput,
+            teacherBatchOutput,
+            trueTargets: trueLabelsBatch,
+            trueTargetIndices: trueLabelIndices,
+            temperature: Temperature,
+            alpha: Alpha,
+            componentAccumulator: ComponentAccumulator);
+    }
+
+    /// <summary>
+    /// Computes the distillation loss over a batch given as matrices: the temperature-scaled KL divergence between the
+    /// teacher's and the student's softened outputs, blended by <c>Alpha</c> with the cross-entropy against the true labels
+    /// when they are supplied.
+    /// </summary>
+    /// <param name="studentBatchOutput">The student's logits, one row per sample.</param>
+    /// <param name="teacherBatchOutput">The teacher's logits, the same shape as <paramref name="studentBatchOutput"/>.</param>
+    /// <param name="trueLabelsBatch">Optional one-hot or soft true labels, the same shape; null for the soft loss alone.</param>
+    /// <returns>The batch's mean loss.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> This is the same loss as the tensor overload, for callers holding plain matrices: it
+    /// measures how far the student's predictions are from the teacher's (and, optionally, from the real answers).</para>
+    /// </remarks>
     public override T ComputeLoss(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null)
     {
-        if (typeof(T) != typeof(double))
+        // Non-float/double types, and float temperatures whose scale float cannot carry, compute in double.
+        if ((typeof(T) != typeof(float) && typeof(T) != typeof(double))
+            || Strategies.DistillationHelper<T>.TemperatureNeedsWidePrecision(Temperature))
             return NumOps.FromDouble(new DistillationLoss<double>(Temperature, Alpha).ComputeLoss(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),
@@ -160,7 +206,9 @@ public class DistillationLoss<T> : DistillationStrategyBase<T>
     /// </remarks>
     public override Matrix<T> ComputeGradient(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null)
     {
-        if (typeof(T) != typeof(double))
+        // Non-float/double types, and float temperatures whose scale float cannot carry, compute in double.
+        if ((typeof(T) != typeof(float) && typeof(T) != typeof(double))
+            || Strategies.DistillationHelper<T>.TemperatureNeedsWidePrecision(Temperature))
             return Tensor<double>.FromMatrix(new DistillationLoss<double>(Temperature, Alpha).ComputeGradient(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 Tensor<T>.FromMatrix(teacherBatchOutput).Cast<double>().ToMatrix(),

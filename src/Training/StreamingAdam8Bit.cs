@@ -99,6 +99,7 @@ internal class StreamingAdam8Bit<T> : BlockQuantizedStreamingOptimizer<T>, IDisp
     {
         if (param is null) throw new ArgumentNullException(nameof(param));
         if (grad is null) throw new ArgumentNullException(nameof(grad));
+        if (TryStageIfActive(param, grad)) return;
 
         bool gpuEligible = typeof(T) == typeof(float)
             && param.Length > 0
@@ -220,8 +221,9 @@ internal class StreamingAdam8Bit<T> : BlockQuantizedStreamingOptimizer<T>, IDisp
         return parameter - ClampUpdate(update);
     }
 
-    public void Dispose()
+    public override void Dispose()
     {
+        base.Dispose();
         foreach (var entry in _gpuState.Values)
             entry.Dispose();
         _gpuState.Clear();

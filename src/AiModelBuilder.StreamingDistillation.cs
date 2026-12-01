@@ -1,8 +1,11 @@
 using System;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.KnowledgeDistillation;
+using AiDotNet.KnowledgeDistillation.Strategies;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet;
@@ -40,15 +43,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "AiModelResult.KnowledgeDistillationOptions.");
         }
 
-        var teacherForward = ResolveTeacherForward(kd);
-        KnowledgeDistillation.DistillationLossAdapter<T>? lossAdapterSlot = null;
-        KnowledgeDistillation.DistillationLossAdapter<T> AdapterFor(Tensor<T> teacherOutput)
-            => lossAdapterSlot ??= new KnowledgeDistillation.DistillationLossAdapter<T>(
-                KnowledgeDistillation.DistillationStrategyFactory<T>.ResolveStrategyForOutputWidth(
+        var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = ResolveTeacherForward(kd);
+        DistillationLossAdapter<T>? lossAdapterSlot = null;
+        DistillationLossAdapter<T> AdapterForClasses(int outputClasses)
+            => lossAdapterSlot ??= new DistillationLossAdapter<T>(
+                DistillationStrategyFactory<T>.ResolveStrategyForOutputWidth(
                     kd.Strategy, kd.Temperature, kd.Alpha,
-                    outputClasses: teacherOutput.Shape.Length > 0
-                        ? teacherOutput.Shape[teacherOutput.Shape.Length - 1]
-                        : teacherOutput.Length,
+                    outputClasses: outputClasses,
                     kd.SparseTopK, kd.SparseTopKMinimumClasses));
 
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -71,6 +72,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var typedGradOptimizer = _optimizer as IGradientBasedOptimizer<T, TInput, TOutput>;
+        bool allowSparsePreExtraction = kd.FreezeTeacher && nnStudent is not null && tensorGradOptimizer is not null;
+        bool teacherWarmedUp = false;
 
         return (inputs, targets) =>
         {
@@ -106,37 +109,258 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     ? stackedTargets
                     : (count == 1 ? sampleTargets[0] : null);
 
-                Tensor<T> teacherOutput = teacherForward(inputBatch);
-                var lossAdapter = AdapterFor(teacherOutput);
-                lossAdapter.CurrentTrueLabel = null;
-                lossAdapter.CurrentTrueLabelBatch = targetBatch;
+                var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) = ExecuteTeacherForDistillationBatch(
+                    teacherForward,
+                    scopedTeacherForward,
+                    teacherUsesCompiledPlan,
+                    AdapterForClasses,
+                    inputBatch,
+                    kd.FreezeTeacher,
+                    allowSparsePreExtraction,
+                    ref teacherWarmedUp);
 
-                var typedInput = (TInput)(object)inputBatch;
-                if (model.Predict(typedInput) is Tensor<T> predictedBatch)
+                try
                 {
-                    lossSum = AddLossScalars(lossSum, lossAdapter.CalculateBatchLoss(predictedBatch, teacherOutput));
-                    lossBatches++;
-                }
+                    lossAdapter.CurrentTrueLabel = null;
+                    lossAdapter.CurrentTrueLabelIndices = null;
+                    lossAdapter.CurrentTrueLabelBatch = targetBatch;
 
-                if (nnStudent is not null && tensorGradOptimizer is not null)
-                {
-                    nnStudent.TrainDistillationBatch(inputBatch, teacherOutput, lossAdapter, tensorGradOptimizer);
-                }
-                else
-                {
-                    var gradients = student.ComputeGradients(typedInput, (TOutput)(object)teacherOutput, lossAdapter);
-                    if (typedGradOptimizer is not null)
+                    if (nnStudent is not null && tensorGradOptimizer is not null)
                     {
-                        typedGradOptimizer.ApplyGradients(gradients, model);
+                        T stepLoss = nnStudent.TrainDistillationBatch(
+                            inputBatch,
+                            effectiveTeacherOutput,
+                            lossAdapter,
+                            tensorGradOptimizer);
+                        lossSum = AddLossScalars(lossSum, stepLoss);
+                        lossBatches++;
                     }
                     else
                     {
-                        student.ApplyGradients(gradients, learningRate);
+                        var typedInput = (TInput)(object)inputBatch;
+                        if (model.Predict(typedInput) is Tensor<T> predictedBatch)
+                        {
+                            lossSum = AddLossScalars(lossSum, lossAdapter.CalculateBatchLoss(predictedBatch, effectiveTeacherOutput));
+                            lossBatches++;
+                        }
+
+                        var gradients = student.ComputeGradients(typedInput, (TOutput)(object)effectiveTeacherOutput, lossAdapter);
+                        if (typedGradOptimizer is not null)
+                        {
+                            typedGradOptimizer.ApplyGradients(gradients, model);
+                        }
+                        else
+                        {
+                            student.ApplyGradients(gradients, learningRate);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (disposableTopIndices is not null)
+                    {
+                        lossAdapter.ClearPreExtractedSparseTeacherTargets();
+                        disposableTopIndices.Dispose();
+                    }
+
+                    if (disposeEffectiveTarget && !ReferenceEquals(effectiveTeacherOutput, inputBatch))
+                    {
+                        effectiveTeacherOutput.Dispose();
                     }
                 }
             }
 
             return lossBatches > 0 ? numOps.Divide(lossSum, numOps.FromDouble(lossBatches)) : numOps.Zero;
         };
+    }
+
+    /// <summary>
+    /// Executes the teacher forward pass (under <see cref="NoGradScope{T}"/> when frozen) and, when sparse Top-K
+    /// distillation is active, extracts compact <c>(topProbs, topIndices)</c> immediately so full-vocabulary
+    /// teacher logits are recycled before student forward+backward executes.
+    /// </summary>
+    private static (
+        Tensor<T> EffectiveTeacherTarget,
+        DistillationLossAdapter<T> Adapter,
+        bool DisposeEffectiveTarget,
+        Tensor<int>? DisposableTopIndices)
+        ExecuteTeacherForDistillationBatch(
+        Func<Tensor<T>, Tensor<T>> teacherForward,
+        Action<Tensor<T>, Action<Tensor<T>>>? scopedTeacherForward,
+        bool teacherUsesCompiledPlan,
+        Func<int, DistillationLossAdapter<T>> adapterFactory,
+        Tensor<T> inputBatch,
+        bool freezeTeacher,
+        bool allowSparsePreExtraction,
+        ref bool teacherWarmedUp)
+    {
+        if (!freezeTeacher)
+        {
+            var unFrozenLogits = teacherForward(inputBatch);
+            int classes = unFrozenLogits.Shape.Length > 0
+                ? unFrozenLogits.Shape[unFrozenLogits.Shape.Length - 1]
+                : unFrozenLogits.Length;
+            var adapter = adapterFactory(classes);
+            adapter.ClearPreExtractedSparseTeacherTargets();
+            return (unFrozenLogits, adapter, false, null);
+        }
+
+        using var noGrad = new NoGradScope<T>();
+        if (teacherUsesCompiledPlan && scopedTeacherForward is not null)
+        {
+            Tensor<T>? scopedTarget = null;
+            DistillationLossAdapter<T>? scopedAdapter = null;
+            bool disposeScopedTarget = false;
+            Tensor<int>? scopedTopIndices = null;
+
+            bool outerCommitted = false;
+            try
+            {
+                scopedTeacherForward(inputBatch, rawLogits =>
+                {
+                    int classes = rawLogits.Shape.Length > 0
+                        ? rawLogits.Shape[rawLogits.Shape.Length - 1]
+                        : rawLogits.Length;
+                    var adp = adapterFactory(classes);
+                    scopedAdapter = adp;
+                    if (allowSparsePreExtraction
+                        && adp.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparse
+                        && sparse.TopK < classes)
+                    {
+                        var (topProbs, topIndices) = sparse.ExtractTopKTargetsTensor(rawLogits);
+                        bool innerCommitted = false;
+                        try
+                        {
+                            adp.SetPreExtractedSparseTeacherTargets(topIndices, classes);
+                            innerCommitted = true;
+                        }
+                        finally
+                        {
+                            if (!innerCommitted)
+                            {
+                                topIndices.Dispose();
+                                topProbs.Dispose();
+                            }
+                        }
+
+                        scopedTarget = topProbs;
+                        disposeScopedTarget = true;
+                        scopedTopIndices = topIndices;
+                        return;
+                    }
+
+                    adp.ClearPreExtractedSparseTeacherTargets();
+                    scopedTarget = Inference.CompiledNeuralPredictor<T>.ClonePlanOutput(rawLogits);
+                    disposeScopedTarget = true;
+                });
+
+                outerCommitted = true;
+            }
+            finally
+            {
+                if (!outerCommitted)
+                {
+                    scopedTopIndices?.Dispose();
+                    if (disposeScopedTarget && scopedTarget is not null && !ReferenceEquals(scopedTarget, inputBatch))
+                    {
+                        scopedTarget.Dispose();
+                    }
+                }
+            }
+
+            teacherWarmedUp = true;
+            if (scopedTarget is not null && scopedAdapter is not null)
+            {
+                return (scopedTarget, scopedAdapter, disposeScopedTarget, scopedTopIndices);
+            }
+        }
+
+        if (!teacherWarmedUp || teacherUsesCompiledPlan)
+        {
+            bool ownsCompiledLogits = teacherUsesCompiledPlan;
+            var directLogits = teacherForward(inputBatch);
+            teacherWarmedUp = true;
+            bool disposeDirectLogitsOnAbort = ownsCompiledLogits && !ReferenceEquals(directLogits, inputBatch);
+            try
+            {
+                int directClasses = directLogits.Shape.Length > 0
+                    ? directLogits.Shape[directLogits.Shape.Length - 1]
+                    : directLogits.Length;
+                var directAdapter = adapterFactory(directClasses);
+                if (allowSparsePreExtraction
+                    && directAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } directSparse
+                    && directSparse.TopK < directClasses)
+                {
+                    var (topProbs, topIndices) = directSparse.ExtractTopKTargetsTensor(directLogits);
+                    bool sparseCommitted = false;
+                    try
+                    {
+                        if (disposeDirectLogitsOnAbort && !ReferenceEquals(directLogits, topProbs))
+                        {
+                            directLogits.Dispose();
+                        }
+
+                        disposeDirectLogitsOnAbort = false;
+                        directAdapter.SetPreExtractedSparseTeacherTargets(topIndices, directClasses);
+                        sparseCommitted = true;
+                        return (topProbs, directAdapter, true, topIndices);
+                    }
+                    finally
+                    {
+                        if (!sparseCommitted)
+                        {
+                            topIndices.Dispose();
+                            topProbs.Dispose();
+                        }
+                    }
+                }
+
+                directAdapter.ClearPreExtractedSparseTeacherTargets();
+                bool callerDisposes = disposeDirectLogitsOnAbort;
+                disposeDirectLogitsOnAbort = false;
+                return (directLogits, directAdapter, callerDisposes, null);
+            }
+            finally
+            {
+                if (disposeDirectLogitsOnAbort)
+                {
+                    directLogits.Dispose();
+                }
+            }
+        }
+
+        using var teacherScope = TensorScope.Begin();
+        var teacherLogits = teacherForward(inputBatch);
+        int outClasses = teacherLogits.Shape.Length > 0
+            ? teacherLogits.Shape[teacherLogits.Shape.Length - 1]
+            : teacherLogits.Length;
+        var resolvedAdapter = adapterFactory(outClasses);
+        if (allowSparsePreExtraction
+            && resolvedAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparseStrategy
+            && sparseStrategy.TopK < outClasses)
+        {
+            var (topProbs, topIndices) = sparseStrategy.ExtractTopKTargetsTensor(teacherLogits);
+            teacherScope.Keep(topProbs);
+            teacherScope.Keep(topIndices);
+            bool sparseCommitted = false;
+            try
+            {
+                resolvedAdapter.SetPreExtractedSparseTeacherTargets(topIndices, outClasses);
+                sparseCommitted = true;
+                return (topProbs, resolvedAdapter, true, topIndices);
+            }
+            finally
+            {
+                if (!sparseCommitted)
+                {
+                    topIndices.Dispose();
+                    topProbs.Dispose();
+                }
+            }
+        }
+
+        teacherScope.Keep(teacherLogits);
+        resolvedAdapter.ClearPreExtractedSparseTeacherTargets();
+        return (teacherLogits, resolvedAdapter, false, null);
     }
 }

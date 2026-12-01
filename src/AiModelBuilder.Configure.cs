@@ -1347,21 +1347,63 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// flow AND after any code path that reassigns <c>_model</c> (e.g., the
     /// AutoML path that selects the best candidate).
     /// </summary>
+    // The model this builder last installed a memory configuration on, and that model's own settings from before.
+    private (NeuralNetworks.NeuralNetworkBase<T> Model, NeuralNetworks.NeuralNetworkBase<T>.MemorySettingsSnapshot Settings)?
+        _memorySettingsBeforeBuilder;
+
     private void ApplyGradientCheckpointingFromMemoryConfig()
     {
         if (_model is not NeuralNetworks.NeuralNetworkBase<T> checkpointingTarget)
             return;
 
-        int effective = 0; // default: disabled
-        if (_memoryConfig is { UseGradientCheckpointing: true } memCfg)
+        if (_memoryConfig is null)
         {
-            int layerCount = checkpointingTarget.Layers.Count;
-            effective = memCfg.CheckpointEveryNLayers > 0
-                ? memCfg.CheckpointEveryNLayers
-                : Math.Max(1, (int)Math.Sqrt(Math.Max(1, layerCount)));
+            // The caller removed the memory configuration: put back what this model had before an earlier build
+            // installed one. A model the builder never configured keeps its own settings.
+            if (_memorySettingsBeforeBuilder is { } installed && ReferenceEquals(installed.Model, checkpointingTarget))
+            {
+                checkpointingTarget.RestoreMemorySettings(installed.Settings);
+            }
+
+            _memorySettingsBeforeBuilder = null;
+            return;
         }
 
-        checkpointingTarget.SetGradientCheckpointingSegmentSize(effective);
+        // The configuration object stays the caller's, so it may have changed since ConfigureMemoryManagement validated
+        // it: validate what this build applies, before anything is written to the model.
+        _memoryConfig.Validate();
+
+        if (_memorySettingsBeforeBuilder is not { } captured || !ReferenceEquals(captured.Model, checkpointingTarget))
+        {
+            _memorySettingsBeforeBuilder = (checkpointingTarget, checkpointingTarget.CaptureMemorySettings());
+        }
+
+        // Null keeps the model's size-capped default; only an explicit value overrides it.
+        checkpointingTarget.RetainLastStepGradients = _memoryConfig.RetainLastStepGradients ?? true;
+        checkpointingTarget.DropGpuActivationCacheEachStep = _memoryConfig.DropGpuActivationCacheEachStep;
+
+        if (_memoryConfig.UseGradientCheckpointing)
+        {
+            if (_memoryConfig.CheckpointEveryNLayers > 0)
+            {
+                checkpointingTarget.SetGradientCheckpointingSegmentSize(
+                    _memoryConfig.CheckpointEveryNLayers,
+                    autoWhenZero: false);
+            }
+            else if (checkpointingTarget.Layers.Count > 0)
+            {
+                int effective = Math.Max(1, (int)Math.Sqrt(checkpointingTarget.Layers.Count));
+                checkpointingTarget.SetGradientCheckpointingSegmentSize(effective, autoWhenZero: false);
+            }
+            else
+            {
+                checkpointingTarget.SetGradientCheckpointingSegmentSize(0, autoWhenZero: true);
+            }
+        }
+        else
+        {
+            checkpointingTarget.SetGradientCheckpointingSegmentSize(0, autoWhenZero: false);
+        }
     }
 
 

@@ -25,6 +25,8 @@ The full run takes several hours on a laptop. For a quick execution check, run `
 
 ### What it measures
 
+For one explicitly named model, set the training batch with `--batch-size` and the inference batches with `--inference-batches`. For example, `python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models mobilenetv2 --devices cuda --batch-size 32 --inference-batches 1,8,32` measures both frameworks with those sizes. Each omitted option keeps the model's usual sizes. Resuming or summarizing uses the sizes saved in `protocol.json`.
+
 - **Separate processes.** Each model, device and launch runs AiDotNet and every PyTorch configuration in a new process. The default is nine launches, and every row reports the median and interquartile range (IQR) over them. The order rotates each launch, so no framework always runs first or last.
 - **The fastest PyTorch configuration.** PyTorch runs in every configuration below that applies to the device and model. Every configuration uses `torch.compile` with static shapes, so each inference batch size gets its own specialized graph. Each training row and each inference batch size is compared with the PyTorch configuration that has the lowest median time for that row.
 
@@ -83,11 +85,11 @@ By default the build uses the AiDotNet.Tensors NuGet package pinned in `Director
 | `gcn` | GNN, graph convolution | 64 | 1, 8, 16 | 20 | 100 |
 | `gat` | GNN, graph attention (Cora-sized graph) | 1 | 1 | 20 | 100 |
 
-Every row's table entry carries both parameter counts and the median first and last training loss of both sides. The summary flags `parameters-differ` and `loss-not-falling`. One family twin differs by design: faster-rcnn's RPN objectness is Ren et al.'s 2k-way softmax in AiDotNet and torchvision's k sigmoid scores (771 parameters).
+Every row's table entry carries both parameter counts and the median first and last training loss of both sides. The summary flags `parameters-differ` and `loss-not-falling`. Both faster-rcnn models use two objectness logits per anchor. The PyTorch twin feeds their foreground-minus-background logit to torchvision’s sigmoid and binary cross-entropy. Each model has 41,809,177 trainable parameters.
 
 ### Locked GPU clocks
 
-A CUDA launch samples the GPU every 0.5 s with `nvidia-smi -lms 500` into `<launch>.clocks.csv`. Its receipt records the SM and memory clocks under load (samples at 50% utilization or more). A launch is flagged `clock-varied` when the loaded SM clock moved more than 3%, and `clock-unlocked` when it missed a requested lock by more than 3%. From an elevated prompt, `--lock-gpu-clock MHZ` and `--lock-memory-clock MHZ` run `nvidia-smi -lgc MHZ,MHZ` and `-lmc MHZ,MHZ` before the launches and `-rgc` / `-rmc` after them. A laptop driver can refuse a lock. The refusal is then recorded in `protocol.json`, the run continues, the per-launch clocks show what ran, and a launch whose clock missed the requested value is still flagged `clock-unlocked`. Only locks that were taken are reset; a failed reset is reported and makes the run exit nonzero. An invocation that locks clocks holds a per-GPU lock file from the lock to the reset, so a second invocation on the same GPU waits instead of resetting clocks under the first. Clocks are sampled only on the benchmark GPU (by UUID); when it cannot be identified on a multi-GPU machine, launches record no clocks and `protocol.json` says why. `--resume` reuses the run's recorded lock request (including no lock) and rejects different `--lock-*` values.
+A CUDA launch samples the GPU every 0.5 s with `nvidia-smi -lms 500` into `<launch>.clocks.csv`. Its receipt records the SM and memory clocks under load (samples at 50% utilization or more). A launch is flagged `clock-varied` when the loaded SM clock moved more than 3%, and `cloc...
 
 ```shell
 python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models all --devices cuda --lock-gpu-clock 1800 --lock-memory-clock 7001
@@ -99,7 +101,7 @@ python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models all --devices cu
 
 ### A-6 CPU results (2026-11-25)
 
-Intel Core i7-13850HX, 8 threads, PyTorch 2.14.1 with `torch.compile`. Nine launches each, unlocked laptop (no CI job during any launch). Most rows carry the `unstable` flag, which either side triggers when its slowest launch is over 1.5x its fastest. On most flagged rows the spread is AiDotNet's (for example ddpm, decoder-lm and whisper-tiny, where PyTorch's quartiles stay within a few percent), but PyTorch triggers it too: gcn batch-1 and batch-8 inference have PyTorch quartiles of 0.062–0.14 ms and 0.083–0.161 ms, so PyTorch's slowest launch there was at least 2.26x and 1.9x its fastest. `summary.csv` gives both sides' minimum and maximum for every row. faster-rcnn's `parameters-differ` is the RPN objectness difference above. The CUDA table waits for a locked-clock run.
+...ts fastest. `summary.csv` gives both sides' minimum and maximum for every row. The faster-rcnn measurements below predate the two-logit PyTorch head. The original torchvision detector had 771 fewer trainable parameters, as recorded in the table. The CUDA table waits for a locked-clock run.
 
 **CPU**: milliseconds per training update or inference call, median (interquartile range) over 9 launches. The ratio is PyTorch time ÷ AiDotNet time (IQR of the per-launch ratios); above 1 means AiDotNet took less time. PyTorch is the fastest configuration for each row. ⚑ marks a row with a flag in summary.csv.
 
