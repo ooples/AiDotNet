@@ -60,7 +60,7 @@ public class GtzanDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
         string root = ResolveDataDir();
         if (!Directory.Exists(root) && _options.AutoDownload)
         {
-            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             root = ResolveDataDir();
         }
         if (!Directory.Exists(root))

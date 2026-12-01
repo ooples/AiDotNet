@@ -57,7 +57,7 @@ public class AudioSetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
         var labelToIndex = new Dictionary<string, int>();
         if (File.Exists(classFile))
         {
-            var classLines = await FilePolyfill.ReadAllLinesAsync(classFile, cancellationToken);
+            var classLines = await FilePolyfill.ReadAllLinesAsync(classFile, cancellationToken).ConfigureAwait(false);
             foreach (var line in classLines)
             {
                 var parts = line.Split(new[] { ',' }, 3);
@@ -81,7 +81,7 @@ public class AudioSetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
         }
 
         string audioDir = Path.Combine(_dataPath, "audio");
-        var lines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string AudioPath, int[] LabelIndices)>();
 
         // Skip comment lines (start with #)
@@ -138,7 +138,7 @@ public class AudioSetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
 
             if (File.Exists(audioPath))
             {
-                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken);
+                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken).ConfigureAwait(false);
                 AudioLoaderHelper.LoadAudioSamples(audioBytes, featuresData, i * _maxAudioSamples, _maxAudioSamples, NumOps);
             }
 

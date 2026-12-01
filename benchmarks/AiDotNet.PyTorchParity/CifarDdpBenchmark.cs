@@ -149,15 +149,20 @@ internal static class CifarDdpBenchmark
                 var stats = model.Layers.OfType<BatchNormalizationLayer<float>>()
                     .SelectMany(bn => bn.GetRunningMean().ToArray().Concat(bn.GetRunningVariance().ToArray())).ToArray();
                 WriteFloats(prefix + "-batchnorm.f32", stats);
-                var logits = new List<float>(fixture.HeldOut * 10);
+                var logits = new float[fixture.HeldOut * 10];
                 for (int first = 0; first < fixture.HeldOut; first += PredictChunk)
                 {
                     int count = Math.Min(PredictChunk, fixture.HeldOut - first);
+                    // A fresh array per chunk: the tensor may keep the one it is given.
                     var images = new float[count * Pixels];
                     for (int row = 0; row < count; row++) FillImage(test, first + row, images.AsSpan(row * Pixels, Pixels));
-                    logits.AddRange(model.Predict(new Tensor<float>(new[] { count, 3, 32, 32 }, new Vector<float>(images))).ToArray());
+                    var output = model.Predict(new Tensor<float>(new[] { count, 3, 32, 32 }, new Vector<float>(images)));
+                    if (output.Length != count * 10)
+                        throw new InvalidDataException($"Rank {rank}: prediction for held-out images {first}..{first + count - 1} " +
+                            $"gave {output.Length} logits; expected {count * 10} ({prefix}).");
+                    output.CopyTo(logits.AsSpan(first * 10, count * 10));
                 }
-                WriteFloats(prefix + "-logits.f32", logits.ToArray());
+                WriteFloats(prefix + "-logits.f32", logits);
                 File.WriteAllText(prefix + ".json", JsonSerializer.Serialize(new { Rows = rows, TrainStartTicks = start,
                     TrainEndTicks = end, TicksPerSecond = Stopwatch.Frequency, InitialSha256 = initialSha256, FinalSha256 = finalSha256 }));
             })));

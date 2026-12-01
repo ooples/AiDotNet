@@ -100,7 +100,7 @@ public partial class MelBandRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourc
     internal static async Task<MelBandRoFormer<T>> CreateAsync(MelBandRoFormerOptions? options = null, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
     {
         options ??= new MelBandRoFormerOptions(); string mp = options.ModelPath ?? string.Empty;
-        if (string.IsNullOrEmpty(mp)) { var dl = new OnnxModelDownloader(); mp = await dl.DownloadAsync("melbandroformer", "melband_roformer.onnx", progress: progress, cancellationToken); options.ModelPath = mp; }
+        if (string.IsNullOrEmpty(mp)) { var dl = new OnnxModelDownloader(); mp = await dl.DownloadAsync("melbandroformer", "melband_roformer.onnx", progress: progress, cancellationToken).ConfigureAwait(false); options.ModelPath = mp; }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins * options.NumStems);
         return new MelBandRoFormer<T>(arch, mp, options);
     }

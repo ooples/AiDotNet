@@ -111,7 +111,7 @@ public partial class IdentityPreferenceOptimization<T, TInput, TOutput> : FineTu
                     break;
                 }
 
-                var batchLoss = await ComputeIPOLossAndUpdateAsync(policyModel, batch, beta, cancellationToken);
+                var batchLoss = await ComputeIPOLossAndUpdateAsync(policyModel, batch, beta, cancellationToken).ConfigureAwait(false);
                 currentStep++;
 
                 UpdateMetrics(batchLoss, currentStep);
@@ -186,7 +186,7 @@ public partial class IdentityPreferenceOptimization<T, TInput, TOutput> : FineTu
         metrics.RejectedLogProb = evaluationData.Count > 0 ? totalRejectedLogProb / evaluationData.Count : 0.0;
         metrics.LogProbMargin = metrics.ChosenLogProb - metrics.RejectedLogProb;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -240,6 +240,6 @@ public partial class IdentityPreferenceOptimization<T, TInput, TOutput> : FineTu
             totalLoss += loss;
         }
 
-        return await Task.FromResult(totalLoss / Math.Max(batch.Count, 1));
+        return await Task.FromResult(totalLoss / Math.Max(batch.Count, 1)).ConfigureAwait(false);
     }
 }

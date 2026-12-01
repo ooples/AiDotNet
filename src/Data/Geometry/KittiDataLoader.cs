@@ -96,7 +96,7 @@ public class KittiDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
         for (int i = 0; i < totalSamples; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            byte[] bytes = await FilePolyfill.ReadAllBytesAsync(binFiles[i], cancellationToken);
+            byte[] bytes = await FilePolyfill.ReadAllBytesAsync(binFiles[i], cancellationToken).ConfigureAwait(false);
 
             // Binary format: 4 floats (x, y, z, reflectance) per point
             int floatsPerPoint = 4;

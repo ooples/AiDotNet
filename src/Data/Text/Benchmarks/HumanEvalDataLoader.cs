@@ -61,7 +61,7 @@ public class HumanEvalDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
             try
             {
                 Directory.CreateDirectory(_dataPath);
-                await DatasetDownloader.DownloadAndDecompressGzipAsync(DownloadUrl, filePath, cancellationToken);
+                await DatasetDownloader.DownloadAndDecompressGzipAsync(DownloadUrl, filePath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -75,7 +75,7 @@ public class HumanEvalDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
         var prompts = new List<string>();
         var solutions = new List<string>();
         int lineNum = 0;
-        foreach (string line in await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken))
+        foreach (string line in await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
             lineNum++;

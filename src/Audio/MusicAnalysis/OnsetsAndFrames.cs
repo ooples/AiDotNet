@@ -123,7 +123,7 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("onsets_frames", "onsets_frames.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("onsets_frames", "onsets_frames.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.NumMidiNotes * 2);

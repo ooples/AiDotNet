@@ -122,7 +122,7 @@ public class BigEarthNetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
             string metaFile = Path.Combine(patchDir, $"{patchName}_labels_metadata.json");
             if (File.Exists(metaFile))
             {
-                string jsonText = await FilePolyfill.ReadAllTextAsync(metaFile, cancellationToken);
+                string jsonText = await FilePolyfill.ReadAllTextAsync(metaFile, cancellationToken).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(jsonText);
                 var root = doc.RootElement;
 

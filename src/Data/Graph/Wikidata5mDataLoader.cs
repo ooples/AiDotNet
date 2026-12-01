@@ -56,7 +56,7 @@ public class Wikidata5mDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
         if (tripletFile == null)
             throw new FileNotFoundException($"Wikidata5M triplet file not found at {_dataPath} for split '{splitName}'.");
 
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(tripletFile, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(tripletFile, cancellationToken).ConfigureAwait(false);
 
         // Build entity and relation vocabularies
         var entityToId = new Dictionary<string, int>(StringComparer.Ordinal);

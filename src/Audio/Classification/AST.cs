@@ -206,7 +206,7 @@ public partial class AST<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
                 "ast",
                 "ast_audioset.onnx",
                 progress: progress,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
             options.ModelPath = modelPath;
         }
 

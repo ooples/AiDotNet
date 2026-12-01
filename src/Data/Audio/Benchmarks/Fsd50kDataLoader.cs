@@ -63,7 +63,7 @@ public class Fsd50kDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         var classToIndex = new Dictionary<string, int>();
         if (File.Exists(vocabFile))
         {
-            var vocabLines = await FilePolyfill.ReadAllLinesAsync(vocabFile, cancellationToken);
+            var vocabLines = await FilePolyfill.ReadAllLinesAsync(vocabFile, cancellationToken).ConfigureAwait(false);
             int idx = 0;
             foreach (var line in vocabLines)
             {
@@ -95,7 +95,7 @@ public class Fsd50kDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         if (!Directory.Exists(audioDir))
             audioDir = baseDir;
 
-        var lines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string AudioPath, int[] LabelIndices)>();
 
         // CSV: fname, labels, mids, split
@@ -143,7 +143,7 @@ public class Fsd50kDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
 
             if (File.Exists(audioPath))
             {
-                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken);
+                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken).ConfigureAwait(false);
                 AudioLoaderHelper.LoadAudioSamples(audioBytes, featuresData, i * _maxAudioSamples, _maxAudioSamples, NumOps);
             }
 

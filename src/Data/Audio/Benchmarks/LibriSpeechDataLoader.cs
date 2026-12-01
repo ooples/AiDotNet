@@ -60,7 +60,7 @@ public class LibriSpeechDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
         if (subsetDir.Length == 0 && _options.AutoDownload)
         {
             string url = $"{BaseUrl}{_options.Subset}.tar.gz";
-            await DatasetDownloader.DownloadAndExtractTarGzAsync(url, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractTarGzAsync(url, _dataPath, cancellationToken).ConfigureAwait(false);
             subsetDir = FindSubsetDirectory(_dataPath, _options.Subset);
         }
 
@@ -94,7 +94,7 @@ public class LibriSpeechDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
             // Load audio (auto-detects WAV or FLAC)
             if (File.Exists(audioPath))
             {
-                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken);
+                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken).ConfigureAwait(false);
                 int featureOffset = i * _maxAudioSamples;
                 AudioLoaderHelper.LoadAudioSamples(audioBytes, featuresData, featureOffset, _maxAudioSamples, NumOps);
             }

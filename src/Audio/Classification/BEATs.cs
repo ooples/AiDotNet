@@ -462,7 +462,7 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
                 "beats",
                 "beats_iter3.onnx",
                 progress: progress,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
             options.ModelPath = modelPath;
         }
 

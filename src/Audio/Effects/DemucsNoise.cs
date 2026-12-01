@@ -127,7 +127,7 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("demucs_noise", $"demucs_noise_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("demucs_noise", $"demucs_noise_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: 1, outputSize: 1);

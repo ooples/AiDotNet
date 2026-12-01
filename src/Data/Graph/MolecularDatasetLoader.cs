@@ -187,10 +187,10 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
         string datasetDir = Path.Combine(_dataPath, _dataset.ToString().ToLowerInvariant());
 
         // Ensure data exists (download if needed)
-        await EnsureDataExistsAsync(datasetDir, cancellationToken);
+        await EnsureDataExistsAsync(datasetDir, cancellationToken).ConfigureAwait(false);
 
         // Parse the dataset files
-        LoadedGraphs = await ParseDatasetAsync(datasetDir, cancellationToken);
+        LoadedGraphs = await ParseDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false);
 
         // Set first graph as the main LoadedGraphData for single-graph access
         if (LoadedGraphs.Count > 0)
@@ -229,7 +229,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
         }
 
         // Download the dataset
-        await DownloadDatasetAsync(datasetDir, cancellationToken);
+        await DownloadDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false);
 
         // Verify files exist after download
         if (!File.Exists(dataFile))
@@ -256,18 +256,18 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
             // Download the archive
             using (var download = AiDotNet.Helpers.SharedHttp.WithTimeout(TimeSpan.FromMinutes(30), cancellationToken))
             {
-                using var response = await AiDotNet.Helpers.SharedHttp.Downloads.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, download.Token);
+                using var response = await SharedHttp.Downloads.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, download.Token).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
 
                 using var fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None);
                 // The timeout must bound the body too: ResponseHeadersRead completes the request at the headers (#2363).
-                await AiDotNet.Helpers.SharedHttp.CopyBodyAsync(response, fileStream, download.Token);
+                await SharedHttp.CopyBodyAsync(response, fileStream, download.Token).ConfigureAwait(false);
             }
 
             // Extract or copy based on file type
             if (extension == ".tar.gz" || extension == ".tgz")
             {
-                await ExtractTarGzAsync(tempFile, datasetDir, cancellationToken);
+                await ExtractTarGzAsync(tempFile, datasetDir, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -296,7 +296,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
         using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
 
         // Read tar entries
-        await ExtractTarAsync(gzipStream, destinationDir, cancellationToken);
+        await ExtractTarAsync(gzipStream, destinationDir, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -310,7 +310,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
             cancellationToken.ThrowIfCancellationRequested();
 
             // Read header
-            int bytesRead = await ReadExactAsync(tarStream, buffer, 0, 512, cancellationToken);
+            int bytesRead = await ReadExactAsync(tarStream, buffer, 0, 512, cancellationToken).ConfigureAwait(false);
             if (bytesRead == 0 || buffer.All(b => b == 0))
             {
                 break; // End of archive
@@ -355,12 +355,12 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
                 while (remaining > 0)
                 {
                     int toRead = (int)Math.Min(fileBuffer.Length, remaining);
-                    bytesRead = await ReadExactAsync(tarStream, fileBuffer, 0, toRead, cancellationToken);
+                    bytesRead = await ReadExactAsync(tarStream, fileBuffer, 0, toRead, cancellationToken).ConfigureAwait(false);
                     if (bytesRead == 0)
                     {
                         throw new InvalidOperationException("Unexpected end of tar stream");
                     }
-                    await outputStream.WriteAsync(fileBuffer, 0, bytesRead, cancellationToken);
+                    await outputStream.WriteAsync(fileBuffer, 0, bytesRead, cancellationToken).ConfigureAwait(false);
                     remaining -= bytesRead;
                 }
             }
@@ -370,7 +370,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
             if (padding > 0)
             {
                 byte[] paddingBuffer = new byte[padding];
-                await ReadExactAsync(tarStream, paddingBuffer, 0, padding, cancellationToken);
+                await ReadExactAsync(tarStream, paddingBuffer, 0, padding, cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -380,7 +380,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
         int totalRead = 0;
         while (totalRead < count)
         {
-            int bytesRead = await stream.ReadAsync(buffer, offset + totalRead, count - totalRead, cancellationToken);
+            int bytesRead = await stream.ReadAsync(buffer, offset + totalRead, count - totalRead, cancellationToken).ConfigureAwait(false);
             if (bytesRead == 0)
             {
                 break;
@@ -397,9 +397,9 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
     {
         return _dataset switch
         {
-            MolecularDataset.QM9 => await ParseQM9DatasetAsync(datasetDir, cancellationToken),
-            MolecularDataset.ZINC => await ParseZINCDatasetAsync(datasetDir, cancellationToken),
-            MolecularDataset.ZINC250K => await ParseZINC250KDatasetAsync(datasetDir, cancellationToken),
+            MolecularDataset.QM9 => await ParseQM9DatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false),
+            MolecularDataset.ZINC => await ParseZINCDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false),
+            MolecularDataset.ZINC250K => await ParseZINC250KDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false),
             _ => throw new NotSupportedException($"Dataset {_dataset} is not supported")
         };
     }
@@ -422,7 +422,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
             foreach (string sdfFile in sdfFiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var molecularGraphs = await ParseSDFFileAsync(sdfFile, cancellationToken);
+                var molecularGraphs = await ParseSDFFileAsync(sdfFile, cancellationToken).ConfigureAwait(false);
                 graphs.AddRange(molecularGraphs);
             }
         }
@@ -431,7 +431,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
             foreach (string xyzFile in xyzFiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var graph = await ParseXYZFileAsync(xyzFile, cancellationToken);
+                var graph = await ParseXYZFileAsync(xyzFile, cancellationToken).ConfigureAwait(false);
                 if (graph is not null)
                 {
                     graphs.Add(graph);
@@ -444,7 +444,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
             string csvFile = Path.Combine(datasetDir, "gdb9.sdf.csv");
             if (File.Exists(csvFile))
             {
-                graphs = await ParseSmilesCSVAsync(csvFile, cancellationToken);
+                graphs = await ParseSmilesCSVAsync(csvFile, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -471,7 +471,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
             foreach (string csvFile in csvFiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var molecularGraphs = await ParseSmilesCSVAsync(csvFile, cancellationToken);
+                var molecularGraphs = await ParseSmilesCSVAsync(csvFile, cancellationToken).ConfigureAwait(false);
                 graphs.AddRange(molecularGraphs);
             }
         }
@@ -484,7 +484,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
                 foreach (string smiFile in smiFiles)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var molecularGraphs = await ParseSmilesFileAsync(smiFile, cancellationToken);
+                    var molecularGraphs = await ParseSmilesFileAsync(smiFile, cancellationToken).ConfigureAwait(false);
                     graphs.AddRange(molecularGraphs);
                 }
             }
@@ -521,7 +521,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
             }
         }
 
-        graphs = await ParseSmilesCSVAsync(csvFile, cancellationToken);
+        graphs = await ParseSmilesCSVAsync(csvFile, cancellationToken).ConfigureAwait(false);
         return graphs;
     }
 
@@ -531,7 +531,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
     private async Task<List<GraphData<T>>> ParseSDFFileAsync(string filePath, CancellationToken cancellationToken)
     {
         var graphs = new List<GraphData<T>>();
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false);
 
         int lineIdx = 0;
         while (lineIdx < lines.Length)
@@ -640,7 +640,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
     /// </summary>
     private async Task<GraphData<T>?> ParseXYZFileAsync(string filePath, CancellationToken cancellationToken)
     {
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false);
 
         if (lines.Length < 3)
         {
@@ -700,7 +700,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
     private async Task<List<GraphData<T>>> ParseSmilesCSVAsync(string filePath, CancellationToken cancellationToken)
     {
         var graphs = new List<GraphData<T>>();
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false);
 
         // Find SMILES column
         int smilesColumn = -1;
@@ -755,7 +755,7 @@ public class MolecularDatasetLoader<T> : GraphDataLoaderBase<T>
     private async Task<List<GraphData<T>>> ParseSmilesFileAsync(string filePath, CancellationToken cancellationToken)
     {
         var graphs = new List<GraphData<T>>();
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false);
 
         foreach (string line in lines)
         {

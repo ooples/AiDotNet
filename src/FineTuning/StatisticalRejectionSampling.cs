@@ -104,7 +104,7 @@ public partial class StatisticalRejectionSampling<T, TInput, TOutput> : FineTuni
                     break;
                 }
 
-                var batchLoss = await ComputeRSOLossAndUpdateAsync(policyModel, batch, beta, cancellationToken);
+                var batchLoss = await ComputeRSOLossAndUpdateAsync(policyModel, batch, beta, cancellationToken).ConfigureAwait(false);
                 currentStep++;
 
                 UpdateMetrics(batchLoss, currentStep);
@@ -203,7 +203,7 @@ public partial class StatisticalRejectionSampling<T, TInput, TOutput> : FineTuni
         metrics.PreferenceAccuracy = totalPairs > 0 ? (double)correctRankings / totalPairs : 0.0;
         metrics.WinRate = metrics.PreferenceAccuracy;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -272,7 +272,7 @@ public partial class StatisticalRejectionSampling<T, TInput, TOutput> : FineTuni
             }
         }
 
-        return await Task.FromResult(pairCount > 0 ? totalLoss / pairCount : 0.0);
+        return await Task.FromResult(pairCount > 0 ? totalLoss / pairCount : 0.0).ConfigureAwait(false);
     }
 
     /// <summary>

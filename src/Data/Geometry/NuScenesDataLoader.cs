@@ -135,7 +135,7 @@ public class NuScenesDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
         for (int i = 0; i < totalSamples; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            byte[] bytes = await FilePolyfill.ReadAllBytesAsync(binFiles[i], cancellationToken);
+            byte[] bytes = await FilePolyfill.ReadAllBytesAsync(binFiles[i], cancellationToken).ConfigureAwait(false);
 
             int localFloatsPerPoint = floatsPerPoint;
             int totalPoints = bytes.Length / (localFloatsPerPoint * bytesPerFloat);

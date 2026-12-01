@@ -66,7 +66,7 @@ public class GigaSpeechDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
             // GigaSpeech manifest is a JSON file with "audios" array, each containing "segments"
             // Format: { "audios": [ { "aid": "...", "path": "...", "segments": [ { "sid": "...", "begin_time": 0.0, "end_time": 5.0, "text_tn": "..." } ] } ] }
             using var stream = File.OpenRead(manifestFile);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
             var root = doc.RootElement;
 
             string subsetFilter = _options.Subset.ToUpperInvariant();
@@ -154,7 +154,7 @@ public class GigaSpeechDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
 
             if (File.Exists(audioPath))
             {
-                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken);
+                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken).ConfigureAwait(false);
                 AudioLoaderHelper.LoadAudioSamples(audioBytes, featuresData, i * _maxAudioSamples, _maxAudioSamples, NumOps);
             }
 

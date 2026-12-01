@@ -109,7 +109,7 @@ public class OddsRatioPreferenceOptimization<T, TInput, TOutput> : FineTuningBas
                     break;
                 }
 
-                var batchLoss = await ComputeORPOLossAndUpdateAsync(policyModel, batch, lambda, cancellationToken);
+                var batchLoss = await ComputeORPOLossAndUpdateAsync(policyModel, batch, lambda, cancellationToken).ConfigureAwait(false);
                 currentStep++;
 
                 UpdateMetrics(batchLoss, currentStep);
@@ -194,7 +194,7 @@ public class OddsRatioPreferenceOptimization<T, TInput, TOutput> : FineTuningBas
         metrics.LogProbMargin = metrics.ChosenLogProb - metrics.RejectedLogProb;
         metrics.CustomMetrics["average_odds_ratio"] = evaluationData.Count > 0 ? totalOddsRatio / evaluationData.Count : 0.0;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -248,7 +248,7 @@ public class OddsRatioPreferenceOptimization<T, TInput, TOutput> : FineTuningBas
             CurrentMetrics.CustomMetrics["or_loss"] = totalORLoss / batch.Count;
         }
 
-        return await Task.FromResult(batch.Count > 0 ? totalLoss / batch.Count : 0.0);
+        return await Task.FromResult(batch.Count > 0 ? totalLoss / batch.Count : 0.0).ConfigureAwait(false);
     }
 
     /// <summary>

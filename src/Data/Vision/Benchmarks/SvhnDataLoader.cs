@@ -68,7 +68,7 @@ public class SvhnDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         if (!File.Exists(mainPath) && _options.AutoDownload)
         {
             Directory.CreateDirectory(_dataPath);
-            await DatasetDownloader.DownloadFileAsync(mainUrl, mainPath, cancellationToken);
+            await DatasetDownloader.DownloadFileAsync(mainUrl, mainPath, cancellationToken).ConfigureAwait(false);
         }
         if (!File.Exists(mainPath))
             throw new FileNotFoundException($"SVHN .mat not found at {mainPath}.");
@@ -80,7 +80,7 @@ public class SvhnDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         {
             string extraPath = Path.Combine(_dataPath, "extra_32x32.mat");
             if (!File.Exists(extraPath) && _options.AutoDownload)
-                await DatasetDownloader.DownloadFileAsync(ExtraUrl, extraPath, cancellationToken);
+                await DatasetDownloader.DownloadFileAsync(ExtraUrl, extraPath, cancellationToken).ConfigureAwait(false);
             if (File.Exists(extraPath))
                 slabs.Add(LoadSvhnMat(extraPath));
         }
@@ -143,7 +143,7 @@ public class SvhnDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, ImageSize, ImageSize, 3 });
         LoadedLabels = new Tensor<int>(labelsData, new[] { totalSamples, NumClasses }).Cast<T>();
         InitializeIndices(totalSamples);
-        await Task.CompletedTask;
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     /// <summary>
