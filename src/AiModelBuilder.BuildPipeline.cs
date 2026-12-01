@@ -673,12 +673,37 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 T epochLossSum = numOps.Zero;
                 int batchCount = 0;
 
+                // A frozen sequential teacher with sparse targets runs over many batches at once, layer by layer; the
+                // batches then train in order on their slices of the targets (see TryLayerMajorTeacherTargets).
+                (Tensor<T> TopProbs, Tensor<int> TopIndices, DistillationLossAdapter<T> Adapter, int TargetClasses)? layerMajor = null;
+                int layerMajorStart = 0, layerMajorRows = 0;
+                try
+                {
                 for (int start = 0; start < rows; start += batchSize)
                 {
                     int count = Math.Min(batchSize, rows - start);
                     Tensor<T> inputBatch = SliceLeadingBatch(engine, studentInputs, start, count);
+                    if (validatedKd.TeacherForward is null && start >= layerMajorStart + layerMajorRows)
+                    {
+                        if (layerMajor is { } spent)
+                        {
+                            spent.TopProbs.Dispose();
+                            spent.TopIndices.Dispose();
+                            layerMajor = null;
+                        }
+                        int groupRows = Math.Min(rows - start, LayerMajorGroupBatches * batchSize);
+                        int groupStart = start;
+                        layerMajor = TryLayerMajorTeacherTargets(
+                            validatedKd.TeacherModel, validatedKd.FreezeTeacher, allowSparsePreExtraction, AdapterForClasses,
+                            () => SliceLeadingBatch(engine, studentInputs, groupStart, groupRows),
+                            batchSize, StudentOutputClasses(nnStudent));
+                        layerMajorStart = start;
+                        layerMajorRows = layerMajor is null ? rows - start : groupRows;
+                    }
                     var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) =
-                        ExecuteTeacherForDistillationBatch(
+                        layerMajor is { } lm
+                        ? SliceLayerMajorTargets(lm, start - layerMajorStart, count)
+                        : ExecuteTeacherForDistillationBatch(
                             teacherForward,
                             scopedTeacherForward,
                             teacherUsesCompiledPlan,
@@ -757,6 +782,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     optimizerSteps++;
                     if (monitorEveryNSteps > 0 && optimizerSteps % monitorEveryNSteps == 0)
                         ReportInterval(epoch);
+                }
+                }
+                finally
+                {
+                    if (layerMajor is { } last)
+                    {
+                        last.TopProbs.Dispose();
+                        last.TopIndices.Dispose();
+                    }
                 }
 
                 if (reportEpochLoss)

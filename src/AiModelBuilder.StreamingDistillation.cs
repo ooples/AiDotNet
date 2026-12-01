@@ -85,6 +85,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             T lossSum = numOps.Zero;
             int lossBatches = 0;
 
+            // A frozen sequential teacher with sparse targets runs once over every input of this call, layer by layer
+            // (see LayerMajorTeacherTargets); each sub-batch then takes its slice of the targets.
+            var layerMajor = kd.TeacherForward is null && inputs.Length > 0 && inputs[0] is Tensor<T>
+                ? TryLayerMajorTeacherTargets(
+                    kd.TeacherModel, kd.FreezeTeacher, allowSparsePreExtraction, AdapterForClasses,
+                    () => TryStackTensorBatch(Array.ConvertAll(inputs, i => i as Tensor<T> ?? throw new NotSupportedException(
+                        "Knowledge distillation requires tensor-shaped training data (Tensor<T> inputs).")), out var all) ? all : null,
+                    maxSubBatchSize, StudentOutputClasses(nnStudent))
+                : null;
+            try
+            {
             for (int start = 0; start < inputs.Length; start += maxSubBatchSize)
             {
                 int count = Math.Min(maxSubBatchSize, inputs.Length - start);
@@ -109,7 +120,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     ? stackedTargets
                     : (count == 1 ? sampleTargets[0] : null);
 
-                var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) = ExecuteTeacherForDistillationBatch(
+                var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) = layerMajor is { } lm
+                    ? SliceLayerMajorTargets(lm, start, count)
+                    : ExecuteTeacherForDistillationBatch(
                     teacherForward,
                     scopedTeacherForward,
                     teacherUsesCompiledPlan,
@@ -171,8 +184,79 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
             }
 
+            }
+            finally
+            {
+                if (layerMajor is { } done)
+                {
+                    done.TopProbs.Dispose();
+                    done.TopIndices.Dispose();
+                }
+            }
+
             return lossBatches > 0 ? numOps.Divide(lossSum, numOps.FromDouble(lossBatches)) : numOps.Zero;
         };
+    }
+
+    // Batches whose teacher targets the in-memory loop computes in one layer-major run (the run itself splits them into
+    // groups that fit the device).
+    private const int LayerMajorGroupBatches = 64;
+
+    /// <summary>
+    /// Sparse targets for every sample of a step at once, from a frozen plain <see cref="NeuralNetworks.NeuralNetwork{T}"/>
+    /// teacher run layer by layer over all of them (<see cref="LayerMajorTeacherTargets{T}"/>): its weights stream to the
+    /// device once per group of samples rather than once per sub-batch, and its head's full output is never held.
+    /// Null, and nothing run, unless the teacher is such a network, it is frozen, and the targets would be pre-extracted
+    /// sparse top-K targets anyway (the same conditions, and the same targets, as the per-batch path).
+    /// </summary>
+    private static (Tensor<T> TopProbs, Tensor<int> TopIndices, DistillationLossAdapter<T> Adapter, int TargetClasses)?
+        TryLayerMajorTeacherTargets(
+            object? teacherModel,
+            bool freezeTeacher,
+            bool allowSparsePreExtraction,
+            Func<int, DistillationLossAdapter<T>> adapterFactory,
+            Func<Tensor<T>?> stackInputs,
+            int subBatch,
+            int studentClasses)
+    {
+        if (!freezeTeacher || !allowSparsePreExtraction) return null;
+        if (LayerMajorTeacherTargets<T>.Runnable(teacherModel) is not { } teacher) return null;
+        int teacherClasses = LayerMajorTeacherTargets<T>.OutputClasses(teacher);
+        if (teacherClasses <= 0) return null;
+        int target = studentClasses > 0 && studentClasses < teacherClasses ? studentClasses : teacherClasses;
+        var adapter = adapterFactory(target);
+        if (adapter.Strategy is not SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparse
+            || !(sparse.TopK < target || target < teacherClasses))
+            return null;
+        if (stackInputs() is not { } all) return null;
+        var (probs, indices) = LayerMajorTeacherTargets<T>.Run(teacher, all, sparse, target, subBatch);
+        return (probs, indices, adapter, target);
+    }
+
+    // One sub-batch's slice of layer-major targets, as ExecuteTeacherForDistillationBatch returns its sparse targets: the
+    // probabilities as the effective teacher output and the indices set on the adapter, both owned by the caller.
+    private static (Tensor<T> EffectiveTeacherTarget, DistillationLossAdapter<T> Adapter, bool DisposeEffectiveTarget,
+        Tensor<int>? DisposableTopIndices) SliceLayerMajorTargets(
+            (Tensor<T> TopProbs, Tensor<int> TopIndices, DistillationLossAdapter<T> Adapter, int TargetClasses) all,
+            int start, int count)
+    {
+        var engine = AiDotNetEngine.Current;
+        var probs = engine.TensorNarrow(all.TopProbs, 0, start, count).Contiguous();
+        Tensor<int>? indices = null;
+        try
+        {
+            indices = engine.TensorNarrow(all.TopIndices, 0, start, count).Contiguous();
+            all.Adapter.SetPreExtractedSparseTeacherTargets(indices, all.TargetClasses);
+            var result = (probs, all.Adapter, true, indices);
+            indices = null;
+            return result;
+        }
+        catch
+        {
+            indices?.Dispose();
+            probs.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
