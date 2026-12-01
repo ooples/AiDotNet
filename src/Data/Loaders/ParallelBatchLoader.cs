@@ -175,7 +175,7 @@ public class ParallelBatchLoader<TBatch> : IDisposable
                         if (batchIndices.Length > 0)
                         {
                             var batch = _batchFactory(batchIndices);
-                            await outputChannel.Writer.WriteAsync(batch, cancellationToken);
+                            await outputChannel.Writer.WriteAsync(batch, cancellationToken).ConfigureAwait(false);
                         }
                     }
                 }
@@ -202,7 +202,7 @@ public class ParallelBatchLoader<TBatch> : IDisposable
         }
 
         // Consume batches (net471 compatible - no ReadAllAsync)
-        while (await outputChannel.Reader.WaitToReadAsync(cancellationToken))
+        while (await outputChannel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
             while (outputChannel.Reader.TryRead(out var batch))
             {
@@ -211,7 +211,7 @@ public class ParallelBatchLoader<TBatch> : IDisposable
         }
 
         // Wait for all workers and propagate any exceptions
-        await Task.WhenAll(workerTasks);
+        await Task.WhenAll(workerTasks).ConfigureAwait(false);
 
         // If a worker exception was captured but not propagated through the channel,
         // throw it now to ensure no silent failures

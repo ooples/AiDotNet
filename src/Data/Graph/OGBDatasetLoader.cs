@@ -199,10 +199,10 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
         }
 
         // Ensure data exists (download if needed)
-        await EnsureDataExistsAsync(datasetDir, cancellationToken);
+        await EnsureDataExistsAsync(datasetDir, cancellationToken).ConfigureAwait(false);
 
         // Parse the dataset files
-        LoadedGraphs = await ParseDatasetAsync(datasetDir, cancellationToken);
+        LoadedGraphs = await ParseDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false);
 
         // Set first graph as the main LoadedGraphData for single-graph access
         if (LoadedGraphs.Count > 0)
@@ -244,7 +244,7 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
         }
 
         // Download the dataset
-        await DownloadDatasetAsync(datasetDir, cancellationToken);
+        await DownloadDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -268,12 +268,12 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
             // Download the archive
             using (var download = AiDotNet.Helpers.SharedHttp.WithTimeout(TimeSpan.FromMinutes(60), cancellationToken))
             {
-                using var response = await AiDotNet.Helpers.SharedHttp.Downloads.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, download.Token);
+                using var response = await SharedHttp.Downloads.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, download.Token).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
 
                 using var fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None);
                 // The timeout must bound the body too: ResponseHeadersRead completes the request at the headers (#2363).
-                await AiDotNet.Helpers.SharedHttp.CopyBodyAsync(response, fileStream, download.Token);
+                await SharedHttp.CopyBodyAsync(response, fileStream, download.Token).ConfigureAwait(false);
             }
 
             // Extract the archive (delete existing directory first for net471 compatibility)
@@ -301,9 +301,9 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
     {
         return _taskType switch
         {
-            OGBTask.NodePrediction => await ParseNodeDatasetAsync(datasetDir, cancellationToken),
-            OGBTask.GraphPrediction => await ParseGraphDatasetAsync(datasetDir, cancellationToken),
-            OGBTask.LinkPrediction => await ParseLinkDatasetAsync(datasetDir, cancellationToken),
+            OGBTask.NodePrediction => await ParseNodeDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false),
+            OGBTask.GraphPrediction => await ParseGraphDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false),
+            OGBTask.LinkPrediction => await ParseLinkDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false),
             _ => throw new NotSupportedException($"Task type {_taskType} is not supported")
         };
     }
@@ -322,15 +322,15 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
 
         // Parse edge list file
         string edgeFile = FindFile(rawDir, "edge.csv", "edge_index.csv", "edges.csv");
-        var edges = await ParseEdgeFileAsync(edgeFile, cancellationToken);
+        var edges = await ParseEdgeFileAsync(edgeFile, cancellationToken).ConfigureAwait(false);
 
         // Parse node features
         string nodeFeatureFile = FindFile(rawDir, "node-feat.csv", "node_feat.csv", "features.csv");
-        var nodeFeatures = await ParseNodeFeaturesAsync(nodeFeatureFile, cancellationToken);
+        var nodeFeatures = await ParseNodeFeaturesAsync(nodeFeatureFile, cancellationToken).ConfigureAwait(false);
 
         // Parse node labels
         string labelFile = FindFile(rawDir, "node-label.csv", "node_label.csv", "labels.csv");
-        var labels = await ParseLabelsAsync(labelFile, cancellationToken);
+        var labels = await ParseLabelsAsync(labelFile, cancellationToken).ConfigureAwait(false);
 
         // Build the graph
         int numNodes = nodeFeatures.Count;
@@ -382,7 +382,7 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
         string smilesFile = FindFile(rawDir, "smiles.csv", "smiles.txt");
         if (!string.IsNullOrEmpty(smilesFile))
         {
-            graphs = await ParseSmilesFileAsync(smilesFile, cancellationToken);
+            graphs = await ParseSmilesFileAsync(smilesFile, cancellationToken).ConfigureAwait(false);
         }
         else
         {
@@ -392,7 +392,7 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
 
             if (!string.IsNullOrEmpty(edgeFile) && !string.IsNullOrEmpty(graphIdxFile))
             {
-                graphs = await ParseBatchedGraphsAsync(edgeFile, graphIdxFile, rawDir, cancellationToken);
+                graphs = await ParseBatchedGraphsAsync(edgeFile, graphIdxFile, rawDir, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -411,7 +411,7 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
     private async Task<List<GraphData<T>>> ParseLinkDatasetAsync(string datasetDir, CancellationToken cancellationToken)
     {
         // Similar to node prediction but includes positive/negative edge splits
-        var graphList = await ParseNodeDatasetAsync(datasetDir, cancellationToken);
+        var graphList = await ParseNodeDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false);
 
         // Load split files if they exist
         string splitDir = FindSubdirectory(datasetDir, "split");
@@ -436,7 +436,7 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
             return edges;
         }
 
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false);
         bool hasHeader = lines.Length > 0 && !int.TryParse(lines[0].Split(',')[0], out _);
 
         for (int i = hasHeader ? 1 : 0; i < lines.Length; i++)
@@ -471,7 +471,7 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
             return features;
         }
 
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false);
         bool hasHeader = lines.Length > 0 && !double.TryParse(lines[0].Split(',')[0], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
 
         for (int i = hasHeader ? 1 : 0; i < lines.Length; i++)
@@ -506,7 +506,7 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
             return labels;
         }
 
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false);
         bool hasHeader = lines.Length > 0 && !int.TryParse(lines[0].Split(',')[0], out _);
 
         for (int i = hasHeader ? 1 : 0; i < lines.Length; i++)
@@ -533,7 +533,7 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
     private async Task<List<GraphData<T>>> ParseSmilesFileAsync(string filePath, CancellationToken cancellationToken)
     {
         var graphs = new List<GraphData<T>>();
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false);
 
         // Find SMILES column
         int smilesColumn = 0;
@@ -590,10 +590,10 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
         var graphs = new List<GraphData<T>>();
 
         // Parse all edges
-        var allEdges = await ParseEdgeFileAsync(edgeFile, cancellationToken);
+        var allEdges = await ParseEdgeFileAsync(edgeFile, cancellationToken).ConfigureAwait(false);
 
         // Parse graph indices (which graph each node belongs to)
-        string[] graphIdxLines = await FilePolyfill.ReadAllLinesAsync(graphIdxFile, cancellationToken);
+        string[] graphIdxLines = await FilePolyfill.ReadAllLinesAsync(graphIdxFile, cancellationToken).ConfigureAwait(false);
         var nodeToGraph = new List<int>();
         bool hasHeader = graphIdxLines.Length > 0 && !int.TryParse(graphIdxLines[0].Split(',')[0], out _);
 
@@ -612,11 +612,11 @@ public class OGBDatasetLoader<T> : GraphDataLoaderBase<T>
 
         // Parse node features if available
         string nodeFeatureFile = FindFile(rawDir, "node-feat.csv", "node_feat.csv");
-        var allNodeFeatures = await ParseNodeFeaturesAsync(nodeFeatureFile, cancellationToken);
+        var allNodeFeatures = await ParseNodeFeaturesAsync(nodeFeatureFile, cancellationToken).ConfigureAwait(false);
 
         // Parse graph labels if available
         string labelFile = FindFile(rawDir, "graph-label.csv", "graph_label.csv");
-        var graphLabels = await ParseLabelsAsync(labelFile, cancellationToken);
+        var graphLabels = await ParseLabelsAsync(labelFile, cancellationToken).ConfigureAwait(false);
 
         // Group nodes and edges by graph
         int numGraphs = nodeToGraph.Max() + 1;

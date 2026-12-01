@@ -74,7 +74,7 @@ public class Esc50DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
         if (!Directory.Exists(audioDir))
             audioDir = _dataPath;
 
-        var lines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string AudioPath, int ClassIndex)>();
 
         // CSV: filename, fold, target, category, esc10, src_file, take
@@ -112,7 +112,7 @@ public class Esc50DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
 
             if (File.Exists(audioPath))
             {
-                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken);
+                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken).ConfigureAwait(false);
                 AudioLoaderHelper.LoadAudioSamples(audioBytes, featuresData, i * _maxAudioSamples, _maxAudioSamples, NumOps);
             }
 

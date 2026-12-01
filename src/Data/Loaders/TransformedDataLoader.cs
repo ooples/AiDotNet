@@ -163,7 +163,7 @@ public class TransformedDataLoader<T> :
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         await foreach (var (features, labels) in _inner.GetBatchesAsync(
-            batchSize, shuffle, dropLast, seed, prefetchCount, cancellationToken))
+            batchSize, shuffle, dropLast, seed, prefetchCount, cancellationToken).ConfigureAwait(false))
         {
             yield return (ApplyTransformToTensor(features), labels);
         }

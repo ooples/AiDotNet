@@ -59,11 +59,11 @@ public sealed class ShapeNetCorePartSegmentationDataLoader<T> : PointCloudDatase
     /// <inheritdoc />
     protected override async Task LoadDataCoreAsync(CancellationToken cancellationToken)
     {
-        await EnsureDataExistsAsync(_dataPath, cancellationToken);
+        await EnsureDataExistsAsync(_dataPath, cancellationToken).ConfigureAwait(false);
         string root = FindDatasetRoot(_dataPath);
 
-        await LoadCategoryMappingsAsync(root, cancellationToken);
-        var samples = await LoadSamplesAsync(root, cancellationToken);
+        await LoadCategoryMappingsAsync(root, cancellationToken).ConfigureAwait(false);
+        var samples = await LoadSamplesAsync(root, cancellationToken).ConfigureAwait(false);
 
         if (_options.MaxSamples.HasValue && _options.MaxSamples.Value < samples.Count)
         {
@@ -88,8 +88,8 @@ public sealed class ShapeNetCorePartSegmentationDataLoader<T> : PointCloudDatase
             cancellationToken.ThrowIfCancellationRequested();
 
             var sample = samples[sampleIndex];
-            var rows = await PointCloudTextParser.ReadRowsAsync(sample.PointsPath, cancellationToken);
-            var labelValues = await ReadLabelValuesAsync(sample.LabelsPath, cancellationToken);
+            var rows = await PointCloudTextParser.ReadRowsAsync(sample.PointsPath, cancellationToken).ConfigureAwait(false);
+            var labelValues = await ReadLabelValuesAsync(sample.LabelsPath, cancellationToken).ConfigureAwait(false);
 
             int[] indices = BuildSampleIndices(rows.Count, _options.PointsPerSample, _options.SamplingStrategy, _options.PaddingStrategy, random);
 
@@ -203,7 +203,7 @@ public sealed class ShapeNetCorePartSegmentationDataLoader<T> : PointCloudDatase
 
         foreach (string splitFile in splitFiles)
         {
-            string json = await FilePolyfill.ReadAllTextAsync(splitFile, cancellationToken);
+            string json = await FilePolyfill.ReadAllTextAsync(splitFile, cancellationToken).ConfigureAwait(false);
             var array = JArray.Parse(json);
             foreach (var token in array)
             {
@@ -353,7 +353,7 @@ public sealed class ShapeNetCorePartSegmentationDataLoader<T> : PointCloudDatase
             return;
         }
 
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(mappingFile, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(mappingFile, cancellationToken).ConfigureAwait(false);
         var mappings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var names = new List<string>();
 
@@ -386,7 +386,7 @@ public sealed class ShapeNetCorePartSegmentationDataLoader<T> : PointCloudDatase
 
     private async Task<List<int>> ReadLabelValuesAsync(string path, CancellationToken cancellationToken)
     {
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(path, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(path, cancellationToken).ConfigureAwait(false);
         var labels = new List<int>(lines.Length);
 
         foreach (string line in lines)
@@ -423,7 +423,7 @@ public sealed class ShapeNetCorePartSegmentationDataLoader<T> : PointCloudDatase
                 "Provide the dataset locally or enable AutoDownload.");
         }
 
-        await DownloadDatasetAsync(dataPath, cancellationToken);
+        await DownloadDatasetAsync(dataPath, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task DownloadDatasetAsync(string dataPath, CancellationToken cancellationToken)
@@ -435,12 +435,12 @@ public sealed class ShapeNetCorePartSegmentationDataLoader<T> : PointCloudDatase
         {
             using (var download = AiDotNet.Helpers.SharedHttp.WithTimeout(TimeSpan.FromMinutes(60), cancellationToken))
             {
-                using var response = await AiDotNet.Helpers.SharedHttp.Downloads.GetAsync(DownloadUrl, HttpCompletionOption.ResponseHeadersRead, download.Token);
+                using var response = await SharedHttp.Downloads.GetAsync(DownloadUrl, HttpCompletionOption.ResponseHeadersRead, download.Token).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
 
                 using var fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None);
                 // The timeout must bound the body too: ResponseHeadersRead completes the request at the headers (#2363).
-                await AiDotNet.Helpers.SharedHttp.CopyBodyAsync(response, fileStream, download.Token);
+                await SharedHttp.CopyBodyAsync(response, fileStream, download.Token).ConfigureAwait(false);
             }
 
             SafeZipExtractor.ExtractToDirectory(tempFile, dataPath);

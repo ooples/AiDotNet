@@ -80,8 +80,8 @@ public class AgNewsDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         Geometry.DatasetSplit split,
         CancellationToken cancellationToken = default)
     {
-        string filePath = await EnsureSplitFileAsync(SplitFileName(split), cancellationToken);
-        return await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken);
+        string filePath = await EnsureSplitFileAsync(SplitFileName(split), cancellationToken).ConfigureAwait(false);
+        return await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<string> EnsureSplitFileAsync(string splitFile, CancellationToken cancellationToken)
@@ -93,7 +93,7 @@ public class AgNewsDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
             try
             {
                 await DatasetDownloader.DownloadAndExtractTarGzAsync(
-                    DownloadUrl, _dataPath, cancellationToken);
+                    DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -115,12 +115,12 @@ public class AgNewsDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
     /// <inheritdoc/>
     protected override async Task LoadDataCoreAsync(CancellationToken cancellationToken)
     {
-        string filePath = await EnsureSplitFileAsync(SplitFileName(_options.Split), cancellationToken);
+        string filePath = await EnsureSplitFileAsync(SplitFileName(_options.Split), cancellationToken).ConfigureAwait(false);
 
         // CSV: "class_index","title","description"  (1-indexed class_index in [1..4])
         var texts = new List<string>();
         var labelClasses = new List<int>();
-        ParseAgNewsCsv(await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken), texts, labelClasses);
+        ParseAgNewsCsv(await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false), texts, labelClasses);
 
         int totalSamples = texts.Count;
         if (_options.MaxSamples.HasValue && _options.MaxSamples.Value < totalSamples)

@@ -89,7 +89,7 @@ public class RetinalFundusDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
                 "Download from https://www.kaggle.com/c/diabetic-retinopathy-detection/.");
         }
 
-        var csvLines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken);
+        var csvLines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string ImageName, int Label)>();
 
         // Skip header

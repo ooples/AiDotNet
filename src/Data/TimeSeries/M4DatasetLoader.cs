@@ -215,14 +215,14 @@ public class M4DatasetLoader<T> : DataLoaderBase<T>
         string datasetDir = Path.Combine(_dataPath, "M4", _frequency.ToString());
 
         // Ensure data exists (download if needed)
-        await EnsureDataExistsAsync(datasetDir, cancellationToken);
+        await EnsureDataExistsAsync(datasetDir, cancellationToken).ConfigureAwait(false);
 
         // Parse the training and test files
         string trainFile = Path.Combine(datasetDir, $"{_frequency}-train.csv");
         string testFile = Path.Combine(datasetDir, $"{_frequency}-test.csv");
 
-        _trainingSeries = await ParseM4CsvAsync(trainFile, cancellationToken);
-        _testSeries = await ParseM4CsvAsync(testFile, cancellationToken);
+        _trainingSeries = await ParseM4CsvAsync(trainFile, cancellationToken).ConfigureAwait(false);
+        _testSeries = await ParseM4CsvAsync(testFile, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -309,7 +309,7 @@ public class M4DatasetLoader<T> : DataLoaderBase<T>
         }
 
         // Download the dataset
-        await DownloadDatasetAsync(datasetDir, cancellationToken);
+        await DownloadDatasetAsync(datasetDir, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -327,11 +327,11 @@ public class M4DatasetLoader<T> : DataLoaderBase<T>
 
         // Download training data with atomic write
         string trainFile = Path.Combine(datasetDir, $"{_frequency}-train.csv");
-        await DownloadFileAtomicAsync(trainUrl, trainFile, "training", cancellationToken);
+        await DownloadFileAtomicAsync(trainUrl, trainFile, "training", cancellationToken).ConfigureAwait(false);
 
         // Download test data with atomic write
         string testFile = Path.Combine(datasetDir, $"{_frequency}-test.csv");
-        await DownloadFileAtomicAsync(testUrl, testFile, "test", cancellationToken);
+        await DownloadFileAtomicAsync(testUrl, testFile, "test", cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -343,7 +343,7 @@ public class M4DatasetLoader<T> : DataLoaderBase<T>
 
         try
         {
-            using var response = await SharedHttpClient.GetAsync(url, cancellationToken);
+            using var response = await SharedHttpClient.GetAsync(url, cancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -354,7 +354,7 @@ public class M4DatasetLoader<T> : DataLoaderBase<T>
                     $"M4_DATASET_BASE_URL environment variable to point to a mirror.");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
 
             // Basic validation - check we got CSV-like content
             if (string.IsNullOrWhiteSpace(content) || !content.Contains(','))
@@ -365,7 +365,7 @@ public class M4DatasetLoader<T> : DataLoaderBase<T>
             }
 
             // Write to temp file first
-            await FilePolyfill.WriteAllTextAsync(tempPath, content, cancellationToken);
+            await FilePolyfill.WriteAllTextAsync(tempPath, content, cancellationToken).ConfigureAwait(false);
 
             // Atomically move to final location. Uses RobustFileOps to
             // tolerate a transient Windows Defender / indexer lock on the
@@ -376,7 +376,7 @@ public class M4DatasetLoader<T> : DataLoaderBase<T>
             {
                 File.Delete(targetPath);
             }
-            await RobustFileOps.MoveWithRetryAsync(tempPath, targetPath, cancellationToken);
+            await RobustFileOps.MoveWithRetryAsync(tempPath, targetPath, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -399,7 +399,7 @@ public class M4DatasetLoader<T> : DataLoaderBase<T>
     private async Task<List<M4TimeSeries<T>>> ParseM4CsvAsync(string filePath, CancellationToken cancellationToken)
     {
         var series = new List<M4TimeSeries<T>>();
-        var lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false);
 
         // Skip header row
         for (int i = 1; i < lines.Length; i++)

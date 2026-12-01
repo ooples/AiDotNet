@@ -183,7 +183,7 @@ public class SpeechCommandsDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T
     protected override async Task LoadDataCoreAsync(CancellationToken cancellationToken)
     {
         // 1) Make sure the dataset is on disk. Mirrors LibriSpeechDataLoader.
-        await EnsureDatasetPresentAsync(cancellationToken);
+        await EnsureDatasetPresentAsync(cancellationToken).ConfigureAwait(false);
 
         var testingListPath = Path.Combine(_dataPath, "testing_list.txt");
         var validationListPath = Path.Combine(_dataPath, "validation_list.txt");
@@ -194,7 +194,7 @@ public class SpeechCommandsDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T
 
         if (File.Exists(testingListPath))
         {
-            foreach (var line in await FilePolyfill.ReadAllLinesAsync(testingListPath, cancellationToken))
+            foreach (var line in await FilePolyfill.ReadAllLinesAsync(testingListPath, cancellationToken).ConfigureAwait(false))
             {
                 string trimmed = line.Trim();
                 if (!string.IsNullOrEmpty(trimmed))
@@ -204,7 +204,7 @@ public class SpeechCommandsDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T
 
         if (File.Exists(validationListPath))
         {
-            foreach (var line in await FilePolyfill.ReadAllLinesAsync(validationListPath, cancellationToken))
+            foreach (var line in await FilePolyfill.ReadAllLinesAsync(validationListPath, cancellationToken).ConfigureAwait(false))
             {
                 string trimmed = line.Trim();
                 if (!string.IsNullOrEmpty(trimmed))
@@ -407,7 +407,7 @@ public class SpeechCommandsDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T
                 $"Either set AutoDownload=true or manually download from {DownloadUrl} and extract to {_dataPath}.");
         }
 
-        await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken);
+        await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

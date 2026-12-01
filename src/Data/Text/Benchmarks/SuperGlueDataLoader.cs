@@ -68,7 +68,7 @@ public class SuperGlueDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
                 "Download from https://super.gluebenchmark.com/tasks.");
         }
 
-        var lines = await FilePolyfill.ReadAllLinesAsync(jsonlFile, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(jsonlFile, cancellationToken).ConfigureAwait(false);
         var texts = new List<string>();
         var labelValues = new List<int>();
 
