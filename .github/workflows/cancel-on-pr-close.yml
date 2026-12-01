@@ -1,12 +1,9 @@
 name: Cancel in-progress runs on PR close
 
-# When a PR is merged or closed, cancel any in-progress workflow runs that
-# were targeting the PR's HEAD ref. Without this, the last `synchronize`
-# event's Build & SonarCloud run keeps executing for ~45min on a SHA that
-# is now dead (PR branch typically auto-deletes on merge), wasting a CI
-# slot that PR runs on other branches would otherwise use.
-#
-# Triggered on:
+# Reclaim PR runs on close. A merge into a branch with a Build & SonarCloud push
+# keeps that PR's validation available for exact-tree or delta reuse.
+
+on:
 #   - pull_request.closed (merged OR closed-without-merge — both leave the
 #     run orphaned)
 #
@@ -19,48 +16,18 @@ on:
 permissions:
   actions: write
 
-jobs:
-  # ── Server-side eviction (the runner-proof path) ──────────────────────────
-  # GitHub evaluates a job's `concurrency` group AT QUEUE TIME, the moment the
-  # run is created — BEFORE any runner is assigned. Entering a heavy workflow's
-  # group with cancel-in-progress: true therefore cancels its in-flight run
-  # immediately and server-side, even while this job itself sits queued.
-  #
-  # This is the fix for the saturation deadlock: the API-sweep job below needs
-  # a runner, and when the pool is saturated by the very runs it must cancel,
-  # it queues BEHIND them and fires ~45 minutes too late. The eviction jobs'
-  # side effect needs no runner at all; their bodies are no-ops.
-  #
-  # Group keys must mirror the heavy workflows' own `concurrency.group`
-  # expressions exactly, evaluated in this (pull_request: closed) context:
-  #   - sonarcloud.yml:  build-${{ github.event.pull_request.number || github.ref }}
-  #   - ci-website.yml:  ci-website-${{ github.head_ref }}
-  #   - codacy.yml:      codacy-${{ github.ref }}  (refs/pull/N/merge on PR events)
-  evict-build-group:
-    name: Evict Build & SonarCloud concurrency group
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    # A MERGED pr's validation run must be left alone to finish. sonarcloud.yml reuses a merged
-    # PR's completed run to skip ~115 shards on master, and that reuse requires a conclusion of
-    # success or failure -- it explicitly refuses `cancelled`. Killing the run here to reclaim one
-    # CI slot therefore costs a full 115-shard master rerun, which is what happened to #2004:
-    # merged 21:49:03Z with its run still in flight, evicted 21:49:07Z, and master re-ran everything.
-    #
-    # Expressed by REDIRECTING the group rather than by `if:`. This job cancels through the group it
-    # claims at queue time, and a skipped job very probably claims nothing -- but "very probably" is
-    # a poor foundation for the one mechanism that does the cancelling. Naming a per-PR no-op group
-    # leaves no doubt: the heavy group is never entered at all.
-    concurrency:
-      group: ${{ github.event.pull_request.merged && format('noop-merged-build-{0}', github.event.pull_request.number) || format('build-{0}', github.event.pull_request.number) }}
-      cancel-in-progress: true
-    steps:
-      - run: |
-          if [ "${{ github.event.pull_request.merged }}" = "true" ]; then
-            echo "PR was MERGED: left group build-${{ github.event.pull_request.number }} untouched so its validation run can complete and stay reusable."
-          else
-            echo "Evicted concurrency group build-${{ github.event.pull_request.number }} (cancellation happened server-side at queue time)."
-          fi
+# Claim the PR build group when the close event is queued, before any cleanup job needs a runner.
+# Only sonarcloud.yml's push branches can consume merged validation. Its current-tip run may
+# still be queued when this event arrives, so protect that group without an API lookup.
+concurrency:
+  group: >-
+    ${{ github.event.pull_request.merged &&
+        (github.base_ref == 'master' || github.base_ref == 'main' || startsWith(github.base_ref, 'ci-proof/')) &&
+        format('noop-merged-build-{0}', github.event.pull_request.number) ||
+        format('build-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: true
 
+jobs:
   evict-ci-website-group:
     name: Evict ci-website concurrency group
     runs-on: ubuntu-latest
@@ -76,16 +43,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     concurrency:
-      group: codacy-${{ github.ref }}
+      # On a merged close github.ref is the target branch, while PR scans used the synthetic merge ref.
+      group: codacy-refs/pull/${{ github.event.pull_request.number }}/merge
       cancel-in-progress: true
     steps:
-      - run: echo "Evicted concurrency group codacy-${{ github.ref }}."
+      - run: echo "Evicted the Codacy PR group for #${{ github.event.pull_request.number }}."
 
   # ── API sweep (defense-in-depth) ──────────────────────────────────────────
   # Catches workflows whose group keys can't be reproduced here (group strings
   # embedding ${{ github.workflow }} evaluate to THIS workflow's name in this
-  # context) plus queued-but-not-started runs. May fire late under saturation —
-  # the eviction jobs above already killed the long runs by then.
+  # context) plus queued-but-not-started runs.
   cancel:
     name: Cancel orphaned PR runs
     runs-on: ubuntu-latest
@@ -97,9 +64,8 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_MERGED: ${{ github.event.pull_request.merged }}
-          # Must match sonarcloud.yml's `name:` exactly; this is the run whose completion master
-          # reuses, so it is the one run this sweep must not touch on a merge.
+          # Build runs are handled by the PR-number concurrency group. A head branch/SHA can
+          # identify multiple PRs, so the API sweep must not cancel that workflow by head alone.
           REUSABLE_RUN_NAME: Build & SonarCloud
         run: |
           set -euo pipefail
@@ -111,24 +77,18 @@ jobs:
           #     slot — kill those too.
           #
           # `gh api` returns runs across ALL workflows in the repo; filter by
-          # branch match. The PR's head ref + head SHA together uniquely
-          # identify any run that was triggered for this PR's last sync push.
+          # event type and head so an unrelated push on that commit is left alone.
           for status in in_progress queued; do
             echo "::group::Looking for $status runs on $PR_HEAD_REF"
             gh api "repos/${{ github.repository }}/actions/runs?branch=${PR_HEAD_REF}&status=${status}&per_page=100" \
-              --jq '.workflow_runs[] | "\(.id) \(.head_sha) \(.name)"' \
+              --jq '.workflow_runs[] | select(.event == "pull_request" or .event == "pull_request_target") | "\(.id) \(.head_sha) \(.name)"' \
               | while read run_id head_sha run_name; do
                   # Defense in depth: only cancel if the run is for this PR's
                   # head SHA. Avoids false-positives if the same branch name
                   # gets reused for a different PR later.
-                  if [ "$head_sha" = "$PR_HEAD_SHA" ]; then
-                    # Same exemption as the eviction job above: a MERGED PR's validation run is the
-                    # artifact master reuses to skip its own ~115 shards, and reuse refuses a
-                    # `cancelled` conclusion. Cancelling it here saves one slot and costs a full
-                    # master matrix. Runs for a PR closed WITHOUT merging are cancelled as before,
-                    # since nothing will ever reuse those.
-                    if [ "$PR_MERGED" = "true" ] && [ "$run_name" = "$REUSABLE_RUN_NAME" ]; then
-                      echo "Keeping run $run_id ($run_name): PR #$PR_NUMBER was merged and master reuses this run."
+                  if [ "$run_id" != "$GITHUB_RUN_ID" ] && [ "$head_sha" = "$PR_HEAD_SHA" ]; then
+                    if [ "$run_name" = "$REUSABLE_RUN_NAME" ]; then
+                      echo "Build run $run_id is handled by the PR-number concurrency group."
                       continue
                     fi
                     echo "Cancelling run $run_id ($run_name) for PR #$PR_NUMBER head $head_sha"
