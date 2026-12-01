@@ -205,6 +205,12 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     }
 
 
+    /// <inheritdoc />
+    protected override bool SupportsModelOwnStep =>
+        _options.Centered
+        || (!_options.UseAdaptiveMomentum
+            && Math.Abs(_options.InitialMomentum) == 0.0);
+
     /// <summary>
     /// Performs the RMSProp optimization to find the best solution for the given input data.
     /// </summary>
@@ -241,11 +247,6 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     /// <see cref="GradientBasedOptimizerBase{T,TInput,TOutput}.NotifyEpochStart"/>.
     /// </para>
     /// </remarks>
-    protected override bool SupportsModelOwnStep =>
-        _options.Centered
-        || (!_options.UseAdaptiveMomentum
-            && Math.Abs(_options.InitialMomentum) == 0.0);
-
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
         ValidationHelper<T>.ValidateInputData(inputData);

@@ -439,19 +439,21 @@ public static class ModelFileHeader
             throw new ArgumentNullException(nameof(data));
         }
 
-        if (!HasHeader(data))
+        using var stream = new MemoryStream(data, writable: false);
+        return ReadHeaderFromStream(stream);
+    }
+
+    // Both callers open seekable streams at the start of the envelope. Stop at the payload boundary.
+    internal static ModelFileInfo ReadHeaderFromStream(Stream stream)
+    {
+        using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+        if (stream.Length < sizeof(int) || reader.ReadInt32() != AimfMagic)
         {
             throw new InvalidOperationException(
                 "Data does not contain a valid AIMF envelope header. " +
                 "This is not a valid AIMF model file. " +
                 "Models must be saved with the AIMF envelope format.");
         }
-
-        using var ms = new MemoryStream(data);
-        using var reader = new BinaryReader(ms);
-
-        // Magic (already validated)
-        reader.ReadInt32();
 
         // Envelope version
         int envelopeVersion = reader.ReadInt32();
@@ -562,7 +564,7 @@ public static class ModelFileHeader
         // Payload length
         long payloadLength = reader.ReadInt64();
 
-        int headerLength = (int)ms.Position;
+        int headerLength = checked((int)stream.Position);
 
         return new ModelFileInfo(
             envelopeVersion,

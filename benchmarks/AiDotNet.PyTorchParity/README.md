@@ -25,6 +25,8 @@ The full run takes several hours on a laptop. For a quick execution check, run `
 
 ### What it measures
 
+For one explicitly named model, set the training batch with `--batch-size` and the inference batches with `--inference-batches`. For example, `python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models mobilenetv2 --devices cuda --batch-size 32 --inference-batches 1,8,32` measures both frameworks with those sizes. Each omitted option keeps the model's usual sizes. Resuming or summarizing uses the sizes saved in `protocol.json`.
+
 - **Separate processes.** Each model, device and launch runs AiDotNet and every PyTorch configuration in a new process. The default is nine launches, and every row reports the median and interquartile range (IQR) over them. The order rotates each launch, so no framework always runs first or last.
 - **The fastest PyTorch configuration.** PyTorch runs in every configuration below that applies to the device and model. Every configuration uses `torch.compile` with static shapes, so each inference batch size gets its own specialized graph. Each training row and each inference batch size is compared with the PyTorch configuration that has the lowest median time for that row.
 
@@ -83,11 +85,11 @@ By default the build uses the AiDotNet.Tensors NuGet package pinned in `Director
 | `gcn` | GNN, graph convolution | 64 | 1, 8, 16 | 20 | 100 |
 | `gat` | GNN, graph attention (Cora-sized graph) | 1 | 1 | 20 | 100 |
 
-Every row's table entry carries both parameter counts and the median first and last training loss of both sides. The summary flags `parameters-differ` and `loss-not-falling`. One family twin differs by design: faster-rcnn's RPN objectness is Ren et al.'s 2k-way softmax in AiDotNet and torchvision's k sigmoid scores (771 parameters).
+Every row's table entry carries both parameter counts and the median first and last training loss of both sides. The summary flags `parameters-differ` and `loss-not-falling`. Both faster-rcnn models use two objectness logits per anchor. The PyTorch twin feeds their foreground-minus-background logit to torchvision’s sigmoid and binary cross-entropy. Each model has 41,809,177 trainable parameters.
 
 ### Locked GPU clocks
 
-A CUDA launch samples the GPU every 0.5 s with `nvidia-smi -lms 500` into `<launch>.clocks.csv`. Its receipt records the SM and memory clocks under load (samples at 50% utilization or more). A launch is flagged `clock-varied` when the loaded SM clock moved more than 3%, and `clock-unlocked` when it missed a requested lock by more than 3%. From an elevated prompt, `--lock-gpu-clock MHZ` and `--lock-memory-clock MHZ` run `nvidia-smi -lgc MHZ,MHZ` and `-lmc MHZ,MHZ` before the launches and `-rgc` / `-rmc` after them. A laptop driver can refuse a lock. The refusal is then recorded in `protocol.json`, the run continues, the per-launch clocks show what ran, and a launch whose clock missed the requested value is still flagged `clock-unlocked`. Only locks that were taken are reset; a failed reset is reported and makes the run exit nonzero. An invocation that locks clocks holds a per-GPU lock file from the lock to the reset, so a second invocation on the same GPU waits instead of resetting clocks under the first. Clocks are sampled only on the benchmark GPU (by UUID); when it cannot be identified on a multi-GPU machine, launches record no clocks and `protocol.json` says why. `--resume` reuses the run's recorded lock request (including no lock) and rejects different `--lock-*` values.
+A CUDA launch samples the GPU every 0.5 s with `nvidia-smi -lms 500` into `<launch>.clocks.csv`. Its receipt records the SM and memory clocks under load (samples at 50% utilization or more). A launch is flagged `clock-varied` when the loaded SM clock moved more than 3%, and `cloc...
 
 ```shell
 python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models all --devices cuda --lock-gpu-clock 1800 --lock-memory-clock 7001
@@ -99,7 +101,7 @@ python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models all --devices cu
 
 ### A-6 CPU results (2026-11-25)
 
-Intel Core i7-13850HX, 8 threads, PyTorch 2.14.1 with `torch.compile`. Nine launches each, unlocked laptop (no CI job during any launch). Most rows carry the `unstable` flag, which either side triggers when its slowest launch is over 1.5x its fastest. On most flagged rows the spread is AiDotNet's (for example ddpm, decoder-lm and whisper-tiny, where PyTorch's quartiles stay within a few percent), but PyTorch triggers it too: gcn batch-1 and batch-8 inference have PyTorch quartiles of 0.062–0.14 ms and 0.083–0.161 ms, so PyTorch's slowest launch there was at least 2.26x and 1.9x its fastest. `summary.csv` gives both sides' minimum and maximum for every row. faster-rcnn's `parameters-differ` is the RPN objectness difference above. The CUDA table waits for a locked-clock run.
+...ts fastest. `summary.csv` gives both sides' minimum and maximum for every row. The faster-rcnn measurements below predate the two-logit PyTorch head. The original torchvision detector had 771 fewer trainable parameters, as recorded in the table. The CUDA table waits for a locked-clock run.
 
 **CPU**: milliseconds per training update or inference call, median (interquartile range) over 9 launches. The ratio is PyTorch time ÷ AiDotNet time (IQR of the per-launch ratios); above 1 means AiDotNet took less time. PyTorch is the fastest configuration for each row. ⚑ marks a row with a flag in summary.csv.
 
@@ -594,3 +596,61 @@ The three-layer FP32 MLP has widths 4, 16, 16, and 3, with ReLU between layers. 
 The dataset is R. A. Fisher's Iris dataset, distributed by UCI under CC BY 4.0. Scikit-learn documents two corrected measurements. The runner checks the LF-normalized CSV SHA-256 against `f13ffa8fdd56fd8e6c8d16d4081a3fbd3114bcd0aae4256c43205169cd9d1449`. The input comes from the caller's local copy. [UCI dataset and license](https://doi.org/10.24432/C56C76) · [scikit-learn data and provenance](https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_iris.html)
 
 The runner checks the complete training membership, identical final replicas within each runtime, cross-runtime FP32 parameter and logit agreement, and the held-out classifications and loss improvement. It saves the initial fixture, exact rank schedules, raw rank outputs and binary hashes. Training wall time begins when both prepared workers reach the start barrier and spans distributed model synchronization through completion of the training call on the slower worker. Cold process time separately includes runtime and worker startup, evaluation, output and teardown. This one-epoch CPU check measures agreement during training. An accuracy or speed target requires separate qualification.
+
+### Two-rank Penn Treebank CPU comparison
+
+Run the paired language-model benchmark from this directory with NumPy, a CPU PyTorch installation with Gloo, and local copies of the pinned Mikolov-preprocessed `ptb.train.txt` and `ptb.valid.txt`. The runner verifies both whole-file SHA-256 hashes, builds a word vocabulary from the full training split and appends an end-of-sentence token at each newline. [Pinned PTB input files](https://github.com/tomsercu/lstm/tree/3b312e3601f5af0d9eb46e99e65e1ddd587a8a05/data)
+
+```sh
+dotnet build -c Release -f net10.0
+python pytorch/ddp_ptb.py --ptb-dir /path/to/data --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/ptb-ddp
+```
+
+The default CPU workload uses a 32-wide embedding, two 32-wide LSTM layers and a full-vocabulary decoder. It trains on the first 1,600 next-token targets in ten SGD updates with four 20-token windows per rank. Each window starts with zero recurrent state. Four validation windows provide 80 held-out next-token predictions. The runner records the training prefix, initial FP32 parameters and observed per-rank schedules. The PyTorch workers replay those schedules on Gloo. Qualification requires each layer to update, bit-identical final replicas within each runtime, and agreement between both runtimes on every final parameter and validation logit at the PyTorch FP32 default tolerances. `comparison.json` records validation cross-entropy, training wall time and cold process wall time including initialization, evaluation, serialization and teardown. The dimension switches support smaller functional checks.
+
+### Two-rank WikiText-2 CPU comparison
+
+Extract the standard word-level WikiText-2 v1 archive and use its `wikitext-2` folder. The runner verifies the SHA-256 hashes of both tokenized splits and builds the 33,278-entry vocabulary from the training split. [WikiText-2 v1 corpus](https://wikitext.smerity.com/wikitext-2-v1.zip)
+
+```sh
+python pytorch/ddp_wikitext.py --wikitext-dir /path/to/wikitext-2 --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/wikitext-ddp
+```
+
+Six pre-normalized causal Transformer blocks operate on 32-wide word embeddings with sinusoidal positions. Each block uses two attention heads, RMS normalization, and a 64-wide ReLU feed-forward layer. The full-vocabulary decoder predicts every next token. The default schedule and timing boundaries match the Penn Treebank comparison above. Both workers in each runtime also change the last token of every validation window and check that all earlier logits remain identical. The receipt covers parameter updates in every block, replica identity, final parameters, held-out logits and both timings.
+
+### Two-device Linux CUDA language-model comparison
+
+Build the same Release benchmark on the Linux runner and use a CUDA-enabled PyTorch installation with NCCL. Expose exactly two full NVIDIA GPUs to the command. The PyTorch workers use NCCL, and the AiDotNet workers use the production Gloo TCP transport on localhost. Both runtimes use one process per GPU. The Penn Treebank and WikiText-2 commands accept the same corpus directories, shape options and numerical gates as the CPU comparison.
+
+```sh
+CUDA_VISIBLE_DEVICES=0,1 python pytorch/ddp_ptb.py --device cuda --ptb-dir /data/ptb --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/ptb-cuda
+CUDA_VISIBLE_DEVICES=0,1 python pytorch/ddp_wikitext.py --device cuda --wikitext-dir /data/wikitext-2 --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/wikitext-cuda
+```
+
+The timers include batch selection, input transfer, distributed model setup and training through device synchronization. The receipt records both device UUIDs, training and cold-process times, AiDotNet kernel launches during training and the numerical comparisons. A run requires device-backed held-out logits on both ranks. Use `--master-port` to select a different pair of consecutive localhost ports. The separate Windows two-GPU checkpoint, gradient and Gloo acceptance command is `scripts/run-streaming-ddp-acceptance.ps1`.
+
+### Two-rank ResNet-18 CIFAR-10 CPU comparison
+
+From this directory, run the comparison with NumPy, PyTorch with Gloo and torchvision. The fixture uses the Toronto binary archive. The runner verifies its published MD5 and pinned SHA-256 while streaming the archive. Supply a local archive for offline use. [CIFAR-10 dataset](https://www.cs.toronto.edu/~kriz/cifar.html) · [TensorFlow Datasets SHA-256 record](https://github.com/tensorflow/datasets/blob/24211da0508a86f0a9efd82c69bab9d25cda0a20/tensorflow_datasets/url_checksums/cifar10.txt)
+
+```sh
+python pytorch/ddp_cifar.py --cifar-archive /path/to/cifar-10-binary.tar.gz --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/cifar-ddp
+```
+
+The default workload trains full-width ResNet-18 on 40 images in five SGD updates with four images per rank. Evaluation uses two test images per class. Both runtimes scale RGB byte values by 1/255 and use the same initial trainable parameters and rank schedules. Batch-normalization running statistics stay local to each rank.
+
+Five free-running FP32 updates of this workload are chaotic. Rounding differences grow about 100× per update, so two correct FP32 runs end several hundredths apart in their weights. That includes PyTorch against itself with a different convolution backend, and an FP64 run whose initial weights were scaled by 1 + 10⁻⁷. Each runtime is therefore measured against an FP64 PyTorch replay of the observed schedule, not against the other runtime's FP32 trajectory. The comparison gates on three things:
+
+- **Step accuracy.** For each update, both runtimes start from the FP64 reference state. AiDotNet runs one update on its real DDP training path (`--ddp-cifar-cpu-probe`) and reports its averaged gradient. AiDotNet's relative L2 error from FP64 must be no larger than PyTorch FP32's, at every step. Each runtime's FP64 reference replays that runtime's own discrete decisions: its ReLU signs, rebuilt for AiDotNet from its FP32 BatchNorm outputs, and its max-pool winners. A near-tie that FP32 rounding resolves the other way therefore isn't counted as arithmetic error. The receipt reports how many decisions flipped.
+- **Trajectory envelope.** After all updates, AiDotNet's weights, rank-local running statistics and held-out logits must be within 2× PyTorch FP32's relative distance from the FP64 trajectory.
+- **Speed.** AiDotNet's two-rank training wall time must be at least 1.2× faster than PyTorch DDP's. That is issue #1369's target for medium CPU models.
+
+The runner still checks, without tolerance, that each runtime's ranks hold identical trainable weights. The receipt retains binary and dataset hashes and reports every gate. A failed gate writes `comparison.json` with `qualified: false` and exits with code 1.
+
+#### Held-out accuracy after one epoch
+
+```sh
+python pytorch/ddp_cifar.py --held-out-quality --cifar-archive /path/to/cifar-10-binary.tar.gz --aidotnet-dll bin/Release/net10.0/AiDotNet.PyTorchParity.dll --output results/cifar-quality
+```
+
+This mode trains one epoch over all 50,000 training images (6,250 updates of four images per rank) for each seed, three by default (`--seeds 1,2,3`). A seed fixes AiDotNet's initial weights and data order. PyTorch starts from the same weights and replays the same order, so each seed is a paired run. Both ranks of each runtime are scored, with their own BatchNorm statistics, on all 10,000 test images. The gate requires AiDotNet's mean accuracy over the seeds to be at least PyTorch's mean minus PyTorch's spread over the seeds (its best seed minus its worst). The receipt is `quality.json`. At one thread per rank, each seed takes about 40 minutes on a laptop-class CPU. `--steps` and `--held-out` shorten the run for a smoke test.

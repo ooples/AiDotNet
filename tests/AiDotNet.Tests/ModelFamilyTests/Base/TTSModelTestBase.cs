@@ -154,8 +154,18 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     {
         int frames = target.Rank >= 2 ? target.Shape[target.Rank - 2] : target.Length;
         int channels = target.Rank >= 2 ? target.Shape[target.Rank - 1] : 1;
-        var mel = new Tensor<T>(new[] { frames, channels }, target.ToVector());
         int tokenCount = tokens.Length;
+        var mel = new Tensor<T>(new[] { frames, channels }, target.ToVector());
+        if (target.Rank == 2 && frames > 0 && frames < tokenCount && network is not null
+            && (network.TrainingSupervision & AiDotNet.TextToSpeech.TtsSupervision.Durations) != 0)
+        {
+            // An untrained duration predictor can emit a single mel frame for a whole utterance.
+            // Repeat the supplied frames so every synthetic token contributes to the aligned target.
+            frames = tokenCount;
+            mel = new Tensor<T>(new[] { frames, channels });
+            for (int i = 0; i < mel.Length; i++)
+                mel[i] = target[i % target.Length];
+        }
         var recording = network is not null && target.Rank == 1
             ? AtLeastOneHopPerToken(target, tokenCount, network.HopSize) : null;
 

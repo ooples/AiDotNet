@@ -168,8 +168,7 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
         // Start producer task with bounded parallelism
         var producerTask = Task.Run(async () =>
         {
-            // Use semaphore to limit concurrent sample reads to _numWorkers
-            using var semaphore = new SemaphoreSlim(_numWorkers, _numWorkers);
+            using var workerSlots = _numWorkers > 1 ? new SemaphoreSlim(_numWorkers, _numWorkers) : null;
 
             try
             {
@@ -185,41 +184,8 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
                         continue;
                     }
 
-                    // Read samples for this batch using parallel workers with bounded concurrency
-                    int batchLen = endIdx - startIdx;
-                    var samples = new (TInput Input, TOutput Output)[batchLen];
-                    var launchedTasks = new List<Task>(batchLen);
-
-                    try
-                    {
-                        for (int i = startIdx; i < endIdx; i++)
-                        {
-                            int localIdx = i - startIdx;
-                            int sampleIdx = indices[i];
-
-                            // Wait for semaphore slot before starting task
-                            await semaphore.WaitAsync(producerToken).ConfigureAwait(false);
-
-                            launchedTasks.Add(Task.Run(async () =>
-                            {
-                                try
-                                {
-                                    samples[localIdx] = await ReadSampleAsync(sampleIdx, producerToken).ConfigureAwait(false);
-                                }
-                                finally
-                                {
-                                    semaphore.Release();
-                                }
-                            }, producerToken));
-                        }
-
-                        await Task.WhenAll(launchedTasks).ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        await DrainLaunchedTasksAsync(launchedTasks).ConfigureAwait(false);
-                        throw;
-                    }
+                    var samples = await ReadBatchSamplesAsync(
+                        indices, startIdx, endIdx - startIdx, workerSlots, producerToken).ConfigureAwait(false);
 
                     var batch = AggregateSamples(samples);
                     await channel.Writer.WriteAsync(batch, producerToken).ConfigureAwait(false);
@@ -397,7 +363,7 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
 
         var producerTask = Task.Run(async () =>
         {
-            using var semaphore = new SemaphoreSlim(_numWorkers, _numWorkers);
+            using var workerSlots = _numWorkers > 1 ? new SemaphoreSlim(_numWorkers, _numWorkers) : null;
             try
             {
                 long cursor = initialCursor;
@@ -431,38 +397,8 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
                         continue;
                     }
 
-                    var samples = new (TInput Input, TOutput Output)[rankCount];
-                    var launchedTasks = new List<Task>(rankCount);
-                    int sliceStart = startIdx + rankOffset;
-
-                    try
-                    {
-                        for (int localIdx = 0; localIdx < rankCount; localIdx++)
-                        {
-                            int capturedLocal = localIdx;
-                            int sampleIdx = indices[sliceStart + localIdx];
-                            await semaphore.WaitAsync(producerToken).ConfigureAwait(false);
-
-                            launchedTasks.Add(Task.Run(async () =>
-                            {
-                                try
-                                {
-                                    samples[capturedLocal] = await ReadSampleAsync(sampleIdx, producerToken).ConfigureAwait(false);
-                                }
-                                finally
-                                {
-                                    semaphore.Release();
-                                }
-                            }, producerToken));
-                        }
-
-                        await Task.WhenAll(launchedTasks).ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        await DrainLaunchedTasksAsync(launchedTasks).ConfigureAwait(false);
-                        throw;
-                    }
+                    var samples = await ReadBatchSamplesAsync(
+                        indices, startIdx + rankOffset, rankCount, workerSlots, producerToken).ConfigureAwait(false);
 
                     var batch = AggregateSamples(samples);
                     await channel.Writer.WriteAsync(
@@ -503,6 +439,69 @@ public abstract class StreamingDataLoaderBase<T, TInput, TOutput> :
                 {
                 }
             }
+        }
+    }
+
+    private async ValueTask<(TInput Input, TOutput Output)[]> ReadBatchSamplesAsync(
+        int[] indices, int start, int count, SemaphoreSlim? workerSlots, CancellationToken cancellationToken)
+    {
+        var samples = new (TInput Input, TOutput Output)[count];
+        if (workerSlots is null)
+        {
+            // The channel producer is already a background worker. With one reader it can perform
+            // each read itself, while the consumer keeps processing the previous prefetched batch.
+            for (int i = 0; i < count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                samples[i] = await ReadSingleWorkerSampleAsync(indices[start + i], cancellationToken).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            await ReadBatchInParallelAsync(indices, start, samples, workerSlots, cancellationToken).ConfigureAwait(false);
+        }
+
+        return samples;
+    }
+
+    // Keep each user reader's ExecutionContext local to that sample. In particular, an AsyncLocal
+    // assignment before a reader returns a completed task must not leak into the next sample.
+    private async ValueTask<(TInput Input, TOutput Output)> ReadSingleWorkerSampleAsync(
+        int index, CancellationToken cancellationToken) =>
+        await ReadSampleAsync(index, cancellationToken).ConfigureAwait(false);
+
+    private async Task ReadBatchInParallelAsync(
+        int[] indices, int start, (TInput Input, TOutput Output)[] samples,
+        SemaphoreSlim workerSlots, CancellationToken cancellationToken)
+    {
+        var launchedTasks = new List<Task>(samples.Length);
+        try
+        {
+            for (int i = 0; i < samples.Length; i++)
+            {
+                int localIndex = i;
+                int sampleIndex = indices[start + i];
+                await workerSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                launchedTasks.Add(Task.Run(async () =>
+                {
+                    try
+                    {
+                        samples[localIndex] = await ReadSampleAsync(sampleIndex, cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        workerSlots.Release();
+                    }
+                }, cancellationToken));
+            }
+
+            await Task.WhenAll(launchedTasks).ConfigureAwait(false);
+        }
+        catch
+        {
+            await DrainLaunchedTasksAsync(launchedTasks).ConfigureAwait(false);
+            throw;
         }
     }
 

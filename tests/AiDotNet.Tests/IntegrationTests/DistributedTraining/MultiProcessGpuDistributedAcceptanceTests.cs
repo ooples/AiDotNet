@@ -2468,6 +2468,33 @@ public static class Program
         return (result0, result1);
     }
 
+    private static void SaveCheckpointWithoutAdamMoments(string sourceDir, string targetDir)
+    {
+        var source = new CheckpointManager<float, Tensor<float>, Tensor<float>>(sourceDir);
+        var checkpoint = source.LoadLatestCheckpoint() ?? throw new InvalidOperationException("Missing source checkpoint.");
+        var adam = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(model: null);
+        checkpoint.RestoreOptimizer(adam);
+        // Keep Adam's scalar step, scheduler and options. Only the tensor slots holding its moments are omitted.
+        byte[] withoutMoments = adam.SerializeWithConsolidatedTapeStates(consolidatedStates: null);
+        Assert.True(withoutMoments.Length < checkpoint.OptimizerData.Length);
+
+        Directory.CreateDirectory(targetDir);
+        foreach (string file in Directory.GetFiles(sourceDir))
+            File.Copy(file, Path.Combine(targetDir, Path.GetFileName(file)));
+
+        // Replace only the optimizer payload in the copied checkpoint. In particular, keep the training
+        // model's original state bytes, including its training mode and stochastic-layer state.
+        Assert.True(checkpoint.OptimizerDataInSidecar);
+        string sourcePath = source.ListCheckpoints().Single(item => item.CheckpointId == checkpoint.CheckpointId).FilePath
+            ?? throw new InvalidOperationException("Missing checkpoint manifest path.");
+        string manifest = Path.Combine(targetDir, Path.GetFileName(sourcePath));
+        var header = JObject.Parse(File.ReadAllText(manifest));
+        var optimizerState = Assert.IsType<JObject>(header[nameof(checkpoint.OptimizerState)]);
+        optimizerState["SerializedStateLengthBytes"] = withoutMoments.Length;
+        File.WriteAllBytes(manifest + ".optim", withoutMoments);
+        File.WriteAllText(manifest, header.ToString(Formatting.Indented));
+    }
+
     /// <summary>
     /// Copies a checkpoint directory and sets the named metadata values of every checkpoint in the copy to zero.
     /// </summary>
@@ -2574,6 +2601,9 @@ public static class Program
             Path.Combine(_tempRoot, "cpu_ckpt_2to1_restarted_cursor"),
             "streaming.epoch", "streaming.batch_in_epoch", "streaming.samples_in_epoch");
 
+        string withoutMoments = Path.Combine(_tempRoot, "cpu_ckpt_2to1_without_adam_moments");
+        SaveCheckpointWithoutAdamMoments(twoToOne, withoutMoments);
+
         var resumedOnOne = await RunOneCpuProcessAsync(
             CpuSpec(0, 1, "SharedMemory", string.Empty, 0, 16, maxSteps: 8, dataSeed, initSeed,
                 checkpointDir: twoToOne, saveFrequency: 100, resume: true),
@@ -2593,6 +2623,16 @@ public static class Program
         Assert.True(restartedCursorDiff > 100.0 * SameStepsDifferentSummationOrderBound,
             $"A resume that restarted the data cursor is only {restartedCursorDiff:E3} from the uninterrupted run, so " +
             "this data cannot tell a resume that kept its place from one that lost it.");
+
+        var resumedWithoutMoments = await RunOneCpuProcessAsync(
+            CpuSpec(0, 1, "SharedMemory", string.Empty, 0, 16, maxSteps: 8, dataSeed, initSeed,
+                checkpointDir: withoutMoments, saveFrequency: 100, resume: true),
+            "2->1 control without Adam moments");
+        Assert.Equal(resumedOnOne.FinalLearningRate, resumedWithoutMoments.FinalLearningRate, 9);
+        double missingMomentsDiff = MaxAbsDiff(resumedOnOne.FinalWeights, resumedWithoutMoments.FinalWeights);
+        _output.WriteLine($"Control, resume without Adam moments: max weight difference {missingMomentsDiff:E3}.");
+        Assert.True(missingMomentsDiff > 100.0 * SameStepsDifferentSummationOrderBound,
+            $"Clearing Adam moments changed the resumed weights by only {missingMomentsDiff:E3}.");
 
         // One process for 4 steps, then two processes with uneven batches (4 + 12) resume to step 8.
         string oneToTwo = Path.Combine(_tempRoot, "cpu_ckpt_1to2");

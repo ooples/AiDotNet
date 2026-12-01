@@ -170,25 +170,39 @@ public sealed class LayerwiseDistillationCreditRule<T> : ILocalObjectiveCreditRu
         // Only an exact zero disables the configured soft-logit objective.
         if (_kdAlpha == 0 || _teacherLogits is null) return null;
         var e = step.Engine;
-        int axis = prediction.Shape.Length - 1;
-        Tensor<T> teacherLogits, pt;
+        Tensor<T> teacherLogits;
         using (new NoGradScope<T>())
         {
-            // Frozen teacher (see TeacherStates): computed off the tape, and its softmax as one engine op.
+            // Frozen teacher (see TeacherStates): computed off the tape inside NoGradScope.
             teacherLogits = _teacherLogits(step.Input);
             if (!teacherLogits.Shape.ToArray().SequenceEqual(prediction.Shape.ToArray()))
                 throw new InvalidOperationException(
                     $"Teacher logits [{string.Join(",", teacherLogits.Shape.ToArray())}] do not match student logits [{string.Join(",", prediction.Shape.ToArray())}].");
-            pt = e.TensorSoftmax(e.TensorMultiplyScalar(teacherLogits, Ops.FromDouble(1.0 / _temperature)), axis);
         }
-        // Soft term: T² · mean over positions of KL(p_t || p_s) = T² · mean(Σ p_t (log p_t − log p_s)); the p_t log p_t part is
-        // constant in the student, so the student gradient is that of −T² · mean(Σ p_t log p_s).
-        var invT = Ops.FromDouble(1.0 / _temperature);
-        var logPs = e.TensorLogSoftmax(e.TensorMultiplyScalar(prediction, invT), axis);
-        var cross = e.ReduceSum(e.TensorMultiply(logPs, pt), new[] { axis }, keepDims: false);
-        var positions = Enumerable.Range(0, cross.Shape.Length).ToArray();
-        var soft = e.TensorMultiplyScalar(e.ReduceMean(cross, positions, keepDims: false), Ops.FromDouble(-_temperature * _temperature));
+        var softKl = KnowledgeDistillation.DistillationTensorEngineBridge<T>.DistillationKlCrossEntropy(
+            e,
+            prediction,
+            teacherLogits,
+            trueTargets: null,
+            trueTargetIndices: null,
+            temperature: _temperature,
+            alpha: 0.0);
+        // Preserve the soft cross-entropy scalar scale (-T^2 * mean(sum p_t * log p_s) = T^2 * KL + T^2 * H(p_t))
+        // while keeping the fused KL objective for gradients.
+        var teacherEntropy = KnowledgeDistillation.DistillationTensorEngineBridge<T>.ComputeDetachedTeacherScaledEntropy(
+            e,
+            teacherLogits,
+            _temperature);
+        if (!teacherEntropy.Shape.ToArray().SequenceEqual(softKl.Shape.ToArray()))
+        {
+            teacherEntropy = e.Reshape(teacherEntropy, softKl.Shape.ToArray());
+        }
+        var soft = e.TensorAdd(softKl, teacherEntropy);
         var hard = e.TensorMultiplyScalar(defaultLoss, Ops.FromDouble(1 - _kdAlpha));
+        if (!soft.Shape.ToArray().SequenceEqual(hard.Shape.ToArray()))
+        {
+            soft = e.Reshape(soft, hard.Shape.ToArray());
+        }
         return e.TensorAdd(hard, e.TensorMultiplyScalar(soft, Ops.FromDouble(_kdAlpha)));
     }
 

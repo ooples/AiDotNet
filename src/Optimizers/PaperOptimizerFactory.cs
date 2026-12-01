@@ -339,7 +339,8 @@ internal static class PaperOptimizerFactory
 
             ReportUnsupportedElements(recipe);
             ScaleToConfiguredRun(options, recipe, scaleLearningRateToBatch);
-            ConfigureScheduleAndClipping(options, recipe, modelDimensionOverride, learningRateSchedulerOverride);
+            double scheduleBaseRate = double.IsNaN(recipe.LearningRate) ? 0.001 : options.InitialLearningRate;
+            ConfigureScheduleAndClipping(options, recipe, scheduleBaseRate, modelDimensionOverride, learningRateSchedulerOverride);
             return options;
         }
 
@@ -1114,7 +1115,7 @@ internal static class PaperOptimizerFactory
     }
 
     /// <summary>Applies schedule and gradient-clipping settings, which live on the gradient-based base.</summary>
-    private static void ConfigureScheduleAndClipping(object options, PaperOptimizerAttribute recipe, int modelDimensionOverride,
+    private static void ConfigureScheduleAndClipping(object options, PaperOptimizerAttribute recipe, double baseRate, int modelDimensionOverride,
         ILearningRateScheduler? schedulerOverride)
     {
         if (!double.IsNaN(recipe.MaxGradientNorm))
@@ -1133,7 +1134,6 @@ internal static class PaperOptimizerFactory
         if (scheduler is null)
         {
             ValidateSchedule(recipe);
-            double baseRate = double.IsNaN(recipe.LearningRate) ? 0.001 : recipe.LearningRate;
             int warmupSteps = EffectiveWarmupSteps(options, recipe);
             int totalSteps = GetInt(options, "MaxIterations");
             scheduler = BuildScheduler(recipe, baseRate, warmupSteps, totalSteps,

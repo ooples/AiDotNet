@@ -7,10 +7,104 @@ using System.Text;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 public class ModelLoaderTests
 {
+    [Fact]
+    public void TypedNetworkRequiresAnAimfEnvelopeBeforeChangingLiveState()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
+            using var model = new FeedForwardNeuralNetwork<double>(architecture);
+            var input = new Tensor<double>(new[] { 1 });
+            input[0] = 2;
+            var prediction = model.Predict(input).ToArray();
+            var parameters = model.GetParameters().ToArray();
+            model.SaveModel(path);
+            byte[] file = File.ReadAllBytes(path);
+
+            // Change the live state after saving so a loader that validates the file but never restores the model
+            // fails the equality checks below.
+            var perturbed = new double[parameters.Length];
+            for (int i = 0; i < perturbed.Length; i++) perturbed[i] = parameters[i] + 0.5;
+            model.SetParameters(new Vector<double>(perturbed));
+            Assert.NotEqual(parameters, model.GetParameters().ToArray());
+            Assert.NotEqual(prediction, model.Predict(input).ToArray());
+
+            model.LoadModel(path);
+            Assert.Equal(parameters, model.GetParameters().ToArray());
+            Assert.Equal(prediction, model.Predict(input).ToArray());
+
+            model.SetTrainingMode(true);
+            var layers = model.Layers.ToArray();
+            File.WriteAllBytes(path, ModelFileHeader.ExtractPayload(file));
+            var error = Assert.Throws<InvalidOperationException>(() => model.LoadModel(path));
+            Assert.Contains("AIMF", error.Message);
+            Assert.True(model.IsTrainingMode);
+            Assert.Equal(layers.Length, model.LayerCount);
+            for (int i = 0; i < layers.Length; ++i) Assert.Same(layers[i], model.Layers[i]);
+            Assert.Equal(parameters, model.GetParameters().ToArray());
+            Assert.Equal(prediction, model.Predict(input).ToArray());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void UnsupportedNetworkVersionsFailBeforeRestoringState()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
+            using var model = new FeedForwardNeuralNetwork<double>(architecture);
+            var input = new Tensor<double>(new[] { 1 });
+            input[0] = 2;
+            var prediction = model.Predict(input).ToArray();
+            var parameters = model.GetParameters().ToArray();
+            model.SaveModel(path);
+            var file = File.ReadAllBytes(path);
+            var header = ModelFileHeader.ReadHeader(file);
+            using var stream = new MemoryStream(file);
+            using var reader = new BinaryReader(stream);
+            using var writer = new BinaryWriter(stream);
+            stream.Position = header.HeaderLength;
+            Assert.Equal(0x4E444941, reader.ReadInt32());
+            Assert.Equal(10, reader.ReadInt32());
+            model.SetTrainingMode(true);
+            var layers = model.Layers.ToArray();
+            for (int version = 0; version <= 11; ++version)
+            {
+                if (version == 10) continue;
+                stream.Position = header.HeaderLength + sizeof(int);
+                writer.Write(version);
+                File.WriteAllBytes(path, file);
+                Assert.Throws<InvalidDataException>(() => model.LoadModel(path));
+                Assert.Throws<InvalidDataException>(() => model.Deserialize(ModelFileHeader.ExtractPayload(file, header)));
+            }
+            Assert.Throws<InvalidDataException>(() => model.Deserialize(new byte[8]));
+            Assert.Throws<InvalidDataException>(() => model.Deserialize(new byte[] { 65, 73, 68, 78 }));
+            Assert.True(model.IsTrainingMode);
+            Assert.Equal(layers.Length, model.LayerCount);
+            for (int i = 0; i < layers.Length; ++i) Assert.Same(layers[i], model.Layers[i]);
+            Assert.Equal(parameters, model.GetParameters().ToArray());
+            Assert.Equal(prediction, model.Predict(input).ToArray());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact(Timeout = 60000)]
     public async Task IsSelfDescribing_ReturnsFalseForMissingFile()
     {
@@ -109,6 +203,41 @@ public class ModelLoaderTests
             }
         }
     }
+
+#if NET8_0_OR_GREATER
+    [Fact]
+    public void Inspect_AllocationIsIndependentOfPayloadSize()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var model = new StubModelSerializer();
+            byte[] envelope = ModelFileHeader.WrapWithHeader(Array.Empty<byte>(), model,
+                new[] { 2 }, new[] { 1 }, SerializationFormat.Binary);
+            const int payloadSize = 4 * 1024 * 1024;
+            using (var file = File.Create(path))
+            using (var writer = new BinaryWriter(file))
+            {
+                file.Write(envelope, 0, envelope.Length - sizeof(long));
+                writer.Write((long)payloadSize);
+                file.SetLength(envelope.Length + payloadSize);
+            }
+
+            ModelLoader.Inspect(path);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var info = ModelLoader.Inspect(path);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.Equal(payloadSize, info.PayloadLength);
+            Assert.Equal(envelope.Length, info.HeaderLength);
+            Assert.InRange(allocated, 0L, 128 * 1024L);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+#endif
 
     [Fact(Timeout = 60000)]
     public async Task Load_ThrowsOnNullPath()

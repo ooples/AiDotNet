@@ -128,6 +128,14 @@ public partial class DDPModel<T, TInput, TOutput> : ShardedModelBase<T, TInput, 
         CachedFullParameters = null;
     }
 
+    /// <inheritdoc/>
+    public override Vector<T> GatherFullParameters()
+    {
+        // DDP already owns the entire parameter vector on each rank. A shard all-gather
+        // would concatenate replicas and make even a single-rank read require every peer.
+        return LocalParameterShard.Clone();
+    }
+
     /// <summary>
     /// Synchronizes gradients across all processes using AllReduce.
     /// </summary>

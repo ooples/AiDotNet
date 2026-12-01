@@ -93,6 +93,38 @@ public class TrainingMemoryConfig
     /// </remarks>
     public long HighActivationMemoryThresholdBytes { get; set; } = 1_048_576;
 
+    /// <summary>
+    /// Gets or sets whether streaming steps retain a shadow snapshot of per-parameter gradients for post-step inspection via <c>GetParameterGradients()</c>.
+    /// </summary>
+    /// <remarks>An expert override. Left <c>null</c>, gradients are retained only for models small enough to afford the
+    /// copy, so large streaming models stay free of unscoped gradient copies. <c>false</c> opts out for every model;
+    /// <c>true</c> opts in, still within the model's retention size cap. Gradient clipping needs nothing here: its
+    /// threshold is the optimizer's <c>MaxGradientNorm</c>, and the exact clipping strategy is chosen
+    /// automatically.</remarks>
+    /// <value>Defaults to <c>null</c> (size-capped retention).</value>
+    public bool? RetainLastStepGradients { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the GPU activation cache is dropped at the end of each checkpointed/streaming step when graph capture is not active.
+    /// </summary>
+    /// <value>Defaults to <c>true</c>.</value>
+    public bool DropGpuActivationCacheEachStep { get; set; } = true;
+
+    /// <summary>
+    /// Validates the memory and checkpointing configuration values.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Any configuration value is out of range.</exception>
+    public void Validate()
+    {
+        if (CheckpointEveryNLayers < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(CheckpointEveryNLayers),
+                CheckpointEveryNLayers,
+                "CheckpointEveryNLayers must be non-negative (0 selects sqrt(layerCount) automatically).");
+        }
+    }
+
     #endregion
 
     #region Activation Pooling

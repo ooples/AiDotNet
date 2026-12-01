@@ -255,7 +255,9 @@ public class HybridSampling<T> : IActiveLearningStrategy<T>
     /// </remarks>
     private Vector<T> CombineRankFusion(List<Vector<T>> allScores, int numSamples)
     {
-        var result = new Vector<T>(numSamples);
+        if (numSamples == 0) return new Vector<T>(0);
+        var engine = AiDotNetEngine.Current;
+        var result = new Tensor<T>(new[] { numSamples });
 
         for (int s = 0; s < _strategies.Count; s++)
         {
@@ -273,44 +275,31 @@ public class HybridSampling<T> : IActiveLearningStrategy<T>
             var sorted = indexedScores.OrderByDescending(x => x.Score).ToList();
 
             // Assign average ranks for tied samples
-            var ranked = new Dictionary<int, double>();
+            var weightedRanks = new T[numSamples];
             int pos = 0;
             while (pos < sorted.Count)
             {
                 // Find all samples with the same score (tie group)
-                var currentScore = sorted[pos].Score;
                 var tieStart = pos;
-                while (pos < sorted.Count && Math.Abs(sorted[pos].Score - currentScore) < 1e-10)
+                var currentScore = sorted[pos++].Score;
+                while (pos < sorted.Count && (currentScore.Equals(sorted[pos].Score)
+                    || Math.Abs(sorted[pos].Score - currentScore) < 1e-10))
                 {
                     pos++;
                 }
-                var tieEnd = pos;
-
-                // Calculate average rank for this tie group
-                // Ranks go from numSamples (highest) down to 1 (lowest)
-                double sumRanks = 0;
-                for (int r = tieStart; r < tieEnd; r++)
+                // Borda ranks decrease by one per position. Weight their midpoint in double before converting to T.
+                double averageRank = numSamples - tieStart - (pos - tieStart - 1) * 0.5;
+                var weightedRank = _numOps.FromDouble(averageRank * weight);
+                for (int r = tieStart; r < pos; r++)
                 {
-                    sumRanks += numSamples - r;
-                }
-                double avgRank = sumRanks / (tieEnd - tieStart);
-
-                // Assign average rank to all tied samples
-                for (int r = tieStart; r < tieEnd; r++)
-                {
-                    ranked[sorted[r].Index] = avgRank;
+                    weightedRanks[sorted[r].Index] = weightedRank;
                 }
             }
 
-            // Add weighted ranks
-            for (int i = 0; i < numSamples; i++)
-            {
-                var rankScore = _numOps.FromDouble(ranked[i] * weight);
-                result[i] = _numOps.Add(result[i], rankScore);
-            }
+            result = engine.TensorAdd(result, new Tensor<T>(weightedRanks, new[] { numSamples }));
         }
 
-        return result;
+        return result.ToVector();
     }
 
     /// <summary>

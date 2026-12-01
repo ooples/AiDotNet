@@ -27039,5 +27039,35 @@ override AiDotNet.NeuralNetworks.Layers.MaxPool3DLayer<T>.ReconcileShapeOnlyReso
 override AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.ReconcileShapeOnlyResolution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
 override AiDotNet.NeuralNetworks.Layers.PoolingLayer<T>.ReconcileShapeOnlyResolution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepEnded(bool succeeded) -> void
+static AiDotNet.AiModelBuilder<T, TInput, TOutput>.FromPretrainedAsync(string! modelId, AiDotNet.ModelLoading.HuggingFaceModelLoader<T>? hub = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.OnOptimizerStepStarting() -> void
+AiDotNet.Training.Memory.TrainingMemoryConfig.RetainLastStepGradients.get -> bool?
+AiDotNet.Training.Memory.TrainingMemoryConfig.RetainLastStepGradients.set -> void
+AiDotNet.Training.Memory.TrainingMemoryConfig.DropGpuActivationCacheEachStep.get -> bool
+AiDotNet.Training.Memory.TrainingMemoryConfig.DropGpuActivationCacheEachStep.set -> void
+AiDotNet.Training.Memory.TrainingMemoryConfig.Validate() -> void
+AiDotNet.Interfaces.ITensorDistillationStrategy<T>
+AiDotNet.Interfaces.ITensorDistillationStrategy<T>.SupportsTensorExecution.get -> bool
+AiDotNet.Interfaces.ITensorDistillationStrategy<T>.SupportsCompiledTrainingPlan.get -> bool
+AiDotNet.Interfaces.ITensorDistillationStrategy<T>.ComputeLossTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.KnowledgeDistillation.DistillationStrategyBase<T>.SupportsTensorExecution.get -> bool
+virtual AiDotNet.KnowledgeDistillation.DistillationStrategyBase<T>.SupportsCompiledTrainingPlan.get -> bool
+virtual AiDotNet.KnowledgeDistillation.DistillationStrategyBase<T>.ComputeLossTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.KnowledgeDistillation.DistillationLoss<T>.SupportsTensorExecution.get -> bool
+override AiDotNet.KnowledgeDistillation.DistillationLoss<T>.ComputeLossTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.SupportsTensorExecution.get -> bool
+override AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.SupportsCompiledTrainingPlan.get -> bool
+override AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ComputeLossTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ValidateSparseTargetsEachStep.get -> bool
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ValidateSparseTargetsEachStep.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ExtractTopKTargetsTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! TopProbabilities, AiDotNet.Tensors.LinearAlgebra.Tensor<int>! TopIndices)
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ComputeLossFromSparseTargetsTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! topProbabilities, AiDotNet.Tensors.LinearAlgebra.Tensor<int>! topIndices, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.KnowledgeDistillation.Strategies.HybridDistillationStrategy<T>.SupportsTensorExecution.get -> bool
+override AiDotNet.KnowledgeDistillation.Strategies.HybridDistillationStrategy<T>.SupportsCompiledTrainingPlan.get -> bool
+override AiDotNet.KnowledgeDistillation.Strategies.HybridDistillationStrategy<T>.ComputeLossTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.SupportsTensorExecution.get -> bool
+AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.SupportsCompiledTrainingPlan.get -> bool
+AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelIndices.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<int>?
+AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelIndices.set -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.QueryPreAttnScalar.get -> double?
+override AiDotNet.DistributedTraining.DDPModel<T, TInput, TOutput>.GatherFullParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

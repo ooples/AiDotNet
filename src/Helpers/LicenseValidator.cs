@@ -27,32 +27,43 @@ namespace AiDotNet.Helpers;
 /// </remarks>
 internal sealed class LicenseValidator
 {
+    private static readonly TimeSpan OnlineCacheLifetime = TimeSpan.FromHours(1);
     private readonly AiDotNetLicenseKey _licenseKey;
-    private LicenseValidationResult? _cached;
-    private readonly object _cacheLock = new();
+    private readonly Func<DateTimeOffset> _utcNow;
+    private readonly System.Threading.SemaphoreSlim _validationGate = new(1, 1);
+    private volatile LicenseValidationResult? _cached;
+    private LicenseValidationResult? _lastOnline;
+    private DateTimeOffset _onlineCheckedAt;
+    private string? _lastServerUrl;
+    private bool _hasLocalResult;
+    private int _outageGeneration;
+    private string? _lastUnavailableEndpoint;
 
 #if !AIDN_LEGACY_TFM
     private static readonly System.Net.Http.HttpClient SharedHttpClient =
         LicensingHttp.CreateHttpClient(TimeSpan.FromSeconds(15));
+    private readonly System.Net.Http.HttpClient _httpClient = SharedHttpClient;
+
+    internal LicenseValidator(AiDotNetLicenseKey licenseKey, Func<DateTimeOffset> utcNow,
+        System.Net.Http.HttpClient httpClient) : this(licenseKey, utcNow)
+    {
+        _httpClient = httpClient;
+    }
 #endif
 
     /// <summary>
     /// Gets the most recent cached validation result, or null if no validation has been performed.
     /// </summary>
-    internal LicenseValidationResult? CachedResult
+    internal LicenseValidationResult? CachedResult => _cached;
+
+    public LicenseValidator(AiDotNetLicenseKey licenseKey) : this(licenseKey, () => DateTimeOffset.UtcNow)
     {
-        get
-        {
-            lock (_cacheLock)
-            {
-                return _cached;
-            }
-        }
     }
 
-    public LicenseValidator(AiDotNetLicenseKey licenseKey)
+    internal LicenseValidator(AiDotNetLicenseKey licenseKey, Func<DateTimeOffset> utcNow)
     {
         _licenseKey = licenseKey ?? throw new ArgumentNullException(nameof(licenseKey));
+        _utcNow = utcNow;
     }
 
     /// <summary>
@@ -63,197 +74,158 @@ internal sealed class LicenseValidator
     /// <returns>A <see cref="LicenseValidationResult"/> describing the current key status.</returns>
     public LicenseValidationResult Validate()
     {
-        // Determine validation strategy based on key format and server configuration:
-        // - ServerUrl explicitly "" → offline-only (premium keys with HMAC signatures)
-        // - ServerUrl null → use the LicensingEndpoints hosts (primary, then legacy fallback)
-        // - ServerUrl set → use custom URL for online validation
-        //
-        // Key format determines offline eligibility:
-        // - aidn.{id}.{sig} → signed key, eligible for offline HMAC validation (premium)
-        // - AIDN-*-{hex}    → server-validated key, requires online validation (community/CI)
-
-        bool explicitOfflineOnly = _licenseKey.ServerUrl is not null
-            && _licenseKey.ServerUrl.Trim().Length == 0;
-
-        // A signed key (aidn.{id}.{sig}) can be verified LOCALLY by HMAC — but ONLY when this build
-        // actually embeds the official build key (the HMAC secret). When it does, validate the signature
-        // offline and skip the network entirely: this removes the blocking online round-trip (up to the
-        // 15s HttpClient timeout when the license server is slow/unreachable) at model-save time WITHOUT
-        // weakening security — a forged signature fails the constant-time HMAC compare in ValidateOffline().
-        // When the build key is ABSENT we must NOT accept an unverifiable signature offline (ValidateOffline
-        // would otherwise fail open), so such keys still go ONLINE, where the server is the source of truth.
-        // explicitOfflineOnly remains its own deliberate air-gapped opt-in.
-        bool buildKeyEmbedded = BuildKeyProvider.GetBuildKey().Length > 0;
-        // Only the DEFAULT server config (ServerUrl == null) opportunistically validates a signed key
-        // offline; if the caller set an explicit custom ServerUrl they want online validation (e.g. for
-        // revocation), so respect it. ServerUrl == "" is the explicit offline-only opt-in handled above.
-        bool serverUrlIsDefault = _licenseKey.ServerUrl is null;
-        // A key can be verified offline when this build embeds the matching verifier material:
-        //   v1 (aidn.{id}.{sig})   → the symmetric HMAC build key
-        //   v2 (aidn2.{claims}.{sig}) → an embedded PUBLIC signing key (asymmetric; strictly stronger —
-        //       the public key is worthless to a forger, so it is safe to ship). exp bounds offline use.
-        bool v1Verifiable = IsSignedKeyFormat(_licenseKey.Key) && buildKeyEmbedded;
-        // Opportunistic offline validation for a v2 token requires this build to embed the public key
-        // matching THIS token's kid — not merely "some" key. A token signed with a newer/rotated kid
-        // this build doesn't carry falls through to ONLINE validation (server is the source of truth)
-        // instead of being rejected offline. Explicit offline-only mode is unaffected (still fails closed).
-        bool v2Verifiable = AsymmetricLicenseVerifier.TryGetKid(_licenseKey.Key, out string v2Kid)
-            && LicensePublicKeyProvider.TryGetPublicKey(v2Kid, out _);
-        bool useOfflineValidation = explicitOfflineOnly
-            || (serverUrlIsDefault && (v1Verifiable || v2Verifiable));
-
-        if (useOfflineValidation)
-        {
-            // Explicit offline mode — only HMAC-signed keys (aidn.{id}.{sig}) are
-            // accepted. Server-validated keys (AIDN-PROD-*, AIDN-DEV-*, etc.) MUST
-            // go through online validation against the license server because they
-            // carry no cryptographic signature the SDK can verify locally — the
-            // server is the only source of truth for their valid-vs-revoked status.
-            //
-            // Previously the offline path ALSO accepted AIDN-* keys (treated them
-            // as "valid format" and returned LicenseKeyStatus.Active without any
-            // cryptographic check), which is the security gap PR #1256 review
-            // flagged: anyone who guessed/forged a well-formed AIDN-PROD-* key
-            // would be granted Active status indefinitely in offline-only mode.
-            //
-            // Future work: add Ed25519-signed AIDN-{ENV}-{TIER}-{V}-{ID}-{SIG}
-            // format that CAN be validated offline against a SDK-shipped public
-            // key. Until that lands, AIDN-* keys are server-only.
-            if (!IsOfflineVerifiableKeyFormat(_licenseKey.Key))
-            {
-                // Cache the rejection so the sync path matches ValidateAsync()
-                // (line ~461) and CachedResult is non-null after the first call.
-                // Without this, repeated Validate() calls allocate a fresh
-                // Invalid result each time and CachedResult stays null even
-                // though we've already decided this key can't validate.
-                lock (_cacheLock)
-                {
-                    if (_cached is not null) return _cached;
-                    var rejected = new LicenseValidationResult(
-                        LicenseKeyStatus.Invalid,
-                        message: "Offline-only mode requires a signed license key (aidn2.{claims}.{signature} " +
-                                 "asymmetric format, or legacy aidn.{id}.{signature}). " +
-                                 "Server-validated keys (AIDN-PROD-*, AIDN-DEV-*) require online validation — set ServerUrl " +
-                                 "to null (default endpoint) or to a custom URL. To enable air-gapped operation, " +
-                                 "request a signed license key from support.");
-                    _cached = rejected;
-                    return rejected;
-                }
-            }
-
-            // Return the cached result on repeat calls so reference equality holds —
-            // tests (and consumers) rely on Assert.Same(result1, result2) to
-            // distinguish "fresh validation" from "cache hit".
-            lock (_cacheLock)
-            {
-                if (_cached is not null) return _cached;
-            }
-
-            var offlineResult = ValidateOffline();
-            lock (_cacheLock)
-            {
-                // Double-checked locking: another thread may have populated the
-                // cache while we were validating. Honour their instance to keep
-                // reference equality stable across concurrent first calls.
-                _cached ??= offlineResult;
-                return _cached;
-            }
-        }
-
-        // Check cache: if still within the grace period, return cached result
-        lock (_cacheLock)
-        {
-            if (_cached is not null &&
-                _cached.Status == LicenseKeyStatus.Active &&
-                _cached.ValidatedAt + _licenseKey.OfflineGracePeriod > DateTimeOffset.UtcNow)
-            {
-                return _cached;
-            }
-        }
-
-        // Attempt online validation
+        int previousOutage = System.Threading.Volatile.Read(ref _outageGeneration);
+        _validationGate.Wait();
         try
         {
-            var result = ValidateOnline();
-            lock (_cacheLock)
+            string? serverUrl = _licenseKey.ServerUrl;
+            var local = TryValidateLocally(serverUrl);
+            if (local is not null) return local;
+
+            string endpoint = serverUrl ?? DefaultEndpointsKey;
+            if (previousOutage != _outageGeneration && _lastUnavailableEndpoint == endpoint)
+                return AfterUnavailable();
+            var observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
+            LicenseValidationResult response;
+            try
             {
-                _cached = result;
+                response = ValidateOnline(endpoint);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning("LicenseValidator: online validation failed: " + ex.Message);
+                return RecordOutage(endpoint);
             }
 
-            // Record a machine-bound attestation of this SUCCESSFUL online validation so the persistence gate can
-            // safely honour a later ValidationPending (server unreachable) without opening a "block the server →
-            // free forever" bypass. Best-effort; never affects the returned result.
-            if (result.Status == LicenseKeyStatus.Active)
-            {
-                OnlineValidationAttestation.Record(_licenseKey.Key);
-
-                // v2 hybrid: off the hot path (background, throttled), refresh the signed CRL and mint a
-                // fresh machine-bound offline aidn2 token, so this key keeps working — with correct caps and
-                // still revocable — the next time the server is unreachable. Never blocks this result.
-                OnlineLicenseServices.RefreshInBackground(
-                    ResolveValidateUrls(), _licenseKey.Key, GetMachineIdHash());
-            }
-
-            return result;
+            return AfterOnline(response, endpoint, observedRevocation);
         }
-        catch (Exception ex)
+        finally
         {
-            System.Diagnostics.Trace.TraceWarning(
-                "LicenseValidator: online validation failed: " + ex.GetType().Name + ": " + ex.Message);
-
-            // Network failure: check if we have a valid cached result within grace period
-            lock (_cacheLock)
-            {
-                if (_cached is not null &&
-                    _cached.ValidatedAt + _licenseKey.OfflineGracePeriod > DateTimeOffset.UtcNow)
-                {
-                    return _cached;
-                }
-            }
-
-            // Server unreachable with no fresh in-memory result (e.g. a freshly-started offline process): a
-            // cached, machine-bound offline aidn2 token minted during an earlier successful online validation
-            // lets this AIDN-* key keep working offline WITH its correct capabilities, rather than degrading to
-            // a capability-less ValidationPending grace. Verified locally by AsymmetricLicenseVerifier, so it
-            // only grants when genuinely valid (signature + exp + machine-lock + not CRL-revoked).
-            var offlineToken = OnlineLicenseServices.TryValidateCachedOfflineToken(_licenseKey.Key);
-            if (offlineToken is not null)
-            {
-                lock (_cacheLock)
-                {
-                    _cached = offlineToken;
-                }
-
-                return offlineToken;
-            }
-
-            // No valid cache — if we have a stale cached result, return expired status
-            lock (_cacheLock)
-            {
-                if (_cached is not null)
-                {
-                    // Had a previously valid key but it's now past grace period
-                    var expired = new LicenseValidationResult(
-                        LicenseKeyStatus.Expired,
-                        tier: _cached.Tier,
-                        message: "License server unreachable and grace period exceeded.");
-                    _cached = expired;
-                    return expired;
-                }
-            }
-
-            // Never validated before — return pending for initial grace window only
-            var pending = new LicenseValidationResult(
-                LicenseKeyStatus.ValidationPending,
-                message: "License server unreachable. Initial validation pending.");
-
-            lock (_cacheLock)
-            {
-                _cached = pending;
-            }
-
-            return pending;
+            _validationGate.Release();
         }
+    }
+
+    private LicenseValidationResult? TryValidateLocally(string? serverUrl)
+    {
+        if (!string.Equals(_lastServerUrl, serverUrl, StringComparison.Ordinal))
+        {
+            _lastServerUrl = serverUrl;
+            _lastOnline = null;
+            _cached = null;
+            _hasLocalResult = false;
+        }
+
+        bool asymmetric = AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(_licenseKey.Key);
+        bool offline = serverUrl is not null
+            ? serverUrl.Trim().Length == 0
+            : (IsSignedKeyFormat(_licenseKey.Key) && BuildKeyProvider.GetBuildKey().Length > 0)
+                || (AsymmetricLicenseVerifier.TryGetKid(_licenseKey.Key, out string kid)
+                    && LicensePublicKeyProvider.TryGetPublicKey(kid, out _));
+        if (offline)
+        {
+            if (OnlineLicenseServices.HasRecordedRevocation(_licenseKey.Key))
+            {
+                _hasLocalResult = false;
+                return _cached = OnlineLicenseServices.RecordedRevocation();
+            }
+            // A signed v2 token's expiry, scope and signed revocation list can change between calls.
+            if (!asymmetric && _hasLocalResult) return _cached;
+            _hasLocalResult = true;
+            return _cached = IsOfflineVerifiableKeyFormat(_licenseKey.Key)
+                ? ValidateOffline()
+                : new LicenseValidationResult(LicenseKeyStatus.Invalid,
+                    message: "Offline-only mode requires a signed license key (aidn2.{claims}.{signature} " +
+                             "asymmetric format, or legacy aidn.{id}.{signature}). Server-validated keys require online validation.");
+        }
+
+        _hasLocalResult = false;
+        // Preserve shorter caller-specified windows, including zero (always revalidate).
+        var window = _licenseKey.OfflineGracePeriod < OnlineCacheLifetime ? _licenseKey.OfflineGracePeriod : OnlineCacheLifetime;
+        return TryReuseOnlineSuccess(window);
+    }
+
+    private LicenseValidationResult? TryReuseOnlineSuccess(TimeSpan window)
+    {
+        if (_lastOnline?.Status != LicenseKeyStatus.Active) return null;
+        var now = _utcNow();
+        var age = now - _onlineCheckedAt;
+        if (age < TimeSpan.Zero || age >= window) return null;
+
+        if (OnlineLicenseServices.HasRecordedRevocation(_licenseKey.Key))
+            return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
+        return _cached = GetSignedDenial(now) ?? _lastOnline;
+    }
+
+    private LicenseValidationResult? GetSignedDenial(DateTimeOffset now)
+    {
+        // An explicit endpoint can validate a signed token online. Its cached answer is still
+        // subject to any expiry or signed revocation that this build can independently verify.
+        if (AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(_licenseKey.Key))
+        {
+            var signed = AsymmetricLicenseVerifier.Verify(_licenseKey.Key, now);
+            if (signed.Status is LicenseKeyStatus.Revoked or LicenseKeyStatus.Expired)
+                return signed;
+        }
+
+        return null;
+    }
+
+    private LicenseValidationResult AfterOnline(LicenseValidationResult result, string endpoint, (string? Memory, string? Durable) observedRevocation)
+    {
+        if (result.Status == LicenseKeyStatus.ValidationPending)
+            return RecordOutage(endpoint, result);
+
+        _lastUnavailableEndpoint = null;
+        _onlineCheckedAt = _utcNow();
+        if (result.Status == LicenseKeyStatus.Active)
+        {
+            var signedDenial = GetSignedDenial(_onlineCheckedAt);
+            if (signedDenial is not null) return _cached = _lastOnline = signedDenial;
+            if (!OnlineLicenseServices.TryClearRevocation(_licenseKey.Key, observedRevocation))
+                return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
+            // A revocation recorded after the clear above (for example by a concurrent validation) wins.
+            if (!OnlineValidationAttestation.RecordUnlessRevoked(_licenseKey.Key))
+                return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
+            OnlineLicenseServices.RefreshInBackground(ResolveValidateUrls(), _licenseKey.Key, GetMachineIdHash());
+        }
+        else if (result.Status == LicenseKeyStatus.Revoked)
+        {
+            if (!OnlineLicenseServices.RecordRevocation(_licenseKey.Key))
+                result = new LicenseValidationResult(LicenseKeyStatus.Revoked,
+                    message: "License revoked; durable offline revocation is incomplete. Check license-cache permissions.");
+        }
+
+        return _cached = _lastOnline = result;
+    }
+
+    private LicenseValidationResult RecordOutage(string endpoint, LicenseValidationResult? pending = null)
+    {
+        _lastUnavailableEndpoint = endpoint;
+        System.Threading.Interlocked.Increment(ref _outageGeneration);
+        return AfterUnavailable(pending);
+    }
+
+    private LicenseValidationResult AfterUnavailable(LicenseValidationResult? pending = null)
+    {
+        var signedDenial = GetSignedDenial(_utcNow());
+        if (signedDenial is not null) return _cached = signedDenial;
+        if (_lastOnline is not null && _lastOnline.Status != LicenseKeyStatus.Active)
+            return _cached = _lastOnline;
+
+        var token = OnlineLicenseServices.TryValidateCachedOfflineToken(_licenseKey.Key);
+        if (token?.Status == LicenseKeyStatus.Revoked)
+            return _cached = token;
+
+        var grace = TryReuseOnlineSuccess(_licenseKey.OfflineGracePeriod);
+        if (grace is not null) return grace;
+
+        if (token is not null) return _cached = token;
+        if (_lastOnline is not null || _cached?.Status == LicenseKeyStatus.Active || _cached?.Status == LicenseKeyStatus.Expired)
+            return _cached = new LicenseValidationResult(LicenseKeyStatus.Expired, tier: _cached?.Tier,
+                message: "License server unreachable and grace period exceeded.");
+
+        return _cached = pending ?? new LicenseValidationResult(LicenseKeyStatus.ValidationPending,
+            message: "License server unreachable. Initial validation pending.");
     }
 
     /// <summary>
@@ -276,7 +248,7 @@ internal sealed class LicenseValidator
         // (bad signature, unknown kid, no embedded public key, expired).
         if (AsymmetricLicenseVerifier.IsAsymmetricKeyFormat(_licenseKey.Key))
         {
-            return AsymmetricLicenseVerifier.Verify(_licenseKey.Key, DateTimeOffset.UtcNow);
+            return AsymmetricLicenseVerifier.Verify(_licenseKey.Key, _utcNow());
         }
 
         // Legacy v1 (aidn.{id}.{signature}) symmetric-HMAC path below (deprecated, back-compat only).
@@ -492,6 +464,9 @@ internal sealed class LicenseValidator
         return result == 0;
     }
 
+    // The outage-tracking identity of the default hosts (no ServerUrl): every host of LicensingEndpoints, in order.
+    private static string DefaultEndpointsKey => string.Join(" | ", LicensingEndpoints.ValidateLicenseUrls());
+
     /// <summary>
     /// The validate-license URLs to try, in order: the caller's explicit <see cref="AiDotNetLicenseKey.ServerUrl"/>
     /// alone (no fallback), or the <see cref="LicensingEndpoints"/> hosts.
@@ -502,18 +477,20 @@ internal sealed class LicenseValidator
         return custom is not null ? new[] { custom } : LicensingEndpoints.ValidateLicenseUrls();
     }
 
-    private LicenseValidationResult ValidateOnline()
+    // endpoint is the outage-tracking identity (Validate); the request goes to ResolveValidateUrls().
+    private LicenseValidationResult ValidateOnline(string endpoint)
     {
         var requestBody = BuildRequestBody();
         string json = JsonConvert.SerializeObject(requestBody);
 
         // A definitive primary answer (2xx/4xx) is returned as-is; only a transport failure or 5xx moves on to
-        // the next host. The final host's exception propagates to Validate()'s offline/cached handling.
+        // the next host. The final host's exception propagates to Validate()'s outage handling.
         var response = LicensingHttp.SendWithFallback(ResolveValidateUrls(), url => PostJson(url, json));
         return ParseResponse(response.Body, response.StatusCode);
     }
 
-    private static LicensingHttpResponse PostJson(string url, string json)
+    // The client: a test's LicensingHttp override, else this validator's (an injected one, or the shared one).
+    private LicensingHttpResponse PostJson(string url, string json)
     {
         var client = LicensingHttp.OverrideClient;
 #if AIDN_LEGACY_TFM
@@ -522,7 +499,7 @@ internal sealed class LicenseValidator
             return LicensingHttp.SendWebClient(TimeSpan.FromSeconds(15), "POST", url, json);
         }
 #else
-        client ??= SharedHttpClient;
+        client ??= _httpClient;
 #endif
         return LicensingHttp.Send(client, System.Net.Http.HttpMethod.Post, url, json);
     }
@@ -596,11 +573,11 @@ internal sealed class LicenseValidator
 
 #if !AIDN_LEGACY_TFM
     private async System.Threading.Tasks.Task<LicenseValidationResult> ValidateOnlineAsync(
-        System.Threading.CancellationToken cancellationToken = default)
+        string endpoint, System.Threading.CancellationToken cancellationToken)
     {
         var requestBody = BuildRequestBody();
         string json = JsonConvert.SerializeObject(requestBody);
-        var client = LicensingHttp.OverrideClient ?? SharedHttpClient;
+        var client = LicensingHttp.OverrideClient ?? _httpClient;
         var response = await LicensingHttp.SendWithFallbackAsync(
             ResolveValidateUrls(),
             (url, ct) => LicensingHttp.SendAsync(client, System.Net.Http.HttpMethod.Post, url, json, null, ct),
@@ -616,99 +593,37 @@ internal sealed class LicenseValidator
     public async System.Threading.Tasks.Task<LicenseValidationResult> ValidateAsync(
         System.Threading.CancellationToken cancellationToken = default)
     {
-        // Offline validation path — mirrors Validate(): taken for explicit offline-only mode
-        // (ServerUrl=="") OR for a signed key when this build embeds the build key (so the HMAC signature
-        // is verifiable locally). A signed key WITHOUT an embedded build key falls through to online
-        // validation (the server is the source of truth) — it is never accepted unverified. AIDN-*
-        // server-validated keys always require online validation. ValidateOffline() itself fails closed.
-        bool explicitOfflineOnly = _licenseKey.ServerUrl is not null && _licenseKey.ServerUrl.Trim().Length == 0;
-        bool buildKeyEmbedded = BuildKeyProvider.GetBuildKey().Length > 0;
-        bool serverUrlIsDefault = _licenseKey.ServerUrl is null;
-        bool v1Verifiable = IsSignedKeyFormat(_licenseKey.Key) && buildKeyEmbedded;
-        // Same kid-match routing as the sync path: only validate a v2 token offline when this build
-        // embeds the public key for the token's kid; otherwise fall through to online validation.
-        bool v2Verifiable = AsymmetricLicenseVerifier.TryGetKid(_licenseKey.Key, out string v2Kid)
-            && LicensePublicKeyProvider.TryGetPublicKey(v2Kid, out _);
-        if (explicitOfflineOnly || (serverUrlIsDefault && (v1Verifiable || v2Verifiable)))
-        {
-            if (!IsOfflineVerifiableKeyFormat(_licenseKey.Key))
-            {
-                var rejected = new LicenseValidationResult(
-                    LicenseKeyStatus.Invalid,
-                    message: "Offline-only mode requires a signed license key (aidn2.{claims}.{signature} " +
-                             "asymmetric format, or legacy aidn.{id}.{signature}). " +
-                             "Server-validated keys (AIDN-PROD-*) require online validation.");
-                lock (_cacheLock) { _cached = rejected; }
-                return rejected;
-            }
-            var offlineResult = ValidateOffline();
-            lock (_cacheLock) { _cached = offlineResult; }
-            return offlineResult;
-        }
-
-        lock (_cacheLock)
-        {
-            if (_cached is not null &&
-                _cached.Status == LicenseKeyStatus.Active &&
-                _cached.ValidatedAt + _licenseKey.OfflineGracePeriod > DateTimeOffset.UtcNow)
-            {
-                return _cached;
-            }
-        }
-
+        int previousOutage = System.Threading.Volatile.Read(ref _outageGeneration);
+        await _validationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var result = await ValidateOnlineAsync(cancellationToken).ConfigureAwait(false);
-            lock (_cacheLock) { _cached = result; }
-            if (result.Status == LicenseKeyStatus.Active)
+            string? serverUrl = _licenseKey.ServerUrl;
+            var local = TryValidateLocally(serverUrl);
+            if (local is not null) return local;
+
+            string endpoint = serverUrl ?? DefaultEndpointsKey;
+            if (previousOutage != _outageGeneration && _lastUnavailableEndpoint == endpoint)
+                return AfterUnavailable();
+            var observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
+            LicenseValidationResult response;
+            try
             {
-                OnlineValidationAttestation.Record(_licenseKey.Key);
-                OnlineLicenseServices.RefreshInBackground(
-                    ResolveValidateUrls(), _licenseKey.Key, GetMachineIdHash());
+                response = await ValidateOnlineAsync(endpoint, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                System.Diagnostics.Trace.TraceWarning("LicenseValidator: online validation failed: " + ex.Message);
+                return RecordOutage(endpoint);
             }
 
-            return result;
+            return AfterOnline(response, endpoint, observedRevocation);
         }
-        catch
+        finally
         {
-            lock (_cacheLock)
-            {
-                if (_cached is not null &&
-                    _cached.ValidatedAt + _licenseKey.OfflineGracePeriod > DateTimeOffset.UtcNow)
-                {
-                    return _cached;
-                }
-            }
-
-            // Offline fallback to a cached machine-bound aidn2 token (see the sync Validate() for rationale).
-            var offlineToken = OnlineLicenseServices.TryValidateCachedOfflineToken(_licenseKey.Key);
-            if (offlineToken is not null)
-            {
-                lock (_cacheLock) { _cached = offlineToken; }
-                return offlineToken;
-            }
-
-            lock (_cacheLock)
-            {
-                if (_cached is not null)
-                {
-                    var expired = new LicenseValidationResult(
-                        LicenseKeyStatus.Expired, tier: _cached.Tier,
-                        message: "License server unreachable and grace period exceeded.");
-                    _cached = expired;
-                    return expired;
-                }
-            }
-
-            var pending = new LicenseValidationResult(
-                LicenseKeyStatus.ValidationPending,
-                message: "License server unreachable. Initial validation pending.");
-            lock (_cacheLock) { _cached = pending; }
-            return pending;
+            _validationGate.Release();
         }
     }
 #endif
-
 
     /// <summary>
     /// Parses the JSON response from the Supabase Edge Function validate-license endpoint.

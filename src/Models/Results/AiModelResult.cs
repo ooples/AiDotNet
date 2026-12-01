@@ -288,7 +288,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </para>
     /// </remarks>
     [JsonProperty]
-    internal OptimizationResult<T, TInput, TOutput> OptimizationResult { get; private set; } = new();
+    internal OptimizationResult<T, TInput, TOutput> OptimizationResult { get; private set; }
 
     /// <summary>
     /// Gets or sets the preprocessing information for data transformation.
@@ -371,7 +371,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </para>
     /// </remarks>
     [JsonProperty]
-    internal ModelMetadata<T> ModelMetaData { get; private set; } = new();
+    internal ModelMetadata<T> ModelMetaData { get; private set; }
 
     /// <summary>
     /// Gets or sets the bias detector used for ethical AI evaluation.
@@ -1926,6 +1926,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     internal AiModelResult()
     {
+        OptimizationResult = new();
+        ModelMetaData = new();
     }
 
     /// <summary>

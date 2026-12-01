@@ -164,9 +164,10 @@ public static class ModelLoader
             }
         }
 
-        // Wrap in InternalOperation so that Deserialize() guard does not
-        // double-count (LoadEncrypted is already a guarded path)
+        // The persistence check already ran. The registry created the deserialization target,
+        // so a network restores its saved architecture along with its fitted layers.
         using (ModelPersistenceGuard.InternalOperation())
+        using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
         {
             model.Deserialize(payload);
         }
@@ -301,8 +302,8 @@ public static class ModelLoader
             throw new FileNotFoundException($"Model file not found: {filePath}", filePath);
         }
 
-        byte[] data = File.ReadAllBytes(filePath);
-        return ModelFileHeader.ReadHeader(data);
+        using var stream = File.OpenRead(filePath);
+        return ModelFileHeader.ReadHeaderFromStream(stream);
     }
 
     /// <summary>

@@ -227,6 +227,29 @@ public class PaperOptimizerDefaultsTests
     }
 
     [Fact]
+    public void CosineSchedule_UsesTheLearningRateScaledToTheConfiguredBatch()
+    {
+        var recipe = new PaperOptimizerAttribute(OptimizerKind.Adam)
+        {
+            LearningRate = 0.0064,
+            ReferenceBatchSize = 4096,
+            Schedule = LearningRateSchedulerType.CosineAnnealing,
+            MinLearningRate = 0,
+        };
+        var model = new Mock<IFullModel<double, object, object>>().Object;
+
+        var optimizer = Assert.IsType<AdamOptimizer<double, object, object>>(
+            PaperOptimizerFactory.CreateFromRecipe(model, recipe));
+        var options = Assert.IsType<AdamOptimizerOptions<double, object, object>>(optimizer.GetOptions());
+        var scheduler = Assert.IsType<CosineAnnealingLRScheduler>(options.LearningRateScheduler);
+        double expected = recipe.LearningRate * options.BatchSize / recipe.ReferenceBatchSize;
+
+        Assert.Equal(expected, options.InitialLearningRate, precision: 12);
+        Assert.Equal(expected, scheduler.CurrentLearningRate, precision: 12);
+        Assert.Equal(expected, optimizer.GetCurrentLearningRate(), precision: 12);
+    }
+
+    [Fact]
     public void ExponentialSchedule_PreservesDeclaredMinimumLearningRate()
     {
         var recipe = new PaperOptimizerAttribute(OptimizerKind.Adam)

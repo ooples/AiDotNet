@@ -383,7 +383,7 @@ public sealed partial class StreamingTrainingConfigurationTests
                 model.SetParameters(initial.Clone());
                 models[rank] = model;
 
-                await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(optimizer)
                     .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
@@ -394,6 +394,11 @@ public sealed partial class StreamingTrainingConfigurationTests
                         configuration: new ShardingConfiguration<float>(backends[rank]))
                     .ConfigureStreamingTraining(StepOptions(steps))
                     .BuildAsync();
+                var returned = Assert.IsType<DDPModel<float, Tensor<float>, Tensor<float>>>(result.OptimizationResult!.BestSolution);
+                var snapshot = returned.GetParameters();
+                Assert.Equal(model.GetParameters().ToArray(), snapshot.ToArray());
+                snapshot[0] += 1;
+                Assert.Equal(model.GetParameters().ToArray(), returned.GetParameters().ToArray());
             })));
 
             // Each rank reads half of every global batch. Ranks that ignored the configuration would each train on

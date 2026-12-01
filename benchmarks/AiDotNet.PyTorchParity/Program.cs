@@ -157,6 +157,40 @@ if (args is ["--ddp-iris-cpu", var irisFixture, var irisOutput])
     return 0;
 }
 
+if (args is ["--ddp-ptb-cpu", var ptbDirectory])
+{
+    await LanguageModelDdpBenchmark.RunAsync(ptbDirectory, transformer: false);
+    return 0;
+}
+
+if (args is ["--ddp-wikitext-cpu", var wikiDirectory])
+{
+    await LanguageModelDdpBenchmark.RunAsync(wikiDirectory, transformer: true);
+    return 0;
+}
+
+if (args is [var rankWorkload, var corpusDirectory, var rankText, var portText, "--device", var rankDevice] &&
+    rankWorkload is "--ddp-ptb-rank" or "--ddp-wikitext-rank" && rankDevice is "cpu" or "cuda")
+{
+    if (!int.TryParse(rankText, out int gpuRank) || gpuRank is < 0 or > 1 ||
+        !int.TryParse(portText, out int port) || port is < 1 or > 65534)
+        throw new ArgumentException("Expected rank 0 or 1 and a TCP base port from 1 to 65534.");
+    await LanguageModelDdpBenchmark.RunAsync(corpusDirectory, rankWorkload == "--ddp-wikitext-rank", gpuRank, port, rankDevice == "cuda");
+    return 0;
+}
+
+if (args is ["--ddp-cifar-cpu", var cifarDirectory])
+{
+    await CifarDdpBenchmark.RunAsync(cifarDirectory);
+    return 0;
+}
+
+if (args is ["--ddp-cifar-cpu-probe", var cifarProbeDirectory])
+{
+    await CifarDdpBenchmark.ProbeAsync(cifarProbeDirectory);
+    return 0;
+}
+
 var benchOptions = BenchmarkOptions.Parse(args);
 if (benchOptions.LstmNumerics is not null)
 {

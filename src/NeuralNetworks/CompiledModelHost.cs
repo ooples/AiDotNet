@@ -46,6 +46,15 @@ namespace AiDotNet.NeuralNetworks;
 /// </remarks>
 internal sealed class CompiledModelHost<T> : IDisposable
 {
+    // Execute and ExecuteAsync return the plan's reusable final buffer. Give each caller
+    // independent storage, using the engine copy so resident GPU results can stay on device.
+    private static Tensor<T> CopyPlanOutput(Tensor<T> output)
+    {
+        var copy = new Tensor<T>(new T[output.Length], output._shape) { Layout = output.Layout };
+        AiDotNetEngine.Current.TensorCopy(output, copy);
+        return copy;
+    }
+
     /// <summary>
     /// Lazily-allocated Tensors-package compile cache. Keyed internally by input
     /// shape — recompiles automatically when shape changes. We wrap it with our
@@ -270,7 +279,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
             {
                 System.Threading.Interlocked.Increment(ref _hotPathHits);
                 hotPlan.SetInputs(new[] { input });
-                return hotPlan.Execute();
+                return CopyPlanOutput(hotPlan.Execute());
             }
             catch (ObjectDisposedException)
             {
@@ -411,12 +420,12 @@ internal sealed class CompiledModelHost<T> : IDisposable
                 {
                     rebindable.SetInputs(new[] { input });
                 }
-                var result = plan.Execute();
+                var result = CopyPlanOutput(plan.Execute());
 
                 // Capture this (plan, shape, version) as the hot-path target
                 // so subsequent calls with matching shape and version skip
                 // the entire slow path above. TryComputeShapeKey returns
-                // false for ranks > 4 or dims > 65535 — those callers stay
+                // false for shapes that cannot be packed exactly; those callers stay
                 // on the slow path (correct, just slower). The write order
                 // (ICompiledPlan? assignment last) makes the hot-path entry
                 // safe under volatile read: a concurrent reader either sees
@@ -584,7 +593,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
                 // baked, which is the whole point of the multi-input path.
                 var plan = cache.GetOrCompileInference(inputs, () => eagerForward());
                 _lastCompiledVersion = structureVersion;
-                var result = plan.Execute();
+                var result = CopyPlanOutput(plan.Execute());
                 System.Threading.Interlocked.Increment(ref _multiInputReplays);
                 return result;
             }
@@ -631,9 +640,8 @@ internal sealed class CompiledModelHost<T> : IDisposable
 
     /// <summary>
     /// Combined shape key over multiple inputs — folds each input's single-shape key
-    /// (see <see cref="TryComputeShapeKey"/>) into one value so distinct secondary-input
-    /// shapes never collide. Returns <c>false</c> (un-keyable) if any input's shape is
-    /// un-keyable (rank &gt; 4 or a dim &gt; 65535).
+    /// (see <see cref="TryComputeShapeKey"/>) into an order-sensitive hash. Returns
+    /// <c>false</c> if any component shape cannot be packed.
     /// </summary>
     private static bool TryComputeMultiShapeKey(Tensor<T>[] inputs, out long key)
     {
@@ -741,7 +749,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
                     // the cached plan's input buffer. See the matching
                     // comment in the sync Predict path.
                     (preloadedPlan ?? throw new InvalidOperationException("preloadedPlan is null where it is required.")).SetInputs(new[] { input });
-                    return await preloadedPlan.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+                    return CopyPlanOutput(await preloadedPlan.ExecuteAsync(cancellationToken).ConfigureAwait(false));
                 }
 
                 var symbolicShape = BuildSymbolicShape(concreteShape, _shapeMode);
@@ -764,7 +772,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
                 {
                     rebindable.SetInputs(new[] { input });
                 }
-                return await plan.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+                return CopyPlanOutput(await plan.ExecuteAsync(cancellationToken).ConfigureAwait(false));
             }
             catch (System.OperationCanceledException)
             {
@@ -979,7 +987,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
         {
             // VALUE-STABLE REPLAY: see comment in Predict above.
             (plan ?? throw new InvalidOperationException("plan is null where it is required.")).SetInputs(new[] { currentInput });
-            result = plan.Execute();
+            result = CopyPlanOutput(plan.Execute());
             // Capture this plan as the hot-path target too — the disk-cache
             // early-return path is also amortisable across calls. Without
             // this, every call falls through TryGetDiskCachedPlan's
@@ -1134,14 +1142,16 @@ internal sealed class CompiledModelHost<T> : IDisposable
         key = 0;
         if (shape is null || shape.Length == 0 || shape.Length > 4)
             return false;
+        // The highest nonzero 16-bit lane identifies the rank. A trailing zero
+        // would alias a lower rank, so leave that empty shape to the full cache.
+        if (shape[shape.Length - 1] == 0)
+            return false;
         for (int i = 0; i < shape.Length; i++)
         {
             int dim = shape[i];
             if (dim < 0 || dim > 0xFFFF) return false;
             key |= ((long)dim) << (i * 16);
         }
-        // Encode rank in the top byte so [1,4,1] never collides with [1,4].
-        key |= ((long)shape.Length) << 56;
         return true;
     }
 

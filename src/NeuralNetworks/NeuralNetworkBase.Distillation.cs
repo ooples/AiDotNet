@@ -1,0 +1,142 @@
+using System;
+using AiDotNet.Interfaces;
+using AiDotNet.KnowledgeDistillation;
+using AiDotNet.Tensors.LinearAlgebra;
+
+namespace AiDotNet.NeuralNetworks;
+
+public abstract partial class NeuralNetworkBase<T>
+{
+    private object? _activeDistillationObjectiveIdentity;
+    private int _currentDistillationCompiledSteps;
+    private int _currentDistillationEagerSteps;
+
+    /// <summary>
+    /// Gets the observed execution route for the current or most recently completed distillation training session
+    /// (<c>"compiled_plan"</c>, <c>"eager_tape"</c>, <c>"mixed"</c>, or <c>"none"</c>), preserved across
+    /// <see cref="EndDistillationTrainingSession"/> resets.
+    /// </summary>
+    internal string LastDistillationExecutionRoute { get; private set; } = "none";
+
+    private void RecordDistillationStepExecutionRoute(bool usedCompiledPlan)
+    {
+        if (usedCompiledPlan)
+        {
+            _currentDistillationCompiledSteps++;
+        }
+        else
+        {
+            _currentDistillationEagerSteps++;
+        }
+
+        LastDistillationExecutionRoute = (_currentDistillationCompiledSteps, _currentDistillationEagerSteps) switch
+        {
+            (> 0, 0) => "compiled_plan",
+            (0, > 0) => "eager_tape",
+            (> 0, > 0) => "mixed",
+            _ => "none",
+        };
+    }
+
+    /// <summary>
+    /// Executes one teacher-student distillation mini-batch step through the network's full training funnel
+    /// (compiled <c>GraphMode</c> fused plan when the distillation strategy supports tensor execution, eager reverse-mode tape,
+    /// gradient checkpointing with segment streaming flush, or configured <see cref="ICreditRule{T}"/>) while stepping
+    /// the supplied <see cref="IGradientBasedOptimizer{T, TInput, TOutput}"/> directly on device, returning the step's scalar loss.
+    /// </summary>
+    private T TrainDistillationBatchCore(
+        Tensor<T> input,
+        Tensor<T> teacherOutput,
+        LossFunctions.LossFunctionBase<T> distillationLoss,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (teacherOutput is null) throw new ArgumentNullException(nameof(teacherOutput));
+        if (distillationLoss is null) throw new ArgumentNullException(nameof(distillationLoss));
+
+        bool objectiveChanged = !ReferenceEquals(_activeDistillationObjectiveIdentity, distillationLoss);
+        if (objectiveChanged)
+        {
+            _currentDistillationCompiledSteps = 0;
+            _currentDistillationEagerSteps = 0;
+        }
+
+        bool supportsCompiledPlan = true;
+        bool layoutChanged = false;
+        bool enteredPreparedScope = false;
+        if (distillationLoss is DistillationLossAdapter<T> kdAdapter)
+        {
+            supportsCompiledPlan = kdAdapter.SupportsCompiledTrainingPlan;
+            if (supportsCompiledPlan)
+            {
+                layoutChanged = kdAdapter.PreparePersistentStepInputs(teacherOutput);
+                kdAdapter.EnterPreparedStepScope();
+                enteredPreparedScope = true;
+            }
+        }
+        else if (distillationLoss.ReadsTargetOnHost)
+        {
+            supportsCompiledPlan = false;
+        }
+
+        if (objectiveChanged || layoutChanged)
+        {
+            if (FusedSession.IsCommitted || _activeDistillationObjectiveIdentity is not null || layoutChanged)
+            {
+                FusedSession.Reset(stickyDisable: false);
+            }
+            _activeDistillationObjectiveIdentity = distillationLoss;
+        }
+
+        var previousLoss = LossFunction;
+        bool previousFusedDisabled = IsFusedTrainingDisabled;
+        try
+        {
+            LossFunction = distillationLoss;
+            if (!supportsCompiledPlan)
+            {
+                IsFusedTrainingDisabled = true;
+            }
+
+            TrainWithTape(input, teacherOutput, optimizer);
+            RecordDistillationStepExecutionRoute(FusedSession.IsCommitted);
+            return GetLastLoss();
+        }
+        finally
+        {
+            if (enteredPreparedScope && distillationLoss is DistillationLossAdapter<T> activeAdapter)
+            {
+                activeAdapter.ExitPreparedStepScope();
+            }
+
+            LossFunction = previousLoss;
+            if (!supportsCompiledPlan)
+            {
+                IsFusedTrainingDisabled = previousFusedDisabled;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Releases any compiled training plan bound to a temporary <see cref="DistillationLossAdapter{T}"/> once a distillation
+    /// training run finishes, ensuring subsequent standard <see cref="Train"/> calls trace against the model's primary loss function.
+    /// </summary>
+    internal void EndDistillationTrainingSession()
+    {
+        if (_activeDistillationObjectiveIdentity is null)
+            return;
+
+        if (_activeDistillationObjectiveIdentity is DistillationLossAdapter<T> adapter)
+        {
+            adapter.ResetCompiledState();
+        }
+
+        _currentDistillationCompiledSteps = 0;
+        _currentDistillationEagerSteps = 0;
+        _activeDistillationObjectiveIdentity = null;
+        if (!ReferenceEquals(LossFunction, _activeDistillationObjectiveIdentity))
+        {
+            FusedSession.Reset(stickyDisable: false);
+        }
+    }
+}

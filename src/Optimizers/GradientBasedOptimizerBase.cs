@@ -497,10 +497,355 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// Marks <paramref name="gradients"/> as already clipped for the upcoming <see cref="Step(TapeStepContext{T})"/>
     /// call without re-running the optimizer's own clipping pass.
     /// </summary>
-    internal void MarkGradientsClippedAhead(Dictionary<Tensor<T>, Tensor<T>> gradients, double? postClipNormSq = null)
+    internal void MarkGradientsClippedAhead(
+        Dictionary<Tensor<T>, Tensor<T>> gradients,
+        double? postClipNormSq = null,
+        double? preClipNormSq = null)
     {
         _gradientsClippedAhead = gradients;
         _clippedAheadNormSq = postClipNormSq;
+        _clippedAheadPreClipNormSq = preClipNormSq;
+    }
+
+    /// <summary>
+    /// Gets whether this optimizer requires replacing standalone layer parameter tensors with offset-sliced views
+    /// into a contiguous <c>ParameterBuffer&lt;T&gt;</c>. False for first-order optimizers so standalone parameter
+    /// tensors keep <c>CoversWholeVector == true</c> (<c>_storageOffset == 0</c>) for device residency and SIMD paths.
+    /// </summary>
+    internal virtual bool RequiresFlatParameterBuffer => false;
+
+    /// <summary>
+    /// Gets whether this optimizer can execute incremental per-segment batches within a single logical step
+    /// during two-pass checkpointed streaming without staging the full parameter list.
+    /// </summary>
+    internal virtual bool SupportsIncrementalStreamingStep =>
+        this is not (DAdaptAdamOptimizer<T, TInput, TOutput>
+            or ScheduleFreeAdamWOptimizer<T, TInput, TOutput>
+            or LBFGSOptimizer<T, TInput, TOutput>
+            or BFGSOptimizer<T, TInput, TOutput>
+            or DFPOptimizer<T, TInput, TOutput>
+            or NewtonMethodOptimizer<T, TInput, TOutput>
+            or TrustRegionOptimizer<T, TInput, TOutput>
+            or LevenbergMarquardtOptimizer<T, TInput, TOutput>
+            or ConjugateGradientOptimizer<T, TInput, TOutput>
+            or ADMMOptimizer<T, TInput, TOutput>
+            or CoordinateDescentOptimizer<T, TInput, TOutput>);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.FieldInfo[]>
+        s_stepCounterFieldsCache = new();
+
+    private System.Reflection.FieldInfo[] GetStepCounterFields()
+    {
+        return s_stepCounterFieldsCache.GetOrAdd(GetType(), static runtimeType =>
+        {
+            var found = new List<System.Reflection.FieldInfo>(2);
+            for (Type? t = runtimeType; t is not null && t != typeof(object); t = t.BaseType)
+            {
+                var fields = t.GetFields(
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.DeclaredOnly);
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    var f = fields[i];
+                    if (f.FieldType == typeof(int) && (f.Name == "_tapeStep" || f.Name == "_step"))
+                        found.Add(f);
+                }
+            }
+            return found.ToArray();
+        });
+    }
+
+    /// <summary>
+    /// Creates a universal streaming step adapter over this optimizer so all 35+ gradient-based optimizers
+    /// execute natively in streaming and activation-checkpointed training without falling back to 8-bit
+    /// approximations, preserving GPU list steps, learning-rate schedules, parameter groups, and anomaly guards.
+    /// </summary>
+    internal virtual Training.IStreamingOptimizer<T> CreateStreamingStepAdapter()
+        => new GradientBasedStreamingStepAdapter(this);
+
+    internal virtual Training.IStreamingOptimizer<T> CreateStreamingStepAdapter(
+        Models.Options.StreamingGradientClipMode clipMode,
+        double maxGradNorm,
+        HashSet<Tensor<T>>? clipSet = null)
+    {
+        double optClipNorm = TapeStepGradientClipNorm;
+        double optClipVal = double.IsNaN(optClipNorm) ? TapeStepGradientClipValue : 0.0;
+        if (double.IsNaN(optClipNorm)) optClipNorm = 0.0;
+        var adapter = new GradientBasedStreamingStepAdapter(this);
+        adapter.ConfigureStagedClipping(
+            clipMode,
+            maxGradNorm,
+            optClipNorm,
+            optClipVal,
+            clipSet,
+            postClipRegularizer: null,
+            stepLoss: NumOps.Zero);
+        return adapter;
+    }
+
+    private sealed class GradientBasedStreamingStepAdapter
+        : Training.IStagedClippingStreamingOptimizer<T>, Training.IStreamingOptimizerLearningRate, IDisposable
+    {
+        private readonly GradientBasedOptimizerBase<T, TInput, TOutput> _owner;
+        private readonly Training.StreamingStagedGradientBuffer<T> _staged = new();
+        private readonly System.Reflection.FieldInfo[] _stepFields;
+        private readonly int[] _stepFieldSnapshot;
+        private long _tapeStepCountSnapshot;
+        private int _incrementalBatchesInStep;
+        private bool _stagedConfiguredForStep;
+        private IReadOnlyList<Tensor<T>>? _stepModelParameters;
+
+        public GradientBasedStreamingStepAdapter(GradientBasedOptimizerBase<T, TInput, TOutput> owner)
+        {
+            _owner = owner ?? throw new ArgumentNullException(nameof(owner));
+            _stepFields = owner.GetStepCounterFields();
+            _stepFieldSnapshot = new int[_stepFields.Length];
+        }
+
+        public void SetLearningRate(double learningRate)
+        {
+            if (learningRate > 0.0 && !double.IsNaN(learningRate) && !double.IsInfinity(learningRate)
+                && Math.Abs(_owner.GetCurrentLearningRate() - learningRate) > 1e-15)
+            {
+                _owner.SetLearningRate(learningRate);
+            }
+        }
+
+        public void RegisterStepParameterOrder(IReadOnlyList<Tensor<T>>? modelParameters)
+        {
+            _stepModelParameters = modelParameters;
+            if (modelParameters is { Count: > 0 })
+            {
+                _owner.EnsureModelTapeParameterOrder(modelParameters);
+            }
+        }
+
+        public void ConfigureStagedClipping(
+            Models.Options.StreamingGradientClipMode? clipMode,
+            double maxGradNorm,
+            double optimizerClipNorm = 0.0,
+            double optimizerClipValue = 0.0,
+            HashSet<Tensor<T>>? clipSet = null,
+            Func<Tensor<T>, Tensor<T>, Tensor<T>>? postClipRegularizer = null,
+            T? stepLoss = default)
+        {
+            _stagedConfiguredForStep = clipMode is Models.Options.StreamingGradientClipMode.ExactStagedGlobalNorm
+                or Models.Options.StreamingGradientClipMode.ExactHostStagedGlobalNorm;
+
+            // Whole-model optimizers (e.g. DAdaptAdam, ScheduleFreeAdamW, L-BFGS) always stage into EndStep,
+            // using zero clip limits when the caller already processed gradients outside staged clipping.
+            var effectiveMode = clipMode;
+            if (!_owner.SupportsIncrementalStreamingStep && !_stagedConfiguredForStep)
+            {
+                effectiveMode = Models.Options.StreamingGradientClipMode.ExactStagedGlobalNorm;
+                maxGradNorm = 0.0;
+                optimizerClipNorm = 0.0;
+                optimizerClipValue = 0.0;
+                postClipRegularizer = null;
+            }
+
+            _staged.Configure(effectiveMode, maxGradNorm, optimizerClipNorm, optimizerClipValue, clipSet, postClipRegularizer, stepLoss);
+        }
+
+        public void BeginStep()
+        {
+            _staged.ResetStep();
+            if (!_stagedConfiguredForStep && !_owner.SupportsIncrementalStreamingStep)
+            {
+                _staged.Configure(
+                    Models.Options.StreamingGradientClipMode.ExactStagedGlobalNorm,
+                    0.0,
+                    0.0,
+                    0.0,
+                    null,
+                    null,
+                    _staged.StepLoss);
+            }
+
+            _incrementalBatchesInStep = 0;
+            _tapeStepCountSnapshot = Interlocked.Read(ref _owner._tapeStepCount);
+            for (int i = 0; i < _stepFields.Length; i++)
+            {
+                if (_stepFields[i].GetValue(_owner) is int val)
+                    _stepFieldSnapshot[i] = val;
+            }
+
+            var modelParams = _stepModelParameters ?? _owner.TryGetModelTrainableParameters();
+            _owner.BeginIncrementalStreamingStep(modelParams);
+        }
+
+        public void AbortStep()
+        {
+            _stagedConfiguredForStep = false;
+            _stepModelParameters = null;
+            _staged.AbortStep();
+            _owner.EndIncrementalStreamingStep();
+        }
+
+        public void Apply(Tensor<T> param, Tensor<T> grad)
+        {
+            if (param is null) throw new ArgumentNullException(nameof(param));
+            if (grad is null) throw new ArgumentNullException(nameof(grad));
+            if (grad.Length != param.Length)
+                throw new ArgumentException($"Gradient length ({grad.Length}) must match parameter length ({param.Length}).", nameof(grad));
+            if (param.Length == 0) return;
+
+            if (_staged.IsStagedActive)
+            {
+                _staged.Stage(param, grad);
+                return;
+            }
+
+            ApplyIncrementalBatch(new[] { param }, new[] { grad });
+        }
+
+        public void ApplyBatch(IReadOnlyList<Tensor<T>> parameters, IReadOnlyList<Tensor<T>> gradients)
+        {
+            if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+            if (gradients is null) throw new ArgumentNullException(nameof(gradients));
+            int count = parameters.Count;
+            if (gradients.Count != count)
+                throw new ArgumentException("Parameters and gradients must have identical counts.", nameof(gradients));
+            if (count == 0) return;
+
+            if (_staged.IsStagedActive)
+            {
+                _staged.StageBatch(parameters, gradients);
+                return;
+            }
+
+            ApplyIncrementalBatch(parameters, gradients);
+        }
+
+        private void ApplyIncrementalBatch(IReadOnlyList<Tensor<T>> parameters, IReadOnlyList<Tensor<T>> gradients)
+        {
+            var uniqueParams = new List<Tensor<T>>(parameters.Count);
+            var gradDict = new Dictionary<Tensor<T>, Tensor<T>>(parameters.Count, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+            List<Tensor<T>>? ownedMergedBuffers = null;
+            var numOps = _owner.NumOps;
+            // The finally below owns every merged clone from the moment the first is made, so a later validation or
+            // norm failure cannot leak one.
+            try
+            {
+            for (int i = 0; i < parameters.Count; i++)
+            {
+                var p = parameters[i];
+                var g = gradients[i];
+                if (p is null) throw new ArgumentNullException(nameof(parameters));
+                if (g is null) throw new ArgumentNullException(nameof(gradients));
+                if (g.Length != p.Length)
+                    throw new ArgumentException($"Gradient length ({g.Length}) must match parameter length ({p.Length}).", nameof(gradients));
+                if (p.Length == 0) continue;
+
+                if (gradDict.TryGetValue(p, out var existing))
+                {
+                    using var suspendScope = TensorScope.Suspend();
+                    using var suspendArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+                    using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+                    if (ownedMergedBuffers is null || !ownedMergedBuffers.Contains(existing))
+                    {
+                        var clone = existing.Clone();
+                        gradDict[p] = clone;
+                        (ownedMergedBuffers ??= new List<Tensor<T>>(2)).Add(clone);
+                        existing = clone;
+                    }
+                    _owner.Engine.TensorAddInPlace(existing, g);
+                }
+                else
+                {
+                    uniqueParams.Add(p);
+                    gradDict[p] = g;
+                }
+            }
+
+            if (uniqueParams.Count == 0) return;
+
+            Training.ScaledNormAccumulator normAcc = default;
+            foreach (var coalescedGrad in gradDict.Values)
+            {
+                normAcc.IncludeTensor(coalescedGrad, numOps);
+            }
+            double coalescedNormSq = normAcc.NormSquaredOrPosInf;
+
+                if (_incrementalBatchesInStep > 0)
+                {
+                    for (int i = 0; i < _stepFields.Length; i++)
+                        _stepFields[i].SetValue(_owner, _stepFieldSnapshot[i]);
+                    Interlocked.Exchange(ref _owner._tapeStepCount, _tapeStepCountSnapshot);
+                }
+
+                bool coversFullModel = _owner._activeIncrementalModelParamCount > 0
+                    && gradDict.Count == _owner._activeIncrementalModelParamCount;
+                double? preClipNormSq = coversFullModel && _incrementalBatchesInStep == 0
+                    ? coalescedNormSq
+                    : null;
+
+                _owner.MarkGradientsClippedAhead(gradDict, postClipNormSq: coalescedNormSq, preClipNormSq: preClipNormSq);
+                _owner.Step(new TapeStepContext<T>(uniqueParams, gradDict, _staged.StepLoss));
+                _incrementalBatchesInStep++;
+
+                if (_owner.Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine sg)
+                {
+                    for (int i = 0; i < uniqueParams.Count; i++)
+                    {
+                        var p = uniqueParams[i];
+                        if (!p.HasPendingGpuData && !sg.IsDeviceAuthoritative(p))
+                            sg.InvalidateResidentWeightBuffer(p);
+                    }
+                }
+            }
+            finally
+            {
+                if (ownedMergedBuffers is not null)
+                {
+                    for (int i = 0; i < ownedMergedBuffers.Count; i++)
+                        (ownedMergedBuffers[i] as IDisposable)?.Dispose();
+                }
+            }
+        }
+
+        public void EndStep()
+        {
+            if (!_staged.IsStagedActive || _staged.Count == 0)
+            {
+                AbortStep();
+                return;
+            }
+
+            try
+            {
+                var (parameters, _, preClipNormSq, postClipNormSq) =
+                    _staged.ClipInPlaceAndMaterialize(monitorPreClipNorm: _owner.ComputeGradientNormEveryStep);
+                var gradDict = _staged.BuildGradientDictionary();
+                _owner.MarkGradientsClippedAhead(gradDict, postClipNormSq: postClipNormSq, preClipNormSq: preClipNormSq);
+                // Still inside the incremental step (AbortStep in the finally ends it): the flush binds each parameter
+                // to the canonical index BeginStep registered, whatever order the gradients were staged in. Ending it
+                // first would rebuild the index from the staged order, and a checkpoint would then store one
+                // parameter's moments under another's index.
+                _owner.Step(new TapeStepContext<T>(parameters, gradDict, _staged.StepLoss));
+
+                if (_owner.Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine sg)
+                {
+                    for (int i = 0; i < parameters.Count; i++)
+                    {
+                        var p = parameters[i];
+                        if (!p.HasPendingGpuData && !sg.IsDeviceAuthoritative(p))
+                            sg.InvalidateResidentWeightBuffer(p);
+                    }
+                }
+            }
+            finally
+            {
+                AbortStep();
+            }
+        }
+
+        public void Dispose()
+        {
+            AbortStep();
+            _staged.Dispose();
+        }
     }
 
     /// <summary>
@@ -542,6 +887,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         Dictionary<Tensor<T>, Tensor<T>> gradients,
         bool canReuseNormInStep = false)
     {
+        if (_gradientsClippedAhead is not null && ReferenceEquals(_gradientsClippedAhead, gradients))
+        {
+            if (GradientOptions.EnableGradientClipping && GradientOptions.GradientClippingMethod == GradientClippingMethod.ByValue)
+            {
+                LayerBase<T>.SnapshotPublishedGradientsBeforeInPlaceWrite(gradients.Values);
+                ApplyTapeValueGradientClipping(new TapeStepContext<T>(parameters, gradients, NumOps.Zero), GradientOptions.MaxGradientValue);
+            }
+            return;
+        }
+
         _clippedAheadNormSq = null;
         _clippedAheadPreClipNormSq = null;
         TapeClipNormThreadCache.LastPreClipNormSq = null;
@@ -2252,21 +2607,32 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (_mixedPrecisionContext is not null) return Decline("mixed-precision loss scaling");
         if (FlatGradientsConsumed) return Decline("a wrapper synchronizes LastComputedGradients, which only the flat path produces");
         if (GradientOptions.LossFunctionExplicitlySet && !ReferenceEquals(LossFunction, network.DefaultLossFunction)) return Decline("explicit loss differs from the network's");
-        // The network's fused step clips by the NETWORK's global-norm threshold; the flat path clipped by this
-        // optimizer's. Take the model step only when the two agree (both default to 1.0), so the update is identical.
         double optimizerClip = !GradientOptions.EnableGradientClipping ? 0.0
             : GradientOptions.GradientClippingMethod == GradientClippingMethod.ByNorm ? GradientOptions.MaxGradientNorm
             : double.NaN;
-        if (double.IsNaN(optimizerClip) || Math.Abs(optimizerClip - network.MaxGradNormValue) > 1e-12) return Decline($"clip differs: optimizer {optimizerClip} vs network {network.MaxGradNormValue}");
+        if (double.IsNaN(optimizerClip)) return Decline("by-value gradient clipping");
         if (Environment.GetEnvironmentVariable("AIDOTNET_FACADE_MODEL_STEP") == "0") return Decline("AIDOTNET_FACADE_MODEL_STEP=0");
 
+        // The optimizer's clip is the one public clip setting: the network's step runs with it (0 = no clipping).
+        double effectiveClip = optimizerClip;
+
+        bool savedOptEnableClip = GradientOptions.EnableGradientClipping;
+        double savedOptMaxNorm = GradientOptions.MaxGradientNorm;
         _suppressModelBatchEnd++;
+        using var __netClipScope = network.ScopeMaxGradNormOverride(effectiveClip);
         try
         {
+            GradientOptions.EnableGradientClipping = effectiveClip > 0.0;
+            if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
             if (!network.TryTrainStepWithOptimizer(xTensor, yTensor, self, out string? networkDeclineReason))
                 return Decline(networkDeclineReason ?? "network " + network.GetType().Name + " declined the model step");
         }
-        finally { _suppressModelBatchEnd--; }
+        finally
+        {
+            GradientOptions.EnableGradientClipping = savedOptEnableClip;
+            GradientOptions.MaxGradientNorm = savedOptMaxNorm;
+            _suppressModelBatchEnd--;
+        }
         ModelOwnStepCount++;
         LastModelStepDeclineReason = null;
         return true;
@@ -3316,6 +3682,66 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// parameter tensors and records the current parameter order for future
     /// serialization.
     /// </summary>
+    private bool _inIncrementalStreamingStep;
+    private int _activeIncrementalModelParamCount;
+
+    internal IReadOnlyList<Tensor<T>>? TryGetModelTrainableParameters()
+    {
+        if (Model is NeuralNetworks.NeuralNetworkBase<T> network)
+        {
+            return network.CollectModelTrainableTensors();
+        }
+        return null;
+    }
+
+    internal void EnsureModelTapeParameterOrder(IReadOnlyList<Tensor<T>> modelParameters)
+    {
+        if (modelParameters is null || modelParameters.Count == 0) return;
+
+        lock (_tapeStateSync)
+        {
+            EnsureTapeParameterIndexLocked(modelParameters);
+        }
+    }
+
+    internal void BeginIncrementalStreamingStep(IReadOnlyList<Tensor<T>>? modelParameters)
+    {
+        lock (_tapeStateSync)
+        {
+            _inIncrementalStreamingStep = true;
+            if (modelParameters is { Count: > 0 })
+            {
+                _activeIncrementalModelParamCount = modelParameters.Count;
+                EnsureTapeParameterIndexLocked(modelParameters);
+            }
+            else
+            {
+                _activeIncrementalModelParamCount = 0;
+            }
+        }
+    }
+
+    internal void EndIncrementalStreamingStep()
+    {
+        lock (_tapeStateSync)
+        {
+            _inIncrementalStreamingStep = false;
+            _activeIncrementalModelParamCount = 0;
+        }
+    }
+
+    /// <summary>
+    /// Prepares this optimizer's per-step tape state for <paramref name="context"/>: maps each of the step's parameters
+    /// to its slot in the optimizer state (adding slots for parameters first seen in a streaming step), and refuses to
+    /// run eagerly on state restored from fused compiled training.
+    /// </summary>
+    /// <param name="context">The tape step whose parameters this optimizer will update.</param>
+    /// <exception cref="InvalidOperationException">The optimizer was restored from a checkpoint whose state lives in a
+    /// fused compiled plan, and this step runs on the eager path.</exception>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Called by a derived optimizer at the start of each training step so every weight
+    /// finds its own momentum and similar running values; it does no updating itself.</para>
+    /// </remarks>
     protected void PrepareTapeState(TapeStepContext<T> context)
     {
         Guard.NotNull(context);
@@ -3334,63 +3760,74 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         lock (_tapeStateSync)
         {
             var parameters = context.Parameters;
-            int count = parameters.Count;
-
-            // O(1) fast path: the same parameter-collection INSTANCE passed again (with no pending
-            // deserialized state to rebind) means nothing to re-index — skip even the verification scan.
-            // This is the common steady-state signal; a model/parameter replacement hands over a different
-            // collection instance (or a different count), which misses here and falls through to verify +
-            // rebuild. Reference identity is the accepted "unchanged" signal — parameter lists in this
-            // codebase are not mutated in place across steps (a change produces new tensors/a new list).
-            if (_pendingTapeTensorStates.Count == 0
-                && count == _tapeIndexedParameterCount
-                && ReferenceEquals(parameters, _tapeIndexedParametersRef))
+            if (_inIncrementalStreamingStep)
             {
+                for (int i = 0; i < parameters.Count; i++)
+                {
+                    var parameter = parameters[i];
+                    if (parameter is null) continue;
+                    if (_tapeParameterIndices.ContainsKey(parameter)) continue;
+
+                    int nextIndex = _tapeParameterIndices.Count;
+                    while (IsTapeParameterIndexInUseLocked(nextIndex))
+                    {
+                        nextIndex++;
+                    }
+                    _tapeParameterIndices[parameter] = nextIndex;
+                    RestorePendingTapeTensorStates(nextIndex, parameter);
+                }
                 return;
             }
 
-            // Steady-state fast path: when there is no pending deserialized state to rebind AND the
-            // current parameter set is EXACTLY the one we already indexed, the existing map is still
-            // correct, so skip the clear+repopulate (and the per-parameter RestorePendingTapeTensorStates
-            // work) that otherwise ran under the lock every Step(). We fully verify the map here rather
-            // than trusting endpoints only: an interior slot changing (or a null→tensor transition) while
-            // the first/last references stay the same would otherwise return a STALE map and corrupt
-            // checkpoint indexing. This verification is still cheaper than the rebuild — plain dictionary
-            // lookups, with no clear, no re-inserts, and no restore-state calls — and the counts guard
-            // catches a replaced parameter set (different count) or added/removed null slots.
-            if (_pendingTapeTensorStates.Count == 0 && count == _tapeIndexedParameterCount && count > 0)
+            EnsureTapeParameterIndexLocked(parameters);
+        }
+    }
+
+    private bool IsTapeParameterIndexInUseLocked(int candidateIndex)
+    {
+        foreach (var existing in _tapeParameterIndices.Values)
+        {
+            if (existing == candidateIndex) return true;
+        }
+        return false;
+    }
+
+    private void EnsureTapeParameterIndexLocked(IReadOnlyList<Tensor<T>> parameters)
+    {
+        int count = parameters.Count;
+        if (_pendingTapeTensorStates.Count == 0
+            && count == _tapeIndexedParameterCount
+            && ReferenceEquals(parameters, _tapeIndexedParametersRef))
+        {
+            return;
+        }
+
+        if (_pendingTapeTensorStates.Count == 0 && count == _tapeIndexedParameterCount && count > 0)
+        {
+            int nonNullParameterCount = 0;
+            bool mapMatchesCurrentParameters = true;
+            for (int parameterIndex = 0; parameterIndex < count; parameterIndex++)
             {
-                int nonNullParameterCount = 0;
-                bool mapMatchesCurrentParameters = true;
-                for (int parameterIndex = 0; parameterIndex < count; parameterIndex++)
-                {
-                    var parameter = parameters[parameterIndex];
-                    if (parameter is null) continue;
+                var parameter = parameters[parameterIndex];
+                if (parameter is null) continue;
 
-                    nonNullParameterCount++;
-                    if (!_tapeParameterIndices.TryGetValue(parameter, out int indexedParameter)
-                        || indexedParameter != parameterIndex)
-                    {
-                        mapMatchesCurrentParameters = false;
-                        break;
-                    }
-                }
-
-                if (mapMatchesCurrentParameters && _tapeParameterIndices.Count == nonNullParameterCount)
+                nonNullParameterCount++;
+                if (!_tapeParameterIndices.TryGetValue(parameter, out int indexedParameter)
+                    || indexedParameter != parameterIndex)
                 {
-                    // Remember this instance so a subsequent call with the same collection hits the O(1)
-                    // reference fast path above instead of re-scanning.
-                    _tapeIndexedParametersRef = parameters;
-                    return;
+                    mapMatchesCurrentParameters = false;
+                    break;
                 }
             }
 
-            // Rebuild the index from the CURRENT parameters. Without clearing, tensors that are no longer
-            // part of the active model (e.g. after a parameter set is replaced, or an optimizer is reused
-            // across models without a full Reset) would linger as stale references and could be serialized
-            // as state for parameters that no longer exist.
-            RebuildTapeParameterIndex(parameters);
+            if (mapMatchesCurrentParameters && _tapeParameterIndices.Count == nonNullParameterCount)
+            {
+                _tapeIndexedParametersRef = parameters;
+                return;
+            }
         }
+
+        RebuildTapeParameterIndex(parameters);
     }
 
     /// <summary>Indexes <paramref name="parameters"/> by position and binds pending restored state to them. Caller
@@ -3767,7 +4204,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 _lastStepGradientNormSq = TapeClipNormThreadCache.LastPreClipNormSq;
                 TapeClipNormThreadCache.LastPreClipNormSq = null;
                 Interlocked.Increment(ref _tapeStepCount);
-                AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.Advance();
+                AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteMutatedMany(context.Parameters);
                 GradientsClippedAhead = false;
                 _stepNoGrad?.Dispose();
                 _stepNoGrad = null;
@@ -4928,37 +5365,24 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
         var numOps = MathHelper.GetNumericOperations<T>();
 
-        double globalNormSq = 0.0;
+        Training.ScaledNormAccumulator normAcc = default;
         foreach (var grad in grads)
         {
-            if (!grad.HasPendingGpuData && TrySumOfSquaresHostSimd(grad, out double sq))
-            {
-                globalNormSq += sq;
-                continue;
-            }
-            var span = (grad.IsContiguous ? grad : grad.Contiguous()).AsSpan();
-            for (int i = 0; i < span.Length; i++)
-            {
-                double v = numOps.ToDouble(span[i]);
-                globalNormSq += v * v;
-            }
+            normAcc.IncludeTensor(grad, numOps);
         }
+        double globalNormSq = normAcc.NormSquaredOrPosInf;
         TapeClipNormThreadCache.LastPreClipNormSq = globalNormSq;
-        if (double.IsNaN(globalNormSq) || double.IsInfinity(globalNormSq))
+        if (normAcc.IsNonFinite)
         {
             TapeClipNormThreadCache.LastPostClipNormSq = globalNormSq;
             return;
         }
 
-        double globalNorm = Math.Sqrt(globalNormSq);
-        if (globalNorm <= maxNorm)
+        if (!normAcc.TryComputeClipScale(maxNorm, out double scale))
         {
             TapeClipNormThreadCache.LastPostClipNormSq = globalNormSq;
             return;
         }
-
-        // PyTorch's clip_grad_norm_ coefficient, the same one the network clip and the fused plan apply.
-        double scale = maxNorm / (globalNorm + 1e-6);
         AiDotNet.Tensors.Engines.DirectGpuTensorEngine? gpuEngine =
             typeof(T) == typeof(float) ? AiDotNetEngine.Current as AiDotNet.Tensors.Engines.DirectGpuTensorEngine : null;
         IDirectGpuBackend? gpuBackend = gpuEngine?.GetBackend();
@@ -5004,7 +5428,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             }
         }
 
-        TapeClipNormThreadCache.LastPostClipNormSq = globalNormSq * scale * scale;
+        TapeClipNormThreadCache.LastPostClipNormSq = normAcc.ScaledBy(scale).NormSquaredOrPosInf;
     }
 
     internal static bool TrySumOfSquaresHostSimd(Tensor<T> tensor, out double sumOfSquares)
@@ -5523,6 +5947,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _gpuStateInitialized = true;
     }
 
+    private readonly GpuOptimizerScalarBuffer _gpuScalarBuffer = new();
+
+    /// <summary>Gets the fixed-address GPU scalar buffer carrying per-step optimizer hyperparameters and anomaly flags.</summary>
+    internal IGpuBuffer? GpuScalarStateBuffer => _gpuScalarBuffer.DeviceBuffer;
+
     /// <summary>
     /// Disposes GPU-allocated optimizer state.
     /// </summary>
@@ -5530,11 +5959,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <para><b>For Beginners:</b> The base implementation disposes _gpuState if set.
     /// Derived classes with multiple state buffers should override.</para>
     /// </remarks>
-    private readonly GpuOptimizerScalarBuffer _gpuScalarBuffer = new();
-
-    /// <summary>Gets the fixed-address GPU scalar buffer carrying per-step optimizer hyperparameters and anomaly flags.</summary>
-    internal IGpuBuffer? GpuScalarStateBuffer => _gpuScalarBuffer.DeviceBuffer;
-
     public virtual void DisposeGpuState()
     {
         _gpuScalarBuffer.Dispose();
