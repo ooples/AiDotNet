@@ -43,6 +43,9 @@ public class AccumulatedStepTapeReleaseTests
         {
         }
 
+        // These tests observe the eager tape; a compiled accumulation plan would not record a tape per micro-batch.
+        protected override bool SupportsFusedCompiledTraining => false;
+
         public List<bool?> ReleaseAtLastUse { get; } = new();
 
         public override Tensor<float> ForwardForTraining(Tensor<float> input)
@@ -123,6 +126,9 @@ public class AccumulatedStepTapeReleaseTests
             : base(architecture, optimizer: Adam(), lossFunction: new MeanSquaredErrorLoss<float>())
         {
         }
+
+        // These tests observe the eager tape; a compiled accumulation plan would not record a tape per micro-batch.
+        protected override bool SupportsFusedCompiledTraining => false;
 
         public List<Tensor<float>> Outputs { get; } = new();
 

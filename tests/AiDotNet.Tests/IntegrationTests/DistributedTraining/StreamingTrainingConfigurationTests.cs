@@ -202,7 +202,8 @@ public sealed partial class StreamingTrainingConfigurationTests
     private static FeedForwardNeuralNetwork<float> CreateMlp(
         IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>> optimizer,
         ILayer<float>? hiddenLayer = null,
-        ILossFunction<float>? lossFunction = null)
+        ILossFunction<float>? lossFunction = null,
+        bool eagerAccumulation = false)
     {
         var layers = new List<ILayer<float>>
         {
@@ -216,12 +217,28 @@ public sealed partial class StreamingTrainingConfigurationTests
             inputSize: InDim,
             outputSize: OutDim,
             layers: layers);
-        var network = new FeedForwardNeuralNetwork<float>(
-            architecture,
-            optimizer: optimizer,
-            lossFunction: lossFunction ?? new MeanSquaredErrorLoss<float>());
+        var network = eagerAccumulation
+            ? new EagerFeedForwardNetwork(architecture, optimizer, lossFunction ?? new MeanSquaredErrorLoss<float>())
+            : new FeedForwardNeuralNetwork<float>(
+                architecture,
+                optimizer: optimizer,
+                lossFunction: lossFunction ?? new MeanSquaredErrorLoss<float>());
         _ = network.Predict(new Tensor<float>(new[] { 1, InDim }));
         return network;
+    }
+
+    /// <summary>An MLP that trains on the eager tape only (no compiled plan), for comparisons against eager paths.</summary>
+    private sealed class EagerFeedForwardNetwork : FeedForwardNeuralNetwork<float>
+    {
+        public EagerFeedForwardNetwork(
+            NeuralNetworkArchitecture<float> architecture,
+            IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>> optimizer,
+            ILossFunction<float> lossFunction)
+            : base(architecture, optimizer: optimizer, lossFunction: lossFunction)
+        {
+        }
+
+        protected override bool SupportsFusedCompiledTraining => false;
     }
 
     /// <summary>Initial weights that FP16 cannot hold exactly, so a low-precision copy is distinguishable.</summary>

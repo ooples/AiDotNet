@@ -572,8 +572,11 @@ public sealed partial class StreamingTrainingConfigurationTests
 
         // One process, two micro-batches of 4 per update: the same two shards, in the same order, that two ranks
         // of 4 samples each reduce. Adam's gradient clipping is enabled in both runs.
+        // The reference accumulates on the eager tape, as the ranks' distributed accumulation does: single-process
+        // accumulation otherwise replays a compiled plan per micro-batch, and distributed accumulation has no compiled
+        // variant yet (a follow-up), so bitwise equality is defined between the two eager paths.
         var referenceOptimizer = CreateAdam();
-        var reference = CreateMlp(referenceOptimizer);
+        var reference = CreateMlp(referenceOptimizer, eagerAccumulation: true);
         reference.SetParameters(Initial(reference.GetParameters().Length));
         var referenceOptions = StepOptions(steps);
         referenceOptions.GradientAccumulationSteps = 2;
