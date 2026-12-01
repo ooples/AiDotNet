@@ -136,41 +136,73 @@ def format_markdown_report(summary: Dict[str, Any]) -> str:
         lines.append(f"  - trial {entry['trial']} (seed `{entry['seed']}`): `{' -> '.join(entry['arms'])}`")
     lines.append("")
     lines.append(
-        "| Workload | Arm | Actual Mode (infer / train) | Params | B=1 Med (ms) | Batch Infer Med (ms) | Train Step Med (ms) | Train Mean ± SD (ms) | Train [Min, Max] (ms) | Alloc/Step (KB) | Final Loss | Overlap |"
+        "| Workload | Arm | Actual Mode (infer / train) | Params | B=1 Med (ms) | Batch Infer Med (ms) | Train Step Med of Pass Medians (ms) | Train Tok/s Med of Pooled Steps [IQR, p95] | Train Mean ± SD (ms) | Train [Min, Max] (ms) | Alloc/Step (KB) | Final Loss | Overlap |"
     )
-    lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
 
     for wid, arm_map in summary["workloads"].items():
         for arm_name, stats_obj in arm_map.items():
             b1 = stats_obj["b1_median_ms"]
             bi = stats_obj["batch_infer_median_ms"]
             tr = stats_obj["train_step_median_ms"]
+            tok = stats_obj.get("tokens_per_sec")
+            tok_cell = (
+                f"{tok['median']:,.1f} [{tok['iqr']:,.1f}, {tok['p95']:,.1f}]"
+                if stats_obj.get("tokens_per_step", 0) > 0 and tok
+                else "n/a"
+            )
+            if tok_cell != "n/a" and stats_obj.get("tokens_per_sec_population") == "pass_medians":
+                tok_cell += " †"
             alloc_kb = stats_obj.get("managed_alloc_kb_median", 0.0)
             floss = stats_obj.get("final_loss_median", 0.0)
             b1_cell = f"{b1['median']:.3f}" if stats_obj.get("b1_available", True) else "n/a"
             mode_cell = f"{stats_obj['inference_execution_mode']} / {stats_obj['train_execution_mode']}"
             lines.append(
                 f"| `{wid}` | `{arm_name}` | `{mode_cell}` | {stats_obj['parameter_count']:,} | "
-                f"{b1_cell} | {bi['median']:.3f} | {tr['median']:.3f} | "
+                f"{b1_cell} | {bi['median']:.3f} | {tr['median']:.3f} | {tok_cell} | "
                 f"{tr['mean']:.3f} ± {tr['sd']:.3f} | [{tr['min']:.3f}, {tr['max']:.3f}] | "
                 f"{alloc_kb:,.1f} | {floss:.4f} | "
                 f"{stats_obj['max_overlap']} |"
             )
 
     lines.append("")
+    lines.append(
+        "Latency columns are medians of per-pass medians. Throughput pools every raw training step across passes; "
+        "† marks rows where some pass reported no raw steps, so throughput is the median of per-pass medians instead. "
+        "A non-positive step duration counts as 0 tok/s, matching both producers."
+    )
+    lines.append("")
     return "\n".join(lines)
 
 
 def resolve_torch_python(explicit_exe: Optional[str]) -> str:
-    candidates: List[str] = []
     if explicit_exe:
-        candidates.append(explicit_exe)
+        # An explicit --python-exe is authoritative: use it whenever it can import torch, even without Triton,
+        # and fail loudly instead of silently benchmarking a different interpreter.
+        try:
+            res = subprocess.run(
+                [explicit_exe, "-c", "import torch"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=60,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"--python-exe {explicit_exe!r} could not be run: {exc}") from exc
+        if res.returncode != 0:
+            raise RuntimeError(f"--python-exe {explicit_exe!r} cannot import torch: {(res.stderr or '').strip()[-400:]}")
+        return explicit_exe
+
+    candidates: List[str] = []
     env_exe = os.environ.get("AIDOTNET_TORCH_PYTHON", "")
     if env_exe:
         candidates.append(env_exe)
     candidates.append(sys.executable)
-    if os.name == "nt":
-        candidates.append(r"C:\torchbench\venv-win\Scripts\python.exe")
+    venv_dir = os.environ.get("VIRTUAL_ENV", "")
+    if venv_dir:
+        candidates.append(
+            str(Path(venv_dir) / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python"))
+        )
     local_app_data = os.environ.get("LOCALAPPDATA", "")
     if local_app_data:
         for ver in ("Python312", "Python311", "Python313", "Python310"):
@@ -179,6 +211,7 @@ def resolve_torch_python(explicit_exe: Optional[str]) -> str:
     probe_env = dict(os.environ)
     probe_env["CUDA_VISIBLE_DEVICES"] = ""
     seen = set()
+    fallback_torch_only: Optional[str] = None
     for exe in candidates:
         if not exe or exe in seen:
             continue
@@ -187,16 +220,32 @@ def resolve_torch_python(explicit_exe: Optional[str]) -> str:
             continue
         try:
             res = subprocess.run(
-                [exe, "-c", "import torch; print(torch.__version__)"],
+                [
+                    exe,
+                    "-c",
+                    "import torch; has_triton = False\n"
+                    "try:\n"
+                    "    import triton; has_triton = True\n"
+                    "except Exception:\n"
+                    "    pass\n"
+                    "print('TRITON=1' if has_triton else 'TRITON=0')",
+                ],
                 env=probe_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                timeout=20,
+                text=True,
+                timeout=60,
             )
             if res.returncode == 0:
-                return exe
+                if "TRITON=1" in (res.stdout or ""):
+                    return exe
+                if fallback_torch_only is None:
+                    fallback_torch_only = exe
         except Exception:
             continue
+
+    if fallback_torch_only is not None:
+        return fallback_torch_only
 
     raise RuntimeError(
         "Could not find a Python interpreter with 'torch' installed. Pass --python-exe <path-to-python>."
@@ -478,6 +527,26 @@ def main(argv: List[str]) -> int:
             b1_meds = [float(r["b1_inference_latency"]["median_ms"]) for r in recs]
             bi_meds = [float(r["batched_inference_latency"]["median_ms"]) for r in recs]
             tr_meds = [float(r["batched_train_step_latency"]["median_ms"]) for r in recs]
+            tokens_per_step = int(recs[0].get("tokens_per_step", 0))
+            tok_meds: List[float] = []
+            all_raw_tok_samples: List[float] = []
+            passes_with_raw = 0
+            if tokens_per_step > 0:
+                for r in recs:
+                    raw_ms = r.get("batched_train_step_latency", {}).get("samples_ms", [])
+                    if raw_ms:
+                        passes_with_raw += 1
+                        pass_tok_samples = [
+                            (tokens_per_step * 1000.0 / float(ms)) if float(ms) > 0.0 else 0.0
+                            for ms in raw_ms
+                        ]
+                        all_raw_tok_samples.extend(pass_tok_samples)
+                        tok_meds.append(float(aggregate_metric(pass_tok_samples)["median"]))
+                    elif isinstance(r.get("tokens_per_sec"), dict):
+                        tok_meds.append(float(r["tokens_per_sec"].get("median", 0.0)))
+                    else:
+                        med_ms = float(r.get("batched_train_step_latency", {}).get("median_ms", 0.0))
+                        tok_meds.append((tokens_per_step * 1000.0 / med_ms) if med_ms > 0.0 else 0.0)
             alloc_kbs = [float(r.get("managed_alloc_bytes_per_step", 0.0)) / 1024.0 for r in recs]
             final_losses = [float(r.get("final_eval_loss", 0.0)) for r in recs]
             overlaps = [int(r.get("train_eval_window_overlap", 0)) for r in recs]
@@ -491,10 +560,20 @@ def main(argv: List[str]) -> int:
                 "train_execution_mode": train_mode,
                 "b1_available": all(bool(r.get("b1_available", True)) for r in recs),
                 "parameter_count": int(recs[0]["model_spec"]["parameter_count"]),
+                "tokens_per_step": tokens_per_step,
                 "max_overlap": max(overlaps) if overlaps else 0,
                 "b1_median_ms": aggregate_metric(b1_meds),
                 "batch_infer_median_ms": aggregate_metric(bi_meds),
                 "train_step_median_ms": aggregate_metric(tr_meds),
+                # Pool raw steps only when every pass supplied them; otherwise every pass contributes its median, so
+                # the statistic never mixes the two populations.
+                "tokens_per_sec": aggregate_metric(
+                    all_raw_tok_samples if passes_with_raw == len(recs) and all_raw_tok_samples else tok_meds
+                ),
+                "tokens_per_sec_population": (
+                    "pooled_steps" if passes_with_raw == len(recs) and all_raw_tok_samples else "pass_medians"
+                ),
+                "tokens_per_sec_pass_medians": aggregate_metric(tok_meds),
                 "managed_alloc_kb_median": aggregate_metric(alloc_kbs)["median"],
                 "final_loss_median": aggregate_metric(final_losses)["median"],
             }

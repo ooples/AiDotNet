@@ -34,6 +34,11 @@ namespace AiDotNet.ComputerVision;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 {
+    /// <summary>Initializes the shared training and parameter handling for a derived vision task model.</summary>
+    protected VisionTaskModelBase()
+    {
+    }
+
     /// <summary>Whether the model is in training mode (dropout and batch statistics active).</summary>
     protected bool IsTrainingMode;
 

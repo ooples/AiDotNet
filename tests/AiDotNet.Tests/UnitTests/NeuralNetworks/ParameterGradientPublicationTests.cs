@@ -116,7 +116,18 @@ public class ParameterGradientPublicationTests
             using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<float>();
             var grads = parameters.ToDictionary(p => p, p => engine.TensorMultiplyScalar(FilledLike(p, 1), 7f));
             network.Publish(grads);
-            foreach (var g in grads.Values) engine.TensorMultiplyScalarInPlace(g, 0.5f);
+            // The optimizer's own global-norm clip, which scales the published tensors in place (the norm of all-7
+            // gradients is far above 1, so the clip writes).
+            var adam = new AiDotNet.Optimizers.AdamOptimizer<float, Tensor<float>, Tensor<float>>(null,
+                new AiDotNet.Models.Options.AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
+                {
+                    EnableGradientClipping = true,
+                    GradientClippingMethod = AiDotNet.Models.Options.GradientClippingMethod.ByNorm,
+                    MaxGradientNorm = 1.0,
+                });
+            adam.ClipTapeGradientsAhead(parameters, grads);
+            var clippedFirst = grads[parameters[0]].ToArray()[0];
+            Assert.True(clippedFirst < 7f, $"The clip did not scale the gradients in place (first value {clippedFirst}).");
             var flat = network.GetParameterGradients();
             int rawOffset = flat.Length - parameters[^1].Length;
             Assert.True(rawOffset > 0);
@@ -209,7 +220,9 @@ public class ParameterGradientPublicationTests
         using var net = new FeedForwardNeuralNetwork<float>(arch, sgdProbe);
         using var twin = new FeedForwardNeuralNetwork<float>(arch, sgdTwin);
         net.StreamingTraining = StreamingTrainingMode.ForceOn;
+        net.RetainLastStepGradients = true;
         twin.StreamingTraining = StreamingTrainingMode.ForceOn;
+        twin.RetainLastStepGradients = true;
         var initial = net.GetParameters();
         twin.UpdateParameters(initial);
         probe.Target = net;

@@ -1794,6 +1794,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.WhisperConvStemLayerInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.GgufEndToEndTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.LlamaRopePermuteTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelLoading.ModelHubCatalogParityTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.GpuTransformerWeightParityTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Graph.GeneratorAxisMirrorTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Graph.ShapeContractConformanceTests.|

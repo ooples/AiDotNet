@@ -1401,7 +1401,7 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
         if (differentiable)
         {
             // A step that may update these weights follows: the inference stacks rebuild on their next use.
-            DerivedTensorCacheGeneration.Advance();
+            DerivedTensorCacheGeneration.NoteMutatedMany(GetTrainableParameters());
             wIh = engine.Concat(new[] { _weightsIi, _weightsFi, _weightsCi, _weightsOi }, 0);
             wHh = engine.Concat(new[] { _weightsIh, _weightsFh, _weightsCh, _weightsOh }, 0);
             bias = engine.Concat(new[] { _biasI, _biasF, _biasC, _biasO }, 0);

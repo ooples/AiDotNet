@@ -172,44 +172,98 @@ public static class TapeTrainingStep<T>
             layer.ZeroGrad();
         }
 
-        // 2. Collect all trainable parameters
+        // 2. Collect all trainable parameters (deduplicated by reference identity in O(P))
+        var paramSet = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         var allParams = new List<Tensor<T>>();
         foreach (var layer in layers)
         {
-            allParams.AddRange(layer.GetTrainableParameters());
+            foreach (var p in layer.GetTrainableParameters())
+            {
+                if (p is not null && paramSet.Add(p))
+                {
+                    allParams.Add(p);
+                }
+            }
         }
         var paramArray = allParams.ToArray();
 
-        // 3. Forward pass + loss computation under tape recording
+        // 3. Forward pass + loss computation + backward + update under deterministic TensorScope
         Tensor<T> loss;
-        Dictionary<Tensor<T>, Tensor<T>> grads;
-
-        using (var tape = new GradientTape<T>())
+        T lossScalar;
+        using (var stepScope = TensorScope.Begin())
         {
-            var predicted = forward(input);
-            loss = computeLoss(predicted, target);
-
-            // 4. Compute gradients (PyTorch: loss.backward())
-            grads = tape.ComputeGradients(loss, paramArray);
-        }
-
-        // Publish before the update while every gradient buffer is still valid. The callback keeps
-        // this low-level training primitive model-agnostic; NeuralNetworkBase owns the public
-        // gradient surface and custom recurrent trainers can opt into the same base publication
-        // gateway without duplicating the backward pass.
-        onGradients?.Invoke(grads);
-
-        // 5. Update parameters with SGD (PyTorch: optimizer.step())
-        foreach (var param in paramArray)
-        {
-            if (grads.TryGetValue(param, out var grad))
+            Dictionary<Tensor<T>, Tensor<T>> grads;
+            using (var tape = new GradientTape<T>())
             {
-                var update = engine.TensorMultiplyScalar(grad, learningRate);
-                engine.TensorSubtractInPlace(param, update);
+                bool needsRecollect = false;
+                Tensor<T> predicted;
+                try
+                {
+                    predicted = forward(input);
+                }
+                finally
+                {
+                    // Detach any parameters lazily allocated during forward (including on exception) so
+                    // stepScope disposal frees only transient activations and gradients, never persistent weights.
+                    foreach (var layer in layers)
+                    {
+                        foreach (var p in layer.GetTrainableParameters())
+                        {
+                            if (p is not null)
+                            {
+                                TensorScope.Detach(p);
+                                if (p.Length > 0 && !paramSet.Contains(p))
+                                {
+                                    needsRecollect = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (needsRecollect)
+                {
+                    allParams.Clear();
+                    paramSet.Clear();
+                    foreach (var layer in layers)
+                    {
+                        foreach (var p in layer.GetTrainableParameters())
+                        {
+                            if (p is not null && paramSet.Add(p))
+                            {
+                                allParams.Add(p);
+                            }
+                        }
+                    }
+                    paramArray = allParams.ToArray();
+                }
+
+                loss = computeLoss(predicted, target);
+
+                // 4. Compute gradients (PyTorch: loss.backward())
+                grads = tape.ComputeGradients(loss, paramArray);
             }
+
+            // Publish before the update while every gradient buffer is still valid.
+            onGradients?.Invoke(grads);
+
+            // 5. Update parameters with SGD (PyTorch: optimizer.step())
+            using (new NoGradScope<T>())
+            {
+                foreach (var param in paramArray)
+                {
+                    if (grads.TryGetValue(param, out var grad))
+                    {
+                        var update = engine.TensorMultiplyScalar(grad, learningRate);
+                        engine.TensorSubtractInPlace(param, update);
+                    }
+                }
+            }
+
+            lossScalar = loss.Length > 0 ? loss[0] : numOps.Zero;
         }
 
-        return loss.Length > 0 ? loss[0] : numOps.Zero;
+        return lossScalar;
     }
 
     /// <summary>

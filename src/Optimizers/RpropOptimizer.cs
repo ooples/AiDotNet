@@ -186,6 +186,9 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         _t = 0;
     }
 
+    /// <inheritdoc />
+    protected override bool SupportsModelOwnStep => true;
+
     /// <summary>
     /// Performs the optimization process using the Rprop algorithm.
     /// </summary>
@@ -199,8 +202,6 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// size to Delta_min. That is the paper's stated requirement, not a simplification.
     /// </para>
     /// </remarks>
-    protected override bool SupportsModelOwnStep => true;
-
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
         ValidationHelper<T>.ValidateInputData(inputData);

@@ -30,8 +30,15 @@ namespace AiDotNet.KnowledgeDistillation;
 /// <para><b>Template Method Pattern:</b> The base class defines the structure (properties, validation),
 /// and subclasses implement the specifics (loss computation logic).</para>
 /// </remarks>
-public abstract class DistillationStrategyBase<T> : IDistillationStrategy<T>
+public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<T>
 {
+    /// <summary>
+    /// When set, the training step adds this batch's loss components (indexed by <see cref="DistillationComponentSlots"/>)
+    /// into it. Set only around a training step's loss, so evaluation passes never count toward the training metrics.
+    /// Strategies whose loss has no soft-KL / hard-CE decomposition ignore it.
+    /// </summary>
+    internal Tensor<T>? ComponentAccumulator { get; set; }
+
     /// <summary>
     /// Numeric operations for the specified type T.
     /// </summary>
@@ -121,6 +128,131 @@ public abstract class DistillationStrategyBase<T> : IDistillationStrategy<T>
     ///
     /// <para><b>Batch Processing:</b> The loss should be computed over all samples in the batch
     /// and typically averaged. Each row in the input matrices represents one sample.</para>
+    /// </remarks>
+    /// <inheritdoc />
+    public virtual bool SupportsTensorExecution => false;
+
+    /// <inheritdoc />
+    public virtual bool SupportsCompiledTrainingPlan => SupportsTensorExecution;
+
+    /// <inheritdoc />
+    public virtual Tensor<T> ComputeLossTensor(
+        Tensor<T> studentBatchOutput,
+        Tensor<T> teacherBatchOutput,
+        Tensor<T>? trueLabelsBatch = null,
+        Tensor<int>? trueLabelIndices = null)
+    {
+        if (studentBatchOutput is null) throw new ArgumentNullException(nameof(studentBatchOutput));
+        if (teacherBatchOutput is null) throw new ArgumentNullException(nameof(teacherBatchOutput));
+
+        int cols = studentBatchOutput.Rank <= 1
+            ? Math.Max(1, studentBatchOutput.Length)
+            : Math.Max(1, studentBatchOutput.Shape[studentBatchOutput.Rank - 1]);
+        int rows = Math.Max(1, studentBatchOutput.Length / cols);
+
+        // The teacher must share the student's class axis and row count; equivalent layouts ([2,4,3] vs [8,3]) are fine.
+        int teacherCols = teacherBatchOutput.Rank <= 1
+            ? Math.Max(1, teacherBatchOutput.Length)
+            : Math.Max(1, teacherBatchOutput.Shape[teacherBatchOutput.Rank - 1]);
+        if (teacherCols != cols || teacherBatchOutput.Length != rows * cols)
+        {
+            throw new ArgumentException(
+                $"Teacher logits [{string.Join(",", teacherBatchOutput.Shape.ToArray())}] do not match the student's "
+                + $"{rows} rows of {cols} classes [{string.Join(",", studentBatchOutput.Shape.ToArray())}].",
+                nameof(teacherBatchOutput));
+        }
+
+        // Supplied labels are either dense [rows, cols] targets or one class index per row; anything else is rejected
+        // rather than dropped, which would silently train against the teacher alone.
+        Matrix<T>? labelsMat = null;
+        if (trueLabelIndices is not null && trueLabelIndices.Length > 0)
+        {
+            if (trueLabelIndices.Length != rows)
+            {
+                throw new ArgumentException(
+                    $"{trueLabelIndices.Length} label indices do not give one class index for each of {rows} rows of {cols} classes.",
+                    nameof(trueLabelIndices));
+            }
+
+            var flatIdx = trueLabelIndices.Rank == 1 ? trueLabelIndices : trueLabelIndices.Reshape(new[] { rows });
+            labelsMat = OneHotLabels(flatIdx, rows, cols);
+        }
+        else if (trueLabelsBatch is not null && trueLabelsBatch.Length > 0)
+        {
+            if (trueLabelsBatch.Length == rows * cols)
+            {
+                labelsMat = ToBatchMatrix2D(trueLabelsBatch, rows, cols);
+            }
+            else if (cols > 1 && trueLabelsBatch.Length == rows)
+            {
+                var flatIdx = Engine.Reshape(trueLabelsBatch, new[] { rows }).Cast<int>();
+                labelsMat = OneHotLabels(flatIdx, rows, cols);
+            }
+            else
+            {
+                throw new ArgumentException(
+                    $"Labels of {trueLabelsBatch.Length} values match neither {rows}x{cols} dense targets nor {rows} class indices.",
+                    nameof(trueLabelsBatch));
+            }
+        }
+
+        // Preserve full backward-compatibility for custom Matrix<T>-only strategies via differentiable cotangent dot product.
+        Matrix<T> grad;
+        T scalarLoss;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var stuMat = ToBatchMatrix2D(studentBatchOutput, rows, cols);
+            var teaMat = ToBatchMatrix2D(teacherBatchOutput, rows, cols);
+            scalarLoss = ComputeLoss(stuMat, teaMat, labelsMat);
+            grad = ComputeGradient(stuMat, teaMat, labelsMat);
+        }
+
+        var gConst = Engine.Reshape(Tensor<T>.FromMatrix(grad), studentBatchOutput.Shape.ToArray());
+        var surrogate = Engine.ReduceSum(
+            Engine.TensorMultiply(gConst, studentBatchOutput),
+            System.Linq.Enumerable.Range(0, studentBatchOutput.Rank).ToArray(),
+            keepDims: false);
+        Tensor<T> detachedNegSurrogate;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            detachedNegSurrogate = Engine.TensorNegate(surrogate);
+        }
+
+        // Cancel the surrogate first, then add the loss: adding the loss to the detached negative first would round it
+        // away when the surrogate is large (1e20f + 1f == 1e20f), reporting 0 for a loss of 1.
+        return Engine.TensorAddScalar(Engine.TensorAdd(surrogate, detachedNegSurrogate), scalarLoss);
+    }
+
+    private static Matrix<T> OneHotLabels(Tensor<int> classIndices, int rows, int cols)
+    {
+        var span = (classIndices.IsContiguous ? classIndices : classIndices.Contiguous()).AsSpan();
+        for (int r = 0; r < rows; r++)
+        {
+            if ((uint)span[r] >= (uint)cols)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(classIndices), $"Label index {span[r]} at row {r} is outside [0, {cols}).");
+            }
+        }
+
+        return Engine.TensorOneHot<T>(classIndices, cols).ToMatrix();
+    }
+
+    private static Matrix<T> ToBatchMatrix2D(Tensor<T> tensor, int rows, int cols)
+        => tensor.Rank == 2 && tensor.Shape[0] == rows && tensor.Shape[1] == cols
+            ? tensor.ToMatrix()
+            : Engine.Reshape(tensor, new[] { rows, cols }).ToMatrix();
+
+    /// <summary>
+    /// Computes this strategy's distillation loss over a batch given as matrices.
+    /// </summary>
+    /// <param name="studentBatchOutput">The student's outputs, one row per sample.</param>
+    /// <param name="teacherBatchOutput">The teacher's outputs, the same shape as <paramref name="studentBatchOutput"/>.</param>
+    /// <param name="trueLabelsBatch">Optional true labels, the same shape; null when the strategy uses only the teacher.</param>
+    /// <returns>The batch's mean loss.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each distillation strategy decides how to compare the student with the teacher; this
+    /// is the matrix form of that comparison, for callers that do not hold tensors.</para>
     /// </remarks>
     public abstract T ComputeLoss(Matrix<T> studentBatchOutput, Matrix<T> teacherBatchOutput, Matrix<T>? trueLabelsBatch = null);
 
