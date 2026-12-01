@@ -17432,7 +17432,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             TrainWithTapeStreaming(input, expected, resolvedOptimizer, useStreamingDefaults);
             return;
         }
-        LastTrainingRoute = creditRuleActive ? "eager tape (non-backprop credit rule)" : "fused attempt";
+        LastTrainingRoute = creditRuleActive ? "eager tape (non-backprop credit rule)" : null;
 
         // Reset the pending fused-miss reason so this call's emission
         // window starts clean. The fused-path try sets it via
@@ -17727,8 +17727,6 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
             var loss = LossFunction as LossFunctions.LossFunctionBase<T>
                 ?? throw new InvalidOperationException("LossFunction must derive from LossFunctionBase<T> for tape-based training.");
-            // Local and distributed eager steps both start here; a step that threw above never ran the tape.
-            if (!creditRuleActive) LastTrainingRoute = "eager tape";
 
             if (_distributedCoordinator is { } preStepDistCoord)
             {
@@ -17937,6 +17935,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             else
             {
             stepTape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
+            LastTrainingRoute = "eager tape";
             try
             {
             if (FusedReadoutForTraining() is { } fusedReadout)
