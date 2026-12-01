@@ -52,15 +52,21 @@ jobs:
 
           # Every online runner's labels, one JSON array per line. Any API failure (a token without
           # Administration: read) stops the job.
-          online_labels=$(gh api "repos/$REPO/actions/runners?per_page=100" --paginate \
-            --jq '.runners[] | select(.status == "online") | [.labels[].name | ascii_downcase] | tojson')
+          if ! online_labels=$(gh api "repos/$REPO/actions/runners?per_page=100" --paginate \
+            --jq '.runners[] | select(.status == "online") | [.labels[].name | ascii_downcase] | tojson'); then
+            echo "::error::SELF_HOSTED_RUNNER_TOKEN cannot list the repository's runners: it needs Administration: read (fine-grained) or the repo scope (classic)."
+            exit 1
+          fi
           online=$(printf '%s\n' "$online_labels" | grep -c '"aidotnet-control"' || true)
 
           # Read the variable from the repository's variable LIST: a failed list call (a token without Variables:
           # read) stops the job, and only a successful list without the name means the variable is absent. A 404 on
           # the single-variable endpoint could not tell those apart.
-          listed=$(gh api "repos/$REPO/actions/variables?per_page=30" --paginate \
-            --jq '.variables[] | select(.name == "CI_CONTROL_RUNS_ON") | "present:" + .value')
+          if ! listed=$(gh api "repos/$REPO/actions/variables?per_page=30" --paginate \
+            --jq '.variables[] | select(.name == "CI_CONTROL_RUNS_ON") | "present:" + .value'); then
+            echo "::error::SELF_HOSTED_RUNNER_TOKEN cannot list the repository's Actions variables: it needs Variables: read and write (fine-grained) or the repo scope (classic)."
+            exit 1
+          fi
           if [ -n "$listed" ]; then present=true; current=${listed#present:}; else present=false; current=''; fi
           echo "Online aidotnet-control runners: $online. CI_CONTROL_RUNS_ON: ${current:-<unset>}."
 
