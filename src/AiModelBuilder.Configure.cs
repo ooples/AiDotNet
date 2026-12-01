@@ -1187,6 +1187,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         _dataPipeline.ConfigureDataLoader(dataLoader);
         _dataLoader = _dataPipeline.DataLoader;
+        // Streaming training options belong to the streaming loader they came with.
+        _streamingTrainingOptions = null;
+        return this;
+    }
+
+    /// <inheritdoc />
+    public IAiModelBuilder<T, TInput, TOutput> ConfigureDataLoader(IStreamingDataLoader<T, TInput, TOutput> dataLoader,
+        StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null)
+    {
+        if (dataLoader is null) throw new ArgumentNullException(nameof(dataLoader));
+        // Store a validated snapshot. Keeping the caller's instance would let a later change (for example Seed set
+        // back to null while ResumeFromLatestCheckpoint stays on) reach the build without ever being validated.
+        StreamingTrainingOptions<T, TInput, TOutput>? snapshot = null;
+        if (trainingOptions is not null)
+        {
+            snapshot = new StreamingTrainingOptions<T, TInput, TOutput>(trainingOptions);
+            snapshot.Validate();
+        }
+        ConfigureDataLoader((IDataLoader<T>)dataLoader);
+        _streamingTrainingOptions = snapshot;
         return this;
     }
 

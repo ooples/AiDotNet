@@ -12,7 +12,7 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet;
 
 /// <summary>
-/// Step-level streaming training support (<see cref="ConfigureStreamingTraining"/>): distributed coordinator lifecycle,
+/// Step-level streaming training support (<see cref="ConfigureDataLoader(IStreamingDataLoader{T, TInput, TOutput}, StreamingTrainingOptions{T, TInput, TOutput})"/>): distributed coordinator lifecycle,
 /// lazy-layer shape synchronization, gradient accumulation, coordinated Rank-0 auto-checkpointing, cross-world-size
 /// checkpoint resume, and synchronized held-out validation.
 /// </summary>

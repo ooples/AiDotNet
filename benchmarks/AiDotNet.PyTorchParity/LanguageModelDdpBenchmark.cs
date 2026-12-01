@@ -76,13 +76,12 @@ internal static class LanguageModelDdpBenchmark
                     return Task.FromResult(training[index]);
                 }, batchSize: fixture.LocalBatch, prefetchCount: 1, numWorkers: 1);
                 var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
-                    .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader)
+                    .ConfigureModel(model).ConfigureOptimizer(optimizer).ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                        { Seed = 1369, MaxSteps = fixture.Steps })
                     .ConfigureGpuAcceleration(cuda is null
                         ? new GpuAccelerationConfig { DeviceType = GpuDeviceType.CPU, UsageLevel = GpuUsageLevel.AlwaysCpu }
                         : new GpuAccelerationConfig { DeviceType = GpuDeviceType.CUDA, UsageLevel = GpuUsageLevel.AlwaysGpu, EnableGpuPersistence = true })
-                    .ConfigureDistributedTraining(backend, DistributedStrategy.DDP)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
-                        { Seed = 1369, MaxSteps = fixture.Steps });
+                    .ConfigureDistributedTraining(backend, DistributedStrategy.DDP);
                 if (processRank.HasValue)
                 {
                     backend.Initialize();

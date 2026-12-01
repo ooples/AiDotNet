@@ -355,8 +355,7 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(refModel)
             .ConfigureOptimizer(refOptimizer)
-            .ConfigureDataLoader(refLoader)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 101 })
+            .ConfigureDataLoader(refLoader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 101 })
             .BuildAsync();
 
         // Candidate: the same streaming-loader build with ForceOn, checkpointed segments and the clip mode under test.
@@ -373,8 +372,7 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(streamModel)
             .ConfigureOptimizer(streamOptimizer)
-            .ConfigureDataLoader(streamLoader)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 101 })
+            .ConfigureDataLoader(streamLoader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 101 })
             .BuildAsync();
 
         Assert.NotNull(result);
@@ -437,7 +435,7 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(refModel)
             .ConfigureOptimizer(refOptimizer)
-            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions { Enabled = false })
+            .ConfigureMemoryManagement(new TrainingMemoryConfig { UseGradientCheckpointing = false })
             .BuildAsync(stackedX, stackedY);
 
         using var ckptModel = CreateMultiSegmentMlp(seed: 4242, maxGradNorm: maxNorm);
@@ -447,9 +445,9 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(ckptModel)
             .ConfigureOptimizer(ckptOptimizer)
-            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions
+            .ConfigureMemoryManagement(new TrainingMemoryConfig
             {
-                Enabled = true,
+                UseGradientCheckpointing = true,
                 CheckpointEveryNLayers = 1,
             })
             .BuildAsync(stackedX, stackedY);
@@ -515,8 +513,7 @@ public partial class StreamingExactGradClipAndCheckpointingTests
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(sgd)
-                    .ConfigureDataLoader(calmLoader)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1 })
+                    .ConfigureDataLoader(calmLoader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1 })
                     .BuildAsync();
                 Assert.Equal(StreamingGradientClipMode.AdaptiveEmaClamped, model.LastSelectedStreamingClipMode);
             }
@@ -593,7 +590,7 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(stagedModel)
             .ConfigureOptimizer(CreateOptimizerByName("AdamW", epochs: 1, maxGradNorm: maxNorm))
-            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions { Enabled = true, CheckpointEveryNLayers = 1 })
+            .ConfigureMemoryManagement(new TrainingMemoryConfig { UseGradientCheckpointing = true, CheckpointEveryNLayers = 1 })
             .BuildAsync(stackedX, stackedY);
         Assert.Equal(StreamingGradientClipMode.ExactStagedGlobalNorm, stagedModel.LastSelectedStreamingClipMode);
 
@@ -603,7 +600,7 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(tightModel)
             .ConfigureOptimizer(CreateOptimizerByName("AdamW", epochs: 1, maxGradNorm: maxNorm))
-            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions { Enabled = true, CheckpointEveryNLayers = 1 })
+            .ConfigureMemoryManagement(new TrainingMemoryConfig { UseGradientCheckpointing = true, CheckpointEveryNLayers = 1 })
             .BuildAsync(stackedX, stackedY);
         Assert.Equal(StreamingGradientClipMode.ExactTwoPassCheckpointed, tightModel.LastSelectedStreamingClipMode);
         Assert.Equal(StreamingGradientClipMode.ExactStagedGlobalNorm, tightModel.StreamingGradientClipMode);
@@ -752,7 +749,7 @@ public partial class StreamingExactGradClipAndCheckpointingTests
     }
 
     [Fact]
-    public async Task ConfigureGradientCheckpointing_AutoSegmentSizeWhenLayersInitiallyZero_DefersSqrtSizingUntilMaterialized()
+    public async Task GradientCheckpointing_AutoSegmentSizeWhenLayersInitiallyZero_DefersSqrtSizingUntilMaterialized()
     {
         using var deferredNet = new DeferredLayerMaterializationNetwork(seed: 55);
         Assert.Empty(deferredNet.Layers);
@@ -770,9 +767,9 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(deferredNet)
             .ConfigureOptimizer(opt)
-            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions
+            .ConfigureMemoryManagement(new TrainingMemoryConfig
             {
-                Enabled = true,
+                UseGradientCheckpointing = true,
                 CheckpointEveryNLayers = 0, // Auto sqrt(N) while Layers.Count == 0.
             })
             .BuildAsync(x, y);
@@ -1319,16 +1316,15 @@ public partial class StreamingExactGradClipAndCheckpointingTests
         IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(net)
             .ConfigureOptimizer(CreateOptimizerByName("AdamW", epochs: 1, maxGradNorm: 0.4))
-            .ConfigureDataLoader(loader)
-            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions
-            {
-                Enabled = true,
-                CheckpointEveryNLayers = 1,
-            })
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 7,
                 MaxSteps = 1,
+            })
+            .ConfigureMemoryManagement(new TrainingMemoryConfig
+            {
+                UseGradientCheckpointing = true,
+                CheckpointEveryNLayers = 1,
             });
 
         _ = await builder.BuildAsync();

@@ -3069,7 +3069,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             int streamingLastEpoch = 0;
             T streamingLastLoss = numOps.Zero;
 
-            // Step-level state (ConfigureStreamingTraining). A "step" is one optimizer update (across
+            // Step-level state (StreamingTrainingOptions from ConfigureDataLoader). A "step" is one optimizer update (across
             // GradientAccumulationSteps micro-batches). The sample cursor (epoch, samples-in-epoch) plus
             // the seeded shuffle make a resumed run consume the exact untrained samples even across world-size changes.
             long globalStep = 0;
