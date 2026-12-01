@@ -17442,15 +17442,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // with no fused form (FP8) declines to the eager MP wiring below.
         bool compilableCreditRule = creditRuleActive && CanCompileActiveCreditRule();
         if ((!creditRuleActive || compilableCreditRule)
-            && TryTrainWithFusedOptimizer(input, expected, resolvedOptimizer, useStreamingDefaults))
+            && TryTrainWithFusedOptimizer(input, expected, resolvedOptimizer, useStreamingDefaults, out bool streamedAfterOom))
         {
-            LastTrainingRoute = compilableCreditRule
-                ? "compiled fused plan (local-objective credit rule)"
-                : "compiled fused plan";
+            // A committed plan that ran out of device memory finished the step on the streaming path, not the plan.
+            LastTrainingRoute = streamedAfterOom
+                ? "memory-bounded streaming (committed fused plan OOM)"
+                : compilableCreditRule
+                    ? "compiled fused plan (local-objective credit rule)"
+                    : "compiled fused plan";
             return;
         }
-        // The fused path declined (or ran the step outside its plan and returned false): the eager tape below runs it.
-        if (!creditRuleActive) LastTrainingRoute = "eager tape";
+        // The fused path declined (or ran the step outside its plan and returned false): the eager tape below runs
+        // it, and records its route once the tape has actually started.
 
         // Loud one-time fallback warning. The fused path above is the fast path;
         // when it doesn't engage we drop to the eager tape every step — a large,
@@ -17707,6 +17710,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
             var loss = LossFunction as LossFunctions.LossFunctionBase<T>
                 ?? throw new InvalidOperationException("LossFunction must derive from LossFunctionBase<T> for tape-based training.");
+            // Local and distributed eager steps both start here; a step that threw above never ran the tape.
+            if (!creditRuleActive) LastTrainingRoute = "eager tape";
 
             if (_distributedCoordinator is { } preStepDistCoord)
             {
@@ -19283,8 +19288,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         Tensor<T> input,
         Tensor<T> expected,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> resolvedOptimizer,
-        bool useStreamingDefaults)
+        bool useStreamingDefaults,
+        out bool streamedAfterOom)
     {
+        streamedAfterOom = false;
         // Callers can still force the eager path via
         // <c>TensorCodecOptions.EnableCompilation = false</c> (handled
         // below). The dedicated <c>ForceEagerPath</c> diagnostic flag
@@ -19614,6 +19621,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             StreamingTraining = StreamingTrainingMode.ForceOn;
             ForceSinglePassStreamingClipAfterFusedOom(resolvedOptimizer);
             TrainWithTapeStreaming(input, expected, resolvedOptimizer, useStreamingDefaults);
+            streamedAfterOom = true;
             EmitFusedPathEventIfEnabled(
                 hit: false,
                 reason: $"committed fused plan OOM; switched to streaming training ({DescribeException(fallbackEx)})");
