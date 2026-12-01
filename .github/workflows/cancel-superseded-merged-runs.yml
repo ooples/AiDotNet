@@ -14,6 +14,9 @@ name: Cancel superseded merged-PR runs
 # merge commit is still master's tip: Resume-DeferredCi.ps1 resumes only a non-cancelled push on
 # the current tip ("superseded", "tip-advanced" and "cancelled-push" are never resumed).
 #
+# Merges into integration branches have no Build & SonarCloud push to consume validation.
+# Sweep those too in case their close workflow was queued or interrupted.
+#
 # It is a separate workflow because cancel-on-pr-close.yml's eviction jobs name concurrency
 # groups from pull_request fields; on a push those would evaluate to master's own groups.
 
@@ -51,15 +54,26 @@ jobs:
           set -euo pipefail
           for status in in_progress queued; do
             gh api --paginate "repos/$REPO/actions/workflows/$WORKFLOW/runs?event=pull_request&status=$status&per_page=100" \
-              --jq '.workflow_runs[] | "\(.id) \(.head_sha)"' \
-              | while read -r run_id head_sha; do
-                  # The run's own pull request: merged into master with this commit as its head.
-                  pr=$(gh api "repos/$REPO/commits/$head_sha/pulls" \
-                    | jq -r --arg sha "$head_sha" \
-                      '[.[] | select(.head.sha == $sha and .base.ref == "master" and .merged_at != null)][0]
-                       // empty | "\(.number) \(.merge_commit_sha)"')
+              --jq '.workflow_runs[] | "\(.id) \(.head_sha) \(.head_branch)"' \
+              | while read -r run_id head_sha head_branch; do
+                  # Once a PR is merged, run.pull_requests may be empty. Resolve only an unambiguous
+                  # association. An open PR with the same branch and SHA can still consume this run.
+                  pr=$(gh api --paginate --slurp "repos/$REPO/commits/$head_sha/pulls?per_page=100" \
+                    | jq -r --arg sha "$head_sha" --arg branch "$head_branch" \
+                      '[.[][] | select(.head.sha == $sha and .head.ref == $branch)]
+                       | if length == 1 and .[0].merged_at != null then
+                           .[0] | "\(.number) \(.merge_commit_sha) \(.base.ref)"
+                         else empty end')
                   [ -n "$pr" ] || continue
-                  read -r pr_number merge_sha <<< "$pr"
+                  read -r pr_number merge_sha base_ref <<< "$pr"
+                  case "$base_ref" in
+                    master) ;; # Preserve the existing master push/tip checks below.
+                    main|ci-proof/*) continue ;; # These branches also have a validation push.
+                    *)
+                      echo "Cancelling run $run_id: merged PR #$pr_number targeted $base_ref, which has no validation push."
+                      gh run cancel "$run_id" --repo "$REPO" || echo "::warning::Could not cancel run $run_id (it may have just finished)."
+                      continue ;;
+                  esac
                   tip=$(gh api "repos/$REPO/commits/master" --jq .sha)
                   # The master push runs for the merge commit: active ones, finished ones not cancelled, and all.
                   read -r active finished total <<< "$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?event=push&head_sha=$merge_sha&per_page=100" \
