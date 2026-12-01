@@ -23,10 +23,23 @@ concurrency:
         format('build-{0}', github.event.pull_request.number) }}
   cancel-in-progress: true
 
+# Runner routing. Every account repository shares about 20 hosted runners; when they are saturated
+# an ubuntu-latest job waits about an hour, behind the very runs it exists to cancel. So:
+#   - The concurrency evictions (the workflow-level build group above and the job-level groups
+#     below) act when the run and its jobs are QUEUED, before any runner is assigned. On
+#     2026-12-01 the close run for fix/network-format-v9-compat was created at 15:41:46Z and that
+#     PR's Build & SonarCloud and Codacy runs were cancelled at 15:41:48Z, while the eviction jobs
+#     themselves had no runner until 16:13Z. Their no-op bodies only have to finish somewhere.
+#   - Every job runs on the self-hosted aidotnet-cpu pool instead of the hosted queue. The repo
+#     variable CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides that: set it to
+#     '"ubuntu-latest"' while no aidotnet-cpu runner is online. GitHub picks the runner when it
+#     queues a job, so no job can detect an offline pool without itself waiting for a runner.
 jobs:
   evict-ci-website-group:
     name: Evict ci-website concurrency group
-    runs-on: ubuntu-latest
+    # Self-hosted control pool, so this job never waits in the shared hosted queue. Fork PRs stay on
+    # ubuntu-latest: their close event must not run on a self-hosted machine.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 2
     concurrency:
       group: ci-website-${{ github.event.pull_request.head.ref }}
@@ -36,7 +49,9 @@ jobs:
 
   evict-codacy-group:
     name: Evict codacy concurrency group
-    runs-on: ubuntu-latest
+    # Self-hosted control pool, so this job never waits in the shared hosted queue. Fork PRs stay on
+    # ubuntu-latest: their close event must not run on a self-hosted machine.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 2
     concurrency:
       # On a merged close github.ref is the target branch, while PR scans used the synthetic merge ref.
@@ -52,9 +67,22 @@ jobs:
   # context) plus queued-but-not-started runs.
   cancel:
     name: Cancel orphaned PR runs
-    runs-on: ubuntu-latest
+    # Self-hosted control pool, so this job never waits in the shared hosted queue. Fork PRs stay on
+    # ubuntu-latest: their close event must not run on a self-hosted machine.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 5
     steps:
+      - name: Ensure gh is installed
+        run: |
+          set -euo pipefail
+          command -v gh >/dev/null && exit 0
+          v=2.104.0
+          archive="$RUNNER_TEMP/gh.tar.gz"
+          curl -fsSL "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_amd64.tar.gz" -o "$archive"
+          echo "98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e  $archive" | sha256sum -c -
+          tar xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gh_${v}_linux_amd64/bin" >> "$GITHUB_PATH"
+
       - name: Cancel in-progress workflow runs for this PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -24,9 +24,24 @@ concurrency:
 
 jobs:
   resume:
-    runs-on: ubuntu-latest
+    # Self-hosted: a deferred master push waits for this job, which waited about an hour on the
+    # hosted queue.
+    # CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool, e.g. '"ubuntu-latest"' while no
+    # aidotnet-cpu runner is online; see cancel-on-pr-close.yml.
+    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-cpu"]') }}
     timeout-minutes: 10
     steps:
+      - name: Ensure gh is installed
+        run: |
+          set -euo pipefail
+          command -v gh >/dev/null && exit 0
+          v=2.104.0
+          archive="$RUNNER_TEMP/gh.tar.gz"
+          curl -fsSL "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_amd64.tar.gz" -o "$archive"
+          echo "98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e  $archive" | sha256sum -c -
+          tar xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gh_${v}_linux_amd64/bin" >> "$GITHUB_PATH"
+
       # workflow_run is privileged: never check out the triggering PR or consume its artifacts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
