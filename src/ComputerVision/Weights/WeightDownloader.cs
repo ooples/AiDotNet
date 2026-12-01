@@ -66,7 +66,7 @@ public class WeightDownloader
             return localPath;
         }
 
-        await DownloadAsync(url, localPath, progress, cancellationToken);
+        await DownloadAsync(url, localPath, progress, cancellationToken).ConfigureAwait(false);
         return localPath;
     }
 
@@ -87,21 +87,21 @@ public class WeightDownloader
 
         try
         {
-            using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
 
             var totalBytes = response.Content.Headers.ContentLength ?? -1L;
             var downloadedBytes = 0L;
 
-            using var contentStream = await response.Content.ReadAsStreamAsync();
+            using var contentStream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
             using var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 8192, true);
 
             var buffer = new byte[8192];
             int bytesRead;
 
-            while ((bytesRead = await contentStream.ReadAsync(buffer, 0, buffer.Length, cancellationToken)) > 0)
+            while ((bytesRead = await contentStream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false)) > 0)
             {
-                await fileStream.WriteAsync(buffer, 0, bytesRead, cancellationToken);
+                await fileStream.WriteAsync(buffer, 0, bytesRead, cancellationToken).ConfigureAwait(false);
                 downloadedBytes += bytesRead;
 
                 if (totalBytes > 0 && progress is not null)
@@ -113,7 +113,7 @@ public class WeightDownloader
             // Move completed download to final location. Uses RobustFileOps
             // so a transient Windows Defender / indexer lock doesn't abort
             // the download (the finally block would wipe the temp file).
-            await RobustFileOps.MoveWithRetryAsync(tempPath, localPath, cancellationToken);
+            await RobustFileOps.MoveWithRetryAsync(tempPath, localPath, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

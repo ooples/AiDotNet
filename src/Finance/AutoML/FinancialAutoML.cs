@@ -155,14 +155,14 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
                     break;
                 }
 
-                var parameters = await SuggestNextTrialAsync();
+                var parameters = await SuggestNextTrialAsync().ConfigureAwait(false);
 
                 if (!parameters.TryGetValue("ModelType", out var modelTypeObj) || modelTypeObj is not Type modelType)
                 {
                     throw new InvalidOperationException("AutoML trial parameters must include a ModelType entry.");
                 }
 
-                _ = await ExecuteTrialAsync(modelType, parameters, inputs, targets, validationInputs, validationTargets, cancellationToken);
+                _ = await ExecuteTrialAsync(modelType, parameters, inputs, targets, validationInputs, validationTargets, cancellationToken).ConfigureAwait(false);
                 trialCount++;
             }
 
@@ -171,7 +171,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
                 throw new InvalidOperationException("FinancialAutoML did not find a valid model within the given budget.");
             }
 
-            await TrySelectEnsembleAsBestAsync(inputs, targets, validationInputs, validationTargets, deadline, cancellationToken);
+            await TrySelectEnsembleAsBestAsync(inputs, targets, validationInputs, validationTargets, deadline, cancellationToken).ConfigureAwait(false);
 
             Status = AutoMLStatus.Completed;
             return BestModel;

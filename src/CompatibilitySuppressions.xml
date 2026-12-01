@@ -59192,27 +59192,6 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0006</DiagnosticId>
-    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureGradientCheckpointing(AiDotNet.Models.Options.GradientCheckpointingOptions)</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0006</DiagnosticId>
-    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureGradientCheckpointing(AiDotNet.Models.Options.GradientCheckpointingOptions)</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0006</DiagnosticId>
-    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureGradientCheckpointing(AiDotNet.Models.Options.GradientCheckpointingOptions)</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0006</DiagnosticId>
     <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureTokenizer</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
@@ -64523,6 +64502,111 @@
   <Suppression>
     <DiagnosticId>CP0006</DiagnosticId>
     <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureCompilation(AiDotNet.Models.Options.CompilationOptions)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.AiModelBuilder`3.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Configuration.YamlModelConfig.get_StreamingTraining</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Configuration.YamlModelConfig.set_StreamingTraining(AiDotNet.Configuration.YamlTypeSection)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.AiModelBuilder`3.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Configuration.YamlModelConfig.get_StreamingTraining</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Configuration.YamlModelConfig.set_StreamingTraining(AiDotNet.Configuration.YamlTypeSection)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.AiModelBuilder`3.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Configuration.YamlModelConfig.get_StreamingTraining</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Configuration.YamlModelConfig.set_StreamingTraining(AiDotNet.Configuration.YamlTypeSection)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader{`0,`1,`2},AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader{`0,`1,`2},AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader{`0,`1,`2},AiDotNet.Models.Options.StreamingTrainingOptions{`0,`1,`2})</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

@@ -61,13 +61,13 @@ public class SomethingSomethingV2DataLoader<T> : InputOutputDataLoaderBase<T, Te
         if (File.Exists(labelFile))
         {
             // First pass: collect unique labels to build class mapping
-            var lines = await FilePolyfill.ReadAllLinesAsync(labelFile, cancellationToken);
+            var lines = await FilePolyfill.ReadAllLinesAsync(labelFile, cancellationToken).ConfigureAwait(false);
 
             // Also check for a separate labels.json with template->index mapping
             string labelsMapFile = Path.Combine(_dataPath, "something-something-v2-labels.json");
             if (File.Exists(labelsMapFile))
             {
-                var labelLines = await FilePolyfill.ReadAllLinesAsync(labelsMapFile, cancellationToken);
+                var labelLines = await FilePolyfill.ReadAllLinesAsync(labelsMapFile, cancellationToken).ConfigureAwait(false);
                 foreach (var ll in labelLines)
                 {
                     // {"label_template": index} or "label_template": index

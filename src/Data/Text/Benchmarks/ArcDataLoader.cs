@@ -72,7 +72,7 @@ public class ArcDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<T
         {
             try
             {
-                await DatasetDownloader.DownloadAndExtractZipAsync(DownloadUrl, _dataPath, cancellationToken);
+                await DatasetDownloader.DownloadAndExtractZipAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -89,7 +89,7 @@ public class ArcDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<T
         var labels = new List<int>();
 
         int lineNum = 0;
-        foreach (string line in await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken))
+        foreach (string line in await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
             lineNum++;

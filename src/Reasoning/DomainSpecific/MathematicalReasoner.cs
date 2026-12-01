@@ -119,17 +119,17 @@ public class MathematicalReasoner<T> : IDomainReasoner<T>
         if (useSelfConsistency)
         {
             config.NumSamples = Math.Max(config.NumSamples, 5); // At least 5 samples
-            result = await _selfConsistencyStrategy.ReasonAsync(problem, config, cancellationToken);
+            result = await _selfConsistencyStrategy.ReasonAsync(problem, config, cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            result = await _cotStrategy.ReasonAsync(problem, config, cancellationToken);
+            result = await _cotStrategy.ReasonAsync(problem, config, cancellationToken).ConfigureAwait(false);
         }
 
         // If verification enabled, verify and refine
         if (useVerification && result.Success)
         {
-            result = await VerifyAndRefineAsync(result, config, cancellationToken);
+            result = await VerifyAndRefineAsync(result, config, cancellationToken).ConfigureAwait(false);
         }
 
         // Add domain metadata
@@ -157,7 +157,7 @@ public class MathematicalReasoner<T> : IDomainReasoner<T>
         {
             if (_calculatorVerifier.CanVerify(step))
             {
-                var verification = await _calculatorVerifier.VerifyStepAsync(step, cancellationToken);
+                var verification = await _calculatorVerifier.VerifyStepAsync(step, cancellationToken).ConfigureAwait(false);
 
                 step.IsVerified = verification.Passed;
                 step.VerificationMethod = verification.ToolUsed;
@@ -179,14 +179,14 @@ public class MathematicalReasoner<T> : IDomainReasoner<T>
             chain = await RefineChainWithCalculationFeedbackAsync(
                 chain,
                 config,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
             result.ReasoningChain = chain;
             result.FinalAnswer = chain.FinalAnswer;
         }
 
         // Step 3: Critic evaluation for overall quality
-        var chainCritique = await _criticModel.CritiqueChainAsync(chain, cancellationToken);
+        var chainCritique = await _criticModel.CritiqueChainAsync(chain, cancellationToken).ConfigureAwait(false);
 
         result.OverallConfidence = chainCritique.Score;
         result.VerificationFeedback.Add(chainCritique.ToString());
@@ -249,14 +249,14 @@ public class MathematicalReasoner<T> : IDomainReasoner<T>
                     step,
                     critique,
                     context,
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
 
                 // Re-verify the refined step
                 if (_calculatorVerifier.CanVerify(refinedStep))
                 {
                     var verification = await _calculatorVerifier.VerifyStepAsync(
                         refinedStep,
-                        cancellationToken);
+                        cancellationToken).ConfigureAwait(false);
 
                     refinedStep.IsVerified = verification.Passed;
                     refinedStep.ExternalVerificationResult = verification.Explanation;

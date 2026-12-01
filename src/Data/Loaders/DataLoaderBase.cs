@@ -142,7 +142,7 @@ public abstract class DataLoaderBase<T> : IDataLoader<T>
             return; // Idempotent - already loaded
         }
 
-        await LoadDataCoreAsync(cancellationToken);
+        await LoadDataCoreAsync(cancellationToken).ConfigureAwait(false);
         IsLoaded = true;
         Reset();
     }

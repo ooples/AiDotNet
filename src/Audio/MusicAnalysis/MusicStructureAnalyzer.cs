@@ -124,7 +124,7 @@ public partial class MusicStructureAnalyzer<T> : AudioNeuralNetworkBase<T>
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("music_structure", "music_structure_analyzer.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("music_structure", "music_structure_analyzer.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.NumSections);

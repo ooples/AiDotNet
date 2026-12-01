@@ -58,7 +58,7 @@ public class TruthfulQaDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
             try
             {
                 Directory.CreateDirectory(_dataPath);
-                await DatasetDownloader.DownloadFileAsync(DownloadUrl, filePath, cancellationToken);
+                await DatasetDownloader.DownloadFileAsync(DownloadUrl, filePath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -69,7 +69,7 @@ public class TruthfulQaDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
             throw new FileNotFoundException($"TruthfulQA not found at {filePath}.");
 
         // RFC4180-complete: parse full file as a CSV stream so quoted fields can span newlines.
-        string raw = await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken);
+        string raw = await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
         var rows = ParseCsvRfc4180(raw);
         if (rows.Count < 2)
             throw new InvalidDataException(

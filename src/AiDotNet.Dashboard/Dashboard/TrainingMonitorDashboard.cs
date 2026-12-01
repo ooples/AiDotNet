@@ -141,7 +141,11 @@ public partial class TrainingMonitorDashboard<T> : ITrainingMonitor<T>, IDisposa
             _sessions[sessionId] = session;
             _activeSessionId = sessionId;
 
-            // Initialize dashboard components
+            // Initialize dashboard components (clear any progress bars left over from a previous session)
+            _epochProgress?.Dispose();
+            _epochProgress = null;
+            _batchProgress?.Dispose();
+            _batchProgress = null;
             _trainingCurves = new TrainingCurves(80, 15, sessionName);
 
             // Start refresh timer
@@ -163,18 +167,21 @@ public partial class TrainingMonitorDashboard<T> : ITrainingMonitor<T>, IDisposa
 
             session.EndTime = DateTime.UtcNow;
 
-            // Complete progress bars
-            _epochProgress?.Complete();
-            _batchProgress?.Complete();
-
-            // Stop refresh timer
-            _refreshTimer?.Dispose();
-            _refreshTimer = null;
-
-            RenderSummary(session);
-
             if (_activeSessionId == sessionId)
             {
+                // Complete and clear progress bars so a later session with totalEpochs == 0 never re-renders stale bars
+                _epochProgress?.Complete();
+                _epochProgress?.Dispose();
+                _epochProgress = null;
+                _batchProgress?.Complete();
+                _batchProgress?.Dispose();
+                _batchProgress = null;
+
+                // Stop refresh timer
+                _refreshTimer?.Dispose();
+                _refreshTimer = null;
+
+                RenderSummary(session);
                 _activeSessionId = null;
             }
         }
@@ -295,6 +302,11 @@ public partial class TrainingMonitorDashboard<T> : ITrainingMonitor<T>, IDisposa
                 }
                 _epochProgress.Update(currentEpoch);
             }
+            else if (_epochProgress is not null)
+            {
+                _epochProgress.Dispose();
+                _epochProgress = null;
+            }
 
             // Update batch progress bar
             // Handle edge cases: totalSteps < totalEpochs, steps not dividing evenly
@@ -319,6 +331,16 @@ public partial class TrainingMonitorDashboard<T> : ITrainingMonitor<T>, IDisposa
 
                 // Update with 1-indexed batch number (minimum 1, maximum stepsPerEpoch)
                 _batchProgress.Update(Math.Max(1, Math.Min(batchInEpoch + 1, stepsPerEpoch)));
+            }
+            else if (totalSteps > 0 && totalEpochs <= 0)
+            {
+                if (_batchProgress is null || _batchProgress.Total != totalSteps)
+                {
+                    _batchProgress?.Dispose();
+                    _batchProgress = new ProgressBar(totalSteps, "Step", barWidth: 30, useColors: UseColors);
+                }
+
+                _batchProgress.Update(Math.Max(0, Math.Min(currentStep, totalSteps)));
             }
         }
     }

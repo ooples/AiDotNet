@@ -124,7 +124,7 @@ public partial class SelfPlayFineTuning<T, TInput, TOutput> : FineTuningBase<T, 
                     }
 
                     var batchLoss = await ComputeSPINLossAndUpdateAsync(
-                        policyModel, batch, beta, cancellationToken);
+                        policyModel, batch, beta, cancellationToken).ConfigureAwait(false);
                     currentStep++;
 
                     UpdateMetrics(batchLoss, currentStep);
@@ -199,7 +199,7 @@ public partial class SelfPlayFineTuning<T, TInput, TOutput> : FineTuningBase<T, 
         metrics.RejectedLogProb = evaluationData.Count > 0 ? totalModelLogProb / evaluationData.Count : 0.0;
         metrics.LogProbMargin = metrics.ChosenLogProb - metrics.RejectedLogProb;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -247,6 +247,6 @@ public partial class SelfPlayFineTuning<T, TInput, TOutput> : FineTuningBase<T, 
             totalLoss += loss;
         }
 
-        return await Task.FromResult(batch.Count > 0 ? totalLoss / batch.Count : 0.0);
+        return await Task.FromResult(batch.Count > 0 ? totalLoss / batch.Count : 0.0).ConfigureAwait(false);
     }
 }

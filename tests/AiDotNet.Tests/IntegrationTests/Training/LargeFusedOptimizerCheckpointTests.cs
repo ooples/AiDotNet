@@ -83,6 +83,54 @@ public class LargeFusedOptimizerCheckpointTests : IDisposable
     }
 
     [Fact(Timeout = 180000)]
+    public async Task FusedAndMomentBlocks_BothOverTheLimit_ShareOneSidecar_AndRestore()
+    {
+        await Task.Yield();
+        using (OutOfBandFusedPlanState.OverrideInlineLimit(1))
+            await Train(5, resume: false, Checkpoints("two-blocks", saveEvery: 4), InitialWeights());
+
+        var dir = Path.Combine(_root, "two-blocks");
+        var json = Directory.GetFiles(dir, "checkpoint_*.json").OrderBy(File.GetLastWriteTimeUtc).Last();
+        var state = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(json)).SelectToken("OptimizerState");
+        Assert.NotNull(state);
+        var lengths = (state?.Value<string>("OutOfBandStateBlockLengthsBytes") ?? string.Empty)
+            .Split(',').Select(long.Parse).ToArray();
+        // The moment table goes first (block 0), then the fused-plan state (block 1); together they are the sidecar.
+        Assert.Equal(2, lengths.Length);
+        Assert.Equal(new FileInfo(json + ".optfused").Length, lengths.Sum());
+        Assert.Equal(lengths.Sum(), state?.Value<long>("OutOfBandFusedStateLengthBytes"));
+
+        var manager = new CheckpointManager<float, Tensor<float>, Tensor<float>>(dir);
+        var latest = manager.LoadLatestCheckpoint();
+        Assert.NotNull(latest);
+        Assert.Equal(lengths, latest.OutOfBandOptimizerBlocks?.Select(block => block.Length).ToArray());
+        Assert.True(latest.TryRestoreOptimizer(Optimizer(epochs: 100)));
+    }
+
+    [Fact(Timeout = 180000)]
+    public async Task OnlyTheFusedStateOverTheLimit_IsWrittenAsTheSingleBlockSidecarEarlierVersionsRead()
+    {
+        await Task.Yield();
+        // Between the (empty) eager moment table and the fused state: only the fused state leaves the payload, as the
+        // one block it was before blocks could be several, with no block list in the JSON.
+        using (OutOfBandFusedPlanState.OverrideInlineLimit(256))
+            await Train(5, resume: false, Checkpoints("one-block", saveEvery: 4), InitialWeights());
+
+        var dir = Path.Combine(_root, "one-block");
+        var json = Directory.GetFiles(dir, "checkpoint_*.json").OrderBy(File.GetLastWriteTimeUtc).Last();
+        var state = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(json)).SelectToken("OptimizerState");
+        Assert.NotNull(state);
+        Assert.Null(state?["OutOfBandStateBlockLengthsBytes"]);
+        Assert.Equal(new FileInfo(json + ".optfused").Length, state?.Value<long>("OutOfBandFusedStateLengthBytes"));
+
+        var manager = new CheckpointManager<float, Tensor<float>, Tensor<float>>(dir);
+        var latest = manager.LoadLatestCheckpoint();
+        Assert.NotNull(latest);
+        Assert.Single(latest.OutOfBandOptimizerBlocks ?? Array.Empty<FusedPlanStateBuffer>());
+        Assert.True(latest.TryRestoreOptimizer(Optimizer(epochs: 100)));
+    }
+
+    [Fact(Timeout = 180000)]
     public async Task CheckpointMissingItsFusedSidecar_FailsToLoad_NamingTheFile()
     {
         await Task.Yield();
@@ -248,14 +296,13 @@ public class LargeFusedOptimizerCheckpointTests : IDisposable
         var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(Loader(1))
-            .ConfigureCheckpointManager(checkpoints)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(Loader(1), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 1234,
                 MaxSteps = maxSteps,
                 ResumeFromLatestCheckpoint = resume,
-            });
+            })
+            .ConfigureCheckpointManager(checkpoints);
         await builder.BuildAsync();
         return (model, optimizer);
     }

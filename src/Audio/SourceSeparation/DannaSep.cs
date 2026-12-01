@@ -122,7 +122,7 @@ public partial class DannaSep<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepara
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("danna_sep", "danna_sep.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("danna_sep", "danna_sep.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins * options.NumSources);

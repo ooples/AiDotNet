@@ -58,9 +58,9 @@ public class OxfordPetsDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
         if (_options.AutoDownload)
         {
             if (!Directory.Exists(imagesDir))
-                await DatasetDownloader.DownloadAndExtractTarGzAsync(ImagesUrl, _dataPath, cancellationToken);
+                await DatasetDownloader.DownloadAndExtractTarGzAsync(ImagesUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             if (!Directory.Exists(annDir))
-                await DatasetDownloader.DownloadAndExtractTarGzAsync(AnnotationsUrl, _dataPath, cancellationToken);
+                await DatasetDownloader.DownloadAndExtractTarGzAsync(AnnotationsUrl, _dataPath, cancellationToken).ConfigureAwait(false);
         }
         if (!Directory.Exists(imagesDir) || !Directory.Exists(annDir))
             throw new DirectoryNotFoundException($"Oxford-IIIT Pets data not found at {_dataPath}.");
@@ -74,7 +74,7 @@ public class OxfordPetsDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
         // Each line: "<image_id> <class_id> <species> <breed_id>"
         // class_id in [1, 37]; we convert to 0-indexed.
         var paths = new List<(string Path, int Label)>();
-        foreach (string line in await FilePolyfill.ReadAllLinesAsync(splitFile, cancellationToken))
+        foreach (string line in await FilePolyfill.ReadAllLinesAsync(splitFile, cancellationToken).ConfigureAwait(false))
         {
             if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#")) continue;
             var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);

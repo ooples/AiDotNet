@@ -1054,7 +1054,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// </summary>
     public virtual async Task<Dictionary<int, T>> GetGlobalFeatureImportanceAsync()
     {
-        return await InterpretableModelHelper.GetGlobalFeatureImportanceAsync<T>(this, _enabledMethods);
+        return await InterpretableModelHelper.GetGlobalFeatureImportanceAsync(this, _enabledMethods).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1062,7 +1062,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// </summary>
     public virtual async Task<Dictionary<int, T>> GetLocalFeatureImportanceAsync(Matrix<T> input)
     {
-        return await InterpretableModelHelper.GetLocalFeatureImportanceAsync<T>(this, _enabledMethods, ConversionsHelper.ConvertToTensor<T>(input));
+        return await InterpretableModelHelper.GetLocalFeatureImportanceAsync(this, _enabledMethods, ConversionsHelper.ConvertToTensor<T>(input)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1070,7 +1070,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// </summary>
     public virtual async Task<Matrix<T>> GetShapValuesAsync(Matrix<T> inputs)
     {
-        return await InterpretableModelHelper.GetShapValuesAsync(this, _enabledMethods, ConversionsHelper.ConvertToTensor<T>(inputs));
+        return await InterpretableModelHelper.GetShapValuesAsync(this, _enabledMethods, ConversionsHelper.ConvertToTensor<T>(inputs)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1078,7 +1078,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// </summary>
     public virtual async Task<LimeExplanation<T>> GetLimeExplanationAsync(Matrix<T> input, int numFeatures = 10)
     {
-        return await InterpretableModelHelper.GetLimeExplanationAsync<T>(this, _enabledMethods, ConversionsHelper.ConvertToTensor<T>(input), numFeatures);
+        return await InterpretableModelHelper.GetLimeExplanationAsync(this, _enabledMethods, ConversionsHelper.ConvertToTensor<T>(input), numFeatures).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1086,7 +1086,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// </summary>
     public virtual async Task<PartialDependenceData<T>> GetPartialDependenceAsync(Vector<int> featureIndices, int gridResolution = 20)
     {
-        await Task.CompletedTask; // Satisfy async method signature
+        await Task.CompletedTask.ConfigureAwait(false); // Satisfy async method signature
 
         if (featureIndices == null)
         {
@@ -1164,7 +1164,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// </summary>
     public virtual async Task<CounterfactualExplanation<T>> GetCounterfactualAsync(Matrix<T> input, Vector<T> desiredOutput, int maxChanges = 5)
     {
-        return await InterpretableModelHelper.GetCounterfactualAsync<T>(this, _enabledMethods, ConversionsHelper.ConvertToTensor<T>(input), ConversionsHelper.ConvertToTensor<T>(desiredOutput), maxChanges);
+        return await InterpretableModelHelper.GetCounterfactualAsync(this, _enabledMethods, ConversionsHelper.ConvertToTensor<T>(input), ConversionsHelper.ConvertToTensor<T>(desiredOutput), maxChanges).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1172,7 +1172,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// </summary>
     public virtual async Task<Dictionary<string, object>> GetModelSpecificInterpretabilityAsync()
     {
-        return await InterpretableModelHelper.GetModelSpecificInterpretabilityAsync<T>(this);
+        return await InterpretableModelHelper.GetModelSpecificInterpretabilityAsync(this).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1180,7 +1180,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// </summary>
     public virtual async Task<string> GenerateTextExplanationAsync(Matrix<T> input, Vector<T> prediction)
     {
-        return await InterpretableModelHelper.GenerateTextExplanationAsync<T>(this, ConversionsHelper.ConvertToTensor<T>(input), ConversionsHelper.ConvertToTensor<T>(prediction));
+        return await InterpretableModelHelper.GenerateTextExplanationAsync(this, ConversionsHelper.ConvertToTensor<T>(input), ConversionsHelper.ConvertToTensor<T>(prediction)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1188,7 +1188,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// </summary>
     public virtual async Task<T> GetFeatureInteractionAsync(int feature1Index, int feature2Index)
     {
-        return await InterpretableModelHelper.GetFeatureInteractionAsync<T>(this, _enabledMethods, feature1Index, feature2Index);
+        return await InterpretableModelHelper.GetFeatureInteractionAsync(this, _enabledMethods, feature1Index, feature2Index).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1196,7 +1196,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// </summary>
     public virtual async Task<FairnessMetrics<T>> ValidateFairnessAsync(Matrix<T> inputs, int sensitiveFeatureIndex)
     {
-        return await InterpretableModelHelper.ValidateFairnessAsync<T>(this, ConversionsHelper.ConvertToTensor<T>(inputs), sensitiveFeatureIndex, _fairnessMetrics);
+        return await InterpretableModelHelper.ValidateFairnessAsync(this, ConversionsHelper.ConvertToTensor<T>(inputs), sensitiveFeatureIndex, _fairnessMetrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1204,7 +1204,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// </summary>
     public virtual async Task<AnchorExplanation<T>> GetAnchorExplanationAsync(Matrix<T> input, T threshold)
     {
-        return await InterpretableModelHelper.GetAnchorExplanationAsync(this, _enabledMethods, ConversionsHelper.ConvertToTensor<T>(input), threshold);
+        return await InterpretableModelHelper.GetAnchorExplanationAsync(this, _enabledMethods, ConversionsHelper.ConvertToTensor<T>(input), threshold).ConfigureAwait(false);
     }
 
     // IInterpretableModel<T> interface implementations with Tensor<T> parameters

@@ -115,7 +115,7 @@ public partial class HTDemucs<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepara
     internal static async Task<HTDemucs<T>> CreateAsync(HTDemucsOptions? options = null, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
     {
         options ??= new HTDemucsOptions(); string mp = options.ModelPath ?? string.Empty;
-        if (string.IsNullOrEmpty(mp)) { var dl = new OnnxModelDownloader(); mp = await dl.DownloadAsync("htdemucs", "htdemucs.onnx", progress: progress, cancellationToken); options.ModelPath = mp; }
+        if (string.IsNullOrEmpty(mp)) { var dl = new OnnxModelDownloader(); mp = await dl.DownloadAsync("htdemucs", "htdemucs.onnx", progress: progress, cancellationToken).ConfigureAwait(false); options.ModelPath = mp; }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins * options.NumStems);
         return new HTDemucs<T>(arch, mp, options);
     }

@@ -590,8 +590,8 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     /// </summary>
     public async Task LoadWeightsAsync(string detectorPath, string recognizerPath, CancellationToken cancellationToken = default)
     {
-        await _detector.LoadWeightsAsync(detectorPath, cancellationToken);
-        await _recognizer.LoadWeightsAsync(recognizerPath, cancellationToken);
+        await _detector.LoadWeightsAsync(detectorPath, cancellationToken).ConfigureAwait(false);
+        await _recognizer.LoadWeightsAsync(recognizerPath, cancellationToken).ConfigureAwait(false);
     }
 
     #region ModelBase Overrides

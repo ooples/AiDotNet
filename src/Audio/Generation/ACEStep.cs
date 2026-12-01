@@ -144,7 +144,7 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("ace_step", "ace_step.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("ace_step", "ace_step.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.TextEncoderDim, outputSize: options.LatentDim);

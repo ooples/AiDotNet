@@ -98,7 +98,7 @@ public class OnnxModelDownloader : IOnnxModelDownloader, IDisposable
         var localPath = Path.Combine(modelCacheDir, targetFileName);
 
         // Download the file
-        await DownloadFileAsync(downloadUrl, localPath, progress, cancellationToken);
+        await DownloadFileAsync(downloadUrl, localPath, progress, cancellationToken).ConfigureAwait(false);
 
         return localPath;
     }
@@ -136,7 +136,7 @@ public class OnnxModelDownloader : IOnnxModelDownloader, IDisposable
                     progress.Report(totalProgress);
                 });
 
-            var localPath = await DownloadAsync(modelId, fileName, fileProgress, cancellationToken);
+            var localPath = await DownloadAsync(modelId, fileName, fileProgress, cancellationToken).ConfigureAwait(false);
             results[fileName] = localPath;
             completed++;
         }
@@ -257,7 +257,7 @@ public class OnnxModelDownloader : IOnnxModelDownloader, IDisposable
         using var response = await _httpClient.SendAsync(
             request,
             HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
 
         // Handle non-resumable download
         if (response.StatusCode == System.Net.HttpStatusCode.RequestedRangeNotSatisfiable)
@@ -277,7 +277,7 @@ public class OnnxModelDownloader : IOnnxModelDownloader, IDisposable
         }
 
 #if NET6_0_OR_GREATER
-        using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
 #else
         using var contentStream = await response.Content.ReadAsStreamAsync();
 #endif
@@ -290,13 +290,13 @@ public class OnnxModelDownloader : IOnnxModelDownloader, IDisposable
         int bytesRead;
 
 #if NET6_0_OR_GREATER
-        while ((bytesRead = await contentStream.ReadAsync(buffer, cancellationToken)) > 0)
+        while ((bytesRead = await contentStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
 #else
         while ((bytesRead = await contentStream.ReadAsync(buffer, 0, buffer.Length)) > 0)
 #endif
         {
 #if NET6_0_OR_GREATER
-            await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+            await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken).ConfigureAwait(false);
 #else
             await fileStream.WriteAsync(buffer, 0, bytesRead);
 #endif
@@ -319,7 +319,7 @@ public class OnnxModelDownloader : IOnnxModelDownloader, IDisposable
             File.Delete(localPath);
         }
 
-        await RobustFileOps.MoveWithRetryAsync(tempPath, localPath, cancellationToken);
+        await RobustFileOps.MoveWithRetryAsync(tempPath, localPath, cancellationToken).ConfigureAwait(false);
         progress?.Report(1.0);
     }
 
@@ -359,7 +359,7 @@ public class OnnxModelDownloader : IOnnxModelDownloader, IDisposable
             return localPath;
         }
 
-        await DownloadFileAsync(url, localPath, progress, cancellationToken);
+        await DownloadFileAsync(url, localPath, progress, cancellationToken).ConfigureAwait(false);
         return localPath;
     }
 

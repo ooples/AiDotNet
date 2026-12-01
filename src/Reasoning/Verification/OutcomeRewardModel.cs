@@ -122,7 +122,7 @@ internal class OutcomeRewardModel<T> : IRewardModel<T>
         // If no correct answer provided, use unsupervised reward
         if (string.IsNullOrEmpty(correctAnswer))
         {
-            return await CalculateUnsupervisedRewardAsync(chain, cancellationToken);
+            return await CalculateUnsupervisedRewardAsync(chain, cancellationToken).ConfigureAwait(false);
         }
 
         // Compare final answer with correct answer
@@ -152,7 +152,7 @@ internal class OutcomeRewardModel<T> : IRewardModel<T>
                 finalAnswer,
                 correctAnswerNonNull,
                 cancellationToken
-            );
+            ).ConfigureAwait(false);
 
             if (semanticSimilarity >= _partialCreditThreshold)
             {
@@ -171,7 +171,7 @@ internal class OutcomeRewardModel<T> : IRewardModel<T>
         ReasoningChain<T> chain,
         CancellationToken cancellationToken)
     {
-        await Task.CompletedTask;  // Suppress CS1998 warning
+        await Task.CompletedTask.ConfigureAwait(false);  // Suppress CS1998 warning
 
         // Heuristic-based reward without ground truth
         double reward = 0.0;
@@ -247,7 +247,7 @@ internal class OutcomeRewardModel<T> : IRewardModel<T>
         CancellationToken cancellationToken = default)
     {
         // Same as CalculateRewardAsync for ORM
-        return await CalculateRewardAsync(chain, correctAnswer, cancellationToken);
+        return await CalculateRewardAsync(chain, correctAnswer, cancellationToken).ConfigureAwait(false);
     }
 
     private bool AnswersMatch(string answer1, string answer2)
@@ -344,7 +344,7 @@ Respond with ONLY a number between 0.0 and 1.0, nothing else.";
 
         try
         {
-            string response = await _chatModel.GenerateResponseAsync(prompt);
+            string response = await _chatModel.GenerateResponseAsync(prompt).ConfigureAwait(false);
 
             // Check cancellation after LLM call
             cancellationToken.ThrowIfCancellationRequested();

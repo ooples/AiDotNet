@@ -359,7 +359,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
         {
             cancellationToken.ThrowIfCancellationRequested();
             Fit(data, columns, epochCount);
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

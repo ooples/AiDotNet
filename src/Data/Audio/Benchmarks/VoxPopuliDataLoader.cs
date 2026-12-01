@@ -71,7 +71,7 @@ public class VoxPopuliDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
                 "Download from https://github.com/facebookresearch/voxpopuli.");
         }
 
-        var lines = await FilePolyfill.ReadAllLinesAsync(tsvFile, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(tsvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string AudioPath, string Transcript)>();
 
         // Skip header; columns typically: id, raw_text, normalized_text, speaker_id, ...
@@ -105,7 +105,7 @@ public class VoxPopuliDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
 
             if (File.Exists(audioPath))
             {
-                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken);
+                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken).ConfigureAwait(false);
                 AudioLoaderHelper.LoadAudioSamples(audioBytes, featuresData, i * _maxAudioSamples, _maxAudioSamples, NumOps);
             }
 

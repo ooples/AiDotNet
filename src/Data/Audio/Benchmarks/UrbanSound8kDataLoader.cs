@@ -73,7 +73,7 @@ public class UrbanSound8kDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
         if (!Directory.Exists(audioDir))
             audioDir = _dataPath;
 
-        var lines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string AudioPath, int ClassIndex)>();
 
         // CSV: slice_file_name, fsID, start, end, salience, fold, classID, class
@@ -114,7 +114,7 @@ public class UrbanSound8kDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
 
             if (File.Exists(audioPath))
             {
-                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken);
+                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken).ConfigureAwait(false);
                 AudioLoaderHelper.LoadAudioSamples(audioBytes, featuresData, i * _maxAudioSamples, _maxAudioSamples, NumOps);
             }
 

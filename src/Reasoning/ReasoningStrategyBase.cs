@@ -152,11 +152,11 @@ public abstract class ReasoningStrategyBase<T> : IReasoningStrategy<T>
                 using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(config.MaxReasoningTimeSeconds));
                 using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
 
-                result = await ReasonCoreAsync(query, config, linkedCts.Token);
+                result = await ReasonCoreAsync(query, config, linkedCts.Token).ConfigureAwait(false);
             }
             else
             {
-                result = await ReasonCoreAsync(query, config, cancellationToken);
+                result = await ReasonCoreAsync(query, config, cancellationToken).ConfigureAwait(false);
             }
 
             result.Success = true;

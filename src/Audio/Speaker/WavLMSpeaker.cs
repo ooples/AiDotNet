@@ -110,7 +110,7 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("wavlm_speaker", $"wavlm_speaker_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("wavlm_speaker", $"wavlm_speaker_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.EmbeddingDim);

@@ -73,11 +73,11 @@ public class NeuralArchitectureSearch<T>
             switch (_strategy)
             {
                 case NeuralArchitectureSearchStrategy.GradientBased:
-                    result = await Task.Run(() => RunGradientBasedSearch(trainData, trainLabels, valData, valLabels), cancellationToken);
+                    result = await Task.Run(() => RunGradientBasedSearch(trainData, trainLabels, valData, valLabels), cancellationToken).ConfigureAwait(false);
                     break;
 
                 case NeuralArchitectureSearchStrategy.RandomSearch:
-                    result = await Task.Run(() => RunRandomSearch(trainData, trainLabels, valData, valLabels), cancellationToken);
+                    result = await Task.Run(() => RunRandomSearch(trainData, trainLabels, valData, valLabels), cancellationToken).ConfigureAwait(false);
                     break;
 
                 default:

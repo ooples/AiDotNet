@@ -62,11 +62,11 @@ public class Flowers102DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
         {
             Directory.CreateDirectory(_dataPath);
             if (!Directory.Exists(jpgDir))
-                await DatasetDownloader.DownloadAndExtractTarGzAsync(ImagesUrl, _dataPath, cancellationToken);
+                await DatasetDownloader.DownloadAndExtractTarGzAsync(ImagesUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             if (!File.Exists(labelsPath))
-                await DatasetDownloader.DownloadFileAsync(LabelsUrl, labelsPath, cancellationToken);
+                await DatasetDownloader.DownloadFileAsync(LabelsUrl, labelsPath, cancellationToken).ConfigureAwait(false);
             if (!File.Exists(setidPath))
-                await DatasetDownloader.DownloadFileAsync(SetidUrl, setidPath, cancellationToken);
+                await DatasetDownloader.DownloadFileAsync(SetidUrl, setidPath, cancellationToken).ConfigureAwait(false);
         }
 
         if (!Directory.Exists(jpgDir) || !File.Exists(labelsPath) || !File.Exists(setidPath))

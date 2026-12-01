@@ -202,7 +202,8 @@ public sealed partial class StreamingTrainingConfigurationTests
     private static FeedForwardNeuralNetwork<float> CreateMlp(
         IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>> optimizer,
         ILayer<float>? hiddenLayer = null,
-        ILossFunction<float>? lossFunction = null)
+        ILossFunction<float>? lossFunction = null,
+        bool eagerAccumulation = false)
     {
         var layers = new List<ILayer<float>>
         {
@@ -216,12 +217,28 @@ public sealed partial class StreamingTrainingConfigurationTests
             inputSize: InDim,
             outputSize: OutDim,
             layers: layers);
-        var network = new FeedForwardNeuralNetwork<float>(
-            architecture,
-            optimizer: optimizer,
-            lossFunction: lossFunction ?? new MeanSquaredErrorLoss<float>());
+        var network = eagerAccumulation
+            ? new EagerFeedForwardNetwork(architecture, optimizer, lossFunction ?? new MeanSquaredErrorLoss<float>())
+            : new FeedForwardNeuralNetwork<float>(
+                architecture,
+                optimizer: optimizer,
+                lossFunction: lossFunction ?? new MeanSquaredErrorLoss<float>());
         _ = network.Predict(new Tensor<float>(new[] { 1, InDim }));
         return network;
+    }
+
+    /// <summary>An MLP that trains on the eager tape only (no compiled plan), for comparisons against eager paths.</summary>
+    private sealed class EagerFeedForwardNetwork : FeedForwardNeuralNetwork<float>
+    {
+        public EagerFeedForwardNetwork(
+            NeuralNetworkArchitecture<float> architecture,
+            IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>> optimizer,
+            ILossFunction<float> lossFunction)
+            : base(architecture, optimizer: optimizer, lossFunction: lossFunction)
+        {
+        }
+
+        protected override bool SupportsFusedCompiledTraining => false;
     }
 
     /// <summary>Initial weights that FP16 cannot hold exactly, so a low-precision copy is distinguishable.</summary>
@@ -310,9 +327,8 @@ public sealed partial class StreamingTrainingConfigurationTests
             var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
-                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 6))
-                .ConfigureGpuAcceleration(CpuOnlyConfig())
-                .ConfigureStreamingTraining(options);
+                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 6), options)
+                .ConfigureGpuAcceleration(CpuOnlyConfig());
             if (mixedPrecision)
             {
                 builder = builder.ConfigureMixedPrecision(new MixedPrecisionConfig { PrecisionType = MixedPrecisionType.FP16 });
@@ -362,9 +378,8 @@ public sealed partial class StreamingTrainingConfigurationTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(reference)
             .ConfigureOptimizer(referenceOptimizer)
-            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8))
+            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8), StepOptions(steps))
             .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(StepOptions(steps))
             .BuildAsync();
 
         string session = "cfg_only_" + Guid.NewGuid().ToString("N");
@@ -386,13 +401,12 @@ public sealed partial class StreamingTrainingConfigurationTests
                 var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(optimizer)
-                    .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
+                    .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(steps))
                     .ConfigureGpuAcceleration(CpuOnlyConfig())
                     .ConfigureDistributedTraining(
                         backend: null,
                         strategy: DistributedStrategy.DDP,
                         configuration: new ShardingConfiguration<float>(backends[rank]))
-                    .ConfigureStreamingTraining(StepOptions(steps))
                     .BuildAsync();
                 var returned = Assert.IsType<DDPModel<float, Tensor<float>, Tensor<float>>>(result.OptimizationResult!.BestSolution);
                 var snapshot = returned.GetParameters();
@@ -453,9 +467,8 @@ public sealed partial class StreamingTrainingConfigurationTests
             var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
-                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
-                .ConfigureGpuAcceleration(CpuOnlyConfig())
-                .ConfigureStreamingTraining(StepOptions(steps));
+                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(steps))
+                .ConfigureGpuAcceleration(CpuOnlyConfig());
             if (mixedPrecision)
             {
                 builder = builder.ConfigureMixedPrecision(new MixedPrecisionConfig
@@ -591,9 +604,8 @@ public sealed partial class StreamingTrainingConfigurationTests
             await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
-                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8))
+                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8), StepOptions(1))
                 .ConfigureGpuAcceleration(CpuOnlyConfig())
-                .ConfigureStreamingTraining(StepOptions(1))
                 .ConfigureMixedPrecision(new MixedPrecisionConfig
                 {
                     PrecisionType = MixedPrecisionType.FP16,
@@ -641,9 +653,8 @@ public sealed partial class StreamingTrainingConfigurationTests
             var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
-                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8))
-                .ConfigureGpuAcceleration(CpuOnlyConfig())
-                .ConfigureStreamingTraining(StepOptions(1));
+                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8), StepOptions(1))
+                .ConfigureGpuAcceleration(CpuOnlyConfig());
             if (regularization is not null)
             {
                 builder = builder.ConfigureRegularization(regularization);
@@ -700,8 +711,7 @@ public sealed partial class StreamingTrainingConfigurationTests
             if (streaming)
             {
                 builder = builder
-                    .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8))
-                    .ConfigureStreamingTraining(StepOptions(1));
+                    .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8), StepOptions(1));
             }
             else
             {
@@ -765,10 +775,9 @@ public sealed partial class StreamingTrainingConfigurationTests
         model.SetParameters(start.Clone());
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
-            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8))
+            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8), StepOptions(1))
             .ConfigureGpuAcceleration(CpuOnlyConfig())
             .ConfigureRegularization(CreateL2(1000.0))
-            .ConfigureStreamingTraining(StepOptions(1))
             .BuildAsync();
 
         Vector<float> end = model.GetParameters();
@@ -812,8 +821,7 @@ public sealed partial class StreamingTrainingConfigurationTests
                     sampleReader: (idx, ct) => Task.FromResult((rowInput, rowTarget)),
                     batchSize: 1,
                     prefetchCount: 1,
-                    numWorkers: 1))
-                .ConfigureStreamingTraining(new StreamingTrainingOptions<double, Matrix<double>, Vector<double>> { Seed = 3, MaxSteps = 1 });
+                    numWorkers: 1), new StreamingTrainingOptions<double, Matrix<double>, Vector<double>> { Seed = 3, MaxSteps = 1 });
             if (regularize)
             {
                 builder = builder.ConfigureRegularization(new L2Regularization<double, Matrix<double>, Vector<double>>(
@@ -846,10 +854,9 @@ public sealed partial class StreamingTrainingConfigurationTests
             new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model)
                 .ConfigureOptimizer(new NormalOptimizer<float, Tensor<float>, Tensor<float>>(null))
-                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
+                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(1))
                 .ConfigureGpuAcceleration(CpuOnlyConfig())
                 .ConfigureRegularization(CreateL2(0.5))
-                .ConfigureStreamingTraining(StepOptions(1))
                 .BuildAsync());
         Assert.Contains(nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureRegularization), refused.Message, StringComparison.Ordinal);
         Assert.Contains("NormalOptimizer", refused.Message, StringComparison.Ordinal);
@@ -924,9 +931,8 @@ public sealed partial class StreamingTrainingConfigurationTests
         return new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(StepOptions(2));
+            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(2))
+            .ConfigureGpuAcceleration(CpuOnlyConfig());
     }
 
     [Theory(Timeout = 90000)]

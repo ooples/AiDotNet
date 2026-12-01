@@ -56,7 +56,7 @@ public class MbppDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
             try
             {
                 Directory.CreateDirectory(_dataPath);
-                await DatasetDownloader.DownloadFileAsync(DownloadUrl, filePath, cancellationToken);
+                await DatasetDownloader.DownloadFileAsync(DownloadUrl, filePath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -69,7 +69,7 @@ public class MbppDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         var prompts = new List<string>();
         var solutions = new List<string>();
         int lineNum = 0;
-        foreach (string line in await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken))
+        foreach (string line in await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
             lineNum++;

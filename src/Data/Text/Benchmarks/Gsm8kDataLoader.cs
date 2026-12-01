@@ -57,7 +57,7 @@ public class Gsm8kDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
         var questions = new List<string>();
         var answers = new List<string>();
         int lineNum = 0;
-        foreach (string line in await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken))
+        foreach (string line in await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
             lineNum++;
@@ -88,7 +88,7 @@ public class Gsm8kDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
         try
         {
             Directory.CreateDirectory(_dataPath);
-            await DatasetDownloader.DownloadFileAsync(url, filePath, cancellationToken);
+            await DatasetDownloader.DownloadFileAsync(url, filePath, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -106,12 +106,12 @@ public class Gsm8kDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
         string requestedUrl = useTest ? TestUrl : TrainUrl;
 
         // Always materialize train (vocabulary source) and the requested split file.
-        await EnsureDownloadedAsync(trainPath, TrainUrl, cancellationToken);
-        if (useTest) await EnsureDownloadedAsync(requestedPath, requestedUrl, cancellationToken);
+        await EnsureDownloadedAsync(trainPath, TrainUrl, cancellationToken).ConfigureAwait(false);
+        if (useTest) await EnsureDownloadedAsync(requestedPath, requestedUrl, cancellationToken).ConfigureAwait(false);
 
         // Build vocabulary from train regardless of which split was requested.
         // Industry standard: the vocab is fit on train and reused at eval time.
-        var (trainQuestions, trainAnswers) = await ReadJsonlAsync(trainPath, cancellationToken);
+        var (trainQuestions, trainAnswers) = await ReadJsonlAsync(trainPath, cancellationToken).ConfigureAwait(false);
         var trainTexts = new List<string>(trainQuestions.Count * 2);
         for (int i = 0; i < trainQuestions.Count; i++)
         {
@@ -124,7 +124,7 @@ public class Gsm8kDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
         List<string> questions, answers;
         if (useTest)
         {
-            (questions, answers) = await ReadJsonlAsync(requestedPath, cancellationToken);
+            (questions, answers) = await ReadJsonlAsync(requestedPath, cancellationToken).ConfigureAwait(false);
         }
         else
         {

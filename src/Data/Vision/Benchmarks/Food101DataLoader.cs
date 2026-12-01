@@ -54,7 +54,7 @@ public class Food101DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
         string root = ResolveDataDir();
         if (!Directory.Exists(root) && _options.AutoDownload)
         {
-            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             root = ResolveDataDir();
         }
         if (!Directory.Exists(root))
@@ -66,7 +66,7 @@ public class Food101DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
         if (!File.Exists(classesPath))
             throw new FileNotFoundException($"Food-101 classes.txt not found at {classesPath}.");
 
-        var classes = (await FilePolyfill.ReadAllLinesAsync(classesPath, cancellationToken))
+        var classes = (await FilePolyfill.ReadAllLinesAsync(classesPath, cancellationToken).ConfigureAwait(false))
             .Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToArray();
         var classIdx = new Dictionary<string, int>(classes.Length, StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < classes.Length; i++) classIdx[classes[i]] = i;
@@ -78,7 +78,7 @@ public class Food101DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
             throw new FileNotFoundException($"Food-101 split file not found at {splitFile}.");
 
         var paths = new List<(string Path, int Label)>();
-        foreach (string line in await FilePolyfill.ReadAllLinesAsync(splitFile, cancellationToken))
+        foreach (string line in await FilePolyfill.ReadAllLinesAsync(splitFile, cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(line)) continue;
@@ -118,7 +118,7 @@ public class Food101DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
         LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, _imageSize, _imageSize, 3 });
         LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, NumClasses });
         InitializeIndices(totalSamples);
-        await Task.CompletedTask;
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

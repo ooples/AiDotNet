@@ -175,7 +175,7 @@ public sealed class AiModelBuilderDistillationAndBaseOptimizerGpuTests
             .ConfigureModel(student)
             .ConfigureOptimizer(optimizer)
             .ConfigureCreditRule(creditRule)
-            .ConfigureGradientCheckpointing(new GradientCheckpointingOptions(enabled: true, checkpointEveryNLayers: 2))
+            .ConfigureMemoryManagement(new AiDotNet.Training.Memory.TrainingMemoryConfig { UseGradientCheckpointing = true, CheckpointEveryNLayers = 2 })
             .ConfigureKnowledgeDistillation(kdOptions)
             .BuildAsync(x, y);
 

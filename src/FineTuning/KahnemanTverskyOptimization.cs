@@ -120,7 +120,7 @@ public partial class KahnemanTverskyOptimization<T, TInput, TOutput> : FineTunin
                 }
 
                 var batchLoss = await ComputeKTOLossAndUpdateAsync(
-                    policyModel, batch, beta, desirableWeight, undesirableWeight, Options.LearningRate, cancellationToken);
+                    policyModel, batch, beta, desirableWeight, undesirableWeight, Options.LearningRate, cancellationToken).ConfigureAwait(false);
                 currentStep++;
 
                 UpdateMetrics(batchLoss, currentStep);
@@ -230,7 +230,7 @@ public partial class KahnemanTverskyOptimization<T, TInput, TOutput> : FineTunin
         metrics.CustomMetrics["desirable_accuracy"] = desirableCount > 0 ? (double)desirableCorrect / desirableCount : 0.0;
         metrics.CustomMetrics["undesirable_accuracy"] = undesirableCount > 0 ? (double)undesirableCorrect / undesirableCount : 0.0;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -371,7 +371,7 @@ public partial class KahnemanTverskyOptimization<T, TInput, TOutput> : FineTunin
             }
         }
 
-        return await Task.FromResult(count > 0 ? totalLoss / count : 0.0);
+        return await Task.FromResult(count > 0 ? totalLoss / count : 0.0).ConfigureAwait(false);
     }
 
     /// <summary>

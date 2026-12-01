@@ -82,7 +82,7 @@ public class SkinLesionDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
         string imageDir = FindImageDirectory(_dataPath);
         if (imageDir.Length == 0) imageDir = _dataPath;
 
-        var csvLines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken);
+        var csvLines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string ImageFile, double[] Labels)>();
 
         // Parse CSV (skip header)

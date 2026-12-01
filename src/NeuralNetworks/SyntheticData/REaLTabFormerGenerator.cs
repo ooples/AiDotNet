@@ -297,7 +297,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         {
             cancellationToken.ThrowIfCancellationRequested();
             Fit(data, columns, epochCount);
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

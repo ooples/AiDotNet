@@ -173,8 +173,8 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
             return tree;
         }));
 
-        _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks, _options.MaxDegreeOfParallelism);
-        await CalculateFeatureImportancesAsync(x.Columns);
+        _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -213,7 +213,7 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
         // Note: Tree-based methods handle regularization through tree structure parameters
         // (MaxDepth, MinSamplesSplit, etc.), not through data transformation
         var predictionTasks = _trees.Select(tree => new Func<Vector<T>>(() => tree.Predict(input)));
-        var predictions = await ParallelProcessingHelper.ProcessTasksInParallel(predictionTasks, _options.MaxDegreeOfParallelism);
+        var predictions = await ParallelProcessingHelper.ProcessTasksInParallel(predictionTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
 
         if (input.Rows == 0)
         {
@@ -251,7 +251,7 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
         // For standard prediction, we'll use the median (0.5 quantile)
-        return await PredictQuantileAsync(input, 0.5);
+        return await PredictQuantileAsync(input, 0.5).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -304,7 +304,7 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     protected override async Task CalculateFeatureImportancesAsync(int numFeatures)
     {
         var importanceTasks = _trees.Select(tree => new Func<Vector<T>>(() => tree.FeatureImportances));
-        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(importanceTasks, _options.MaxDegreeOfParallelism);
+        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(importanceTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
 
         // Sum the trees in order; a tree with fewer importances contributes zero past its length.
         var total = Engine.FillZero<T>(numFeatures);

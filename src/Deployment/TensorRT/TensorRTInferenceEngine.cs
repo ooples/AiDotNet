@@ -73,14 +73,14 @@ public class TensorRTInferenceEngine<T> : IDisposable
             throw new InvalidOperationException("Engine not initialized. Call Initialize() first.");
 
         // Wait for available stream using semaphore (avoids busy-waiting)
-        await _streamSemaphore.WaitAsync();
+        await _streamSemaphore.WaitAsync().ConfigureAwait(false);
 
         try
         {
             // Find an inactive stream
             var streamId = _streamContexts.First(kvp => !kvp.Value.GetIsActive()).Key;
             var context = _streamContexts[streamId];
-            var result = await ExecuteInferenceAsync(context, input);
+            var result = await ExecuteInferenceAsync(context, input).ConfigureAwait(false);
             return result;
         }
         finally
@@ -96,7 +96,7 @@ public class TensorRTInferenceEngine<T> : IDisposable
     public async Task<T[][]> InferBatchAsync(T[][] inputs)
     {
         var tasks = inputs.Select(input => InferAsync(input));
-        var results = await Task.WhenAll(tasks);
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
         return results;
     }
 
@@ -113,7 +113,7 @@ public class TensorRTInferenceEngine<T> : IDisposable
         // Run inference multiple times to warm up GPU
         for (int i = 0; i < numIterations; i++)
         {
-            await InferAsync(dummyInput);
+            await InferAsync(dummyInput).ConfigureAwait(false);
         }
     }
 
@@ -273,7 +273,7 @@ public class TensorRTInferenceEngine<T> : IDisposable
                 // Extract output tensor
                 var outputTensor = results.First().Value;
                 return ConvertOutputToT(outputTensor);
-            });
+            }).ConfigureAwait(false);
         }
         finally
         {

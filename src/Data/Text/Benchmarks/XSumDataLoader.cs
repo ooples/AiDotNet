@@ -57,7 +57,7 @@ public class XSumDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         {
             string url = $"{HfBase}{splitName}/0000.parquet";
             string dst = Path.Combine(splitDir, "0000.parquet");
-            try { await DatasetDownloader.DownloadFileAsync(url, dst, cancellationToken); }
+            try { await DatasetDownloader.DownloadFileAsync(url, dst, cancellationToken).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 throw new InvalidOperationException($"Failed to download XSum parquet from {url}.", ex);
@@ -71,7 +71,7 @@ public class XSumDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var stream = File.OpenRead(parquetFile);
-            using var reader = await ParquetReader.CreateAsync(stream);
+            using var reader = await ParquetReader.CreateAsync(stream).ConfigureAwait(false);
             var fields = reader.Schema.GetDataFields();
             var docField = fields.FirstOrDefault(f => f.Name.Equals("document", StringComparison.OrdinalIgnoreCase));
             var sumField = fields.FirstOrDefault(f => f.Name.Equals("summary", StringComparison.OrdinalIgnoreCase));
@@ -81,8 +81,8 @@ public class XSumDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
             for (int g = 0; g < reader.RowGroupCount; g++)
             {
                 using var rg = reader.OpenRowGroupReader(g);
-                var dCol = await rg.ReadColumnAsync(docField, cancellationToken);
-                var sCol = await rg.ReadColumnAsync(sumField, cancellationToken);
+                var dCol = await rg.ReadColumnAsync(docField, cancellationToken).ConfigureAwait(false);
+                var sCol = await rg.ReadColumnAsync(sumField, cancellationToken).ConfigureAwait(false);
                 if (dCol.Data is string[] d && sCol.Data is string[] s)
                 {
                     int n = Math.Min(d.Length, s.Length);

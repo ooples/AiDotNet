@@ -41,7 +41,7 @@ public static class ParallelProcessingHelper
         {
             var func = allFunctions[i];
             var idx = i;
-            await semaphore.WaitAsync();
+            await semaphore.WaitAsync().ConfigureAwait(false);
             indexedTasks[i] = Task.Run(() =>
             {
                 try
@@ -55,7 +55,7 @@ public static class ParallelProcessingHelper
             });
         }
 
-        var completedResults = await Task.WhenAll(indexedTasks);
+        var completedResults = await Task.WhenAll(indexedTasks).ConfigureAwait(false);
         return completedResults.OrderBy(r => r.index).Select(r => r.result).ToList();
     }
 
@@ -89,7 +89,7 @@ public static class ParallelProcessingHelper
             var batch = taskList.Take(processorCount).ToList();
             taskList = [.. taskList.Skip(processorCount)];
 
-            var completedTasks = await Task.WhenAll(batch);
+            var completedTasks = await Task.WhenAll(batch).ConfigureAwait(false);
             results.AddRange(completedTasks);
         }
 

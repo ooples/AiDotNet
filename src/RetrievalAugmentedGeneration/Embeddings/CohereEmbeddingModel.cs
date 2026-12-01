@@ -86,7 +86,7 @@ public class CohereEmbeddingModel<T> : EmbeddingModelBase<T>
         foreach (var text in textList)
             ValidateText(text);
 
-        return await EmbedBatchCoreAsync(textList);
+        return await EmbedBatchCoreAsync(textList).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -100,15 +100,15 @@ public class CohereEmbeddingModel<T> : EmbeddingModelBase<T>
         };
 
         using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
-        using var response = await _httpClient.PostAsync("https://api.cohere.ai/v1/embed", content);
+        using var response = await _httpClient.PostAsync("https://api.cohere.ai/v1/embed", content).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorContent = await response.Content.ReadAsStringAsync();
+            var errorContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             throw new HttpRequestException($"Cohere API request failed with status code {response.StatusCode}: {errorContent}");
         }
 
-        var responseJson = await response.Content.ReadAsStringAsync();
+        var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
         var result = JsonConvert.DeserializeObject<CohereEmbeddingResponse>(responseJson);
 
         if (result?.Embeddings == null || result.Embeddings.Count != texts.Count)
@@ -136,15 +136,15 @@ public class CohereEmbeddingModel<T> : EmbeddingModelBase<T>
         };
 
         using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
-        using var response = await _httpClient.PostAsync("https://api.cohere.ai/v1/embed", content);
+        using var response = await _httpClient.PostAsync("https://api.cohere.ai/v1/embed", content).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorContent = await response.Content.ReadAsStringAsync();
+            var errorContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             throw new HttpRequestException($"Cohere API request failed with status code {response.StatusCode}: {errorContent}");
         }
 
-        var responseJson = await response.Content.ReadAsStringAsync();
+        var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
         var result = JsonConvert.DeserializeObject<CohereEmbeddingResponse>(responseJson);
 
         if (result?.Embeddings == null || result.Embeddings.Count == 0)

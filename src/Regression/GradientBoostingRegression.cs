@@ -226,7 +226,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
             }
         }
 
-        await CalculateFeatureImportancesAsync(x.Columns);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -270,7 +270,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
         var predictions = Vector<T>.CreateDefault(input.Rows, _initialPrediction);
 
         var treePredictions = await ParallelProcessingHelper.ProcessTasksInParallel(
-            _trees.Select(tree => Task.Run(() => tree.Predict(input))));
+            _trees.Select(tree => Task.Run(() => tree.Predict(input)))).ConfigureAwait(false);
 
         var engine = AiDotNetEngine.Current;
         var learningRate = NumOps.FromDouble(_options.LearningRate);
@@ -326,7 +326,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
             return treeImportances;
         }));
 
-        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(importanceTasks);
+        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(importanceTasks).ConfigureAwait(false);
 
         // Aggregate importances
         var importances = engine.FillZero<T>(featureCount);

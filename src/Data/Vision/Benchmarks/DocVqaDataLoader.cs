@@ -76,7 +76,7 @@ public class DocVqaDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
             if (!File.Exists(annPath)) continue;
 
             using var stream = File.OpenRead(annPath);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
             var root = doc.RootElement;
 
             // DocVQA format: {"data": [{"image": "...", "answers": ["..."], "question": "..."}]}

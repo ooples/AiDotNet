@@ -436,13 +436,12 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(singleModel)
             .ConfigureOptimizer(singleOpt)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = dataSeed,
                 MaxSteps = maxSteps,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
             .BuildAsync();
         var expectedWeights = singleModel.GetParameters();
         Assert.True(MaxAbsDiff(init, expectedWeights) > 1e-3, "Training must move weights meaningfully.");
@@ -470,14 +469,13 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 rankResults[rank] = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP, shardingCfg)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = dataSeed,
                         MaxSteps = maxSteps,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP, shardingCfg)
                     .BuildAsync();
             })).ToArray();
 
@@ -518,15 +516,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = 777,
                         MaxSteps = 6,
                         DataParallelUpdateInCompiledPlan = true,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
                     .BuildAsync();
                 return model.GetParameters().ToArray();
             })).ToArray();
@@ -567,15 +564,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                     await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                         .ConfigureModel(model)
                         .ConfigureOptimizer(opt)
-                        .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4))
-                        .ConfigureGpuAcceleration(CpuOnlyConfig())
-                        .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
-                        .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                        .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                         {
                             Seed = 777,
                             MaxSteps = 4,
                             DataParallelUpdateInCompiledPlan = true,
                         })
+                        .ConfigureGpuAcceleration(CpuOnlyConfig())
+                        .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
                         .BuildAsync();
                     return "completed";
                 }
@@ -616,13 +612,12 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(singleModel)
             .ConfigureOptimizer(singleOpt)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = dataSeed,
                 MaxSteps = maxSteps,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
             .BuildAsync();
         var expected = singleModel.GetParameters();
 
@@ -642,14 +637,13 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: rankBatchSizes[rank]))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: rankBatchSizes[rank]), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = dataSeed,
                         MaxSteps = maxSteps,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
                     .BuildAsync();
             })).ToArray();
 
@@ -704,16 +698,15 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 results[rank] = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(trainX, trainY, batchSize: 4))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(backends[rank], strategy)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(trainX, trainY, batchSize: 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = 42,
                         MaxSteps = 6,
                         ValidationLoader = CreateStreamingLoader(valX, valY, batchSize: 4),
                         ValidateEveryNSteps = 3,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureDistributedTraining(backends[rank], strategy)
                     .BuildAsync();
             })).ToArray();
 
@@ -767,13 +760,12 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(refModel)
             .ConfigureOptimizer(refOpt)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 999,
                 MaxSteps = 10,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
             .BuildAsync();
         var refWeights = refModel.GetParameters();
 
@@ -791,14 +783,13 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(backends[rank], strategy)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = 999,
                         MaxSteps = 10,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureDistributedTraining(backends[rank], strategy)
                     .BuildAsync();
             })).ToArray();
 
@@ -846,14 +837,13 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(refModel)
             .ConfigureOptimizer(refOpt)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = dataSeed,
                 MaxSteps = 5,
                 GradientAccumulationSteps = 1,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
             .BuildAsync();
         var refWeights = refModel.GetParameters();
 
@@ -880,15 +870,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: perRankMicroBatch))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: perRankMicroBatch), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = dataSeed,
                         MaxSteps = 5,
                         GradientAccumulationSteps = accumSteps,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
                     .BuildAsync();
             })).ToArray();
 
@@ -920,13 +909,12 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(refModel)
             .ConfigureOptimizer(refOpt)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 505,
                 MaxSteps = 8,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
             .BuildAsync();
         var refWeights = refModel.GetParameters();
 
@@ -946,14 +934,13 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = 505,
                         MaxSteps = 8,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
                     .BuildAsync();
             })).ToArray();
 
@@ -1135,15 +1122,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 results[rank] = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureMixedPrecision(mpConfig)
-                    .ConfigureDistributedTraining(backends[rank], strategy)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = 88,
                         MaxSteps = 6,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureMixedPrecision(mpConfig)
+                    .ConfigureDistributedTraining(backends[rank], strategy)
                     .BuildAsync();
             })).ToArray();
 
@@ -1279,15 +1265,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4, sampleDelayMs: delayMs))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureCheckpointManager(ckptMgr)
-                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.ZeRO1)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4, sampleDelayMs: delayMs), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = 1001,
                         MaxSteps = 8,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureCheckpointManager(ckptMgr)
+                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.ZeRO1)
                     .BuildAsync();
             })).ToArray();
 
@@ -1341,13 +1326,12 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(straightModel)
             .ConfigureOptimizer(straightOpt)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = dataSeed,
                 MaxSteps = 6,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
             .BuildAsync();
         var expectedWeights = straightModel.GetParameters();
 
@@ -1371,16 +1355,15 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureCheckpointManager(ckpt)
-                    .ConfigureDistributedTraining(backends[rank], strategy)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = dataSeed,
                         MaxSteps = 3,
                         ResumeFromLatestCheckpoint = false,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureCheckpointManager(ckpt)
+                    .ConfigureDistributedTraining(backends[rank], strategy)
                     .BuildAsync();
             })).ToArray();
 
@@ -1407,15 +1390,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(resumeModel)
             .ConfigureOptimizer(resumeOpt)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureCheckpointManager(resumeCkpt)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = dataSeed,
                 MaxSteps = 6,
                 ResumeFromLatestCheckpoint = true,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
+            .ConfigureCheckpointManager(resumeCkpt)
             .BuildAsync();
 
         Assert.True(MaxAbsDiff(expectedWeights, resumeModel.GetParameters()) < 1e-5,
@@ -1441,13 +1423,12 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(straightModel)
             .ConfigureOptimizer(straightOpt)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = dataSeed,
                 MaxSteps = 6,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
             .BuildAsync();
         var expectedWeights = straightModel.GetParameters();
 
@@ -1462,15 +1443,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(p1Model)
             .ConfigureOptimizer(p1Opt)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureCheckpointManager(p1Ckpt)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = dataSeed,
                 MaxSteps = 3,
                 ResumeFromLatestCheckpoint = false,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
+            .ConfigureCheckpointManager(p1Ckpt)
             .BuildAsync();
 
         Assert.True(MaxAbsDiff(p1Model.GetParameters(), expectedWeights) > 1e-3);
@@ -1495,16 +1475,15 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: rankBatchSizes[rank]))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureCheckpointManager(ckpt)
-                    .ConfigureDistributedTraining(backends[rank], strategy)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: rankBatchSizes[rank]), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = dataSeed,
                         MaxSteps = 6,
                         ResumeFromLatestCheckpoint = true,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureCheckpointManager(ckpt)
+                    .ConfigureDistributedTraining(backends[rank], strategy)
                     .BuildAsync();
             })).ToArray();
 
@@ -1706,13 +1685,12 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(singleModel)
             .ConfigureOptimizer(singleOpt)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 6))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 6), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 707,
                 MaxSteps = 4,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
             .BuildAsync();
         var expected = singleModel.GetParameters();
 
@@ -1733,14 +1711,13 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 2))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(backends[rank], strategy, customCfg)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 2), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = 707,
                         MaxSteps = 4,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureDistributedTraining(backends[rank], strategy, customCfg)
                     .BuildAsync();
             })).ToArray();
 
@@ -2014,13 +1991,12 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
             .ConfigureModel(singleModel)
             .ConfigureOptimizer(singleOpt)
             .ConfigurePreprocessing(singleTransformer)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = dataSeed,
                 MaxSteps = 6,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
             .BuildAsync();
         var expectedWeights = singleModel.GetParameters();
         var expectedMean = singleTransformer.FittedMean;
@@ -2045,15 +2021,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
                     .ConfigurePreprocessing(transformer)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureCheckpointManager(ckpt)
-                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = dataSeed,
                         MaxSteps = 3,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureCheckpointManager(ckpt)
+                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
                     .BuildAsync();
             })).ToArray();
 
@@ -2084,15 +2059,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
             .ConfigureModel(resumedModel)
             .ConfigureOptimizer(resumedOpt)
             .ConfigurePreprocessing(resumedTransformer)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureCheckpointManager(resumeCkpt)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = dataSeed,
                 MaxSteps = 6,
                 ResumeFromLatestCheckpoint = true,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
+            .ConfigureCheckpointManager(resumeCkpt)
             .BuildAsync();
 
         for (int c = 0; c < expectedMean.Length; c++)
@@ -2115,15 +2089,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
             .ConfigureModel(diffBatchModel)
             .ConfigureOptimizer(diffBatchOpt)
             .ConfigurePreprocessing(diffBatchTransformer)
-            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 2))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureCheckpointManager(diffBatchCkpt)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 2), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = dataSeed,
                 MaxSteps = 4,
                 ResumeFromLatestCheckpoint = true,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
+            .ConfigureCheckpointManager(diffBatchCkpt)
             .BuildAsync();
 
         for (int c = 0; c < expectedMean.Length; c++)
@@ -2149,14 +2122,13 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                     .ConfigureModel(model)
                     .ConfigureOptimizer(opt)
                     .ConfigurePreprocessing(transformer)
-                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(unseededBackends[rank], DistributedStrategy.DDP)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                    .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                     {
                         Seed = null,
                         MaxSteps = 2,
                     })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureDistributedTraining(unseededBackends[rank], DistributedStrategy.DDP)
                     .BuildAsync();
             })).ToArray();
 

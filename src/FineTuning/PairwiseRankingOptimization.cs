@@ -104,7 +104,7 @@ public class PairwiseRankingOptimization<T, TInput, TOutput> : FineTuningBase<T,
                 }
 
                 var batchLoss = await ComputePROLossAndUpdateAsync(
-                    policyModel, batch, margin, temperature, cancellationToken);
+                    policyModel, batch, margin, temperature, cancellationToken).ConfigureAwait(false);
                 currentStep++;
 
                 UpdateMetrics(batchLoss, currentStep);
@@ -197,7 +197,7 @@ public class PairwiseRankingOptimization<T, TInput, TOutput> : FineTuningBase<T,
         metrics.PreferenceAccuracy = totalPairs > 0 ? (double)correctPairs / totalPairs : 0.0;
         metrics.WinRate = metrics.PreferenceAccuracy;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -261,7 +261,7 @@ public class PairwiseRankingOptimization<T, TInput, TOutput> : FineTuningBase<T,
             }
         }
 
-        return await Task.FromResult(pairCount > 0 ? totalLoss / pairCount : 0.0);
+        return await Task.FromResult(pairCount > 0 ? totalLoss / pairCount : 0.0).ConfigureAwait(false);
     }
 
     /// <summary>

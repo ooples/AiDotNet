@@ -25,18 +25,17 @@ try
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(CreateLoader(batchSize: 4))
+            .ConfigureDataLoader(CreateLoader(batchSize: 4), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            {
+                Seed = 703,
+                MaxSteps = 6
+            })
             .ConfigureGpuAcceleration(new GpuAccelerationConfig
             {
                 DeviceType = GpuDeviceType.CPU,
                 UsageLevel = GpuUsageLevel.AlwaysCpu
             })
             .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
-            {
-                Seed = 703,
-                MaxSteps = 6
-            })
             .BuildAsync();
 
         return model.GetParameters().ToArray();

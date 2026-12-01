@@ -2221,7 +2221,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 return lossValue;
             },
             options,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
 
         return lossValue;
     }
@@ -2737,7 +2737,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                         }
 
                         // Execute the deferred scope asynchronously
-                        await deferredScope.ExecuteAsync(cancellationToken);
+                        await deferredScope.ExecuteAsync(cancellationToken).ConfigureAwait(false);
 
                         // Download final result
                         var result = current;
@@ -2778,13 +2778,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 using var result = ForwardGpu(input);
                 return result;
             }
-            catch (Exception ex) when (ex is not OutOfMemoryException and not System.Threading.ThreadAbortException)
+            catch (Exception ex) when (ex is not OutOfMemoryException and not ThreadAbortException)
             {
                 // Log GPU failure for diagnostics before falling back to CPU
-                System.Diagnostics.Debug.WriteLine($"[NeuralNetworkBase] Async GPU forward failed ({ex.GetType().Name}): {ex.Message}");
+                Debug.WriteLine($"[NeuralNetworkBase] Async GPU forward failed ({ex.GetType().Name}): {ex.Message}");
                 return Predict(input);
             }
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     #region GPU Execution Context Integration
@@ -8485,6 +8485,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         try
         {
+            if (TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
+            {
+                DropGpuActivationCacheForEagerStep();
+                return;
+            }
+
             PrepareMixedPrecisionWorkingWeights(mpCtx, selectedParameters, out mpSnapshots, out mpTargets, ref mpRestored);
 
             using var arena = TensorArena.Create();
@@ -24998,7 +25004,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<Dictionary<int, T>> GetGlobalFeatureImportanceAsync()
     {
-        return await InterpretableModelHelper.GetGlobalFeatureImportanceAsync(this, _enabledMethods);
+        return await InterpretableModelHelper.GetGlobalFeatureImportanceAsync(this, _enabledMethods).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25006,7 +25012,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<Dictionary<int, T>> GetLocalFeatureImportanceAsync(Tensor<T> input)
     {
-        return await InterpretableModelHelper.GetLocalFeatureImportanceAsync(this, _enabledMethods, input);
+        return await InterpretableModelHelper.GetLocalFeatureImportanceAsync(this, _enabledMethods, input).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25014,7 +25020,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<Matrix<T>> GetShapValuesAsync(Tensor<T> inputs)
     {
-        return await InterpretableModelHelper.GetShapValuesAsync(this, _enabledMethods, inputs);
+        return await InterpretableModelHelper.GetShapValuesAsync(this, _enabledMethods, inputs).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25022,7 +25028,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<LimeExplanation<T>> GetLimeExplanationAsync(Tensor<T> input, int numFeatures = 10)
     {
-        return await InterpretableModelHelper.GetLimeExplanationAsync(this, _enabledMethods, input, numFeatures);
+        return await InterpretableModelHelper.GetLimeExplanationAsync(this, _enabledMethods, input, numFeatures).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25030,7 +25036,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<PartialDependenceData<T>> GetPartialDependenceAsync(Vector<int> featureIndices, int gridResolution = 20)
     {
-        return await InterpretableModelHelper.GetPartialDependenceAsync(this, _enabledMethods, featureIndices, gridResolution);
+        return await InterpretableModelHelper.GetPartialDependenceAsync(this, _enabledMethods, featureIndices, gridResolution).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25038,7 +25044,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<CounterfactualExplanation<T>> GetCounterfactualAsync(Tensor<T> input, Tensor<T> desiredOutput, int maxChanges = 5)
     {
-        return await InterpretableModelHelper.GetCounterfactualAsync(this, _enabledMethods, input, desiredOutput, maxChanges);
+        return await InterpretableModelHelper.GetCounterfactualAsync(this, _enabledMethods, input, desiredOutput, maxChanges).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25046,7 +25052,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<Dictionary<string, object>> GetModelSpecificInterpretabilityAsync()
     {
-        return await InterpretableModelHelper.GetModelSpecificInterpretabilityAsync(this);
+        return await InterpretableModelHelper.GetModelSpecificInterpretabilityAsync(this).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25054,7 +25060,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<string> GenerateTextExplanationAsync(Tensor<T> input, Tensor<T> prediction)
     {
-        return await InterpretableModelHelper.GenerateTextExplanationAsync(this, input, prediction);
+        return await InterpretableModelHelper.GenerateTextExplanationAsync(this, input, prediction).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25074,7 +25080,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </remarks>
     public virtual async Task<T> GetFeatureInteractionAsync(int feature1Index, int feature2Index)
     {
-        return await InterpretableModelHelper.GetFeatureInteractionAsync(this, _enabledMethods, feature1Index, feature2Index);
+        return await InterpretableModelHelper.GetFeatureInteractionAsync(this, _enabledMethods, feature1Index, feature2Index).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25094,7 +25100,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </remarks>
     public virtual async Task<FairnessMetrics<T>> ValidateFairnessAsync(Tensor<T> inputs, int sensitiveFeatureIndex)
     {
-        return await InterpretableModelHelper.ValidateFairnessAsync(this, inputs, sensitiveFeatureIndex, _fairnessMetrics);
+        return await InterpretableModelHelper.ValidateFairnessAsync(this, inputs, sensitiveFeatureIndex, _fairnessMetrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25102,7 +25108,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<AnchorExplanation<T>> GetAnchorExplanationAsync(Tensor<T> input, T threshold)
     {
-        return await InterpretableModelHelper.GetAnchorExplanationAsync(this, _enabledMethods, input, threshold);
+        return await InterpretableModelHelper.GetAnchorExplanationAsync(this, _enabledMethods, input, threshold).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25125,7 +25131,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         int numSteps = 50)
     {
         // Use backprop-based version for efficient gradient computation
-        return await InterpretableModelHelper.GetIntegratedGradientsWithBackpropAsync(this, _enabledMethods, input, baseline, numSteps);
+        return await InterpretableModelHelper.GetIntegratedGradientsWithBackpropAsync(this, _enabledMethods, input, baseline, numSteps).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25148,7 +25154,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         var rule = useRevealCancel ? DeepLIFTRule.RevealCancel : DeepLIFTRule.Rescale;
         // Use backprop-based version for efficient gradient computation
-        return await InterpretableModelHelper.GetDeepLIFTWithBackpropAsync(this, _enabledMethods, input, baseline, rule);
+        return await InterpretableModelHelper.GetDeepLIFTWithBackpropAsync(this, _enabledMethods, input, baseline, rule).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25177,7 +25183,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             : new[] { 7, 7, 64 };
 
         return await InterpretableModelHelper.GetGradCAMAsync(
-            this, _enabledMethods, input, inputShape, featureMapShape, targetClass);
+            this, _enabledMethods, input, inputShape, featureMapShape, targetClass).ConfigureAwait(false);
     }
 
     /// <summary>

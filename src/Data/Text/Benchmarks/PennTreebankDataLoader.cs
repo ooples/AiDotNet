@@ -85,8 +85,8 @@ public class PennTreebankDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
         Geometry.DatasetSplit split,
         CancellationToken cancellationToken = default)
     {
-        string filePath = await EnsureSplitFileAsync(SplitFileName(split), cancellationToken);
-        return await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken);
+        string filePath = await EnsureSplitFileAsync(SplitFileName(split), cancellationToken).ConfigureAwait(false);
+        return await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<string> EnsureSplitFileAsync(string splitFile, CancellationToken cancellationToken)
@@ -98,7 +98,7 @@ public class PennTreebankDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
             try
             {
                 await DatasetDownloader.DownloadAndExtractTarGzAsync(
-                    DownloadUrl, _dataPath, cancellationToken);
+                    DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -125,12 +125,12 @@ public class PennTreebankDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
     /// <inheritdoc/>
     protected override async Task LoadDataCoreAsync(CancellationToken cancellationToken)
     {
-        string filePath = await EnsureSplitFileAsync(SplitFileName(_options.Split), cancellationToken);
+        string filePath = await EnsureSplitFileAsync(SplitFileName(_options.Split), cancellationToken).ConfigureAwait(false);
 
         // Build the vocabulary from the train split regardless of which split was requested.
         // PTB convention: vocab is fit on ptb.train.txt and reused for valid/test.
-        string trainPath = await EnsureSplitFileAsync("ptb.train.txt", cancellationToken);
-        string trainText = await FilePolyfill.ReadAllTextAsync(trainPath, cancellationToken);
+        string trainPath = await EnsureSplitFileAsync("ptb.train.txt", cancellationToken).ConfigureAwait(false);
+        string trainText = await FilePolyfill.ReadAllTextAsync(trainPath, cancellationToken).ConfigureAwait(false);
         var trainTokens = TextLoaderHelper.Tokenize(trainText);
         if (trainTokens.Count < 2)
             throw new InvalidDataException(
@@ -140,7 +140,7 @@ public class PennTreebankDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
         // Tokenize the requested split for actual sample data.
         string text = filePath == trainPath
             ? trainText
-            : await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken);
+            : await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
         var tokens = filePath == trainPath ? trainTokens : TextLoaderHelper.Tokenize(text);
         if (tokens.Count < 2)
             throw new InvalidDataException(

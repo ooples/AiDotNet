@@ -200,7 +200,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
         var events = Vector<T>.CreateDefault(y.Length, NumOps.One);
-        await TrainAsync(x, y, events);
+        await TrainAsync(x, y, events).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -262,11 +262,11 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
 
         _maxObservedTime = Engine.TensorMaxValue(timeTensor);
 
-        await Task.Run(() => FitNetwork(x, times, events));
+        await Task.Run(() => FitNetwork(x, times, events)).ConfigureAwait(false);
 
         ComputeBaselineHazard(x, times, events);
 
-        await CalculateFeatureImportancesAsync(x.Columns);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -290,7 +290,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        return await Task.Run(() => PredictExpectedSurvivalTime(input));
+        return await Task.Run(() => PredictExpectedSurvivalTime(input)).ConfigureAwait(false);
     }
 
     /// <summary>

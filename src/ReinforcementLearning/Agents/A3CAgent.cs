@@ -260,7 +260,7 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         // In a full implementation, each worker would need its own environment instance
         for (int i = 0; i < _options.NumWorkers; i++)
         {
-            await Task.Run(() => RunWorker(environment, maxSteps, i));
+            await Task.Run(() => RunWorker(environment, maxSteps, i)).ConfigureAwait(false);
         }
     }
 

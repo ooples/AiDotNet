@@ -109,7 +109,7 @@ public class Kinetics400DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
             int framePixels = _options.FrameHeight * _options.FrameWidth * 3;
             for (int f = 0; f < _options.FramesPerVideo && f < frameFiles.Length; f++)
             {
-                byte[] imageBytes = await FilePolyfill.ReadAllBytesAsync(frameFiles[f], cancellationToken);
+                byte[] imageBytes = await FilePolyfill.ReadAllBytesAsync(frameFiles[f], cancellationToken).ConfigureAwait(false);
                 int featureOffset = i * _featureSize + f * framePixels;
                 int pixelCount = Math.Min(imageBytes.Length, framePixels);
                 Array.Copy(imageBytes, 0, featuresData, featureOffset, pixelCount);

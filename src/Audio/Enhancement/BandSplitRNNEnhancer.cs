@@ -117,7 +117,7 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("bsrnn_enhancer", $"bsrnn_enhancer_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("bsrnn_enhancer", $"bsrnn_enhancer_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins);

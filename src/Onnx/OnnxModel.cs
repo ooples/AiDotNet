@@ -626,7 +626,7 @@ public class OnnxModel<T> : IOnnxModel<T>
             using var download = AiDotNet.Helpers.SharedHttp.WithTimeout(AiDotNet.Helpers.SharedHttp.DefaultTimeout, cancellationToken);
             // Disposed on every path, an error status included: the shared client outlives this call (#2363).
 #if NET6_0_OR_GREATER
-            using var response = await AiDotNet.Helpers.SharedHttp.Downloads.GetAsync(modelPath, HttpCompletionOption.ResponseHeadersRead, download.Token);
+            using var response = await SharedHttp.Downloads.GetAsync(modelPath, HttpCompletionOption.ResponseHeadersRead, download.Token).ConfigureAwait(false);
 #else
             using var response = await AiDotNet.Helpers.SharedHttp.Downloads.GetAsync(modelPath, download.Token);
 #endif
@@ -636,7 +636,7 @@ public class OnnxModel<T> : IOnnxModel<T>
             var bytes = new List<byte>();
 
 #if NET6_0_OR_GREATER
-            using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
 #else
             using var stream = await response.Content.ReadAsStreamAsync();
 #endif
@@ -645,7 +645,7 @@ public class OnnxModel<T> : IOnnxModel<T>
             long totalBytesRead = 0;
 
 #if NET6_0_OR_GREATER
-            while ((bytesRead = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
+            while ((bytesRead = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
 #else
             while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken)) > 0)
 #endif
@@ -664,6 +664,6 @@ public class OnnxModel<T> : IOnnxModel<T>
         }
 
         // Local file
-        return await Task.Run(() => new OnnxModel<T>(modelPath, options), cancellationToken);
+        return await Task.Run(() => new OnnxModel<T>(modelPath, options), cancellationToken).ConfigureAwait(false);
     }
 }

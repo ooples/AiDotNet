@@ -57,7 +57,7 @@ public class Cifar10DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
 
         if (dataDir.Length == 0 && _options.AutoDownload)
         {
-            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             dataDir = FindDataDirectory(_dataPath);
         }
 

@@ -33,10 +33,9 @@ public sealed partial class StreamingTrainingConfigurationTests
                     await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                         .ConfigureModel(model)
                         .ConfigureOptimizer(optimizer)
-                        .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
+                        .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(maxSteps: 6, seed: 703))
                         .ConfigureGpuAcceleration(CpuOnlyConfig())
                         .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
-                        .ConfigureStreamingTraining(StepOptions(maxSteps: 6, seed: 703))
                         .BuildAsync();
 
                     var trained = model.GetParameters();

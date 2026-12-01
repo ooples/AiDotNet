@@ -1363,7 +1363,7 @@ namespace AiDotNet.NeuralNetworks
                 importance[opIdx] = totals.GetFlatIndexValue(opIdx);
             }
 
-            return await Task.FromResult(importance);
+            return await Task.FromResult(importance).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -1383,7 +1383,7 @@ namespace AiDotNet.NeuralNetworks
                 importance[opIdx] = totals.GetFlatIndexValue(opIdx);
             }
 
-            return await Task.FromResult(importance);
+            return await Task.FromResult(importance).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -1419,7 +1419,7 @@ namespace AiDotNet.NeuralNetworks
         /// </summary>
         public virtual async Task<Matrix<T>> GetShapValuesAsync(Tensor<T> inputs)
         {
-            await Task.CompletedTask;
+            await Task.CompletedTask.ConfigureAwait(false);
             throw new NotSupportedException(
                 "SHAP values are not supported for SuperNet architecture search models. " +
                 "SuperNet uses differentiable architecture search and does not have traditional feature attribution.");
@@ -1431,7 +1431,7 @@ namespace AiDotNet.NeuralNetworks
         /// </summary>
         public virtual async Task<LimeExplanation<T>> GetLimeExplanationAsync(Tensor<T> input, int numFeatures = 10)
         {
-            await Task.CompletedTask;
+            await Task.CompletedTask.ConfigureAwait(false);
             throw new NotSupportedException(
                 "LIME explanations are not supported for SuperNet architecture search models. " +
                 "Use GetGlobalFeatureImportanceAsync or GetLocalFeatureImportanceAsync instead.");
@@ -1443,7 +1443,7 @@ namespace AiDotNet.NeuralNetworks
         /// </summary>
         public virtual async Task<PartialDependenceData<T>> GetPartialDependenceAsync(Vector<int> featureIndices, int gridResolution = 20)
         {
-            await Task.CompletedTask;
+            await Task.CompletedTask.ConfigureAwait(false);
             throw new NotSupportedException(
                 "Partial dependence plots are not supported for SuperNet architecture search models. " +
                 "SuperNet focuses on architecture optimization rather than feature-level analysis.");
@@ -1455,7 +1455,7 @@ namespace AiDotNet.NeuralNetworks
         /// </summary>
         public virtual async Task<CounterfactualExplanation<T>> GetCounterfactualAsync(Tensor<T> input, Tensor<T> desiredOutput, int maxChanges = 5)
         {
-            await Task.CompletedTask;
+            await Task.CompletedTask.ConfigureAwait(false);
             throw new NotSupportedException(
                 "Counterfactual explanations are not supported for SuperNet architecture search models. " +
                 "SuperNet is designed for architecture search, not instance-level counterfactuals.");
@@ -1506,7 +1506,7 @@ namespace AiDotNet.NeuralNetworks
 
             info["ArchitectureNodes"] = archStats;
 
-            return await Task.FromResult(info);
+            return await Task.FromResult(info).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -1545,7 +1545,7 @@ namespace AiDotNet.NeuralNetworks
                 }
             }
 
-            return await Task.FromResult(explanation);
+            return await Task.FromResult(explanation).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -1606,7 +1606,7 @@ namespace AiDotNet.NeuralNetworks
 
             T correlation = NumOps.FromDouble(numerator / Math.Sqrt(denominator));
 
-            return await Task.FromResult(correlation);
+            return await Task.FromResult(correlation).ConfigureAwait(false);
         }
 
         /// <summary>sum(x), sum(y), sum(xy), sum(x^2) and sum(y^2) as doubles.</summary>
@@ -1628,7 +1628,7 @@ namespace AiDotNet.NeuralNetworks
         /// </summary>
         public virtual async Task<FairnessMetrics<T>> ValidateFairnessAsync(Tensor<T> inputs, int sensitiveFeatureIndex)
         {
-            await Task.CompletedTask;
+            await Task.CompletedTask.ConfigureAwait(false);
             throw new NotSupportedException(
                 "Fairness validation is not supported for SuperNet architecture search models. " +
                 "SuperNet focuses on architecture optimization rather than fairness evaluation.");
@@ -1640,7 +1640,7 @@ namespace AiDotNet.NeuralNetworks
         /// </summary>
         public virtual async Task<AnchorExplanation<T>> GetAnchorExplanationAsync(Tensor<T> input, T threshold)
         {
-            await Task.CompletedTask;
+            await Task.CompletedTask.ConfigureAwait(false);
             throw new NotSupportedException(
                 "Anchor explanations are not supported for SuperNet architecture search models. " +
                 "SuperNet focuses on architecture optimization rather than instance-level explanations.");

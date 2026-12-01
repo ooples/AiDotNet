@@ -149,7 +149,7 @@ public class SelfConsistencyStrategy<T> : ReasoningStrategyBase<T>
 
         for (int i = 0; i < config.NumSamples; i++)
         {
-            await semaphore.WaitAsync(cancellationToken);
+            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             int sampleNum = i + 1;
             var task = Task.Run(async () =>
@@ -157,7 +157,7 @@ public class SelfConsistencyStrategy<T> : ReasoningStrategyBase<T>
                 try
                 {
                     AppendTrace($"Generating sample {sampleNum}/{config.NumSamples}...");
-                    return await _cotStrategy.ReasonAsync(query, config, cancellationToken);
+                    return await _cotStrategy.ReasonAsync(query, config, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -169,7 +169,7 @@ public class SelfConsistencyStrategy<T> : ReasoningStrategyBase<T>
         }
 
         // Wait for all samples to complete
-        var sampleResults = await Task.WhenAll(tasks);
+        var sampleResults = await Task.WhenAll(tasks).ConfigureAwait(false);
 
         // Step 2: Collect answers and scores from all samples
         for (int i = 0; i < sampleResults.Length; i++)

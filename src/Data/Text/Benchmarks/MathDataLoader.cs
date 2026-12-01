@@ -61,7 +61,7 @@ public class MathDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         string root = ResolveDataDir();
         if (!Directory.Exists(root) && _options.AutoDownload)
         {
-            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             root = ResolveDataDir();
         }
         if (!Directory.Exists(root))
@@ -85,7 +85,7 @@ public class MathDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
             foreach (string jsonFile in Directory.EnumerateFiles(subjectDir, "*.json").OrderBy(f => f, StringComparer.Ordinal))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                string content = await FilePolyfill.ReadAllTextAsync(jsonFile, cancellationToken);
+                string content = await FilePolyfill.ReadAllTextAsync(jsonFile, cancellationToken).ConfigureAwait(false);
                 JObject obj;
                 try { obj = JObject.Parse(content); }
                 catch (Newtonsoft.Json.JsonException ex)

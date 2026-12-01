@@ -612,7 +612,7 @@ public abstract class EpisodicDataLoaderBase<T, TInput, TOutput> :
         }, cancellationToken);
 
         // Consume tasks (net471 compatible - no ReadAllAsync)
-        while (await channel.Reader.WaitToReadAsync(cancellationToken))
+        while (await channel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
             while (channel.Reader.TryRead(out var task))
             {
@@ -621,7 +621,7 @@ public abstract class EpisodicDataLoaderBase<T, TInput, TOutput> :
         }
 
         // Ensure producer completed without errors
-        await producerTask;
+        await producerTask.ConfigureAwait(false);
     }
 
     #endregion

@@ -171,8 +171,8 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
-        _root = await BuildTreeAsync(x, y, 0);
-        await CalculateFeatureImportancesAsync(x.Columns);
+        _root = await BuildTreeAsync(x, y, 0).ConfigureAwait(false);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -209,7 +209,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
             return new ConditionalInferenceTreeNode<T> { IsLeaf = true, Prediction = y.Mean() };
         }
 
-        var splitResult = await FindBestSplitAsync(x, y);
+        var splitResult = await FindBestSplitAsync(x, y).ConfigureAwait(false);
         if (splitResult == null)
         {
             return new ConditionalInferenceTreeNode<T> { IsLeaf = true, Prediction = y.Mean() };
@@ -228,8 +228,8 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
         // Build children sequentially to avoid thread pool exhaustion from recursive parallelism.
         // Per Hothorn et al. 2006, parallelism is best applied at the feature-evaluation level
         // (FindBestSplitAsync), not the tree-level recursion.
-        node.Left = await BuildTreeAsync(leftX, leftY, depth + 1);
-        node.Right = await BuildTreeAsync(rightX, rightY, depth + 1);
+        node.Left = await BuildTreeAsync(leftX, leftY, depth + 1).ConfigureAwait(false);
+        node.Right = await BuildTreeAsync(rightX, rightY, depth + 1).ConfigureAwait(false);
 
         return node;
     }
@@ -303,7 +303,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
             .Select(feature => new Func<(int Feature, T Threshold, T PValue)?>(() => FindBestSplitForFeature(x, y, feature)))
             .ToArray();
 
-        var results = await ParallelProcessingHelper.ProcessTasksInParallel(tasks, _options.MaxDegreeOfParallelism);
+        var results = await ParallelProcessingHelper.ProcessTasksInParallel(tasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
         return results.Where(r => r.HasValue)
                       .Select(r => r.GetValueOrDefault())
                       .OrderBy(r => r.PValue)
@@ -422,7 +422,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
         var tasks = Enumerable.Range(0, input.Rows)
             .Select(i => new Func<T>(() => PredictSingle(input.GetRow(i))));
 
-        return new Vector<T>(await ParallelProcessingHelper.ProcessTasksInParallel(tasks, _options.MaxDegreeOfParallelism));
+        return new Vector<T>(await ParallelProcessingHelper.ProcessTasksInParallel(tasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -492,7 +492,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     protected override async Task CalculateFeatureImportancesAsync(int featureCount)
     {
         var importances = new T[featureCount];
-        await CalculateFeatureImportancesRecursiveAsync(_root, importances);
+        await CalculateFeatureImportancesRecursiveAsync(_root, importances).ConfigureAwait(false);
         FeatureImportances = new Vector<T>(importances);
     }
 
@@ -536,7 +536,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
             new Func<Task>(() => CalculateFeatureImportancesRecursiveAsync((ConditionalInferenceTreeNode<T>?)node.Right, importances))
         };
 
-        await ParallelProcessingHelper.ProcessTasksInParallel(tasks, _options.MaxDegreeOfParallelism);
+        await ParallelProcessingHelper.ProcessTasksInParallel(tasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
     }
 
     /// <summary>

@@ -187,7 +187,7 @@ public class EmailNotificationService : INotificationService
 
             // SmtpClient.SendMailAsync doesn't support CancellationToken in older .NET
             // Use Task.Run to allow cancellation
-            await Task.Run(async () => await _smtpClient.SendMailAsync(message), cancellationToken);
+            await Task.Run(async () => await _smtpClient.SendMailAsync(message).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
             return true;
         }
         catch (OperationCanceledException)
@@ -242,7 +242,7 @@ public class EmailNotificationService : INotificationService
                 Type = NotificationType.Custom
             };
 
-            return await SendAsync(testNotification, cancellationToken);
+            return await SendAsync(testNotification, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception)
         {

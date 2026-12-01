@@ -17,8 +17,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <see cref="ConfigureKnowledgeDistillation"/>, or returns <c>null</c> when distillation is not configured.
     /// </summary>
     /// <exception cref="NotSupportedException">The student does not expose its gradient.</exception>
-    private Func<TInput[], TOutput[], T>? CreateStreamingDistillationStep()
+    private Func<TInput[], TOutput[], T>? CreateStreamingDistillationStep(
+        DistillationTrainingMetrics<T>? componentMetrics,
+        out Action? endDistillationSession)
     {
+        endDistillationSession = null;
         if (_configuredDistillationStrategy is not null && _knowledgeDistillationOptions is null)
         {
             _knowledgeDistillationOptions = new KnowledgeDistillationOptions<T, TInput, TOutput>
@@ -50,7 +53,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 DistillationStrategyFactory<T>.ResolveStrategyForOutputWidth(
                     kd.Strategy, kd.Temperature, kd.Alpha,
                     outputClasses: outputClasses,
-                    kd.SparseTopK, kd.SparseTopKMinimumClasses));
+                    kd.SparseTopK, kd.SparseTopKMinimumClasses))
+            {
+                ComponentAccumulator = componentMetrics?.Accumulator,
+            };
 
         var numOps = MathHelper.GetNumericOperations<T>();
         double effectiveLr = _optimizer?.GetOptions()?.InitialLearningRate ?? kd.LearningRate;
@@ -58,6 +64,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int maxSubBatchSize = Math.Max(1, kd.BatchSize);
 
         var nnStudent = student as NeuralNetworks.NeuralNetworkBase<T>;
+        if (nnStudent is not null)
+        {
+            endDistillationSession = () => nnStudent.EndDistillationTrainingSession();
+        }
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? tensorGradOptimizer =
             (object?)_optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (nnStudent is not null && _optimizer is null)
@@ -85,6 +95,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             T lossSum = numOps.Zero;
             int lossBatches = 0;
 
+            // A frozen sequential teacher with sparse targets runs once over every input of this call, layer by layer
+            // (see LayerMajorTeacherTargets); each sub-batch then takes its slice of the targets.
+            var layerMajor = kd.TeacherForward is null && inputs.Length > 0 && inputs[0] is Tensor<T>
+                ? TryLayerMajorTeacherTargets(
+                    kd.TeacherModel, kd.FreezeTeacher, allowSparsePreExtraction, AdapterForClasses,
+                    () => TryStackTensorBatch(Array.ConvertAll(inputs, i => i as Tensor<T> ?? throw new NotSupportedException(
+                        "Knowledge distillation requires tensor-shaped training data (Tensor<T> inputs).")), out var all) ? all : null,
+                    maxSubBatchSize, StudentOutputClasses(nnStudent))
+                : null;
+            try
+            {
             for (int start = 0; start < inputs.Length; start += maxSubBatchSize)
             {
                 int count = Math.Min(maxSubBatchSize, inputs.Length - start);
@@ -109,7 +130,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     ? stackedTargets
                     : (count == 1 ? sampleTargets[0] : null);
 
-                var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) = ExecuteTeacherForDistillationBatch(
+                var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) = layerMajor is { } lm
+                    ? SliceLayerMajorTargets(lm, start, count)
+                    : ExecuteTeacherForDistillationBatch(
                     teacherForward,
                     scopedTeacherForward,
                     teacherUsesCompiledPlan,
@@ -117,7 +140,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     inputBatch,
                     kd.FreezeTeacher,
                     allowSparsePreExtraction,
-                    ref teacherWarmedUp);
+                    ref teacherWarmedUp,
+                    StudentOutputClasses(nnStudent));
 
                 try
                 {
@@ -170,9 +194,87 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
             }
 
+            }
+            finally
+            {
+                if (layerMajor is { } done)
+                {
+                    done.TopProbs.Dispose();
+                    done.TopIndices.Dispose();
+                }
+            }
+
             return lossBatches > 0 ? numOps.Divide(lossSum, numOps.FromDouble(lossBatches)) : numOps.Zero;
         };
     }
+
+    // Batches whose teacher targets the in-memory loop computes in one layer-major run (the run itself splits them into
+    // groups that fit the device).
+    private const int LayerMajorGroupBatches = 64;
+
+    /// <summary>
+    /// Sparse targets for every sample of a step at once, from a frozen plain <see cref="NeuralNetworks.NeuralNetwork{T}"/>
+    /// teacher run layer by layer over all of them (<see cref="LayerMajorTeacherTargets{T}"/>): its weights stream to the
+    /// device once per group of samples rather than once per sub-batch, and its head's full output is never held.
+    /// Null, and nothing run, unless the teacher is such a network, it is frozen, and the targets would be pre-extracted
+    /// sparse top-K targets anyway (the same conditions, and the same targets, as the per-batch path).
+    /// </summary>
+    private static (Tensor<T> TopProbs, Tensor<int> TopIndices, DistillationLossAdapter<T> Adapter, int TargetClasses)?
+        TryLayerMajorTeacherTargets(
+            object? teacherModel,
+            bool freezeTeacher,
+            bool allowSparsePreExtraction,
+            Func<int, DistillationLossAdapter<T>> adapterFactory,
+            Func<Tensor<T>?> stackInputs,
+            int subBatch,
+            int studentClasses)
+    {
+        if (!freezeTeacher || !allowSparsePreExtraction) return null;
+        if (LayerMajorTeacherTargets<T>.Runnable(teacherModel) is not { } teacher) return null;
+        int teacherClasses = LayerMajorTeacherTargets<T>.OutputClasses(teacher);
+        if (teacherClasses <= 0) return null;
+        int target = studentClasses > 0 && studentClasses < teacherClasses ? studentClasses : teacherClasses;
+        var adapter = adapterFactory(target);
+        if (adapter.Strategy is not SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparse
+            || !(sparse.TopK < target || target < teacherClasses))
+            return null;
+        if (stackInputs() is not { } all) return null;
+        var (probs, indices) = LayerMajorTeacherTargets<T>.Run(teacher, all, sparse, target, subBatch);
+        return (probs, indices, adapter, target);
+    }
+
+    // One sub-batch's slice of layer-major targets, as ExecuteTeacherForDistillationBatch returns its sparse targets: the
+    // probabilities as the effective teacher output and the indices set on the adapter, both owned by the caller.
+    private static (Tensor<T> EffectiveTeacherTarget, DistillationLossAdapter<T> Adapter, bool DisposeEffectiveTarget,
+        Tensor<int>? DisposableTopIndices) SliceLayerMajorTargets(
+            (Tensor<T> TopProbs, Tensor<int> TopIndices, DistillationLossAdapter<T> Adapter, int TargetClasses) all,
+            int start, int count)
+    {
+        var engine = AiDotNetEngine.Current;
+        var probs = engine.TensorNarrow(all.TopProbs, 0, start, count).Contiguous();
+        Tensor<int>? indices = null;
+        try
+        {
+            indices = engine.TensorNarrow(all.TopIndices, 0, start, count).Contiguous();
+            all.Adapter.SetPreExtractedSparseTeacherTargets(indices, all.TargetClasses);
+            var result = (probs, all.Adapter, true, indices);
+            indices = null;
+            return result;
+        }
+        catch
+        {
+            indices?.Dispose();
+            probs.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The student's class count (its architecture's output size), or 0 when unknown. A teacher whose output is wider
+    /// (a head padded past the shared class set) then has its sparse targets restricted to the student's classes.
+    /// </summary>
+    private static int StudentOutputClasses(NeuralNetworks.NeuralNetworkBase<T>? student)
+        => student?.Architecture is { OutputSize: > 0 } architecture ? architecture.OutputSize : 0;
 
     /// <summary>
     /// Executes the teacher forward pass (under <see cref="NoGradScope{T}"/> when frozen) and, when sparse Top-K
@@ -192,8 +294,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Tensor<T> inputBatch,
         bool freezeTeacher,
         bool allowSparsePreExtraction,
-        ref bool teacherWarmedUp)
+        ref bool teacherWarmedUp,
+        int studentClasses = 0)
     {
+        // A teacher wider than the student (an output padded past the shared class set): sparse targets come from the
+        // teacher's full-width softmax with indices below the student's width, the excluded mass left to the tail bucket.
+        int TargetClasses(int teacherClasses) =>
+            studentClasses > 0 && studentClasses < teacherClasses ? studentClasses : teacherClasses;
+        // Sparse targets are extracted up front when they are a strict subset of the teacher's classes: either TopK is
+        // below the target width, or the teacher is wider than the student. In the second case the full-width logits
+        // cannot reach the strategy (its loss requires matching widths), even when TopK covers every student class.
+        bool PreExtracts(int topK, int teacherClasses) =>
+            topK < TargetClasses(teacherClasses) || TargetClasses(teacherClasses) < teacherClasses;
+
         if (!freezeTeacher)
         {
             var unFrozenLogits = teacherForward(inputBatch);
@@ -221,17 +334,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     int classes = rawLogits.Shape.Length > 0
                         ? rawLogits.Shape[rawLogits.Shape.Length - 1]
                         : rawLogits.Length;
-                    var adp = adapterFactory(classes);
+                    var adp = adapterFactory(TargetClasses(classes));
                     scopedAdapter = adp;
                     if (allowSparsePreExtraction
                         && adp.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparse
-                        && sparse.TopK < classes)
+                        && PreExtracts(sparse.TopK, classes))
                     {
-                        var (topProbs, topIndices) = sparse.ExtractTopKTargetsTensor(rawLogits);
+                        var (topProbs, topIndices) = sparse.ExtractTopKTargetsTensor(rawLogits, TargetClasses(classes));
                         bool innerCommitted = false;
                         try
                         {
-                            adp.SetPreExtractedSparseTeacherTargets(topIndices, classes);
+                            adp.SetPreExtractedSparseTeacherTargets(topIndices, TargetClasses(classes));
                             innerCommitted = true;
                         }
                         finally
@@ -286,12 +399,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 int directClasses = directLogits.Shape.Length > 0
                     ? directLogits.Shape[directLogits.Shape.Length - 1]
                     : directLogits.Length;
-                var directAdapter = adapterFactory(directClasses);
+                var directAdapter = adapterFactory(TargetClasses(directClasses));
                 if (allowSparsePreExtraction
                     && directAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } directSparse
-                    && directSparse.TopK < directClasses)
+                    && PreExtracts(directSparse.TopK, directClasses))
                 {
-                    var (topProbs, topIndices) = directSparse.ExtractTopKTargetsTensor(directLogits);
+                    var (topProbs, topIndices) = directSparse.ExtractTopKTargetsTensor(directLogits, TargetClasses(directClasses));
                     bool sparseCommitted = false;
                     try
                     {
@@ -301,7 +414,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
 
                         disposeDirectLogitsOnAbort = false;
-                        directAdapter.SetPreExtractedSparseTeacherTargets(topIndices, directClasses);
+                        directAdapter.SetPreExtractedSparseTeacherTargets(topIndices, TargetClasses(directClasses));
                         sparseCommitted = true;
                         return (topProbs, directAdapter, true, topIndices);
                     }
@@ -334,18 +447,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int outClasses = teacherLogits.Shape.Length > 0
             ? teacherLogits.Shape[teacherLogits.Shape.Length - 1]
             : teacherLogits.Length;
-        var resolvedAdapter = adapterFactory(outClasses);
+        var resolvedAdapter = adapterFactory(TargetClasses(outClasses));
         if (allowSparsePreExtraction
             && resolvedAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparseStrategy
-            && sparseStrategy.TopK < outClasses)
+            && PreExtracts(sparseStrategy.TopK, outClasses))
         {
-            var (topProbs, topIndices) = sparseStrategy.ExtractTopKTargetsTensor(teacherLogits);
+            var (topProbs, topIndices) = sparseStrategy.ExtractTopKTargetsTensor(teacherLogits, TargetClasses(outClasses));
             teacherScope.Keep(topProbs);
             teacherScope.Keep(topIndices);
             bool sparseCommitted = false;
             try
             {
-                resolvedAdapter.SetPreExtractedSparseTeacherTargets(topIndices, outClasses);
+                resolvedAdapter.SetPreExtractedSparseTeacherTargets(topIndices, TargetClasses(outClasses));
                 sparseCommitted = true;
                 return (topProbs, resolvedAdapter, true, topIndices);
             }

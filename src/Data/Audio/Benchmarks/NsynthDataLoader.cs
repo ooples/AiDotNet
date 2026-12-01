@@ -80,7 +80,7 @@ public class NsynthDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
 
         if (!Directory.Exists(root) && _options.AutoDownload)
         {
-            await DatasetDownloader.DownloadAndExtractTarGzAsync(SplitUrls[splitIdx], _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractTarGzAsync(SplitUrls[splitIdx], _dataPath, cancellationToken).ConfigureAwait(false);
         }
         if (!Directory.Exists(root))
             throw new DirectoryNotFoundException($"NSynth not found at {root}.");
@@ -91,7 +91,7 @@ public class NsynthDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
             throw new FileNotFoundException($"NSynth examples.json or audio/ missing in {root}.");
 
         // examples.json is a single JSON object: { "<note_str>": {"instrument_family": 0..10, ...}, ... }
-        var examples = JObject.Parse(await FilePolyfill.ReadAllTextAsync(examplesPath, cancellationToken));
+        var examples = JObject.Parse(await FilePolyfill.ReadAllTextAsync(examplesPath, cancellationToken).ConfigureAwait(false));
         var entries = new List<(string Path, int Family)>();
         string canonicalAudioDir = Path.GetFullPath(audioDir);
         foreach (var prop in examples.Properties())
