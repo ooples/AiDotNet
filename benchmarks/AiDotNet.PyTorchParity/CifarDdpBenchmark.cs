@@ -24,7 +24,8 @@ internal static class CifarDdpBenchmark
     // architecture's default initialization and order seed 1369.
     private sealed record Fixture(int LocalBatch, int Steps, int HeldOut, float LearningRate, int? Seed = null);
 
-    /// <summary>Held-out images per prediction call: 10,000 at once would hold several GB of activations.</summary>
+    /// <summary>Held-out images per prediction call: 10,000 at once would hold several GB of activations. Inference
+    /// outputs are per image, so this (like ddp_cifar.py's EVAL_CHUNK) bounds memory only; the two need not match.</summary>
     private const int PredictChunk = 500;
 
     internal static Task RunAsync(string directory) => TrainAsync(directory, probeStep: null);

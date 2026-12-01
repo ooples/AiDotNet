@@ -24,6 +24,7 @@ from contextlib import closing
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 import tarfile
@@ -39,6 +40,8 @@ from torchvision.models import resnet18
 
 from ddp_iris import timed
 
+# Held-out images per evaluation forward. Evaluation-mode outputs are per image, so this (like the C# side's
+# PredictChunk) only bounds activation memory; the two need not match.
 EVAL_CHUNK = 500
 QUALITY_LOCAL_BATCH, QUALITY_STEPS, QUALITY_HELD_OUT = 4, 6250, 10000
 
@@ -583,7 +586,7 @@ def held_out_scores(out, name):
     scores = []
     for rank in range(2):
         flat = torch.from_numpy(np.fromfile(out / f"{name}-{rank}-logits.f32", dtype="<f4"))
-        if flat.numel() != labels.numel() * 10 or not torch.isfinite(flat).all():
+        if flat.numel() != labels.numel() * 10 or not bool(torch.isfinite(flat).all().item()):
             raise ValueError(f"{name} rank {rank} wrote {flat.numel()} logits or nonfinite ones; expected {labels.numel() * 10}.")
         logits = flat.reshape(-1, 10)
         scores.append(dict(cross_entropy=torch.nn.functional.cross_entropy(logits, labels).item(),
@@ -603,7 +606,10 @@ def quality(root, archive, dll, seeds, local_batch, steps, held_out):
         out = root / f"seed-{seed}"
         out.mkdir()
         for split in ("train", "test"):
-            os.link(data / f"{split}.bin", out / f"{split}.bin")
+            try:
+                os.link(data / f"{split}.bin", out / f"{split}.bin")
+            except OSError:   # no hard links on this file system: copy (load_fixture re-verifies the bytes)
+                shutil.copyfile(data / f"{split}.bin", out / f"{split}.bin")
         (out / "fixture.json").write_text(json.dumps(dict(base, Seed=seed)), encoding="utf8")
         fixture, _ = load_fixture(out)
         cold, _ = free_runs(out, dll, fixture, env, verify_binaries)
@@ -653,7 +659,7 @@ if __name__ == "__main__":
         args = parser.parse_args()
         if args.held_out_quality:
             if args.aidotnet_dll is None:
-                parser.error("--aidotnet-dll is required to run the comparison")
+                parser.error("--aidotnet-dll is required to run the held-out quality gate")
             if len(args.seeds) < 2 or len(set(args.seeds)) != len(args.seeds):
                 parser.error("--seeds needs at least two distinct seeds to measure their spread")
             quality(args.output.resolve(), args.cifar_archive, args.aidotnet_dll.resolve(), args.seeds,
