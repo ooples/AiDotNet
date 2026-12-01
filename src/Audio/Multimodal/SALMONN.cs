@@ -135,7 +135,7 @@ public partial class SALMONN<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("salmonn", "salmonn.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("salmonn", "salmonn.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.SpeechEncoderDim, outputSize: options.LMHiddenDim);

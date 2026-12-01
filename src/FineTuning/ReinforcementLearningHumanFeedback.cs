@@ -151,7 +151,7 @@ public partial class ReinforcementLearningHumanFeedback<T, TInput, TOutput> : Fi
                 for (int ppoEpoch = 0; ppoEpoch < ppoEpochs; ppoEpoch++)
                 {
                     batchLoss = await ComputePPOLossAndUpdateAsync(
-                        policyModel, batch, experience, clipRange, klCoeff, valueCoeff, entropyCoeff, cancellationToken);
+                        policyModel, batch, experience, clipRange, klCoeff, valueCoeff, entropyCoeff, cancellationToken).ConfigureAwait(false);
                 }
 
                 currentStep++;
@@ -226,7 +226,7 @@ public partial class ReinforcementLearningHumanFeedback<T, TInput, TOutput> : Fi
             ? Math.Sqrt(rewards.Select(r => Math.Pow(r - metrics.AverageReward, 2)).Sum() / (rewards.Count - 1))
             : 0.0;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -413,7 +413,7 @@ public partial class ReinforcementLearningHumanFeedback<T, TInput, TOutput> : Fi
         // Combined loss
         var totalLoss = avgPolicyLoss + valueCoeff * avgValueLoss + entropyCoeff * avgEntropyLoss;
 
-        return await Task.FromResult(totalLoss);
+        return await Task.FromResult(totalLoss).ConfigureAwait(false);
     }
 
     /// <summary>

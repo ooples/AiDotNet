@@ -116,7 +116,7 @@ public partial class SpeakerLM<T> : SpeakerRecognitionBase<T>, ISpeakerVerifier<
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("speaker_lm", "speaker_lm.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("speaker_lm", "speaker_lm.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.EmbeddingDim);

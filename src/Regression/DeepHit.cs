@@ -182,7 +182,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         // cause of failure, so every observation is treated as an observed event of cause 1. Use
         // TrainAsync(x, times, events) for censored or competing-risks data.
         var events = Vector<T>.CreateDefault(y.Length, NumOps.One);
-        await TrainAsync(x, y, events);
+        await TrainAsync(x, y, events).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -255,9 +255,9 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         var timeBins = TimeBinsOf(times);
         var eventCodes = roundedEvents.ToVector();
 
-        await Task.Run(() => FitNetwork(x, timeBins, eventCodes));
+        await Task.Run(() => FitNetwork(x, timeBins, eventCodes)).ConfigureAwait(false);
 
-        await CalculateFeatureImportancesAsync(x.Columns);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -273,7 +273,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        return await Task.Run(() => PredictExpectedTime(input));
+        return await Task.Run(() => PredictExpectedTime(input)).ConfigureAwait(false);
     }
 
     /// <summary>

@@ -117,7 +117,7 @@ public partial class ConstitutionalAIFineTuning<T, TInput, TOutput> : FineTuning
                 }
 
                 var batchLoss = await ComputeCAILossAndUpdateAsync(
-                    policyModel, batch, beta, critiqueIterations, Options.LearningRate, cancellationToken);
+                    policyModel, batch, beta, critiqueIterations, Options.LearningRate, cancellationToken).ConfigureAwait(false);
                 currentStep++;
 
                 UpdateMetrics(batchLoss, currentStep);
@@ -176,7 +176,7 @@ public partial class ConstitutionalAIFineTuning<T, TInput, TOutput> : FineTuning
         metrics.HarmlessnessScore = count > 0 ? totalHarmlessnessScore / count : 0.0;
         metrics.HelpfulnessScore = count > 0 ? totalHelpfulnessScore / count : 0.0;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -236,7 +236,7 @@ public partial class ConstitutionalAIFineTuning<T, TInput, TOutput> : FineTuning
 
             return await Task.FromResult(batch.CritiqueRevisions.Length > 0
                 ? totalLoss / batch.CritiqueRevisions.Length
-                : 0.0);
+                : 0.0).ConfigureAwait(false);
         }
 
         // Otherwise, use SFT data and simulate critique-revision process
@@ -261,7 +261,7 @@ public partial class ConstitutionalAIFineTuning<T, TInput, TOutput> : FineTuning
             totalLoss += loss;
         }
 
-        return await Task.FromResult(batch.Count > 0 ? totalLoss / batch.Count : 0.0);
+        return await Task.FromResult(batch.Count > 0 ? totalLoss / batch.Count : 0.0).ConfigureAwait(false);
     }
 
     /// <summary>

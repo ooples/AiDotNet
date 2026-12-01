@@ -125,7 +125,7 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("pyannote", "pyannote_segmentation.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("pyannote", "pyannote_segmentation.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         int numPowersetClasses = 1 + options.MaxSpeakersPerChunk + (options.MaxSpeakersPerChunk * (options.MaxSpeakersPerChunk - 1)) / 2;

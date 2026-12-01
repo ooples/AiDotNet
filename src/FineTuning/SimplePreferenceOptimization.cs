@@ -106,7 +106,7 @@ public class SimplePreferenceOptimization<T, TInput, TOutput> : FineTuningBase<T
                     break;
                 }
 
-                var batchLoss = await ComputeSimPOLossAndUpdateAsync(policyModel, batch, beta, gamma, cancellationToken);
+                var batchLoss = await ComputeSimPOLossAndUpdateAsync(policyModel, batch, beta, gamma, cancellationToken).ConfigureAwait(false);
                 currentStep++;
 
                 UpdateMetrics(batchLoss, currentStep);
@@ -180,7 +180,7 @@ public class SimplePreferenceOptimization<T, TInput, TOutput> : FineTuningBase<T
         metrics.RejectedLogProb = evaluationData.Count > 0 ? totalRejectedLogProb / evaluationData.Count : 0.0;
         metrics.LogProbMargin = metrics.ChosenLogProb - metrics.RejectedLogProb;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -223,7 +223,7 @@ public class SimplePreferenceOptimization<T, TInput, TOutput> : FineTuningBase<T
             totalLoss += loss;
         }
 
-        return await Task.FromResult(totalLoss / Math.Max(batch.Count, 1));
+        return await Task.FromResult(totalLoss / Math.Max(batch.Count, 1)).ConfigureAwait(false);
     }
 
     /// <summary>

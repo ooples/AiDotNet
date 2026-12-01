@@ -186,13 +186,13 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         if (_options.RegularizationStrength > 0)
             SmoothShapeFunctions();
 
-        await CalculateFeatureImportancesAsync(x.Columns);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        return await Task.Run(() => PredictBatch(input));
+        return await Task.Run(() => PredictBatch(input)).ConfigureAwait(false);
     }
 
     /// <summary>

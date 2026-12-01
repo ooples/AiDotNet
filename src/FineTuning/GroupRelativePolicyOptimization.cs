@@ -129,7 +129,7 @@ public partial class GroupRelativePolicyOptimization<T, TInput, TOutput> : FineT
                 }
 
                 var (batchLoss, avgReward, avgKL) = await ComputeGRPOLossAndUpdateAsync(
-                    policyModel, batch, groupSize, klCoeff, clipRange, Options.LearningRate, cancellationToken);
+                    policyModel, batch, groupSize, klCoeff, clipRange, Options.LearningRate, cancellationToken).ConfigureAwait(false);
                 currentStep++;
 
                 UpdateMetrics(batchLoss, currentStep);
@@ -199,7 +199,7 @@ public partial class GroupRelativePolicyOptimization<T, TInput, TOutput> : FineT
             ? Math.Sqrt(rewards.Select(r => Math.Pow(r - metrics.AverageReward, 2)).Sum() / (rewards.Count - 1))
             : 0.0;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -321,6 +321,6 @@ public partial class GroupRelativePolicyOptimization<T, TInput, TOutput> : FineT
         var avgReward = sampleCount > 0 ? totalReward / sampleCount : 0.0;
         var avgKL = sampleCount > 0 ? totalKL / sampleCount : 0.0;
 
-        return await Task.FromResult((avgLoss, avgReward, avgKL));
+        return await Task.FromResult((avgLoss, avgReward, avgKL)).ConfigureAwait(false);
     }
 }
