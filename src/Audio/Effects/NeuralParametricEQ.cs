@@ -115,7 +115,7 @@ public partial class NeuralParametricEQ<T> : AudioNeuralNetworkBase<T>, IAudioEn
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("neural_parametric_eq", $"neural_eq_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("neural_parametric_eq", $"neural_eq_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         int numFreqBins = options.FFTSize / 2 + 1;

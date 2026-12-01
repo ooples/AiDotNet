@@ -141,16 +141,15 @@ public sealed class StreamingDistributedGradientModelTests
 
                 IAiModelBuilder<double, Matrix<double>, Vector<double>> builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
                     .ConfigureModel(model)
-                    .ConfigureDataLoader(CreateLoader(inputs, targets, rankBatchSizes[rank]))
-                    .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
-                    .ConfigureStreamingTraining(new StreamingTrainingOptions<double, Matrix<double>, Vector<double>>
+                    .ConfigureDataLoader(CreateLoader(inputs, targets, rankBatchSizes[rank]), new StreamingTrainingOptions<double, Matrix<double>, Vector<double>>
                     {
                         Seed = seed,
                         MaxSteps = maxSteps,
                         ResumeFromLatestCheckpoint = resume,
                         GradientAccumulationSteps = accumulationSteps,
-                    });
+                    })
+                    .ConfigureGpuAcceleration(CpuOnlyConfig())
+                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP);
                 await (configure is null ? builder : configure(builder)).BuildAsync();
 
                 finals[rank] = model.GetParameters();
@@ -345,13 +344,12 @@ public sealed class StreamingDistributedGradientModelTests
         var withoutBackend = CreateModel();
         await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(withoutBackend)
-            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<double, Matrix<double>, Vector<double>>
+            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize), new StreamingTrainingOptions<double, Matrix<double>, Vector<double>>
             {
                 Seed = 13,
                 MaxSteps = steps,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
             .BuildAsync();
 
         var oneRank = await TrainRanksAsync(
@@ -379,14 +377,13 @@ public sealed class StreamingDistributedGradientModelTests
         var model = CreateModel();
         await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(model)
-            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize))
-            .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<double, Matrix<double>, Vector<double>>
+            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize), new StreamingTrainingOptions<double, Matrix<double>, Vector<double>>
             {
                 Seed = seed,
                 MaxSteps = maxSteps,
                 GradientAccumulationSteps = accumulationSteps,
             })
+            .ConfigureGpuAcceleration(CpuOnlyConfig())
             .BuildAsync();
         return model.GetParameters();
     }
@@ -564,9 +561,8 @@ public sealed class StreamingDistributedGradientModelTests
         await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(CreateScheduledSgd(baseRate, gamma))
-            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 1))
+            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 1), new StreamingTrainingOptions<double, Matrix<double>, Vector<double>> { Seed = 29, MaxSteps = steps })
             .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<double, Matrix<double>, Vector<double>> { Seed = 29, MaxSteps = steps })
             .BuildAsync();
 
         double diff = MaxAbsDiff(expected, model.GetParameters());
@@ -749,9 +745,8 @@ public sealed class StreamingDistributedGradientModelTests
             var model = CreateModel();
             IAiModelBuilder<double, Matrix<double>, Vector<double>> builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
                 .ConfigureModel(model)
-                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
-                .ConfigureGpuAcceleration(CpuOnlyConfig())
-                .ConfigureStreamingTraining(new StreamingTrainingOptions<double, Matrix<double>, Vector<double>> { Seed = 7, MaxSteps = 6 });
+                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), new StreamingTrainingOptions<double, Matrix<double>, Vector<double>> { Seed = 7, MaxSteps = 6 })
+                .ConfigureGpuAcceleration(CpuOnlyConfig());
             if (withCurriculum)
             {
                 builder = builder.ConfigureCurriculumLearning(new CurriculumLearningOptions<double, Matrix<double>, Vector<double>>

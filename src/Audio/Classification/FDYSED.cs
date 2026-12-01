@@ -139,7 +139,7 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("fdy_sed", $"fdy_sed_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("fdy_sed", $"fdy_sed_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         int outputSize = (options.CustomLabels ?? AudioSetLabels).Length;

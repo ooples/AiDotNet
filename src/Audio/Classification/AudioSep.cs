@@ -139,7 +139,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("audiosep", $"audiosep_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("audiosep", $"audiosep_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         int outputSize = (options.CustomLabels ?? AudioSetLabels).Length;

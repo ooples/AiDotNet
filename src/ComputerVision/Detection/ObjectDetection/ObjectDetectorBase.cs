@@ -371,8 +371,8 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         }
 
         var fileName = $"{Options.Architecture}_{Options.Size}.weights";
-        var localPath = await WeightDownloader.DownloadIfNeededAsync(url, fileName, cancellationToken: cancellationToken);
-        await LoadWeightsAsync(localPath, cancellationToken);
+        var localPath = await WeightDownloader.DownloadIfNeededAsync(url, fileName, cancellationToken: cancellationToken).ConfigureAwait(false);
+        await LoadWeightsAsync(localPath, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

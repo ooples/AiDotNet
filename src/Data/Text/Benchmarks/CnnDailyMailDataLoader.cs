@@ -62,7 +62,7 @@ public class CnnDailyMailDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
             // (the typical first shard). For full coverage, user downloads more shards manually.
             string url = $"{HfBase}{splitName}/0000.parquet";
             string dst = Path.Combine(splitDir, "0000.parquet");
-            try { await DatasetDownloader.DownloadFileAsync(url, dst, cancellationToken); }
+            try { await DatasetDownloader.DownloadFileAsync(url, dst, cancellationToken).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 throw new InvalidOperationException(
@@ -77,7 +77,7 @@ public class CnnDailyMailDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var stream = File.OpenRead(parquetFile);
-            using var reader = await ParquetReader.CreateAsync(stream);
+            using var reader = await ParquetReader.CreateAsync(stream).ConfigureAwait(false);
             var fields = reader.Schema.GetDataFields();
             var artField = fields.FirstOrDefault(f => f.Name.Equals("article", StringComparison.OrdinalIgnoreCase));
             var sumField = fields.FirstOrDefault(f => f.Name.Equals("highlights", StringComparison.OrdinalIgnoreCase));
@@ -87,8 +87,8 @@ public class CnnDailyMailDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
             for (int g = 0; g < reader.RowGroupCount; g++)
             {
                 using var rg = reader.OpenRowGroupReader(g);
-                var artCol = await rg.ReadColumnAsync(artField, cancellationToken);
-                var sumCol = await rg.ReadColumnAsync(sumField, cancellationToken);
+                var artCol = await rg.ReadColumnAsync(artField, cancellationToken).ConfigureAwait(false);
+                var sumCol = await rg.ReadColumnAsync(sumField, cancellationToken).ConfigureAwait(false);
                 if (artCol.Data is string[] arts && sumCol.Data is string[] sums)
                 {
                     int n = Math.Min(arts.Length, sums.Length);

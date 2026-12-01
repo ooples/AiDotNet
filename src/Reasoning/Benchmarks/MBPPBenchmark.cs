@@ -131,7 +131,7 @@ public class MBPPBenchmark<T> : IBenchmark<T>
         var stopwatch = Stopwatch.StartNew();
 
         // Load problems
-        var problems = await LoadProblemsAsync(sampleSize);
+        var problems = await LoadProblemsAsync(sampleSize).ConfigureAwait(false);
 
         var result = new BenchmarkResult<T>
         {
@@ -157,7 +157,7 @@ public class MBPPBenchmark<T> : IBenchmark<T>
             string systemAnswer;
             try
             {
-                systemAnswer = await evaluateFunction(problem.Problem);
+                systemAnswer = await evaluateFunction(problem.Problem).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -250,7 +250,7 @@ public class MBPPBenchmark<T> : IBenchmark<T>
             problems = problems.OrderBy(_ => random.Next()).Take(count.Value).ToList();
         }
 
-        return await Task.FromResult(problems);
+        return await Task.FromResult(problems).ConfigureAwait(false);
     }
 
     private List<BenchmarkProblem> GenerateSampleProblems()

@@ -122,7 +122,7 @@ public class NNAPIBackend<T> : IDisposable
     public async Task<T[]> ExecuteAsync(T[] input)
     {
         Guard.NotNull(input);
-        return await Task.Run(() => Execute(input));
+        return await Task.Run(() => Execute(input)).ConfigureAwait(false);
     }
 
     /// <summary>Gets the supported acceleration devices on this Android device.</summary>

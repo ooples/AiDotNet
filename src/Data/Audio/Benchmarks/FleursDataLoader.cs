@@ -75,7 +75,7 @@ public class FleursDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         if (!Directory.Exists(audioDir))
             audioDir = langDir;
 
-        var lines = await FilePolyfill.ReadAllLinesAsync(tsvFile, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(tsvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string AudioPath, string Transcript)>();
 
         for (int i = 1; i < lines.Length; i++)
@@ -110,7 +110,7 @@ public class FleursDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
 
             if (File.Exists(audioPath))
             {
-                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken);
+                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken).ConfigureAwait(false);
                 AudioLoaderHelper.LoadAudioSamples(audioBytes, featuresData, i * _maxAudioSamples, _maxAudioSamples, NumOps);
             }
 

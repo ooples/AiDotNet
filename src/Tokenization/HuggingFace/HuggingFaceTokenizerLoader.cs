@@ -346,7 +346,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 var localPath = Path.Combine(modelCacheDir, fileName);
                 if (!File.Exists(localPath))
                 {
-                    await DownloadFileAsync(modelName, fileName, localPath);
+                    await DownloadFileAsync(modelName, fileName, localPath).ConfigureAwait(false);
                 }
             }
 
@@ -358,10 +358,10 @@ namespace AiDotNet.Tokenization.HuggingFace
             var url = $"{HuggingFaceHubUrl}/{modelName}/resolve/main/{fileName}";
             try
             {
-                var response = await _httpClient.GetAsync(url);
+                var response = await _httpClient.GetAsync(url).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode)
                 {
-                    var content = await response.Content.ReadAsByteArrayAsync();
+                    var content = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                     File.WriteAllBytes(localPath, content);
                 }
             }

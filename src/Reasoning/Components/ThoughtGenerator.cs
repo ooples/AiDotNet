@@ -64,7 +64,7 @@ internal class ThoughtGenerator<T> : IThoughtGenerator<T>
         string prompt = BuildGenerationPrompt(currentNode, numThoughts, context, config);
 
         // Generate thoughts from LLM
-        string response = await _chatModel.GenerateResponseAsync(prompt);
+        string response = await _chatModel.GenerateResponseAsync(prompt).ConfigureAwait(false);
 
         // Parse the response into thought nodes
         var thoughts = ParseThoughts(response, numThoughts);

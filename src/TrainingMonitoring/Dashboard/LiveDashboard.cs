@@ -162,7 +162,7 @@ public class LiveDashboard : ITrainingDashboard
         {
             try
             {
-                var context = await _listener.GetContextAsync();
+                var context = await _listener.GetContextAsync().ConfigureAwait(false);
                 _ = Task.Run(() => HandleRequest(context), cancellationToken);
             }
             catch (HttpListenerException)

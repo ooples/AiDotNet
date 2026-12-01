@@ -60,7 +60,7 @@ public class MmluDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
             // safe we download then extract via the tar path explicitly.
             try
             {
-                await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken);
+                await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -94,7 +94,7 @@ public class MmluDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
                 !subjectFile.Contains(_options.SubjectFilter, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            foreach (string line in await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken))
+            foreach (string line in await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken).ConfigureAwait(false))
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
                 var fields = SplitCsvLine(line);

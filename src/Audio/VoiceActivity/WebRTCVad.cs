@@ -128,7 +128,7 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("webrtc_vad", "webrtc_vad.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("webrtc_vad", "webrtc_vad.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         int frameSize = options.SampleRate * options.FrameDurationMs / 1000;

@@ -132,12 +132,12 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
-        Root = await BuildTreeAsync(x, y, 0);
+        Root = await BuildTreeAsync(x, y, 0).ConfigureAwait(false);
         if (_options.UsePruning)
         {
-            await PruneTreeAsync(Root);
+            await PruneTreeAsync(Root).ConfigureAwait(false);
         }
-        await CalculateFeatureImportancesAsync(x.Columns);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -167,7 +167,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
         var tasks = Enumerable.Range(0, input.Rows).Select(i => Task.Run(() => PredictSingle(input.GetRow(i))));
-        var results = await ParallelProcessingHelper.ProcessTasksInParallel(tasks);
+        var results = await ParallelProcessingHelper.ProcessTasksInParallel(tasks).ConfigureAwait(false);
 
         return new Vector<T>(results);
     }
@@ -205,7 +205,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
             return CreateLeafNode(x, y);
         }
 
-        var bestSplit = await FindBestSplitAsync(x, y);
+        var bestSplit = await FindBestSplitAsync(x, y).ConfigureAwait(false);
         if (bestSplit == null)
         {
             return CreateLeafNode(x, y);
@@ -216,12 +216,12 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         var leftChildTask = BuildTreeAsync(leftX, leftY, depth + 1);
         var rightChildTask = BuildTreeAsync(rightX, rightY, depth + 1);
 
-        await Task.WhenAll(leftChildTask, rightChildTask);
+        await Task.WhenAll(leftChildTask, rightChildTask).ConfigureAwait(false);
 
         return new DecisionTreeNode<T>(bestSplit.Value.Feature, bestSplit.Value.Threshold)
         {
-            Left = await leftChildTask,
-            Right = await rightChildTask
+            Left = await leftChildTask.ConfigureAwait(false),
+            Right = await rightChildTask.ConfigureAwait(false)
         };
     }
 
@@ -254,7 +254,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         var tasks = Enumerable.Range(0, x.Columns).Select(feature =>
             Task.Run(() => FindBestSplitForFeature(x, y, feature)));
 
-        var results = await ParallelProcessingHelper.ProcessTasksInParallel(tasks);
+        var results = await ParallelProcessingHelper.ProcessTasksInParallel(tasks).ConfigureAwait(false);
 
         var bestSplit = results.OrderByDescending(r => r.SDR).FirstOrDefault();
         return bestSplit.Feature == -1 ? null : (bestSplit.Feature, bestSplit.Threshold);
@@ -519,7 +519,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         await Task.WhenAll(
             PruneTreeAsync(node.Left),
             PruneTreeAsync(node.Right)
-        );
+        ).ConfigureAwait(false);
 
         // Collect samples from subtree leaves before calculating errors
         // This is needed because internal nodes don't have Samples populated
@@ -652,7 +652,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     protected override async Task CalculateFeatureImportancesAsync(int featureCount)
     {
         FeatureImportances = new Vector<T>(featureCount);
-        await CalculateFeatureImportancesRecursiveAsync(Root, NumOps.One);
+        await CalculateFeatureImportancesRecursiveAsync(Root, NumOps.One).ConfigureAwait(false);
         FeatureImportances = FeatureImportances.Divide(FeatureImportances.Sum());
     }
 
@@ -694,7 +694,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         await Task.WhenAll(
             CalculateFeatureImportancesRecursiveAsync(node.Left, leftWeight),
             CalculateFeatureImportancesRecursiveAsync(node?.Right, rightWeight)
-        );
+        ).ConfigureAwait(false);
     }
 
     /// <summary>

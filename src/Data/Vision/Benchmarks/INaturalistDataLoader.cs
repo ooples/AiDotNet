@@ -76,7 +76,7 @@ public class INaturalistDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
 
         // Parse JSON annotations (COCO-style)
         using var stream = File.OpenRead(annotationFile);
-        var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
         var root = doc.RootElement;
 
         // Build image ID -> file_name map

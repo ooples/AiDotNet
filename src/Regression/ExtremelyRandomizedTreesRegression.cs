@@ -221,7 +221,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
             return tree;
         }));
 
-        _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks, _options.MaxDegreeOfParallelism);
+        _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -266,7 +266,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
         var predictions = new List<Vector<T>>(_trees.Count);
         foreach (var tree in _trees)
         {
-            predictions.Add(await Task.Run(() => tree.Predict(input)));
+            predictions.Add(await Task.Run(() => tree.Predict(input)).ConfigureAwait(false));
         }
 
         var engine = AiDotNetEngine.Current;
@@ -308,7 +308,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     protected override async Task CalculateFeatureImportancesAsync(int numFeatures)
     {
         var importanceTasks = _trees.Select(tree => new Func<Vector<T>>(() => tree.FeatureImportances));
-        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(importanceTasks, _options.MaxDegreeOfParallelism);
+        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(importanceTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
 
         var engine = AiDotNetEngine.Current;
         var sum = engine.FillZero<T>(numFeatures);

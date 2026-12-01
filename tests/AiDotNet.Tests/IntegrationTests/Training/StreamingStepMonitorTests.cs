@@ -127,8 +127,7 @@ public class StreamingStepMonitorTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(Loader())
-            .ConfigureStreamingTraining(options)
+            .ConfigureDataLoader(Loader(), options)
             .ConfigureTrainingMonitor(monitor)
             .BuildAsync();
         return monitor;
@@ -237,8 +236,7 @@ public class StreamingStepMonitorTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(Loader())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(Loader(), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 11,
                 MonitorEveryNSteps = 5,
@@ -262,8 +260,7 @@ public class StreamingStepMonitorTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(Loader())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(Loader(), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 11,
                 MonitorEveryNSteps = 5,
@@ -288,8 +285,7 @@ public class StreamingStepMonitorTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(Loader())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(Loader(), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 11,
                 MonitorResourceIntervalSeconds = 0,
@@ -313,8 +309,7 @@ public class StreamingStepMonitorTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(Loader())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(Loader(), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 11,
                 MonitorGradNorm = true,
@@ -383,8 +378,7 @@ public class StreamingStepMonitorTests
             var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
-                .ConfigureDataLoader(Loader())
-                .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                .ConfigureDataLoader(Loader(), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                 {
                     Seed = 11,
                     MaxSteps = Steps,
@@ -479,8 +473,7 @@ public class StreamingStepMonitorGpuTests
             await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
-                .ConfigureDataLoader(StreamingStepMonitorTests.Loader())
-                .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                .ConfigureDataLoader(StreamingStepMonitorTests.Loader(), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                 {
                     Seed = 11,
                     MonitorEveryNSteps = 5,

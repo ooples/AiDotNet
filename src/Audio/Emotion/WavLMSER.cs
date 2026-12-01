@@ -123,7 +123,7 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("wavlm_ser", $"wavlm_ser_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("wavlm_ser", $"wavlm_ser_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.NumClasses);

@@ -73,7 +73,7 @@ internal class BreadthFirstSearch<T> : ISearchAlgorithm<T>
         queue.Enqueue(root);
 
         // Evaluate root
-        root.EvaluationScore = await evaluator.EvaluateThoughtAsync(root, root.Thought, config, cancellationToken);
+        root.EvaluationScore = await evaluator.EvaluateThoughtAsync(root, root.Thought, config, cancellationToken).ConfigureAwait(false);
         root.IsVisited = true;
 
         int nodesExplored = 0;
@@ -108,7 +108,7 @@ internal class BreadthFirstSearch<T> : ISearchAlgorithm<T>
                 currentNode,
                 config.BranchingFactor,
                 config,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
             // Evaluate each child against the original problem
             foreach (var child in children)
@@ -117,7 +117,7 @@ internal class BreadthFirstSearch<T> : ISearchAlgorithm<T>
                     child,
                     root.Thought,
                     config,
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
 
                 currentNode.Children.Add(child);
                 queue.Enqueue(child);

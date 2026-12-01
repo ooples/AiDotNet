@@ -123,7 +123,7 @@ public partial class FastConformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("fast_conformer", $"fast_conformer_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("fast_conformer", $"fast_conformer_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.VocabSize);

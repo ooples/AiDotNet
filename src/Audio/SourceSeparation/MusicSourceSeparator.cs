@@ -226,7 +226,7 @@ public partial class MusicSourceSeparator<T> : AudioNeuralNetworkBase<T>, IMusic
                 modelRepo,
                 "model.onnx",
                 progress: progress,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
             options.ModelPath = modelPath;
         }
 

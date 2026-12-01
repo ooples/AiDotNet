@@ -121,7 +121,7 @@ public partial class MusicFlamingo<T> : AudioNeuralNetworkBase<T>, IAudioLanguag
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("music_flamingo", "music_flamingo.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("music_flamingo", "music_flamingo.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.MusicEncoderDim, outputSize: options.LLMHiddenDim);

@@ -123,12 +123,12 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                     trialParameters,
                     trainInputs,
                     trainTargets,
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
             }
             else
             {
                 // Standard single train/validation split
-                model = await CreateModelWithHookAsync(modelType, trialParameters);
+                model = await CreateModelWithHookAsync(modelType, trialParameters).ConfigureAwait(false);
 
                 cancellationToken.ThrowIfCancellationRequested();
                 // Chunked AutoML trial Train (#1296): full trainInputs/Targets
@@ -139,13 +139,13 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 NeuralBatchHelper.TrainMaybeBatched(model, trainInputs, trainTargets);
 
                 cancellationToken.ThrowIfCancellationRequested();
-                score = await EvaluateModelAsync(model, validationInputs, validationTargets);
+                score = await EvaluateModelAsync(model, validationInputs, validationTargets).ConfigureAwait(false);
             }
 
             var duration = DateTime.UtcNow - trialStart;
             var previousBest = BestScore;
 
-            await ReportTrialResultAsync(trialParameters, score, duration);
+            await ReportTrialResultAsync(trialParameters, score, duration).ConfigureAwait(false);
 
             bool improved = _maximize ? score > previousBest : score < previousBest;
             if (improved)
@@ -163,31 +163,31 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         catch (AiDotNetException ex)
         {
             var duration = DateTime.UtcNow - trialStart;
-            await ReportTrialFailureAsync(trialParameters, ex, duration);
+            await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
             return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
         }
         catch (ArgumentException ex)
         {
             var duration = DateTime.UtcNow - trialStart;
-            await ReportTrialFailureAsync(trialParameters, ex, duration);
+            await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
             return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
         }
         catch (InvalidOperationException ex)
         {
             var duration = DateTime.UtcNow - trialStart;
-            await ReportTrialFailureAsync(trialParameters, ex, duration);
+            await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
             return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
         }
         catch (NotSupportedException ex)
         {
             var duration = DateTime.UtcNow - trialStart;
-            await ReportTrialFailureAsync(trialParameters, ex, duration);
+            await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
             return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
         }
         catch (ArithmeticException ex)
         {
             var duration = DateTime.UtcNow - trialStart;
-            await ReportTrialFailureAsync(trialParameters, ex, duration);
+            await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
             return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
         }
     }
@@ -273,12 +273,12 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
             var (foldValInputs, foldValTargets) = CreateSubset(trainInputs, trainTargets, valIndices);
 
             // Create and train model for this fold
-            var foldModel = await CreateModelWithHookAsync(modelType, trialParameters);
+            var foldModel = await CreateModelWithHookAsync(modelType, trialParameters).ConfigureAwait(false);
             // Chunked AutoML CV fold Train (#1296): see comment at line ~134.
             NeuralBatchHelper.TrainMaybeBatched(foldModel, foldTrainInputs, foldTrainTargets);
 
             // Evaluate on validation fold
-            var foldScore = await EvaluateModelAsync(foldModel, foldValInputs, foldValTargets);
+            var foldScore = await EvaluateModelAsync(foldModel, foldValInputs, foldValTargets).ConfigureAwait(false);
             foldScores.Add(foldScore);
         }
 
@@ -286,7 +286,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         double avgScore = foldScores.Average();
 
         // Retrain final model on full training data
-        var finalModel = await CreateModelWithHookAsync(modelType, trialParameters);
+        var finalModel = await CreateModelWithHookAsync(modelType, trialParameters).ConfigureAwait(false);
         // Chunked AutoML final retrain (#1296): see comment at line ~134.
         NeuralBatchHelper.TrainMaybeBatched(finalModel, trainInputs, trainTargets);
 
@@ -452,7 +452,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 IFullModel<T, TInput, TOutput> model;
                 try
                 {
-                    model = await CreateModelWithHookAsync(modelType, trial.Parameters);
+                    model = await CreateModelWithHookAsync(modelType, trial.Parameters).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (IsSkippableEnsemblingException(ex))
                 {
@@ -465,7 +465,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 double score;
                 try
                 {
-                    score = await EvaluateModelAsync(model, validationInputs, validationTargets);
+                    score = await EvaluateModelAsync(model, validationInputs, validationTargets).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (IsSkippableEnsemblingException(ex))
                 {
@@ -493,7 +493,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
             double ensembleScore;
             try
             {
-                ensembleScore = await EvaluateModelAsync((IFullModel<T, TInput, TOutput>)(object)ensemble, validationInputs, validationTargets);
+                ensembleScore = await EvaluateModelAsync((IFullModel<T, TInput, TOutput>)(object)ensemble, validationInputs, validationTargets).ConfigureAwait(false);
             }
             catch (Exception ex) when (IsSkippableEnsemblingException(ex))
             {

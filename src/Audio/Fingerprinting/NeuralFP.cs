@@ -135,7 +135,7 @@ internal partial class NeuralFP<T> : AudioNeuralNetworkBase<T>, IAudioFingerprin
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("neural_fp", "neural_fp.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("neural_fp", "neural_fp.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.EmbeddingDim);

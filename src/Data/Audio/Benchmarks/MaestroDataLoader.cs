@@ -78,7 +78,7 @@ public class MaestroDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
             _ => "train"
         };
 
-        var lines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(csvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string AudioPath, string MidiPath)>();
 
         // CSV: canonical_composer, canonical_title, split, year, midi_filename, audio_filename, duration
@@ -125,14 +125,14 @@ public class MaestroDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
             // Load audio
             if (File.Exists(audioPath))
             {
-                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken);
+                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken).ConfigureAwait(false);
                 AudioLoaderHelper.LoadAudioSamples(audioBytes, featuresData, i * _maxAudioSamples, _maxAudioSamples, NumOps);
             }
 
             // Load MIDI note activations (simplified: extract active notes from MIDI file)
             if (midiPath.Length > 0 && File.Exists(midiPath))
             {
-                byte[] midiBytes = await FilePolyfill.ReadAllBytesAsync(midiPath, cancellationToken);
+                byte[] midiBytes = await FilePolyfill.ReadAllBytesAsync(midiPath, cancellationToken).ConfigureAwait(false);
                 ExtractMidiNotes(midiBytes, labelsData, i * MidiNotes);
             }
         }

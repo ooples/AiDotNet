@@ -17,8 +17,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <see cref="ConfigureKnowledgeDistillation"/>, or returns <c>null</c> when distillation is not configured.
     /// </summary>
     /// <exception cref="NotSupportedException">The student does not expose its gradient.</exception>
-    private Func<TInput[], TOutput[], T>? CreateStreamingDistillationStep()
+    private Func<TInput[], TOutput[], T>? CreateStreamingDistillationStep(
+        DistillationTrainingMetrics<T>? componentMetrics,
+        out Action? endDistillationSession)
     {
+        endDistillationSession = null;
         if (_configuredDistillationStrategy is not null && _knowledgeDistillationOptions is null)
         {
             _knowledgeDistillationOptions = new KnowledgeDistillationOptions<T, TInput, TOutput>
@@ -50,7 +53,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 DistillationStrategyFactory<T>.ResolveStrategyForOutputWidth(
                     kd.Strategy, kd.Temperature, kd.Alpha,
                     outputClasses: outputClasses,
-                    kd.SparseTopK, kd.SparseTopKMinimumClasses));
+                    kd.SparseTopK, kd.SparseTopKMinimumClasses))
+            {
+                ComponentAccumulator = componentMetrics?.Accumulator,
+            };
 
         var numOps = MathHelper.GetNumericOperations<T>();
         double effectiveLr = _optimizer?.GetOptions()?.InitialLearningRate ?? kd.LearningRate;
@@ -58,6 +64,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int maxSubBatchSize = Math.Max(1, kd.BatchSize);
 
         var nnStudent = student as NeuralNetworks.NeuralNetworkBase<T>;
+        if (nnStudent is not null)
+        {
+            endDistillationSession = () => nnStudent.EndDistillationTrainingSession();
+        }
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? tensorGradOptimizer =
             (object?)_optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (nnStudent is not null && _optimizer is null)

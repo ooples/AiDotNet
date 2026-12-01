@@ -177,7 +177,7 @@ public class TreeOfThoughtsStrategy<T> : ReasoningStrategyBase<T>
                 _evaluator,
                 config,
                 cancellationToken
-            );
+            ).ConfigureAwait(false);
 
             AppendTrace($"Search complete. Best path has {bestPath.Count} nodes.");
         }
@@ -225,7 +225,7 @@ public class TreeOfThoughtsStrategy<T> : ReasoningStrategyBase<T>
         }
 
         // Step 4: Extract or generate final answer from the best path
-        string finalAnswer = await ExtractFinalAnswerAsync(bestPath, query, config, cancellationToken);
+        string finalAnswer = await ExtractFinalAnswerAsync(bestPath, query, config, cancellationToken).ConfigureAwait(false);
         chain.FinalAnswer = finalAnswer;
         chain.CompletedAt = DateTime.UtcNow;
 
@@ -292,7 +292,7 @@ Reasoning Path:
 
 Provide a concise final answer:";
 
-        string answer = await ChatModel.GenerateResponseAsync(prompt);
+        string answer = await ChatModel.GenerateResponseAsync(prompt).ConfigureAwait(false);
         return answer.Trim();
     }
 

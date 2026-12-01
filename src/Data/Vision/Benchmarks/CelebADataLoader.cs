@@ -63,7 +63,7 @@ public class CelebADataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         string partFile = Path.Combine(_dataPath, "list_eval_partition.txt");
         if (File.Exists(partFile))
         {
-            string[] partLines = await FilePolyfill.ReadAllLinesAsync(partFile, cancellationToken);
+            string[] partLines = await FilePolyfill.ReadAllLinesAsync(partFile, cancellationToken).ConfigureAwait(false);
             foreach (string line in partLines)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
@@ -80,7 +80,7 @@ public class CelebADataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         string attrFile = Path.Combine(_dataPath, "list_attr_celeba.txt");
         if (File.Exists(attrFile))
         {
-            string[] attrLines = await FilePolyfill.ReadAllLinesAsync(attrFile, cancellationToken);
+            string[] attrLines = await FilePolyfill.ReadAllLinesAsync(attrFile, cancellationToken).ConfigureAwait(false);
             // First line is count, second is header
             for (int lineIdx = 2; lineIdx < attrLines.Length; lineIdx++)
             {

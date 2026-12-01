@@ -131,9 +131,8 @@ public sealed partial class StreamingTrainingConfigurationTests
             IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
-                .ConfigureDataLoader(new OwnBatchSizesLoader(inputs, targets, batchSizes, nominalBatchSize: 6))
-                .ConfigureGpuAcceleration(CpuOnlyConfig())
-                .ConfigureStreamingTraining(StepOptions(steps));
+                .ConfigureDataLoader(new OwnBatchSizesLoader(inputs, targets, batchSizes, nominalBatchSize: 6), StepOptions(steps))
+                .ConfigureGpuAcceleration(CpuOnlyConfig());
             if (!oneRankBackend)
             {
                 await builder.BuildAsync();
@@ -245,10 +244,9 @@ public sealed partial class StreamingTrainingConfigurationTests
         IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
+            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(4))
             .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigurePreprocessing(new FirstHalfOfFeatures())
-            .ConfigureStreamingTraining(StepOptions(4));
+            .ConfigurePreprocessing(new FirstHalfOfFeatures());
 
         var backend = new InMemoryCommunicationBackend<float>(rank: 0, worldSize: 1, "lazy_pipeline_" + Guid.NewGuid().ToString("N"));
         try
@@ -320,10 +318,9 @@ public sealed partial class StreamingTrainingConfigurationTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8))
+            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 8), StepOptions(9))
             .ConfigureGpuAcceleration(CpuOnlyConfig())
             .ConfigureLoRA(new DefaultLoRAConfiguration<float>(rank: 2, alpha: 2, freezeBaseLayer: true))
-            .ConfigureStreamingTraining(StepOptions(9))
             .BuildAsync();
 
         // Both dense layers were swapped for adapters around the original layers.
@@ -503,10 +500,9 @@ public sealed partial class StreamingTrainingConfigurationTests
             new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
-                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
+                .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(2))
                 .ConfigureGpuAcceleration(CpuOnlyConfig())
                 .ConfigureDistillationStrategy(DistillationStrategyFactory<float>.CreateResponseBasedStrategy(2.0, 0.0))
-                .ConfigureStreamingTraining(StepOptions(2))
                 .BuildAsync());
         Assert.Contains("teacher", refused.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -547,13 +543,12 @@ public sealed partial class StreamingTrainingConfigurationTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
+            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(5))
             .ConfigureGpuAcceleration(CpuOnlyConfig())
             .ConfigureTrainingPipeline(new TrainingPipelineConfiguration<float, Tensor<float>, Tensor<float>>
             {
                 Stages = new List<TrainingStage<float, Tensor<float>, Tensor<float>>> { stage },
             })
-            .ConfigureStreamingTraining(StepOptions(5))
             .BuildAsync();
 
         Assert.Equal(1, stageCalls);
@@ -580,9 +575,8 @@ public sealed partial class StreamingTrainingConfigurationTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(reference)
             .ConfigureOptimizer(referenceOptimizer)
-            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
+            .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), referenceOptions)
             .ConfigureGpuAcceleration(CpuOnlyConfig())
-            .ConfigureStreamingTraining(referenceOptions)
             .BuildAsync();
 
         string session = "shards_" + Guid.NewGuid().ToString("N");
@@ -603,10 +597,9 @@ public sealed partial class StreamingTrainingConfigurationTests
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                     .ConfigureModel(model)
                     .ConfigureOptimizer(optimizer)
-                    .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
+                    .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(steps))
                     .ConfigureGpuAcceleration(CpuOnlyConfig())
                     .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
-                    .ConfigureStreamingTraining(StepOptions(steps))
                     .BuildAsync();
             })));
 
@@ -644,7 +637,7 @@ public sealed partial class StreamingTrainingConfigurationTests
                     new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                         .ConfigureModel(model)
                         .ConfigureOptimizer(optimizer)
-                        .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4))
+                        .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(2))
                         .ConfigureGpuAcceleration(CpuOnlyConfig())
                         .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
                         .ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
@@ -658,7 +651,6 @@ public sealed partial class StreamingTrainingConfigurationTests
                                 new TrainingStage<float, Tensor<float>, Tensor<float>> { Name = "stage", Enabled = true },
                             },
                         })
-                        .ConfigureStreamingTraining(StepOptions(2))
                         .BuildAsync());
                 Assert.True(MaxAbsDiff(before, model.GetParameters()) == 0.0, "The refused build still trained the model.");
                 return refused.Message;

@@ -67,7 +67,7 @@ public class StreamingTextDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
         foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string text = await FilePolyfill.ReadAllTextAsync(file, cancellationToken);
+            string text = await FilePolyfill.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
             // A whitespace split, without a regex: nothing to time out on a large file.
             var words = text.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 

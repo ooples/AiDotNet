@@ -73,7 +73,7 @@ public class EuroSatDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
 
         if (dataDir.Length == 0 && _options.AutoDownload)
         {
-            await DatasetDownloader.DownloadAndExtractZipAsync(DownloadUrl, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractZipAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             dataDir = FindDataDirectory(_dataPath);
         }
 

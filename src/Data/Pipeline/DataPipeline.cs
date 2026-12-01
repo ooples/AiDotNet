@@ -521,8 +521,8 @@ internal class MapAsyncIterator<TSource, TResult> : IAsyncEnumerableProvider<TRe
                     while (workQueue.TryDequeue(out var item))
                     {
                         ct.ThrowIfCancellationRequested();
-                        var result = await _selector(item, ct);
-                        await outputChannel.Writer.WriteAsync(result, ct);
+                        var result = await _selector(item, ct).ConfigureAwait(false);
+                        await outputChannel.Writer.WriteAsync(result, ct).ConfigureAwait(false);
                     }
                 }
                 catch (OperationCanceledException)
@@ -544,7 +544,7 @@ internal class MapAsyncIterator<TSource, TResult> : IAsyncEnumerableProvider<TRe
         }
 
         // Consume results from channel (net471 compatible - no ReadAllAsync)
-        while (await outputChannel.Reader.WaitToReadAsync(ct))
+        while (await outputChannel.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
         {
             while (outputChannel.Reader.TryRead(out var result))
             {
@@ -553,7 +553,7 @@ internal class MapAsyncIterator<TSource, TResult> : IAsyncEnumerableProvider<TRe
         }
 
         // Wait for all workers and propagate any exceptions
-        await Task.WhenAll(workerTasks);
+        await Task.WhenAll(workerTasks).ConfigureAwait(false);
 
         if (workerException is not null)
         {
@@ -593,7 +593,7 @@ internal class PrefetchIterator<T> : IAsyncEnumerableProvider<T>
                 foreach (var item in _source())
                 {
                     ct.ThrowIfCancellationRequested();
-                    await channel.Writer.WriteAsync(item, ct);
+                    await channel.Writer.WriteAsync(item, ct).ConfigureAwait(false);
                 }
             }
             finally
@@ -603,7 +603,7 @@ internal class PrefetchIterator<T> : IAsyncEnumerableProvider<T>
         }, ct);
 
         // Consume items (net471 compatible)
-        while (await channel.Reader.WaitToReadAsync(ct))
+        while (await channel.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
         {
             while (channel.Reader.TryRead(out var item))
             {
@@ -611,7 +611,7 @@ internal class PrefetchIterator<T> : IAsyncEnumerableProvider<T>
             }
         }
 
-        await producerTask;
+        await producerTask.ConfigureAwait(false);
     }
 }
 
@@ -750,7 +750,7 @@ internal class AsyncMapAsyncIterator<TSource, TResult> : IAsyncEnumerableProvide
     {
         await foreach (var item in _source.GetAsyncEnumerable(ct).WithCancellation(ct))
         {
-            yield return await _selector(item, ct);
+            yield return await _selector(item, ct).ConfigureAwait(false);
         }
     }
 }
@@ -865,7 +865,7 @@ internal class AsyncPrefetchIterator<T> : IAsyncEnumerableProvider<T>
             {
                 await foreach (var item in _source.GetAsyncEnumerable(ct).WithCancellation(ct))
                 {
-                    await channel.Writer.WriteAsync(item, ct);
+                    await channel.Writer.WriteAsync(item, ct).ConfigureAwait(false);
                 }
             }
             finally
@@ -875,7 +875,7 @@ internal class AsyncPrefetchIterator<T> : IAsyncEnumerableProvider<T>
         }, ct);
 
         // Consume items (net471 compatible)
-        while (await channel.Reader.WaitToReadAsync(ct))
+        while (await channel.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
         {
             while (channel.Reader.TryRead(out var item))
             {
@@ -883,7 +883,7 @@ internal class AsyncPrefetchIterator<T> : IAsyncEnumerableProvider<T>
             }
         }
 
-        await producerTask;
+        await producerTask.ConfigureAwait(false);
     }
 }
 
@@ -1209,7 +1209,7 @@ internal class StreamingLoaderAsyncProvider<T, TInput, TOutput> :
     public async IAsyncEnumerable<(TInput[] Inputs, TOutput[] Outputs)> GetAsyncEnumerable(
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
-        await foreach (var batch in _loader.GetBatchesAsync(_shuffle, dropLast: false, _seed, ct))
+        await foreach (var batch in _loader.GetBatchesAsync(_shuffle, dropLast: false, _seed, ct).ConfigureAwait(false))
         {
             yield return batch;
         }

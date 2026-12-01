@@ -131,7 +131,7 @@ internal class CalculatorVerifier<T> : IExternalToolVerifier<T>
         result.ActualResult = string.Join("; ", verifications.Select(v => v.actual));
         result.ExpectedResult = string.Join("; ", verifications.Select(v => v.expected));
 
-        return await Task.FromResult(result);
+        return await Task.FromResult(result).ConfigureAwait(false);
     }
 
     /// <summary>

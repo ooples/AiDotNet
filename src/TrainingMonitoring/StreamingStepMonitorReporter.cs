@@ -28,6 +28,7 @@ internal sealed class StreamingStepMonitorReporter<T>
     private readonly int? _tokensPerSample;
     private readonly long _resourceIntervalTicks;
     private readonly Func<double?>? _gradNormSource;
+    private readonly Func<System.Collections.Generic.Dictionary<string, T>>? _extraIntervalMetricsSource;
     private readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
 
     private long _windowStartTimestamp;
@@ -58,7 +59,8 @@ internal sealed class StreamingStepMonitorReporter<T>
         double resourceIntervalSeconds,
         Func<double?>? gradNormSource,
         long startStep,
-        long totalSteps = 0)
+        long totalSteps = 0,
+        Func<System.Collections.Generic.Dictionary<string, T>>? extraIntervalMetricsSource = null)
     {
         TotalSteps = totalSteps;
         _monitor = monitor ?? throw new ArgumentNullException(nameof(monitor));
@@ -68,6 +70,7 @@ internal sealed class StreamingStepMonitorReporter<T>
         _tokensPerSample = tokensPerSample;
         _resourceIntervalTicks = ResourceIntervalTicks(resourceIntervalSeconds);
         _gradNormSource = gradNormSource;
+        _extraIntervalMetricsSource = extraIntervalMetricsSource;
         _windowStartTimestamp = Stopwatch.GetTimestamp();
         _lastResourceTimestamp = _windowStartTimestamp;
     }
@@ -160,6 +163,12 @@ internal sealed class StreamingStepMonitorReporter<T>
                     _monitor.LogMessage(_sessionId, LogLevel.Warning,
                         $"Non-finite gradient norm ({gradNorm}) at step {globalStep}.");
                 }
+            }
+
+            if (_extraIntervalMetricsSource?.Invoke() is { Count: > 0 } extraMetrics)
+            {
+                foreach (var metric in extraMetrics)
+                    _monitor.LogMetric(_sessionId, "train_" + metric.Key, metric.Value, step);
             }
 
             _monitor.UpdateProgress(_sessionId, step, ClampToInt(totalSteps), currentEpoch, totalEpochs);

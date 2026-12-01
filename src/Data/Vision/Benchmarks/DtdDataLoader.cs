@@ -57,7 +57,7 @@ public class DtdDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<T
         string root = ResolveDataDir();
         if (!Directory.Exists(root) && _options.AutoDownload)
         {
-            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             root = ResolveDataDir();
         }
         if (!Directory.Exists(root))
@@ -84,7 +84,7 @@ public class DtdDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<T
         for (int i = 0; i < classNames.Length; i++) classIdx[classNames[i]] = i;
 
         var paths = new List<(string Path, int Label)>();
-        foreach (string line in await FilePolyfill.ReadAllLinesAsync(splitFile, cancellationToken))
+        foreach (string line in await FilePolyfill.ReadAllLinesAsync(splitFile, cancellationToken).ConfigureAwait(false))
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             string trimmed = line.Trim();

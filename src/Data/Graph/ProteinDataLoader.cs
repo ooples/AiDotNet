@@ -65,7 +65,7 @@ public class ProteinDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
 
         if (File.Exists(labelsFile))
         {
-            string[] labelLines = await FilePolyfill.ReadAllLinesAsync(labelsFile, cancellationToken);
+            string[] labelLines = await FilePolyfill.ReadAllLinesAsync(labelsFile, cancellationToken).ConfigureAwait(false);
             foreach (string line in labelLines)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
@@ -89,7 +89,7 @@ public class ProteinDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
         for (int i = 0; i < totalSamples; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string[] lines = await FilePolyfill.ReadAllLinesAsync(csvFiles[i], cancellationToken);
+            string[] lines = await FilePolyfill.ReadAllLinesAsync(csvFiles[i], cancellationToken).ConfigureAwait(false);
 
             // Parse residue features (aggregate: mean pool over residues)
             var aggFeatures = new double[featDim];

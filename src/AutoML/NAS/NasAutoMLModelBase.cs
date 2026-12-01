@@ -56,7 +56,7 @@ namespace AiDotNet.AutoML.NAS
                 var searchStopwatch = System.Diagnostics.Stopwatch.StartNew();
                 var architecture = await Task.Run(
                     () => SearchArchitecture(inputs, targets, validationInputs, validationTargets, timeLimit, cancellationToken),
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
                 searchStopwatch.Stop();
 
                 BestArchitecture = architecture;
@@ -75,11 +75,11 @@ namespace AiDotNet.AutoML.NAS
 
                 BestModel = model;
 
-                var score = await EvaluateModelAsync(model, validationInputs, validationTargets);
+                var score = await EvaluateModelAsync(model, validationInputs, validationTargets).ConfigureAwait(false);
                 await ReportTrialResultAsync(
                     new Dictionary<string, object> { ["Architecture"] = architecture.GetDescription() },
                     score,
-                    searchStopwatch.Elapsed);
+                    searchStopwatch.Elapsed).ConfigureAwait(false);
 
                 Status = AutoMLStatus.Completed;
                 return model;

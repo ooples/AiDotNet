@@ -112,7 +112,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
             var trialConfigs = new List<Dictionary<string, object>>();
             for (int i = 0; i < rungCounts[0]; i++)
             {
-                trialConfigs.Add(await SuggestNextTrialAsync());
+                trialConfigs.Add(await SuggestNextTrialAsync().ConfigureAwait(false));
             }
 
             IFullModel<T, TInput, TOutput>? bestFullFidelityModel = null;
@@ -156,7 +156,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
                         deadline,
                         bestFullFidelityModel,
                         bestFullFidelityScore,
-                        cancellationToken);
+                        cancellationToken).ConfigureAwait(false);
 
                     bestFullFidelityModel = parallelResult.BestModel;
                     bestFullFidelityScore = parallelResult.BestScore;
@@ -181,7 +181,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
                             fraction,
                             subsetSize,
                             shuffledTrainingRowIndices,
-                            cancellationToken);
+                            cancellationToken).ConfigureAwait(false);
 
                         rungResults.Add((config, score, success));
 
@@ -229,7 +229,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
                 throw new InvalidOperationException("AutoML failed to find a valid model configuration within the given budget.");
             }
 
-            await TrySelectEnsembleAsBestAsync(inputs, targets, validationInputs, validationTargets, deadline, cancellationToken);
+            await TrySelectEnsembleAsBestAsync(inputs, targets, validationInputs, validationTargets, deadline, cancellationToken).ConfigureAwait(false);
 
             Status = AutoMLStatus.Completed;
             return BestModel;
@@ -277,7 +277,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
             [FidelityFractionKey] = fraction
         };
 
-        var score = await ExecuteTrialAsync(modelType, trialParameters, rungTrainInputs, rungTrainTargets, validationInputs, validationTargets, cancellationToken);
+        var score = await ExecuteTrialAsync(modelType, trialParameters, rungTrainInputs, rungTrainTargets, validationInputs, validationTargets, cancellationToken).ConfigureAwait(false);
 
         bool success;
         lock (_lock)
@@ -326,7 +326,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            await semaphore.WaitAsync(cancellationToken);
+            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             var task = Task.Run(async () =>
             {
@@ -346,7 +346,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
                         fraction,
                         subsetSize,
                         shuffledTrainingRowIndices,
-                        cancellationToken);
+                        cancellationToken).ConfigureAwait(false);
 
                     lock (rungResultsLock)
                     {
@@ -375,7 +375,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
             tasks.Add(task);
         }
 
-        await Task.WhenAll(tasks);
+        await Task.WhenAll(tasks).ConfigureAwait(false);
 
         // Return the best model and score found
         return (localBestModel, localBestScore);

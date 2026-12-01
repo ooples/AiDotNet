@@ -7660,7 +7660,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         // Create internal Reasoner and delegate
         var reasoner = new Reasoner<T>(chatClient);
-        return await reasoner.SolveAsync(problem, mode, effectiveConfig, cancellationToken);
+        return await reasoner.SolveAsync(problem, mode, effectiveConfig, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -7694,7 +7694,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     {
         Guard.NotNull(chatClient);
         var reasoner = new Reasoner<T>(chatClient);
-        return await reasoner.QuickSolveAsync(problem, cancellationToken);
+        return await reasoner.QuickSolveAsync(problem, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -7738,7 +7738,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     {
         Guard.NotNull(chatClient);
         var reasoner = new Reasoner<T>(chatClient);
-        return await reasoner.DeepSolveAsync(problem, cancellationToken);
+        return await reasoner.DeepSolveAsync(problem, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -7785,7 +7785,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     {
         Guard.NotNull(chatClient);
         var reasoner = new Reasoner<T>(chatClient);
-        return await reasoner.SolveWithConsensusAsync(problem, numAttempts, cancellationToken);
+        return await reasoner.SolveWithConsensusAsync(problem, numAttempts, cancellationToken).ConfigureAwait(false);
     }
 
     #endregion

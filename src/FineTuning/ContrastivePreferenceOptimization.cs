@@ -107,7 +107,7 @@ public class ContrastivePreferenceOptimization<T, TInput, TOutput> : FineTuningB
                     break;
                 }
 
-                var batchLoss = await ComputeCPOLossAndUpdateAsync(policyModel, batch, beta, cancellationToken);
+                var batchLoss = await ComputeCPOLossAndUpdateAsync(policyModel, batch, beta, cancellationToken).ConfigureAwait(false);
                 currentStep++;
 
                 UpdateMetrics(batchLoss, currentStep);
@@ -180,7 +180,7 @@ public class ContrastivePreferenceOptimization<T, TInput, TOutput> : FineTuningB
         metrics.RejectedLogProb = evaluationData.Count > 0 ? totalRejectedLogProb / evaluationData.Count : 0.0;
         metrics.LogProbMargin = metrics.ChosenLogProb - metrics.RejectedLogProb;
 
-        return await Task.FromResult(metrics);
+        return await Task.FromResult(metrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -223,6 +223,6 @@ public class ContrastivePreferenceOptimization<T, TInput, TOutput> : FineTuningB
             totalLoss += loss;
         }
 
-        return await Task.FromResult(batch.Count > 0 ? totalLoss / batch.Count : 0.0);
+        return await Task.FromResult(batch.Count > 0 ? totalLoss / batch.Count : 0.0).ConfigureAwait(false);
     }
 }

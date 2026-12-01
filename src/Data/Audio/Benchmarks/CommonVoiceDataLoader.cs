@@ -71,7 +71,7 @@ public class CommonVoiceDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
         }
 
         string clipsDir = Path.Combine(langDir, "clips");
-        var lines = await FilePolyfill.ReadAllLinesAsync(tsvFile, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(tsvFile, cancellationToken).ConfigureAwait(false);
         var samples = new List<(string AudioPath, string Transcript)>();
 
         // Skip header
@@ -107,7 +107,7 @@ public class CommonVoiceDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
             cancellationToken.ThrowIfCancellationRequested();
             var (audioPath, transcript) = samples[i];
 
-            byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken);
+            byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(audioPath, cancellationToken).ConfigureAwait(false);
             int featureOffset = i * _maxAudioSamples;
             AudioLoaderHelper.LoadAudioSamples(audioBytes, featuresData, featureOffset, _maxAudioSamples, NumOps);
 

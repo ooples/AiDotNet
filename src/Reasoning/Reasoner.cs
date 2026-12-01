@@ -93,7 +93,7 @@ internal class Reasoner<T> : IReasoner<T>
         var strategy = CreateStrategy(mode, config);
 
         // Execute reasoning
-        return await strategy.ReasonAsync(problem, config, cancellationToken);
+        return await strategy.ReasonAsync(problem, config, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -117,7 +117,7 @@ internal class Reasoner<T> : IReasoner<T>
             problem,
             ReasoningMode.ChainOfThought,
             fastConfig,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
 
         return result.FinalAnswer;
     }
@@ -151,7 +151,7 @@ internal class Reasoner<T> : IReasoner<T>
             problem,
             ReasoningMode.TreeOfThoughts,
             thoroughConfig,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -170,7 +170,7 @@ internal class Reasoner<T> : IReasoner<T>
             problem,
             ReasoningMode.SelfConsistency,
             config,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

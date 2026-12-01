@@ -262,9 +262,8 @@ public class OptimizerStepHookTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(network)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(loader)
+            .ConfigureDataLoader(loader, options)
             .ConfigureGpuAcceleration(CpuOnly())
-            .ConfigureStreamingTraining(options)
             .BuildAsync();
 
         Assert.Equal((int)steps, network.Started);

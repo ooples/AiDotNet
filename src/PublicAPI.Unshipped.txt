@@ -26754,19 +26754,6 @@ static AiDotNet.KnowledgeDistillation.DistillationStrategyFactory<T>.ResolveStra
 override AiDotNet.NeuralNetworks.Layers.SqueezeAndExcitationLayer<T>.OnRandomSeedAssigned() -> void
 override AiDotNet.NeuralNetworks.Layers.BasicBlock<T>.ReconcileShapeOnlyResolution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
 override AiDotNet.NeuralNetworks.Layers.BasicBlock<T>.OutputShapeRelation.get -> AiDotNet.NeuralNetworks.Layers.ShapeRelationKind
-AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureGradientCheckpointing(AiDotNet.Models.Options.GradientCheckpointingOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
-AiDotNet.Configuration.YamlModelConfig.GradientCheckpointing.get -> AiDotNet.Models.Options.GradientCheckpointingOptions?
-AiDotNet.Configuration.YamlModelConfig.GradientCheckpointing.set -> void
-AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureGradientCheckpointing(AiDotNet.Models.Options.GradientCheckpointingOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
-AiDotNet.Models.Options.GradientCheckpointingOptions
-AiDotNet.Models.Options.GradientCheckpointingOptions.CheckpointEveryNLayers.get -> int
-AiDotNet.Models.Options.GradientCheckpointingOptions.CheckpointEveryNLayers.set -> void
-AiDotNet.Models.Options.GradientCheckpointingOptions.Enabled.get -> bool
-AiDotNet.Models.Options.GradientCheckpointingOptions.Enabled.set -> void
-AiDotNet.Models.Options.GradientCheckpointingOptions.GradientCheckpointingOptions() -> void
-AiDotNet.Models.Options.GradientCheckpointingOptions.GradientCheckpointingOptions(bool enabled, int checkpointEveryNLayers = 0) -> void
-AiDotNet.Models.Options.GradientCheckpointingOptions.GradientCheckpointingOptions(AiDotNet.Models.Options.GradientCheckpointingOptions! other) -> void
-AiDotNet.Models.Options.GradientCheckpointingOptions.Validate() -> void
 AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CalculateBatchLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predicted, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherOutput) -> T
 AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelBatch.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelBatch.set -> void
@@ -27071,3 +27058,9 @@ AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelIndice
 AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelIndices.set -> void
 AiDotNet.ModelLoading.Pretrained.HuggingFaceConfig.QueryPreAttnScalar.get -> double?
 override AiDotNet.DistributedTraining.DDPModel<T, TInput, TOutput>.GatherFullParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.StreamingTraining.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.StreamingTraining.set -> void
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!

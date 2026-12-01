@@ -119,7 +119,7 @@ public partial class AudioMAE<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         if (string.IsNullOrEmpty(modelPath))
         {
             var downloader = new OnnxModelDownloader();
-            modelPath = await downloader.DownloadAsync("audiomae", "audio_mae.onnx", progress: progress, cancellationToken);
+            modelPath = await downloader.DownloadAsync("audiomae", "audio_mae.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = modelPath;
         }
         var architecture = new NeuralNetworkArchitecture<T>(inputFeatures: options.EncoderEmbeddingDim, outputSize: (options.CustomLabels ?? AudioSetLabels).Length);

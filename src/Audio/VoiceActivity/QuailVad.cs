@@ -108,7 +108,7 @@ public partial class QuailVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDete
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("quail_vad", "quail_vad.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("quail_vad", "quail_vad.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: _options_HiddenDim(options), outputSize: 1);

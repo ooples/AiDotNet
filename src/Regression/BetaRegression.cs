@@ -202,7 +202,7 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
             prevLogLik = logLik;
         }
 
-        await CalculateFeatureImportancesAsync(x.Columns);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -210,7 +210,7 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     {
         // mu is already the predicted proportion on the caller's own scale: the logit link maps the linear
         // predictor into (0,1), and training no longer rescales the target, so there is nothing to invert.
-        var (mus, _) = await Task.Run(() => ComputePredictions(input));
+        var (mus, _) = await Task.Run(() => ComputePredictions(input)).ConfigureAwait(false);
 
         return mus;
     }
@@ -222,7 +222,7 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <returns>Array of predicted Beta distributions.</returns>
     public async Task<IParametricDistribution<T>[]> PredictDistributionsAsync(Matrix<T> input)
     {
-        var (mus, phis) = await Task.Run(() => ComputePredictions(input));
+        var (mus, phis) = await Task.Run(() => ComputePredictions(input)).ConfigureAwait(false);
         if (input.Rows == 0)
         {
             return new IParametricDistribution<T>[0];
@@ -243,7 +243,7 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <returns>Tuple of (lower bounds, upper bounds).</returns>
     public async Task<(Vector<T> Lower, Vector<T> Upper)> PredictIntervalAsync(Matrix<T> input, double confidenceLevel = 0.95)
     {
-        var distributions = await PredictDistributionsAsync(input);
+        var distributions = await PredictDistributionsAsync(input).ConfigureAwait(false);
 
         double alpha = 1 - confidenceLevel;
         T alphaLower = NumOps.FromDouble(alpha / 2);

@@ -209,7 +209,7 @@ internal class HybridRewardModel<T> : IRewardModel<T>
         var prmTask = _prm.CalculateChainRewardAsync(chain, correctAnswer, cancellationToken);
         var ormTask = _orm.CalculateChainRewardAsync(chain, correctAnswer, cancellationToken);
 
-        await Task.WhenAll(prmTask, ormTask);
+        await Task.WhenAll(prmTask, ormTask).ConfigureAwait(false);
 
         T processReward = prmTask.Result;
         T outcomeReward = ormTask.Result;
@@ -232,7 +232,7 @@ internal class HybridRewardModel<T> : IRewardModel<T>
         CancellationToken cancellationToken = default)
     {
         // For individual steps, use PRM (ORM doesn't score steps)
-        return await _prm.CalculateStepRewardAsync(step, context, cancellationToken);
+        return await _prm.CalculateStepRewardAsync(step, context, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -243,7 +243,7 @@ internal class HybridRewardModel<T> : IRewardModel<T>
         string? correctAnswer = null,
         CancellationToken cancellationToken = default)
     {
-        return await CalculateRewardAsync(chain, correctAnswer, cancellationToken);
+        return await CalculateRewardAsync(chain, correctAnswer, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -258,7 +258,7 @@ internal class HybridRewardModel<T> : IRewardModel<T>
         var prmTask = _prm.CalculateChainRewardAsync(chain, correctAnswer, cancellationToken);
         var ormTask = _orm.CalculateChainRewardAsync(chain, correctAnswer, cancellationToken);
 
-        await Task.WhenAll(prmTask, ormTask);
+        await Task.WhenAll(prmTask, ormTask).ConfigureAwait(false);
 
         T processReward = prmTask.Result;
         T outcomeReward = ormTask.Result;

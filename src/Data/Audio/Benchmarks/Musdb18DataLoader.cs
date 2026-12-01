@@ -100,7 +100,7 @@ public class Musdb18DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
             string mixturePath = Path.Combine(trackDir, "mixture.wav");
             if (File.Exists(mixturePath))
             {
-                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(mixturePath, cancellationToken);
+                byte[] audioBytes = await FilePolyfill.ReadAllBytesAsync(mixturePath, cancellationToken).ConfigureAwait(false);
                 AudioLoaderHelper.LoadAudioSamples(audioBytes, featuresData, i * _segmentSamples, _segmentSamples, NumOps);
             }
 
@@ -110,7 +110,7 @@ public class Musdb18DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
                 string stemPath = Path.Combine(trackDir, StemNames[s]);
                 if (File.Exists(stemPath))
                 {
-                    byte[] stemBytes = await FilePolyfill.ReadAllBytesAsync(stemPath, cancellationToken);
+                    byte[] stemBytes = await FilePolyfill.ReadAllBytesAsync(stemPath, cancellationToken).ConfigureAwait(false);
                     int labelOffset = i * _segmentSamples * NumStems + s * _segmentSamples;
                     AudioLoaderHelper.LoadAudioSamples(stemBytes, labelsData, labelOffset, _segmentSamples, NumOps);
                 }

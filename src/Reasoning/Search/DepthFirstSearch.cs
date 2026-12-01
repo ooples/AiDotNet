@@ -77,7 +77,7 @@ internal class DepthFirstSearch<T> : ISearchAlgorithm<T>
             throw new ArgumentNullException(nameof(config));
 
         // Evaluate root
-        root.EvaluationScore = await evaluator.EvaluateThoughtAsync(root, root.Thought, config, cancellationToken);
+        root.EvaluationScore = await evaluator.EvaluateThoughtAsync(root, root.Thought, config, cancellationToken).ConfigureAwait(false);
         root.IsVisited = true;
 
         // Track best terminal node found
@@ -85,7 +85,7 @@ internal class DepthFirstSearch<T> : ISearchAlgorithm<T>
         var bestResult = new DFSBestResult<T>(numOps.Zero);
 
         // DFS with recursion
-        await DFSRecursive(root, root.Thought, generator, evaluator, config, 0, bestResult, cancellationToken);
+        await DFSRecursive(root, root.Thought, generator, evaluator, config, 0, bestResult, cancellationToken).ConfigureAwait(false);
 
         // Return best path
         if (bestResult.BestTerminal != null)
@@ -127,19 +127,19 @@ internal class DepthFirstSearch<T> : ISearchAlgorithm<T>
         }
 
         // Generate children
-        var children = await generator.GenerateThoughtsAsync(node, config.BranchingFactor, config, cancellationToken);
+        var children = await generator.GenerateThoughtsAsync(node, config.BranchingFactor, config, cancellationToken).ConfigureAwait(false);
 
         // Evaluate and add children
         foreach (var child in children)
         {
-            child.EvaluationScore = await evaluator.EvaluateThoughtAsync(child, originalQuery, config, cancellationToken);
+            child.EvaluationScore = await evaluator.EvaluateThoughtAsync(child, originalQuery, config, cancellationToken).ConfigureAwait(false);
             node.Children.Add(child);
         }
 
         // Recursively explore each child (DFS order)
         foreach (var child in node.Children)
         {
-            await DFSRecursive(child, originalQuery, generator, evaluator, config, currentDepth + 1, bestResult, cancellationToken);
+            await DFSRecursive(child, originalQuery, generator, evaluator, config, currentDepth + 1, bestResult, cancellationToken).ConfigureAwait(false);
         }
     }
 

@@ -213,7 +213,7 @@ public partial class GenreClassifier<T> : AudioClassifierBase<T>, IGenreClassifi
                 "music-genre-classifier",
                 "model.onnx",
                 progress: progress,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
         }
 
         var architecture = new NeuralNetworkArchitecture<T>(
