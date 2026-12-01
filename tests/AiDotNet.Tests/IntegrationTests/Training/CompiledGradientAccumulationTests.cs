@@ -10,6 +10,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using Xunit.Abstractions;
@@ -90,10 +91,19 @@ public class CompiledGradientAccumulationTests
 
     private static (Vector<TNum> Weights, long Compiled, string? Route, string? Miss) Train<TNum>(bool compile, int[][] schedule)
     {
-        // The eager arm opts out of compiled training on the model, not through the thread's TensorCodecOptions.
+        var (weights, compiled, route, miss, _) = TrainWith<TNum>(compile, schedule, mixedPrecision: null);
+        return (weights, compiled, route, miss);
+    }
+
+    // The eager arm opts out of compiled training on the model, not through the thread's TensorCodecOptions.
+    private static (Vector<TNum> Weights, long Compiled, string? Route, string? Miss, double? LossScale) TrainWith<TNum>(
+        bool compile, int[][] schedule, AiDotNet.MixedPrecision.MixedPrecisionConfig? mixedPrecision)
+    {
         var model = Model<TNum>(compile);
+        if (mixedPrecision is not null) model.EnableMixedPrecision(mixedPrecision);
         for (int s = 0; s < schedule.Length; s++) model.TrainWithTapeAccumulated(Group<TNum>(s, schedule[s]));
-        return (model.GetParameters(), model.CompiledAccumulationMicroBatches, model.LastTrainingRoute, model.LastCompiledAccumulationMiss);
+        return (model.GetParameters(), model.CompiledAccumulationMicroBatches, model.LastTrainingRoute,
+            model.LastCompiledAccumulationMiss, model.ActiveMixedPrecisionContext?.LossScaler.Scale);
     }
 
     private void AssertParity<TNum>(int[][] schedule, int expectedCompiledMicroBatches)
@@ -129,6 +139,96 @@ public class CompiledGradientAccumulationTests
     [Fact]
     public void CompiledAccumulation_Double_MatchesEager()
         => AssertParity<double>(Repeat(new[] { 3, 3, 3, 3 }, 3), 12);
+
+    private static AiDotNet.MixedPrecision.MixedPrecisionConfig MixedPrecisionConfig(MixedPrecisionType type, double initialScale)
+        => new() { PrecisionType = type, InitialLossScale = initialScale, EnableDynamicScaling = true };
+
+    // Runs the compiled and the eager arm on the GPU engine; the bool is false when no GPU is available.
+    private bool OnGpu(Action body)
+    {
+        using var gpu = new DirectGpuTensorEngine();
+        if (Environment.GetEnvironmentVariable("AIDOTNET_REQUIRE_GPU_TESTS") == "1")
+            Assert.True(gpu.IsGpuAvailable, "The required GPU backend failed to initialize.");
+        if (!gpu.IsGpuAvailable) return false;
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = gpu;
+        try
+        {
+            body();
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+        return true;
+    }
+
+    private static double MaxRel(Vector<float> a, Vector<float> b)
+    {
+        double maxRel = 0;
+        for (int i = 0; i < a.Length; i++)
+            maxRel = Math.Max(maxRel, Math.Abs(a[i] - b[i]) / Math.Max(1e-3, Math.Abs(a[i])));
+        return maxRel;
+    }
+
+    [SkippableFact]
+    public void CompiledAccumulation_OnTheGpuEngine_MatchesEager()
+    {
+        bool ran = OnGpu(() => AssertParity<float>(Repeat(new[] { 3, 3, 3, 2 }, 5), 20));
+        Skip.If(!ran, "No DirectGpuTensorEngine available.");
+    }
+
+    [SkippableTheory]
+    [InlineData(MixedPrecisionType.FP16)]
+    [InlineData(MixedPrecisionType.BF16)]
+    public void CompiledAccumulation_MixedPrecision_MatchesEagerMixedPrecision_AndScalesLikeIt(MixedPrecisionType type)
+    {
+        var schedule = Repeat(new[] { 3, 3, 3, 2 }, 5);
+        bool ran = OnGpu(() =>
+        {
+            var eager = TrainWith<float>(compile: false, schedule, MixedPrecisionConfig(type, 65536.0));
+            var compiled = TrainWith<float>(compile: true, schedule, MixedPrecisionConfig(type, 65536.0));
+            double maxRel = MaxRel(eager.Weights, compiled.Weights);
+            _output.WriteLine($"{type}: route '{compiled.Route}', miss '{compiled.Miss}', compiled micro-batches {compiled.Compiled}, " +
+                              $"loss scale eager {eager.LossScale} compiled {compiled.LossScale}, max rel |d| {maxRel:E3}");
+            Assert.Equal(0, eager.Compiled);
+            Assert.Equal(20, compiled.Compiled);
+            Assert.Equal("compiled accumulation (per-micro-batch plan)", compiled.Route);
+            Assert.Equal(eager.LossScale, compiled.LossScale);
+            Assert.True(maxRel <= 1e-4, $"compiled mixed-precision accumulation drifts from eager: max rel |d| {maxRel:E3}");
+        });
+        Skip.If(!ran, "No DirectGpuTensorEngine available.");
+    }
+
+    [SkippableFact]
+    public void CompiledAccumulation_MixedPrecisionOverflow_SkipsTheUpdateAndBacksOffLikeEager()
+    {
+        // A loss scale near float's maximum overflows the scaled gradient: both arms must skip every update and back off.
+        var schedule = Repeat(new[] { 3, 3, 3, 3 }, 2);
+        bool ran = OnGpu(() =>
+        {
+            var initial = Model<float>(compile: true).GetParameters();
+            var eager = TrainWith<float>(compile: false, schedule, MixedPrecisionConfig(MixedPrecisionType.FP16, 3e38));
+            var compiled = TrainWith<float>(compile: true, schedule, MixedPrecisionConfig(MixedPrecisionType.FP16, 3e38));
+            _output.WriteLine($"overflow: compiled micro-batches {compiled.Compiled}, loss scale eager {eager.LossScale} compiled {compiled.LossScale}, " +
+                              $"max rel |d| vs initial eager {MaxRel(initial, eager.Weights):E3} compiled {MaxRel(initial, compiled.Weights):E3}");
+            Assert.Equal(8, compiled.Compiled);
+            Assert.Equal(eager.LossScale, compiled.LossScale);
+            Assert.True(compiled.LossScale < 3e38, "the loss scaler did not back off after the overflow");
+            Assert.Equal(0.0, MaxRel(initial, eager.Weights));
+            Assert.Equal(0.0, MaxRel(initial, compiled.Weights));
+        });
+        Skip.If(!ran, "No DirectGpuTensorEngine available.");
+    }
+
+    [Fact]
+    public void CompiledAccumulation_MixedPrecisionOnAHostEngine_RunsEagerWithAReason()
+    {
+        var (_, compiled, _, miss, _) = TrainWith<float>(compile: true, Repeat(new[] { 3, 3 }, 2),
+            MixedPrecisionConfig(MixedPrecisionType.FP16, 65536.0));
+        Assert.Equal(0, compiled);
+        Assert.Contains("matmul autocast", miss);
+    }
 
     private static int[][] Repeat(int[] rows, int steps)
     {

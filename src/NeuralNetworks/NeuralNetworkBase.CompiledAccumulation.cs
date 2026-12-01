@@ -30,8 +30,9 @@ public abstract partial class NeuralNetworkBase<T>
 
     private sealed class AccumulationPlan : IDisposable
     {
-        public AccumulationPlan(ICompiledTrainingPlan<T> plan, Tensor<T> inputSlot, Tensor<T> targetSlot, int[] alignedTargetShape)
+        public AccumulationPlan(ICompiledTrainingPlan<T> plan, Tensor<T> inputSlot, Tensor<T> targetSlot, int[] alignedTargetShape, Tensor<T>? scaleSlot)
         {
+            ScaleSlot = scaleSlot;
             Plan = plan;
             InputSlot = inputSlot;
             TargetSlot = targetSlot;
@@ -42,6 +43,7 @@ public abstract partial class NeuralNetworkBase<T>
         public ICompiledTrainingPlan<T> Plan { get; }
         public Tensor<T> InputSlot { get; }
         public Tensor<T> TargetSlot { get; }
+        public Tensor<T>? ScaleSlot { get; }
         public int[] AlignedTargetShape { get; }
         public int AlignedTargetLength { get; }
         public void Dispose() => Plan.Dispose();
@@ -50,9 +52,12 @@ public abstract partial class NeuralNetworkBase<T>
     /// <summary>
     /// Runs an accumulated step with compiled per-micro-batch forward/backward when the configuration allows it, and
     /// returns false (having changed nothing) when it does not, so the caller runs the eager tape path. Only the
-    /// single-rank, full-precision, back-propagation case compiles here; distributed and mixed-precision accumulation
-    /// keep the eager path for now. T = float and T = double both compile: the gradient plan uses no fused optimizer
-    /// kernel, so it carries no float-only restriction.
+    /// single-rank back-propagation case compiles here; distributed accumulation keeps the eager path for now. T = float
+    /// and T = double both compile: the gradient plan uses no fused optimizer kernel, so it carries no float-only
+    /// restriction. Mixed precision (FP16/BF16, float only) compiles under the GPU engine's matmul autocast, the
+    /// precision the eager mixed-precision step multiplies in: the plan scales the loss by the step's loss scale (an
+    /// input, so a changed scale needs no recompile), and the accumulated gradient is unscaled, checked for overflow
+    /// and fed to the loss scaler once per step by the same code as the eager step, which skips the update on overflow.
     /// </summary>
     private bool TryTrainAccumulatedCompiled(
         IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> microBatches,
@@ -68,6 +73,23 @@ public abstract partial class NeuralNetworkBase<T>
         for (int i = 0; i < parameters.Length; i++) parameters[i] = selectedParameters[i];
         if (!SameParameterSet(parameters)) ResetAccumulationPlans(parameters);
 
+        var mpCtx = _mixedPrecisionContext;
+        IDisposable? autocast = null;
+        double lossScale = 1.0;
+        string planFamily = "full";
+        if (mpCtx is not null)
+        {
+            autocast = MixedPrecision.MixedPrecisionAutocast.TryEnter(mpCtx);
+            if (autocast is null)
+            {
+                LastCompiledAccumulationMiss = "mixed precision compiles only under the GPU engine's matmul autocast (FP16/BF16)";
+                return false;
+            }
+            planFamily = MixedPrecision.MixedPrecisionAutocast.MatMulPrecision(mpCtx.Config) + "/" + mpCtx.Config.MatMulAutocastMode;
+            lossScale = mpCtx.LossScaler.Scale;
+        }
+        T lossScaleT = NumOps.FromDouble(lossScale);
+
         var perMicroBatch = new List<(long Tokens, double Loss, Dictionary<Tensor<T>, Tensor<T>> Grads)>(microBatches.Count);
         Tensor<T>? lastAlignedTarget = null;
         try
@@ -75,7 +97,8 @@ public abstract partial class NeuralNetworkBase<T>
             foreach (var (input, target) in microBatches)
             {
                 loss.ValidateIndexTargetOutsidePlan(target);
-                var plan = GetOrCompileAccumulationPlan(input, target, loss, parameters);
+                var plan = GetOrCompileAccumulationPlan(input, target, loss, parameters, planFamily, scaled: mpCtx is not null);
+                if (plan.ScaleSlot is { } scaleSlot) scaleSlot.AsWritableSpan()[0] = lossScaleT;
                 input.AsSpan().CopyTo(plan.InputSlot.AsWritableSpan());
                 target.AsSpan().CopyTo(plan.TargetSlot.AsWritableSpan());
                 var lossTensor = plan.Plan.Step();
@@ -85,7 +108,8 @@ public abstract partial class NeuralNetworkBase<T>
                 lastAlignedTarget = aligned;
                 long tokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(aligned, loss);
                 if (tokens <= 0) continue;
-                double lossValue = ReadScalarLossAsDouble(lossTensor);
+                // Under mixed precision the plan's output is the scaled loss; report the unscaled one, as the eager step does.
+                double lossValue = ReadScalarLossAsDouble(lossTensor) / lossScale;
                 var grads = new Dictionary<Tensor<T>, Tensor<T>>(parameters.Length, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
                 var planGrads = plan.Plan.Gradients;
                 for (int i = 0; i < parameters.Length && i < planGrads.Length; i++)
@@ -105,6 +129,11 @@ public abstract partial class NeuralNetworkBase<T>
             _accumulatedWeighted = null;
             return false;
         }
+        finally
+        {
+            // The update runs outside the autocast scope, as the eager step's update does.
+            autocast?.Dispose();
+        }
 
         long totalTokens = 0; double weightedLoss = 0;
         foreach (var mb in perMicroBatch) { totalTokens += mb.Tokens; weightedLoss += mb.Loss * mb.Tokens; }
@@ -116,6 +145,8 @@ public abstract partial class NeuralNetworkBase<T>
         using (new NoGradScope<T>())
             foreach (var kvp in accumulated) Engine.TensorMultiplyScalarInPlace(kvp.Value, invTotal);
 
+        bool skipUpdate = mpCtx is not null && UnscaleAndCheckMixedPrecisionGradients(mpCtx, selectedParameters, accumulated);
+
         T meanLoss = NumOps.FromDouble(weightedLoss / totalTokens);
         LastLoss = meanLoss;
         CompiledAccumulationMicroBatches += microBatches.Count;
@@ -123,6 +154,7 @@ public abstract partial class NeuralNetworkBase<T>
         var lastInput = microBatches[microBatches.Count - 1].Input;
         var finalTarget = lastAlignedTarget ?? microBatches[microBatches.Count - 1].Target;
         CompleteAccumulatedUpdate(optimizer, selectedParameters, accumulated, meanLoss,
+            skipUpdate: skipUpdate,
             createContext: () => new TapeStepContext<T>(
                 selectedParameters.ToList(),
                 accumulated,
@@ -170,22 +202,30 @@ public abstract partial class NeuralNetworkBase<T>
         if (IsGradientCheckpointingEnabled && Engine is not DirectGpuTensorEngine) return "gradient checkpointing on a host engine";
         if (AuxiliaryInput is not null) return "auxiliary-input training requires the eager tape";
         if (_distributedCoordinator is not null) return "distributed accumulation runs eagerly";
-        if (_mixedPrecisionContext is not null) return "mixed-precision accumulation runs eagerly";
+        if (_mixedPrecisionContext is not null && typeof(T) != typeof(float)) return "mixed precision trains float models only";
         if (_creditRule is { IsExactBackprop: false }) return "non-backprop credit rule";
         if (selectedParameters.Count == 0) return "no trainable parameters";
         return null;
     }
 
     private AccumulationPlan GetOrCompileAccumulationPlan(
-        Tensor<T> input, Tensor<T> target, LossFunctions.LossFunctionBase<T> loss, Tensor<T>[] parameters)
+        Tensor<T> input, Tensor<T> target, LossFunctions.LossFunctionBase<T> loss, Tensor<T>[] parameters, string planFamily, bool scaled)
     {
-        string key = string.Join(",", input._shape) + "|" + string.Join(",", target._shape);
+        // The precision family is part of the key: a plan traced under one matmul autocast replays in that precision.
+        string key = planFamily + "|" + string.Join(",", input._shape) + "|" + string.Join(",", target._shape);
         if (_accumulationPlans.TryGetValue(key, out var cached)) return cached;
 
         var inputSlot = new Tensor<T>((int[])input._shape.Clone());
         var targetSlot = new Tensor<T>((int[])target._shape.Clone());
         input.AsSpan().CopyTo(inputSlot.AsWritableSpan());
         target.AsSpan().CopyTo(targetSlot.AsWritableSpan());
+        // The loss scale is an input, so a scale the loss scaler grows or backs off needs no recompile.
+        Tensor<T>? scaleSlot = null;
+        if (scaled)
+        {
+            scaleSlot = new Tensor<T>(new[] { 1 });
+            scaleSlot.AsWritableSpan()[0] = NumOps.One;
+        }
         ICompiledTrainingPlan<T> plan;
         int[] alignedShape;
         using (TensorArena.Suspend())
@@ -193,12 +233,13 @@ public abstract partial class NeuralNetworkBase<T>
         {
             var (lossTensor, aligned) = ComputeAccumulationMicroBatchObjective(inputSlot, targetSlot, loss);
             alignedShape = (int[])aligned._shape.Clone();
-            plan = scope.CompileTraining(parameters, lossTensor);
+            var root = scaleSlot is null ? lossTensor : Engine.TensorMultiply(lossTensor, Engine.Reshape(scaleSlot, lossTensor._shape));
+            plan = scope.CompileTraining(parameters, root);
         }
         // Gradients only: a zero-rate SGD keeps the weights fixed across the micro-batches, and the configured
         // optimizer applies the accumulated update once, after the last one (as DpSgdFusedStep does per example).
         plan.ConfigureOptimizer(OptimizerType.SGD, learningRate: 0.0, beta1: 0.9, beta2: 0.999, eps: 1e-8, weightDecay: 0);
-        var entry = new AccumulationPlan(plan, inputSlot, targetSlot, alignedShape);
+        var entry = new AccumulationPlan(plan, inputSlot, targetSlot, alignedShape, scaleSlot);
         _accumulationPlans[key] = entry;
         return entry;
     }
