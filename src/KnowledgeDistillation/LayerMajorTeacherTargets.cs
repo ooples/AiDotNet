@@ -51,9 +51,10 @@ internal static class LayerMajorTeacherTargets<T>
     /// <summary>
     /// Top-K targets of <paramref name="teacher"/> for every sample (leading axis) of <paramref name="inputs"/>: shape
     /// <c>[samples, ..., k]</c>, as <see cref="SparseTopKTailBucketDistillationStrategy{T}.ExtractTopKTargetsTensor(Tensor{T}, int)"/>
-    /// gives them for the teacher's full output. The caller owns (disposes) both tensors.
+    /// gives them for the teacher's full output. The caller owns both tensors. Returns null if a layer does not
+    /// preserve the batch axis, so the caller can use its usual batch-consistent teacher forward.
     /// </summary>
-    internal static (Tensor<T> TopProbs, Tensor<int> TopIndices) Run(
+    internal static (Tensor<T> TopProbs, Tensor<int> TopIndices)? TryRun(
         NeuralNetwork<T> teacher,
         Tensor<T> inputs,
         SparseTopKTailBucketDistillationStrategy<T> sparse,
@@ -84,6 +85,7 @@ internal static class LayerMajorTeacherTargets<T>
                 // follows from the budget; later groups reuse it.
                 groupSamples = RunGroup(teacher, engine, inputs, start, samples, subBatch, groupSamples, hiddenBudget,
                     sparse, classLimit, probs, indices);
+                if (groupSamples == 0) return null;
             }
 
             var p = probs.Count == 1 ? probs[0] : engine.TensorConcatenate(probs.ToArray(), 0);
@@ -105,7 +107,7 @@ internal static class LayerMajorTeacherTargets<T>
         }
     }
 
-    // Runs samples [start, start + group) layer-major and appends their targets; returns the group size used.
+    // Returns the group size, or zero when the teacher needs the standard per-batch forward.
     private static int RunGroup(
         NeuralNetwork<T> teacher, IEngine engine, Tensor<T> inputs, int start, int samples, int subBatch, int groupSamples,
         long hiddenBudget, SparseTopKTailBucketDistillationStrategy<T> sparse, int classLimit,
@@ -129,6 +131,7 @@ internal static class LayerMajorTeacherTargets<T>
             {
                 for (int p = 0; p < parts.Count; p++)
                 {
+                    int count = parts[p].Shape[0];
                     Tensor<T> next;
                     using (var scope = TensorScope.Begin())
                     {
@@ -137,6 +140,7 @@ internal static class LayerMajorTeacherTargets<T>
                     if (owned[p] && !ReferenceEquals(next, parts[p])) parts[p].Dispose();
                     parts[p] = next;
                     owned[p] = !ReferenceEquals(next, inputs);
+                    if (next.Shape.Length == 0 || next.Shape[0] != count) return 0;
                 }
 
                 if (l == 0 && !sized)
@@ -148,13 +152,15 @@ internal static class LayerMajorTeacherTargets<T>
                     group = Math.Min(group, samples - start);
                     for (int s = start + subBatch; s < start + group; s += subBatch)
                     {
+                        int count = Math.Min(subBatch, start + group - s);
                         Tensor<T> first;
                         using (var scope = TensorScope.Begin())
                         {
-                            first = TensorScope.Detach(layers[0].Forward(Slice(engine, inputs, s, Math.Min(subBatch, start + group - s))));
+                            first = TensorScope.Detach(layers[0].Forward(Slice(engine, inputs, s, count)));
                         }
                         parts.Add(first);
                         owned.Add(!ReferenceEquals(first, inputs));
+                        if (first.Shape.Length == 0 || first.Shape[0] != count) return 0;
                     }
                     sized = true;
                 }
@@ -162,7 +168,8 @@ internal static class LayerMajorTeacherTargets<T>
 
             for (int p = 0; p < parts.Count; p++)
             {
-                HeadTopK(layers[head], engine, parts[p], OutputClasses(teacher), sparse, classLimit, probs, indices);
+                if (!TryHeadTopK(layers[head], engine, parts[p], OutputClasses(teacher), sparse, classLimit, probs, indices))
+                    return 0;
                 if (owned[p]) parts[p].Dispose();
                 owned[p] = false;
             }
@@ -177,7 +184,7 @@ internal static class LayerMajorTeacherTargets<T>
 
     // The head over a few samples at a time, each chunk's output reduced to its top-K and released before the next:
     // a chunk's output holds at most HeadChunkBytes (rows per sample times classes, from the hidden state's shape).
-    private static void HeadTopK(
+    private static bool TryHeadTopK(
         AiDotNet.Interfaces.ILayer<T> head, IEngine engine, Tensor<T> hidden, int classes,
         SparseTopKTailBucketDistillationStrategy<T> sparse, int classLimit,
         List<Tensor<T>> probs, List<Tensor<int>> indices)
@@ -192,12 +199,14 @@ internal static class LayerMajorTeacherTargets<T>
             int count = Math.Min(chunk, n - start);
             using var scope = TensorScope.Begin();
             var output = head.Forward(Slice(engine, hidden, start, count));
+            if (output.Shape.Length < 2 || output.Shape[0] != count) return false;
             int outClasses = output.Shape[output.Shape.Length - 1];
             var (p, ix) = sparse.ExtractTopKTargetsTensor(output,
                 classLimit > 0 && classLimit < outClasses ? classLimit : outClasses);
             probs.Add(TensorScope.Detach(p));
             indices.Add(TensorScope.Detach(ix));
         }
+        return true;
     }
 
     private static Tensor<T> Slice(IEngine engine, Tensor<T> tensor, int start, int count)
