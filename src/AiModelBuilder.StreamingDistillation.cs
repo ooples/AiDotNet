@@ -117,7 +117,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     inputBatch,
                     kd.FreezeTeacher,
                     allowSparsePreExtraction,
-                    ref teacherWarmedUp);
+                    ref teacherWarmedUp,
+                    StudentOutputClasses(nnStudent));
 
                 try
                 {
@@ -175,6 +176,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// The student's class count (its architecture's output size), or 0 when unknown. A teacher whose output is wider
+    /// (a head padded past the shared class set) then has its sparse targets restricted to the student's classes.
+    /// </summary>
+    private static int StudentOutputClasses(NeuralNetworks.NeuralNetworkBase<T>? student)
+        => student?.Architecture is { OutputSize: > 0 } architecture ? architecture.OutputSize : 0;
+
+    /// <summary>
     /// Executes the teacher forward pass (under <see cref="NoGradScope{T}"/> when frozen) and, when sparse Top-K
     /// distillation is active, extracts compact <c>(topProbs, topIndices)</c> immediately so full-vocabulary
     /// teacher logits are recycled before student forward+backward executes.
@@ -192,8 +200,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Tensor<T> inputBatch,
         bool freezeTeacher,
         bool allowSparsePreExtraction,
-        ref bool teacherWarmedUp)
+        ref bool teacherWarmedUp,
+        int studentClasses = 0)
     {
+        // A teacher wider than the student (an output padded past the shared class set): sparse targets come from the
+        // teacher's full-width softmax with indices below the student's width, the excluded mass left to the tail bucket.
+        int TargetClasses(int teacherClasses) =>
+            studentClasses > 0 && studentClasses < teacherClasses ? studentClasses : teacherClasses;
+
         if (!freezeTeacher)
         {
             var unFrozenLogits = teacherForward(inputBatch);
@@ -221,17 +235,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     int classes = rawLogits.Shape.Length > 0
                         ? rawLogits.Shape[rawLogits.Shape.Length - 1]
                         : rawLogits.Length;
-                    var adp = adapterFactory(classes);
+                    var adp = adapterFactory(TargetClasses(classes));
                     scopedAdapter = adp;
                     if (allowSparsePreExtraction
                         && adp.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparse
-                        && sparse.TopK < classes)
+                        && sparse.TopK < TargetClasses(classes))
                     {
-                        var (topProbs, topIndices) = sparse.ExtractTopKTargetsTensor(rawLogits);
+                        var (topProbs, topIndices) = sparse.ExtractTopKTargetsTensor(rawLogits, TargetClasses(classes));
                         bool innerCommitted = false;
                         try
                         {
-                            adp.SetPreExtractedSparseTeacherTargets(topIndices, classes);
+                            adp.SetPreExtractedSparseTeacherTargets(topIndices, TargetClasses(classes));
                             innerCommitted = true;
                         }
                         finally
@@ -286,12 +300,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 int directClasses = directLogits.Shape.Length > 0
                     ? directLogits.Shape[directLogits.Shape.Length - 1]
                     : directLogits.Length;
-                var directAdapter = adapterFactory(directClasses);
+                var directAdapter = adapterFactory(TargetClasses(directClasses));
                 if (allowSparsePreExtraction
                     && directAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } directSparse
-                    && directSparse.TopK < directClasses)
+                    && directSparse.TopK < TargetClasses(directClasses))
                 {
-                    var (topProbs, topIndices) = directSparse.ExtractTopKTargetsTensor(directLogits);
+                    var (topProbs, topIndices) = directSparse.ExtractTopKTargetsTensor(directLogits, TargetClasses(directClasses));
                     bool sparseCommitted = false;
                     try
                     {
@@ -301,7 +315,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
 
                         disposeDirectLogitsOnAbort = false;
-                        directAdapter.SetPreExtractedSparseTeacherTargets(topIndices, directClasses);
+                        directAdapter.SetPreExtractedSparseTeacherTargets(topIndices, TargetClasses(directClasses));
                         sparseCommitted = true;
                         return (topProbs, directAdapter, true, topIndices);
                     }
@@ -334,18 +348,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int outClasses = teacherLogits.Shape.Length > 0
             ? teacherLogits.Shape[teacherLogits.Shape.Length - 1]
             : teacherLogits.Length;
-        var resolvedAdapter = adapterFactory(outClasses);
+        var resolvedAdapter = adapterFactory(TargetClasses(outClasses));
         if (allowSparsePreExtraction
             && resolvedAdapter.Strategy is SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true } sparseStrategy
-            && sparseStrategy.TopK < outClasses)
+            && sparseStrategy.TopK < TargetClasses(outClasses))
         {
-            var (topProbs, topIndices) = sparseStrategy.ExtractTopKTargetsTensor(teacherLogits);
+            var (topProbs, topIndices) = sparseStrategy.ExtractTopKTargetsTensor(teacherLogits, TargetClasses(outClasses));
             teacherScope.Keep(topProbs);
             teacherScope.Keep(topIndices);
             bool sparseCommitted = false;
             try
             {
-                resolvedAdapter.SetPreExtractedSparseTeacherTargets(topIndices, outClasses);
+                resolvedAdapter.SetPreExtractedSparseTeacherTargets(topIndices, TargetClasses(outClasses));
                 sparseCommitted = true;
                 return (topProbs, resolvedAdapter, true, topIndices);
             }

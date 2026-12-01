@@ -686,7 +686,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             inputBatch,
                             validatedKd.FreezeTeacher,
                             allowSparsePreExtraction,
-                            ref teacherWarmedUp);
+                            ref teacherWarmedUp,
+                            StudentOutputClasses(nnStudent));
 
                     try
                     {

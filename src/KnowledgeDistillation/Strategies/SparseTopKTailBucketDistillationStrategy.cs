@@ -163,6 +163,38 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
     }
 
     /// <summary>
+    /// Top-<c>K</c> targets for a student whose classes are the first <paramref name="classLimit"/> of the teacher's
+    /// (a teacher output padded past the shared class set). The probabilities are the teacher's full-width
+    /// <c>softmax(z / T)</c>, so they keep their meaning; the indices are drawn from classes below
+    /// <paramref name="classLimit"/> only, and the mass on the excluded classes stays outside the top-<c>K</c>, where the
+    /// tail bucket (<c>1 - sum p</c>) carries it. A <paramref name="classLimit"/> at or past the teacher's width is the
+    /// plain extraction.
+    /// </summary>
+    internal (Tensor<T> TopProbabilities, Tensor<int> TopIndices) ExtractTopKTargetsTensor(Tensor<T> teacherBatchOutput, int classLimit)
+    {
+        if (teacherBatchOutput is null) throw new ArgumentNullException(nameof(teacherBatchOutput));
+        int axis = teacherBatchOutput.Rank <= 1 ? 0 : teacherBatchOutput.Rank - 1;
+        int cols = teacherBatchOutput.Rank <= 1 ? teacherBatchOutput.Length : teacherBatchOutput.Shape[axis];
+        if (classLimit <= 0 || classLimit >= cols) return ExtractTopKTargetsTensor(teacherBatchOutput);
+
+        var scaled = Temperature == 1.0
+            ? teacherBatchOutput
+            : Engine.TensorMultiplyScalar(teacherBatchOutput, NumOps.FromDouble(1.0 / Temperature));
+        // Mass of the excluded classes under the full-width softmax, per row: [..., 1].
+        var logProbs = Engine.TensorLogSoftmax(scaled, axis);
+        var excluded = Engine.TensorNarrow(logProbs, axis, classLimit, cols - classLimit);
+        var excludedMass = Engine.ReduceSum(Engine.TensorExp(excluded), new[] { axis }, keepDims: true);
+        var keptMass = Engine.TensorAddScalar(Engine.TensorNegate(excludedMass), NumOps.One);
+
+        // Top-K of the kept classes (renormalised over them by the extraction), scaled back to full-width mass.
+        var kept = Engine.TensorNarrow(teacherBatchOutput, axis, 0, classLimit);
+        int k = Math.Min(_topK, classLimit);
+        var (keptProbs, indices) = DistillationTensorEngineBridge<T>.TemperatureSoftmaxTopK(Engine, kept, Temperature, k);
+        var probs = Engine.TensorMultiply(keptProbs, Engine.TensorBroadcastTo(keptMass, keptProbs.Shape.ToArray()));
+        return (probs, indices);
+    }
+
+    /// <summary>
     /// Computes the batch-averaged <c>(K + 1)</c>-outcome tail-bucket sparse distillation loss directly from pre-extracted
     /// device-resident top-<c>K</c> teacher targets without host synchronization.
     /// </summary>
