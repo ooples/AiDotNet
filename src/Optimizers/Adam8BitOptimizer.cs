@@ -387,11 +387,29 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
     {
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-
-        InitializeQuantizedState(parameters.Length);
-        _t = 0;
-
+        if (currentSolution is NeuralNetworks.NeuralNetworkBase<T> && SupportsModelOwnStep)
+        {
+            // Tape-stepped neural networks maintain per-parameter quantized moments in _tapeStates (via StepCore) and
+            // may have lazy-shape layers whose full parameter count is not materialized before the first forward pass.
+            // Deferring flat state initialization avoids a full-model contiguous GetParameters() LOH allocation and
+            // prevents GetMemoryStats() from double-counting flat + tape parameter lengths; UpdateParameters still
+            // lazy-initializes flat state if ever reached.
+            _parameterLength = 0;
+            _numBlocks = 0;
+            _mQuantized = null;
+            _vQuantized = null;
+            _mScales = null;
+            _vScales = null;
+            _mFullPrecision = null;
+            _vFullPrecision = null;
+            _t = 0;
+        }
+        else
+        {
+            var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
+            InitializeQuantizedState(parameters.Length);
+            _t = 0;
+        }
         InitializeAdaptiveParameters();
 
         var previousStepData = PrepareAndEvaluateSolution(currentSolution, inputData);

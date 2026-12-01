@@ -82,7 +82,7 @@ public class OpenImagesDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
         string classFile = FindFile(_dataPath, "*class-descriptions*.csv");
         if (classFile.Length > 0)
         {
-            var classLines = await FilePolyfill.ReadAllLinesAsync(classFile, cancellationToken);
+            var classLines = await FilePolyfill.ReadAllLinesAsync(classFile, cancellationToken).ConfigureAwait(false);
             int idx = 0;
             foreach (var line in classLines)
             {
@@ -104,7 +104,7 @@ public class OpenImagesDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
 
         // Parse CSV annotations grouped by image
         var annotationsByImage = new Dictionary<string, List<(int ClassIdx, double XMin, double YMin, double W, double H)>>();
-        var lines = await FilePolyfill.ReadAllLinesAsync(annotationFile, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(annotationFile, cancellationToken).ConfigureAwait(false);
 
         // Skip header
         for (int lineIdx = 1; lineIdx < lines.Length; lineIdx++)

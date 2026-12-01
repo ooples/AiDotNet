@@ -106,7 +106,7 @@ public partial class MusicTaggingTransformer<T> : AudioNeuralNetworkBase<T>
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("music_tagging_transformer", "music_tagging_transformer.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("music_tagging_transformer", "music_tagging_transformer.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.NumTags);

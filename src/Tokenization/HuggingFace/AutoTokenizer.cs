@@ -75,7 +75,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             }
 
             // Otherwise, load from HuggingFace Hub
-            return await HuggingFaceTokenizerLoader.LoadFromHubAsync(modelNameOrPath, cacheDir);
+            return await HuggingFaceTokenizerLoader.LoadFromHubAsync(modelNameOrPath, cacheDir).ConfigureAwait(false);
         }
 
         /// <summary>

@@ -14,6 +14,7 @@ using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.DevicePrimitives;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace AiDotNet.Tests.IntegrationTests.NeuralNetworks;
 
@@ -30,6 +31,9 @@ namespace AiDotNet.Tests.IntegrationTests.NeuralNetworks;
 public class AccumulatedStepTapeReleaseTests
 {
     private const int InDim = 8, OutDim = 4;
+    private readonly ITestOutputHelper _output;
+
+    public AccumulatedStepTapeReleaseTests(ITestOutputHelper output) => _output = output;
 
     /// <summary>Records, for every training forward, whether the tape recording it frees intermediates at last use.</summary>
     private sealed class TapeOptionsProbe : FeedForwardNeuralNetwork<float>
@@ -38,6 +42,9 @@ public class AccumulatedStepTapeReleaseTests
             : base(architecture, optimizer: Adam(), lossFunction: new MeanSquaredErrorLoss<float>())
         {
         }
+
+        // These tests observe the eager tape; a compiled accumulation plan would not record a tape per micro-batch.
+        protected override bool SupportsFusedCompiledTraining => false;
 
         public List<bool?> ReleaseAtLastUse { get; } = new();
 
@@ -112,43 +119,78 @@ public class AccumulatedStepTapeReleaseTests
         Assert.All(network.ReleaseAtLastUse, r => Assert.True(r == true, "the prior and the last micro-batch record on a last-use-releasing tape"));
     }
 
+    /// <summary>Records every training forward's output so a test can check, after the step, what the tape released.</summary>
+    private sealed class OutputCapture : FeedForwardNeuralNetwork<float>
+    {
+        public OutputCapture(NeuralNetworkArchitecture<float> architecture)
+            : base(architecture, optimizer: Adam(), lossFunction: new MeanSquaredErrorLoss<float>())
+        {
+        }
+
+        // These tests observe the eager tape; a compiled accumulation plan would not record a tape per micro-batch.
+        protected override bool SupportsFusedCompiledTraining => false;
+
+        public List<Tensor<float>> Outputs { get; } = new();
+
+        public override Tensor<float> ForwardForTraining(Tensor<float> input)
+        {
+            var output = base.ForwardForTraining(input);
+            Outputs.Add(output);
+            return output;
+        }
+    }
+
+    /// <summary>Whether the engine released this tensor's device data (a last-use release marks it; GC never does).</summary>
+    /// <remarks>
+    /// Depends on AiDotNet.Tensors' internal <c>AiDotNet.Tensors.Helpers.HostSync.IsReleased(object)</c>, read by
+    /// reflection. If that type or method is renamed this throws, so the test fails loudly instead of silently passing.
+    /// </remarks>
+    private static bool IsReleased(Tensor<float> tensor)
+    {
+        var hostSync = typeof(GradientTape<float>).Assembly.GetType("AiDotNet.Tensors.Helpers.HostSync")
+            ?? throw new InvalidOperationException("AiDotNet.Tensors.Helpers.HostSync not found.");
+        var isReleased = hostSync.GetMethod("IsReleased", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
+                null, new[] { typeof(object) }, null)
+            ?? throw new InvalidOperationException("HostSync.IsReleased(object) not found.");
+        bool Released(object? key) => key is not null && isReleased.Invoke(null, new[] { key }) is true;
+        return Released(tensor.DataVector) || Released(tensor.GetBackingArrayForCacheLookupUnsafe());
+    }
+
     /// <summary>
-    /// The regression guard on the device: an accumulated step leaves no forward activations allocated once it returns,
-    /// without any garbage collection. Before the fix the step's intermediates stayed allocated until a GC finalized them.
+    /// The regression guard on the device, independent of garbage-collection timing: during an accumulated step each
+    /// micro-batch's backward releases that micro-batch's forward output at its last use, so once the step returns the
+    /// engine has marked every micro-batch's prediction released. Before the fix the accumulation tapes did not opt in,
+    /// so nothing was released and every prediction stayed allocated until a collection.
     /// </summary>
     [SkippableFact]
-    public void AccumulatedStep_LeavesNoDeviceActivationsBehindWithoutACollection()
+    public void AccumulatedStep_ReleasesEachMicroBatchsForwardOutputAtItsLastUse()
     {
         using var gpu = new DirectGpuTensorEngine();
         if (Environment.GetEnvironmentVariable("AIDOTNET_REQUIRE_GPU_TESTS") == "1")
             Assert.True(gpu.IsGpuAvailable, "The required GPU backend failed to initialize.");
         Skip.If(!gpu.IsGpuAvailable, "No DirectGpuTensorEngine available.");
-        const int rows = 256, width = 2048, inDim = 64, outDim = 64;
-        // One micro-batch's hidden activations alone: two [rows, width] layers (2 x 2 MiB), before their ReLU copies.
-        const long activationBytes = 2L * rows * width * sizeof(float);
+        const int rows = 64, width = 128, inDim = 32, outDim = 16;
         var previous = AiDotNetEngine.Current;
         AiDotNetEngine.Current = gpu;
         try
         {
-            var network = new FeedForwardNeuralNetwork<float>(Architecture(inDim, width, outDim), optimizer: Adam(),
-                lossFunction: new MeanSquaredErrorLoss<float>());
+            var network = new OutputCapture(Architecture(inDim, width, outDim));
             var microBatches = new List<(Tensor<float> Input, Tensor<float> Target)>();
             for (int m = 0; m < 4; m++) microBatches.Add((Random(rows, inDim, 20 + m), Random(rows, outDim, 40 + m)));
 
-            // Warm: weights and optimizer state on the device, and each graph past its first (probing) backward run.
+            // The graph's first backward run is a probe that frees nothing; later runs free at last use.
             for (int s = 0; s < 3; s++) network.TrainWithTapeAccumulated(microBatches);
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-            network.TrainWithTapeAccumulated(microBatches); // runs the finalizers' queued frees at its first allocation
-            long before = GpuMemoryStats.Snapshot().AllocatedBytes;
+            network.Outputs.Clear();
 
             network.TrainWithTapeAccumulated(microBatches);
-            long grown = GpuMemoryStats.Snapshot().AllocatedBytes - before;
 
-            Assert.True(grown < activationBytes,
-                $"one accumulated step left {grown:N0} device bytes allocated without a collection " +
-                $"(one micro-batch's hidden activations are {activationBytes:N0}).");
+            Assert.Equal(microBatches.Count, network.Outputs.Count);
+            int released = 0;
+            foreach (var output in network.Outputs) if (IsReleased(output)) released++;
+            _output.WriteLine($"{released} of {network.Outputs.Count} micro-batch outputs released at last use");
+            Assert.True(released == network.Outputs.Count,
+                $"{released} of {network.Outputs.Count} micro-batch forward outputs were released at their last use; " +
+                "the rest stay allocated until a garbage collection.");
         }
         finally { AiDotNetEngine.Current = previous; }
     }

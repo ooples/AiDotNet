@@ -196,12 +196,12 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
             pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
             using var download = AiDotNet.Helpers.SharedHttp.WithTimeout(AiDotNet.Helpers.SharedHttp.DefaultTimeout, cancellationToken);
-            data = await AiDotNet.Helpers.SharedHttp.Downloads.GetByteArrayWithCancellationAsync(pathOrUrl, download.Token);
+            data = await SharedHttp.Downloads.GetByteArrayWithCancellationAsync(pathOrUrl, download.Token).ConfigureAwait(false);
         }
         else
         {
             // Use Task.Run for net471 compatibility (ReadAllBytesAsync not available)
-            data = await Task.Run(() => File.ReadAllBytes(pathOrUrl), cancellationToken);
+            data = await Task.Run(() => File.ReadAllBytes(pathOrUrl), cancellationToken).ConfigureAwait(false);
         }
 
         using var stream = new MemoryStream(data);

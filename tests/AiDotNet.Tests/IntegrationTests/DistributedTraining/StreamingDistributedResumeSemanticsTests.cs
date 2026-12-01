@@ -87,14 +87,13 @@ public sealed partial class StreamingDistributedEnablersTests
             var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model)
                 .ConfigureOptimizer(opt)
-                .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8 / worldSize))
-                .ConfigureGpuAcceleration(CpuOnlyConfig())
-                .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                .ConfigureDataLoader(CreateStreamingLoader(inputs, targets, batchSize: 8 / worldSize), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                 {
                     Seed = dataSeed,
                     MaxSteps = maxSteps,
                     ResumeFromLatestCheckpoint = resume,
-                });
+                })
+                .ConfigureGpuAcceleration(CpuOnlyConfig());
             if (checkpointDir is not null)
             {
                 var ckpt = new CheckpointManager<float, Tensor<float>, Tensor<float>>(checkpointDir);

@@ -239,7 +239,7 @@ public class StatefulDataLoader<T, TInput, TOutput> :
         }
 
         await foreach (var batch in _inner.GetBatchesAsync(
-            batchSize, shuffle, dropLast, seed, prefetchCount, cancellationToken))
+            batchSize, shuffle, dropLast, seed, prefetchCount, cancellationToken).ConfigureAwait(false))
         {
             CurrentIndex = _inner.CurrentIndex;
             CurrentBatchIndex = _inner.CurrentBatchIndex;

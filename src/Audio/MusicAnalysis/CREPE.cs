@@ -123,7 +123,7 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("crepe", $"crepe_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("crepe", $"crepe_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.FrameSize, outputSize: options.NumBins);

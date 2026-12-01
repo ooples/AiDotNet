@@ -344,26 +344,26 @@ namespace AiDotNet.AutoML
                     }
 
                     // Get next trial parameters
-                    var parameters = await SuggestNextTrialAsync();
+                    var parameters = await SuggestNextTrialAsync().ConfigureAwait(false);
                     AddDataShape(parameters, inputs, targets);
                     var trialStopwatch = Stopwatch.StartNew();
 
                     try
                     {
                         // Create and evaluate model
-                        var model = await CreateModelWithHookAsync(typeof(NeuralNetworks.NeuralNetworkBase<T>), parameters);
+                        var model = await CreateModelWithHookAsync(typeof(NeuralNetworkBase<T>), parameters).ConfigureAwait(false);
 
                         // Train model if training data provided
                         if (inputs.Shape[0] > 0)
                         {
-                            await TrainModelAsync(model, inputs, targets, cancellationToken);
+                            await TrainModelAsync(model, inputs, targets, cancellationToken).ConfigureAwait(false);
                         }
 
                         // Evaluate model
-                        var score = await EvaluateModelAsync(model, validationInputs, validationTargets);
+                        var score = await EvaluateModelAsync(model, validationInputs, validationTargets).ConfigureAwait(false);
 
                         trialStopwatch.Stop();
-                        await ReportTrialResultAsync(parameters, score, trialStopwatch.Elapsed);
+                        await ReportTrialResultAsync(parameters, score, trialStopwatch.Elapsed).ConfigureAwait(false);
 
                         // Update best model
                         bool isBetter = _maximize ? score > BestScore : score < BestScore;
@@ -377,7 +377,7 @@ namespace AiDotNet.AutoML
                     catch (Exception ex)
                     {
                         trialStopwatch.Stop();
-                        await ReportTrialFailureAsync(parameters, ex, trialStopwatch.Elapsed);
+                        await ReportTrialFailureAsync(parameters, ex, trialStopwatch.Elapsed).ConfigureAwait(false);
                     }
 
                     trialCount++;
@@ -390,7 +390,7 @@ namespace AiDotNet.AutoML
                     // Create a default model if no successful trials
                     var defaultParams = GetDefaultParameters();
                     AddDataShape(defaultParams, inputs, targets);
-                    BestModel = await CreateModelWithHookAsync(typeof(NeuralNetworks.NeuralNetworkBase<T>), defaultParams);
+                    BestModel = await CreateModelWithHookAsync(typeof(NeuralNetworkBase<T>), defaultParams).ConfigureAwait(false);
                     BestConfig = DiffusionTrialConfig<T>.FromDictionary(defaultParams);
                 }
 
@@ -465,7 +465,7 @@ namespace AiDotNet.AutoML
 
                 // The model builds the noise predictor, autoencoder, scheduler and conditioner the trial names.
                 return (IFullModel<T, Tensor<T>, Tensor<T>>)new DiffusionAutoMLModel<T>(config, config.Seed ?? _seed);
-            });
+            }).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -637,7 +637,7 @@ namespace AiDotNet.AutoML
                     cancellationToken.ThrowIfCancellationRequested();
                     NeuralBatchHelper.TrainMaybeBatched(model, inputs, targets);
                 }
-            }, cancellationToken);
+            }, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>

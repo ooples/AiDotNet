@@ -137,7 +137,7 @@ public partial class YuE<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("yue", "yue.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("yue", "yue.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.SemanticDim, outputSize: options.SemanticDim);

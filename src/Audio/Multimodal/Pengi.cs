@@ -134,7 +134,7 @@ public partial class Pengi<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel<T
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("pengi", "pengi.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("pengi", "pengi.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.AudioEncoderDim, outputSize: options.LLMHiddenDim);

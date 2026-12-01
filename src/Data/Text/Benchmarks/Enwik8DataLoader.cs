@@ -87,7 +87,7 @@ public class Enwik8DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         Geometry.DatasetSplit split,
         CancellationToken cancellationToken = default)
     {
-        string filePath = await EnsureFileAsync(cancellationToken);
+        string filePath = await EnsureFileAsync(cancellationToken).ConfigureAwait(false);
         var (startByte, endByte) = GetSplitByteRange(split);
 
         long fileSize = new FileInfo(filePath).Length;
@@ -107,7 +107,7 @@ public class Enwik8DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         int totalRead = 0;
         while (totalRead < buffer.Length)
         {
-            int read = await fs.ReadAsync(buffer, totalRead, buffer.Length - totalRead, cancellationToken);
+            int read = await fs.ReadAsync(buffer, totalRead, buffer.Length - totalRead, cancellationToken).ConfigureAwait(false);
             if (read == 0) break;
             totalRead += read;
         }
@@ -122,7 +122,7 @@ public class Enwik8DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
             try
             {
                 await DatasetDownloader.DownloadAndExtractZipAsync(
-                    DownloadUrl, _dataPath, cancellationToken);
+                    DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -142,7 +142,7 @@ public class Enwik8DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
     /// <inheritdoc/>
     protected override async Task LoadDataCoreAsync(CancellationToken cancellationToken)
     {
-        string filePath = await EnsureFileAsync(cancellationToken);
+        string filePath = await EnsureFileAsync(cancellationToken).ConfigureAwait(false);
 
         // Read the relevant byte range for the requested split via the
         // shared helper so the load and raw-text paths can't drift on
@@ -174,7 +174,7 @@ public class Enwik8DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         int totalRead = 0;
         while (totalRead < buffer.Length)
         {
-            int read = await fs.ReadAsync(buffer, totalRead, buffer.Length - totalRead, cancellationToken);
+            int read = await fs.ReadAsync(buffer, totalRead, buffer.Length - totalRead, cancellationToken).ConfigureAwait(false);
             if (read == 0) break;
             totalRead += read;
         }

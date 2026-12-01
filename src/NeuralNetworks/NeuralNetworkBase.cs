@@ -2221,7 +2221,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 return lossValue;
             },
             options,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
 
         return lossValue;
     }
@@ -2737,7 +2737,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                         }
 
                         // Execute the deferred scope asynchronously
-                        await deferredScope.ExecuteAsync(cancellationToken);
+                        await deferredScope.ExecuteAsync(cancellationToken).ConfigureAwait(false);
 
                         // Download final result
                         var result = current;
@@ -2778,13 +2778,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 using var result = ForwardGpu(input);
                 return result;
             }
-            catch (Exception ex) when (ex is not OutOfMemoryException and not System.Threading.ThreadAbortException)
+            catch (Exception ex) when (ex is not OutOfMemoryException and not ThreadAbortException)
             {
                 // Log GPU failure for diagnostics before falling back to CPU
-                System.Diagnostics.Debug.WriteLine($"[NeuralNetworkBase] Async GPU forward failed ({ex.GetType().Name}): {ex.Message}");
+                Debug.WriteLine($"[NeuralNetworkBase] Async GPU forward failed ({ex.GetType().Name}): {ex.Message}");
                 return Predict(input);
             }
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     #region GPU Execution Context Integration
@@ -8485,6 +8485,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         try
         {
+            if (TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
+            {
+                DropGpuActivationCacheForEagerStep();
+                return;
+            }
+
             PrepareMixedPrecisionWorkingWeights(mpCtx, selectedParameters, out mpSnapshots, out mpTargets, ref mpRestored);
 
             using var arena = TensorArena.Create();
@@ -8538,45 +8544,6 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
             if (_distributedCoordinator is { } activeCoord)
             {
-                var (rankWeight, globalLoss, _) = activeCoord.SynchronizeStepMetadata(localTotalTokens, localMeanUnscaledLoss);
-                T globalLossT = NumOps.FromDouble(globalLoss);
-                LastLoss = globalLossT;
-                activeCoord.BeginBackwardStep(selectedParameters, rankWeight);
-
-                var finalGrads = ComputeFinalAccumulatedGradientsForDistributed(
-                    activeCoord,
-                    lastTape,
-                    lastLossForBackward,
-                    selectedParameters,
-                    accumWeightedGrads,
-                    lastTokens,
-                    localTotalTokens);
-
-                MarkTrainMutationStarted();
-                bool stepped = activeCoord.SynchronizeUnscaleClipAndStep(
-                    selectedParameters,
-                    finalGrads,
-                    resolvedOptimizer,
-                    mpCtx,
-                    () => RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored),
-                    syncFp32MastersFromWorking: null,
-                    OptimizerRegularizer(resolvedOptimizer),
-                    EffectiveMaxGradNormValue,
-                    ctx =>
-                    {
-                        var reevalCtx = new TapeStepContext<T>(
-                            ctx.Parameters,
-                            ctx.Gradients,
-                            globalLossT,
-                            lastMb.Input,
-                            lastAlignedTarget,
-                            (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, activeCoord),
-                            (recomputedLoss, _) => recomputedLoss,
-                            parameterBuffer: null);
-                        ExecuteDistributedOptimizerContextStep(reevalCtx, resolvedOptimizer, selectedParameters);
-                    },
-                    InvalidateLayerWeightCaches);
-
                 bool accumGradsPersist = accumWeightedGrads is null
                     && OptimizerRegularizer(resolvedOptimizer) is null
                     && activeCoord.Strategy is Enums.DistributedStrategy.DDP
@@ -8584,12 +8551,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                         or Enums.DistributedStrategy.ZeRO2
                         or Enums.DistributedStrategy.FSDP
                         or Enums.DistributedStrategy.None;
-                PublishParameterGradients(finalGrads, sourcesOutliveStep: accumGradsPersist);
-                if (stepped)
-                {
-                    InvalidateWeightCachesAfterSuccessfulWeightUpdate();
-                    StepSchedulerIfSupported(resolvedOptimizer);
-                }
+                CompleteDistributedAccumulatedUpdate(
+                    activeCoord, preparedMicroBatches, loss, lastAlignedTarget, selectedParameters, resolvedOptimizer,
+                    localTotalTokens, localMeanUnscaledLoss,
+                    () => ComputeFinalAccumulatedGradientsForDistributed(activeCoord, lastTape, lastLossForBackward,
+                        selectedParameters, accumWeightedGrads, lastTokens, localTotalTokens),
+                    () => RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored),
+                    gradientsPersist: accumGradsPersist);
                 DropGpuActivationCacheForEagerStep();
                 return;
             }
@@ -8635,6 +8603,60 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
             if (!wasTraining) SetTrainingMode(false);
+        }
+    }
+
+    /// <summary>Reduces token-weighted rank means and applies one distributed optimizer update for the group.</summary>
+    private void CompleteDistributedAccumulatedUpdate(
+        DistributedTraining.DistributedTapeCoordinator<T> activeCoord,
+        IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> preparedMicroBatches,
+        LossFunctions.LossFunctionBase<T> loss,
+        Tensor<T> lastAlignedTarget,
+        IReadOnlyList<Tensor<T>> selectedParameters,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> resolvedOptimizer,
+        long localTotalTokens,
+        double localMeanUnscaledLoss,
+        Func<Dictionary<Tensor<T>, Tensor<T>>> localGradients,
+        Action? restoreFp32Masters,
+        bool gradientsPersist)
+    {
+        var (rankWeight, globalLoss, _) = activeCoord.SynchronizeStepMetadata(localTotalTokens, localMeanUnscaledLoss);
+        T globalLossT = NumOps.FromDouble(globalLoss);
+        LastLoss = globalLossT;
+        activeCoord.BeginBackwardStep(selectedParameters, rankWeight);
+
+        var finalGrads = localGradients();
+
+        MarkTrainMutationStarted();
+        bool stepped = activeCoord.SynchronizeUnscaleClipAndStep(
+            selectedParameters,
+            finalGrads,
+            resolvedOptimizer,
+            _mixedPrecisionContext,
+            restoreFp32Masters,
+            syncFp32MastersFromWorking: null,
+            OptimizerRegularizer(resolvedOptimizer),
+            EffectiveMaxGradNormValue,
+            ctx =>
+            {
+                var reevalCtx = new TapeStepContext<T>(
+                    ctx.Parameters,
+                    ctx.Gradients,
+                    globalLossT,
+                    preparedMicroBatches[preparedMicroBatches.Count - 1].Input,
+                    lastAlignedTarget,
+                    (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, activeCoord),
+                    (recomputedLoss, _) => recomputedLoss,
+                    parameterBuffer: null);
+                ExecuteDistributedOptimizerContextStep(reevalCtx, resolvedOptimizer, selectedParameters);
+            },
+            InvalidateLayerWeightCaches);
+
+        PublishParameterGradients(finalGrads, sourcesOutliveStep: gradientsPersist);
+        if (stepped)
+        {
+            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+            StepSchedulerIfSupported(resolvedOptimizer);
         }
     }
 
@@ -14416,8 +14438,25 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
         }
 
-        var rebuilt = new List<List<TLayer>>(partitionSizes.Count);
+        // The inner lists are refilled in place when the partitioning matches. A model registers its own layer-list
+        // fields as these partitions (VisionLanguageModelBase's auxiliary streams hold Emu's _decoderLayers), and
+        // new lists here split them: the restored model then predicted through its fields while training and
+        // counting the stream copies (a clone reported 175 parameter chunks for the original's 115).
         int replacementIndex = 0;
+        if (collections.Count == partitionSizes.Count)
+        {
+            for (int partitionIndex = 0; partitionIndex < partitionSizes.Count; partitionIndex++)
+            {
+                var partition = collections[partitionIndex];
+                partition.Clear();
+                partition.AddRange(aliases[partitionIndex]);
+                for (int i = 0; i < partitionSizes[partitionIndex]; i++)
+                    partition.Add((TLayer)replacements[replacementIndex++]);
+            }
+            return;
+        }
+
+        var rebuilt = new List<List<TLayer>>(partitionSizes.Count);
         for (int partitionIndex = 0; partitionIndex < partitionSizes.Count; partitionIndex++)
         {
             var partition = new List<TLayer>();
@@ -17409,7 +17448,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             TrainWithTapeStreaming(input, expected, resolvedOptimizer, useStreamingDefaults);
             return;
         }
-        LastTrainingRoute = creditRuleActive ? "eager tape (non-backprop credit rule)" : "fused attempt";
+        LastTrainingRoute = creditRuleActive ? "eager tape (non-backprop credit rule)" : null;
 
         // Reset the pending fused-miss reason so this call's emission
         // window starts clean. The fused-path try sets it via
@@ -17436,13 +17475,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // with no fused form (FP8) declines to the eager MP wiring below.
         bool compilableCreditRule = creditRuleActive && CanCompileActiveCreditRule();
         if ((!creditRuleActive || compilableCreditRule)
-            && TryTrainWithFusedOptimizer(input, expected, resolvedOptimizer, useStreamingDefaults))
+            && TryTrainWithFusedOptimizer(input, expected, resolvedOptimizer, useStreamingDefaults, out bool streamedAfterOom))
         {
-            LastTrainingRoute = compilableCreditRule
-                ? "compiled fused plan (local-objective credit rule)"
-                : "fused attempt";
+            // A committed plan that ran out of device memory finished the step on the streaming path, not the plan.
+            LastTrainingRoute = streamedAfterOom
+                ? "memory-bounded streaming (committed fused plan OOM)"
+                : compilableCreditRule
+                    ? "compiled fused plan (local-objective credit rule)"
+                    : "compiled fused plan";
             return;
         }
+        // The fused path declined (or ran the step outside its plan and returned false): the eager tape below runs
+        // it, and records its route once the tape has actually started.
 
         // Loud one-time fallback warning. The fused path above is the fast path;
         // when it doesn't engage we drop to the eager tape every step — a large,
@@ -17907,6 +17951,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             else
             {
             stepTape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
+            LastTrainingRoute = "eager tape";
             try
             {
             if (FusedReadoutForTraining() is { } fusedReadout)
@@ -19275,8 +19320,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         Tensor<T> input,
         Tensor<T> expected,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> resolvedOptimizer,
-        bool useStreamingDefaults)
+        bool useStreamingDefaults,
+        out bool streamedAfterOom)
     {
+        streamedAfterOom = false;
         // Callers can still force the eager path via
         // <c>TensorCodecOptions.EnableCompilation = false</c> (handled
         // below). The dedicated <c>ForceEagerPath</c> diagnostic flag
@@ -19606,6 +19653,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             StreamingTraining = StreamingTrainingMode.ForceOn;
             ForceSinglePassStreamingClipAfterFusedOom(resolvedOptimizer);
             TrainWithTapeStreaming(input, expected, resolvedOptimizer, useStreamingDefaults);
+            streamedAfterOom = true;
             EmitFusedPathEventIfEnabled(
                 hit: false,
                 reason: $"committed fused plan OOM; switched to streaming training ({DescribeException(fallbackEx)})");
@@ -24981,7 +25029,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<Dictionary<int, T>> GetGlobalFeatureImportanceAsync()
     {
-        return await InterpretableModelHelper.GetGlobalFeatureImportanceAsync(this, _enabledMethods);
+        return await InterpretableModelHelper.GetGlobalFeatureImportanceAsync(this, _enabledMethods).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -24989,7 +25037,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<Dictionary<int, T>> GetLocalFeatureImportanceAsync(Tensor<T> input)
     {
-        return await InterpretableModelHelper.GetLocalFeatureImportanceAsync(this, _enabledMethods, input);
+        return await InterpretableModelHelper.GetLocalFeatureImportanceAsync(this, _enabledMethods, input).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -24997,7 +25045,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<Matrix<T>> GetShapValuesAsync(Tensor<T> inputs)
     {
-        return await InterpretableModelHelper.GetShapValuesAsync(this, _enabledMethods, inputs);
+        return await InterpretableModelHelper.GetShapValuesAsync(this, _enabledMethods, inputs).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25005,7 +25053,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<LimeExplanation<T>> GetLimeExplanationAsync(Tensor<T> input, int numFeatures = 10)
     {
-        return await InterpretableModelHelper.GetLimeExplanationAsync(this, _enabledMethods, input, numFeatures);
+        return await InterpretableModelHelper.GetLimeExplanationAsync(this, _enabledMethods, input, numFeatures).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25013,7 +25061,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<PartialDependenceData<T>> GetPartialDependenceAsync(Vector<int> featureIndices, int gridResolution = 20)
     {
-        return await InterpretableModelHelper.GetPartialDependenceAsync(this, _enabledMethods, featureIndices, gridResolution);
+        return await InterpretableModelHelper.GetPartialDependenceAsync(this, _enabledMethods, featureIndices, gridResolution).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25021,7 +25069,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<CounterfactualExplanation<T>> GetCounterfactualAsync(Tensor<T> input, Tensor<T> desiredOutput, int maxChanges = 5)
     {
-        return await InterpretableModelHelper.GetCounterfactualAsync(this, _enabledMethods, input, desiredOutput, maxChanges);
+        return await InterpretableModelHelper.GetCounterfactualAsync(this, _enabledMethods, input, desiredOutput, maxChanges).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25029,7 +25077,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<Dictionary<string, object>> GetModelSpecificInterpretabilityAsync()
     {
-        return await InterpretableModelHelper.GetModelSpecificInterpretabilityAsync(this);
+        return await InterpretableModelHelper.GetModelSpecificInterpretabilityAsync(this).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25037,7 +25085,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<string> GenerateTextExplanationAsync(Tensor<T> input, Tensor<T> prediction)
     {
-        return await InterpretableModelHelper.GenerateTextExplanationAsync(this, input, prediction);
+        return await InterpretableModelHelper.GenerateTextExplanationAsync(this, input, prediction).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25057,7 +25105,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </remarks>
     public virtual async Task<T> GetFeatureInteractionAsync(int feature1Index, int feature2Index)
     {
-        return await InterpretableModelHelper.GetFeatureInteractionAsync(this, _enabledMethods, feature1Index, feature2Index);
+        return await InterpretableModelHelper.GetFeatureInteractionAsync(this, _enabledMethods, feature1Index, feature2Index).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25077,7 +25125,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </remarks>
     public virtual async Task<FairnessMetrics<T>> ValidateFairnessAsync(Tensor<T> inputs, int sensitiveFeatureIndex)
     {
-        return await InterpretableModelHelper.ValidateFairnessAsync(this, inputs, sensitiveFeatureIndex, _fairnessMetrics);
+        return await InterpretableModelHelper.ValidateFairnessAsync(this, inputs, sensitiveFeatureIndex, _fairnessMetrics).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25085,7 +25133,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     public virtual async Task<AnchorExplanation<T>> GetAnchorExplanationAsync(Tensor<T> input, T threshold)
     {
-        return await InterpretableModelHelper.GetAnchorExplanationAsync(this, _enabledMethods, input, threshold);
+        return await InterpretableModelHelper.GetAnchorExplanationAsync(this, _enabledMethods, input, threshold).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25108,7 +25156,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         int numSteps = 50)
     {
         // Use backprop-based version for efficient gradient computation
-        return await InterpretableModelHelper.GetIntegratedGradientsWithBackpropAsync(this, _enabledMethods, input, baseline, numSteps);
+        return await InterpretableModelHelper.GetIntegratedGradientsWithBackpropAsync(this, _enabledMethods, input, baseline, numSteps).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25131,7 +25179,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         var rule = useRevealCancel ? DeepLIFTRule.RevealCancel : DeepLIFTRule.Rescale;
         // Use backprop-based version for efficient gradient computation
-        return await InterpretableModelHelper.GetDeepLIFTWithBackpropAsync(this, _enabledMethods, input, baseline, rule);
+        return await InterpretableModelHelper.GetDeepLIFTWithBackpropAsync(this, _enabledMethods, input, baseline, rule).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -25160,7 +25208,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             : new[] { 7, 7, 64 };
 
         return await InterpretableModelHelper.GetGradCAMAsync(
-            this, _enabledMethods, input, inputShape, featureMapShape, targetClass);
+            this, _enabledMethods, input, inputShape, featureMapShape, targetClass).ConfigureAwait(false);
     }
 
     /// <summary>

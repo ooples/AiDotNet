@@ -77,10 +77,10 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
     /// <inheritdoc />
     protected override async Task LoadDataCoreAsync(CancellationToken cancellationToken)
     {
-        await EnsureDataExistsAsync(_dataPath, cancellationToken);
+        await EnsureDataExistsAsync(_dataPath, cancellationToken).ConfigureAwait(false);
         string root = FindDatasetRoot(_dataPath);
 
-        var sceneIds = await LoadSceneIdsAsync(root, cancellationToken);
+        var sceneIds = await LoadSceneIdsAsync(root, cancellationToken).ConfigureAwait(false);
         if (_options.MaxSamples.HasValue && _options.MaxSamples.Value < sceneIds.Count)
         {
             sceneIds = sceneIds.Take(_options.MaxSamples.Value).ToList();
@@ -105,7 +105,7 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
         if (RequiresLabelMapping(root))
         {
             string mappingPath = FindLabelMappingFile(root);
-            labelMapping = await LoadScanNetLabelMappingAsync(mappingPath, cancellationToken);
+            labelMapping = await LoadScanNetLabelMappingAsync(mappingPath, cancellationToken).ConfigureAwait(false);
             _classNames = BuildClassNames(labelMapping);
         }
         else
@@ -130,10 +130,10 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
                 if (labelMapping == null)
                 {
                     string mappingPath = FindLabelMappingFile(root);
-                    labelMapping = await LoadScanNetLabelMappingAsync(mappingPath, cancellationToken);
+                    labelMapping = await LoadScanNetLabelMappingAsync(mappingPath, cancellationToken).ConfigureAwait(false);
                 }
 
-                var rawData = await LoadRawSceneAsync(rawFiles, labelMapping, cancellationToken);
+                var rawData = await LoadRawSceneAsync(rawFiles, labelMapping, cancellationToken).ConfigureAwait(false);
                 FillSceneSample(rawData, rawData.Labels, featureDim, numClasses, sampleIndex, random, featuresData, labelsData);
             }
             else
@@ -143,7 +143,7 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
                     throw new FileNotFoundException($"Preprocessed ScanNet files not found for scene {sceneId}.");
                 }
 
-                var preprocessed = await LoadPreprocessedSceneAsync(files, cancellationToken);
+                var preprocessed = await LoadPreprocessedSceneAsync(files, cancellationToken).ConfigureAwait(false);
                 FillSceneSample(preprocessed, preprocessed.Labels, featureDim, numClasses, sampleIndex, random, featuresData, labelsData);
             }
         }
@@ -232,7 +232,7 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
 
     private async Task<ScenePointData> LoadPreprocessedSceneAsync(PreprocessedSceneFiles files, CancellationToken cancellationToken)
     {
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(files.PointsPath, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(files.PointsPath, cancellationToken).ConfigureAwait(false);
         var rows = new List<double[]>(lines.Length);
         var labels = new List<int>(lines.Length);
 
@@ -304,7 +304,7 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
 
         if (files.LabelsPath != null)
         {
-            labels = await ReadLabelValuesAsync(files.LabelsPath, cancellationToken);
+            labels = await ReadLabelValuesAsync(files.LabelsPath, cancellationToken).ConfigureAwait(false);
         }
         else if (!useLabelColumn)
         {
@@ -321,7 +321,7 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
         PointCloudData<double> pointCloud = PlyMeshIO.LoadPointCloud<double>(files.MeshPath);
         int pointCount = pointCloud.NumPoints;
 
-        int[] segIndices = await ReadSegIndicesAsync(files.SegmentsPath, cancellationToken);
+        int[] segIndices = await ReadSegIndicesAsync(files.SegmentsPath, cancellationToken).ConfigureAwait(false);
         if (segIndices.Length != pointCount)
         {
             int minCount = Math.Min(segIndices.Length, pointCount);
@@ -329,7 +329,7 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
             pointCount = minCount;
         }
 
-        var segmentToLabel = await ReadAggregationLabelsAsync(files.AggregationPath, cancellationToken);
+        var segmentToLabel = await ReadAggregationLabelsAsync(files.AggregationPath, cancellationToken).ConfigureAwait(false);
         var labels = new List<int>(pointCount);
 
         for (int i = 0; i < pointCount; i++)
@@ -393,7 +393,7 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
 
     private async Task<int[]> ReadSegIndicesAsync(string segmentsPath, CancellationToken cancellationToken)
     {
-        string json = await FilePolyfill.ReadAllTextAsync(segmentsPath, cancellationToken);
+        string json = await FilePolyfill.ReadAllTextAsync(segmentsPath, cancellationToken).ConfigureAwait(false);
         var root = JObject.Parse(json);
         var array = root["segIndices"] as JArray;
         if (array == null)
@@ -412,7 +412,7 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
 
     private async Task<Dictionary<int, string>> ReadAggregationLabelsAsync(string aggregationPath, CancellationToken cancellationToken)
     {
-        string json = await FilePolyfill.ReadAllTextAsync(aggregationPath, cancellationToken);
+        string json = await FilePolyfill.ReadAllTextAsync(aggregationPath, cancellationToken).ConfigureAwait(false);
         var root = JObject.Parse(json);
         var segGroups = root["segGroups"] as JArray;
         var segmentToLabel = new Dictionary<int, string>();
@@ -642,37 +642,37 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
             case DatasetSplit.Train:
                 if (File.Exists(trainFile))
                 {
-                    sceneIds.AddRange(await ReadSceneListAsync(trainFile, cancellationToken));
+                    sceneIds.AddRange(await ReadSceneListAsync(trainFile, cancellationToken).ConfigureAwait(false));
                 }
                 break;
             case DatasetSplit.Validation:
                 if (File.Exists(valFile))
                 {
-                    sceneIds.AddRange(await ReadSceneListAsync(valFile, cancellationToken));
+                    sceneIds.AddRange(await ReadSceneListAsync(valFile, cancellationToken).ConfigureAwait(false));
                 }
                 else if (File.Exists(trainFile))
                 {
-                    sceneIds.AddRange(await ReadSceneListAsync(trainFile, cancellationToken));
+                    sceneIds.AddRange(await ReadSceneListAsync(trainFile, cancellationToken).ConfigureAwait(false));
                 }
                 break;
             case DatasetSplit.Test:
                 if (File.Exists(testFile))
                 {
-                    sceneIds.AddRange(await ReadSceneListAsync(testFile, cancellationToken));
+                    sceneIds.AddRange(await ReadSceneListAsync(testFile, cancellationToken).ConfigureAwait(false));
                 }
                 break;
             case DatasetSplit.All:
                 if (File.Exists(trainFile))
                 {
-                    sceneIds.AddRange(await ReadSceneListAsync(trainFile, cancellationToken));
+                    sceneIds.AddRange(await ReadSceneListAsync(trainFile, cancellationToken).ConfigureAwait(false));
                 }
                 if (File.Exists(valFile))
                 {
-                    sceneIds.AddRange(await ReadSceneListAsync(valFile, cancellationToken));
+                    sceneIds.AddRange(await ReadSceneListAsync(valFile, cancellationToken).ConfigureAwait(false));
                 }
                 if (File.Exists(testFile))
                 {
-                    sceneIds.AddRange(await ReadSceneListAsync(testFile, cancellationToken));
+                    sceneIds.AddRange(await ReadSceneListAsync(testFile, cancellationToken).ConfigureAwait(false));
                 }
                 break;
             default:
@@ -697,13 +697,13 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
 
     private async Task<List<string>> ReadSceneListAsync(string filePath, CancellationToken cancellationToken)
     {
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false);
         return lines.Select(line => line.Trim()).Where(line => line.Length > 0).ToList();
     }
 
     private async Task<List<int>> ReadLabelValuesAsync(string path, CancellationToken cancellationToken)
     {
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(path, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(path, cancellationToken).ConfigureAwait(false);
         var labels = new List<int>(lines.Length);
 
         foreach (string line in lines)
@@ -738,7 +738,7 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
             throw new NotSupportedException("ScanNet requires manual download and license agreement.");
         }
 
-        await Task.CompletedTask;
+        await Task.CompletedTask.ConfigureAwait(false);
         throw new FileNotFoundException(
             $"ScanNet dataset not found at {dataPath}. " +
             "Provide the dataset locally.");
@@ -786,7 +786,7 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
 
     private async Task<ScanNetLabelMapping> LoadScanNetLabelMappingAsync(string mappingPath, CancellationToken cancellationToken)
     {
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(mappingPath, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(mappingPath, cancellationToken).ConfigureAwait(false);
         var labelToNyu = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var nyuIdToName = new Dictionary<int, string>();
 

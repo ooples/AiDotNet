@@ -1565,13 +1565,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     IAiModelBuilder<T, TInput, TOutput> ConfigureMemoryManagement(Training.Memory.TrainingMemoryConfig? configuration = null);
 
     /// <summary>
-    /// Configures activation gradient checkpointing using strongly-typed <see cref="GradientCheckpointingOptions"/>.
-    /// </summary>
-    /// <param name="options">Gradient checkpointing options; when <c>null</c>, enables checkpointing with automatic <c>sqrt(L)</c> segment sizing.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureGradientCheckpointing(GradientCheckpointingOptions? options = null);
-
-    /// <summary>
     /// Configures compiler graph fusion, multi-bucket CUDA Graph replay, precision tiers (<c>FP32</c>/<c>TF32</c>/<c>BF16</c>/<c>FP16</c>),
     /// GPU-resident optimizer scalars, <c>LayerBase&lt;T&gt;</c> derived-weight caching, persistent autotuning, and
     /// self-contained Direct-PTX execution using strongly-typed <see cref="CompilationOptions"/>.
@@ -1770,6 +1763,38 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <param name="dataLoader">The data loader that provides training data.</param>
     /// <returns>The builder instance for method chaining.</returns>
     IAiModelBuilder<T, TInput, TOutput> ConfigureDataLoader(IDataLoader<T> dataLoader);
+
+    /// <summary>
+    /// Configures a streaming data loader and, optionally, how the step-level streaming loop trains on it: a seeded
+    /// data order, a global step budget, gradient accumulation, periodic held-out validation, and resuming from the
+    /// checkpoint manager's latest checkpoint.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The options exist only for the streaming loop, so they travel with its loader. When a checkpoint manager is
+    /// configured, the loop offers a checkpoint after every optimizer step (model state, optimizer state including
+    /// the learning-rate schedule, global step and data position) and the manager's auto-checkpoint settings decide
+    /// whether it is written. A later <c>ConfigureDataLoader</c> call replaces both the loader and these options.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use this for long runs such as language-model pretraining: the run becomes
+    /// reproducible, can stop after a fixed number of steps, reports held-out loss as it goes, and can be stopped
+    /// and restarted without losing progress.</para>
+    /// <example>
+    /// <code>
+    /// builder.ConfigureCheckpointManager(ckpt)
+    ///        .ConfigureDataLoader(trainLoader, new StreamingTrainingOptions&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;
+    ///        {
+    ///            Seed = 1234, MaxSteps = 20000, ValidationLoader = heldOut, ValidateEveryNSteps = 1000,
+    ///            ResumeFromLatestCheckpoint = true
+    ///        });
+    /// </code>
+    /// </example>
+    /// </remarks>
+    /// <param name="dataLoader">The streaming loader that provides the training data.</param>
+    /// <param name="trainingOptions">How the streaming loop trains on it; null keeps the defaults.</param>
+    /// <returns>The builder instance for method chaining.</returns>
+    IAiModelBuilder<T, TInput, TOutput> ConfigureDataLoader(IStreamingDataLoader<T, TInput, TOutput> dataLoader,
+        StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null);
 
     /// <summary>
     /// Configures Program Synthesis to prefer calling <c>AiDotNet.Serving</c> for sandboxed execution and evaluation.
@@ -2124,25 +2149,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <param name="manager">The checkpoint manager implementation to use.</param>
     /// <returns>The builder instance for method chaining.</returns>
     IAiModelBuilder<T, TInput, TOutput> ConfigureCheckpointManager(ICheckpointManager<T, TInput, TOutput> manager);
-
-    /// <summary>
-    /// Configures step-level streaming training: a seeded data order, a global step budget, periodic held-out
-    /// validation, and resuming from the checkpoint manager's latest checkpoint.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Applies to the streaming path (<c>ConfigureDataLoader</c> with an <see cref="IStreamingDataLoader{T, TInput, TOutput}"/>).
-    /// When a checkpoint manager is configured, the streaming loop offers a checkpoint after every optimizer step
-    /// (model state, optimizer state including the learning-rate schedule, global step and data position) and
-    /// the manager's auto-checkpoint settings decide whether it is written.
-    /// </para>
-    /// <para><b>For Beginners:</b> Use this for long runs such as language-model pretraining: the run becomes
-    /// reproducible, can stop after a fixed number of steps, reports held-out loss as it goes, and can be stopped
-    /// and restarted without losing progress.</para>
-    /// </remarks>
-    /// <param name="options">The streaming training options.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureStreamingTraining(StreamingTrainingOptions<T, TInput, TOutput> options);
 
     /// <summary>
     /// Configures training monitoring for real-time visibility into training progress.

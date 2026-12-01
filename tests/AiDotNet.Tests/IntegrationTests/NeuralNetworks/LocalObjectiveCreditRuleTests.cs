@@ -293,10 +293,9 @@ public partial class LocalObjectiveCreditRuleTests
             if (rule is not null) builder = builder.ConfigureCreditRule(rule, 5);
             var result = await builder
                 .ConfigureLossFunction(new CategoricalCrossEntropyLoss<double>())
-                .ConfigureDataLoader(loader)
+                .ConfigureDataLoader(loader, new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>> { Seed = 7 })
                 // A seeded shuffle: unseeded, the streaming loader draws its order from a secure RNG and no two
                 // runs see the same batches.
-                .ConfigureStreamingTraining(new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>> { Seed = 7 })
                 .BuildAsync();
             return ((NeuralNetworkBase<double>)result.Model!).GetParameters();
         }

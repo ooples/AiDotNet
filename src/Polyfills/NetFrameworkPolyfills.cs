@@ -281,7 +281,7 @@ namespace System.IO
             Threading.CancellationToken cancellationToken = default)
         {
 #if NET5_0_OR_GREATER
-            return await File.ReadAllLinesAsync(path, cancellationToken);
+            return await File.ReadAllLinesAsync(path, cancellationToken).ConfigureAwait(false);
 #else
             var lines = new System.Collections.Generic.List<string>();
             using (var reader = new StreamReader(path))
@@ -308,7 +308,7 @@ namespace System.IO
             Threading.CancellationToken cancellationToken = default)
         {
 #if NET5_0_OR_GREATER
-            return await File.ReadAllTextAsync(path, cancellationToken);
+            return await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
 #else
             using (var reader = new StreamReader(path))
             {
@@ -331,7 +331,7 @@ namespace System.IO
             Threading.CancellationToken cancellationToken = default)
         {
 #if NET5_0_OR_GREATER
-            await File.WriteAllTextAsync(path, contents, cancellationToken);
+            await File.WriteAllTextAsync(path, contents, cancellationToken).ConfigureAwait(false);
 #else
             cancellationToken.ThrowIfCancellationRequested();
             using (var writer = new StreamWriter(path, false))
@@ -359,7 +359,7 @@ namespace System.IO
             Threading.CancellationToken cancellationToken = default)
         {
 #if NET5_0_OR_GREATER
-            return await File.ReadAllBytesAsync(path, cancellationToken);
+            return await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
 #else
             cancellationToken.ThrowIfCancellationRequested();
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
@@ -393,7 +393,7 @@ namespace System.IO
             Threading.CancellationToken cancellationToken = default)
         {
 #if NET5_0_OR_GREATER
-            await File.WriteAllLinesAsync(path, contents, cancellationToken);
+            await File.WriteAllLinesAsync(path, contents, cancellationToken).ConfigureAwait(false);
 #else
             cancellationToken.ThrowIfCancellationRequested();
             using (var writer = new StreamWriter(path, false))

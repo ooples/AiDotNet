@@ -65,7 +65,7 @@ internal class ThoughtEvaluator<T> : IThoughtEvaluator<T>
         string prompt = BuildEvaluationPrompt(node.Thought, originalQuery, reasoningPath);
 
         // Get evaluation from LLM
-        string response = await _chatModel.GenerateResponseAsync(prompt);
+        string response = await _chatModel.GenerateResponseAsync(prompt).ConfigureAwait(false);
 
         // Parse the score
         double score = ParseEvaluationScore(response);

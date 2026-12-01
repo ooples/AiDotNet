@@ -144,7 +144,7 @@ public partial class FullSubNetPlus<T> : AudioNeuralNetworkBase<T>, IAudioEnhanc
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("fullsubnetplus", "fullsubnet_plus_16k.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("fullsubnetplus", "fullsubnet_plus_16k.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins);

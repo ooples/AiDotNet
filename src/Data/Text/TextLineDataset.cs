@@ -103,7 +103,7 @@ public class TextLineDataset<T> : DataLoaderBase<T>
 
         using var reader = new StreamReader(_filePath);
         string? line;
-        while ((line = await reader.ReadLineAsync()) is not null)
+        while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!_skipEmptyLines || line.Trim().Length > 0)
@@ -128,7 +128,7 @@ public class TextLineDataset<T> : DataLoaderBase<T>
         int effectiveBatchSize = batchSize ?? BatchSize;
         var batch = new List<string>(effectiveBatchSize);
 
-        await foreach (var line in ReadLinesAsync(cancellationToken))
+        await foreach (var line in ReadLinesAsync(cancellationToken).ConfigureAwait(false))
         {
             batch.Add(line);
             if (batch.Count >= effectiveBatchSize)

@@ -232,6 +232,112 @@ public sealed class SafetensorsFile : INamedTensorSource
         }
     }
 
+    /// <summary>Receives one decoded run of a tensor's values as float: the index of the run's first element and the values.</summary>
+    internal delegate void DecodedFloatChunk(int offset, ReadOnlySpan<float> values);
+
+    /// <summary>
+    /// <see cref="Decode"/> straight to float: bf16 widens by a 16-bit shift and F32 is copied, with no per-element
+    /// double conversion or allocation (the double path widened each bf16 value through a fresh byte array). Values equal
+    /// the double path's narrowed to float, bit for bit, for every finite and infinite input.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Checkpoint decode at load: F64/F16 bit conversions to float; bf16 widening is vectorized on net8+.")]
+    internal void DecodeFloat(string name, DecodedFloatChunk sink)
+    {
+        Guard.NotNull(sink);
+        var tensor = Require(name);
+        int elementSize = tensor.DataType switch
+        {
+            "F64" => 8,
+            "F32" => 4,
+            "F16" or "BF16" => 2,
+            _ => throw new NotSupportedException($"Decoding dtype '{tensor.DataType}' is not supported; use GetRawBytes for raw access."),
+        };
+        if (tensor.EndByte > _payloadLength)
+            throw new InvalidDataException($"Tensor '{tensor.Name}' has a byte range outside the file payload.");
+        if (tensor.ByteLength % elementSize != 0)
+            throw new InvalidDataException(
+                $"Tensor '{tensor.Name}' has byte length {tensor.ByteLength}, which is not a whole multiple of the {elementSize}-byte '{tensor.DataType}' element size.");
+
+        int kind = tensor.DataType switch { "F64" => 0, "F32" => 1, "F16" => 2, _ => 3 };
+        long total = tensor.ByteLength / elementSize;
+        const int ChunkElements = 1 << 16;
+        var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(ChunkElements * elementSize);
+        var values = System.Buffers.ArrayPool<float>.Shared.Rent(ChunkElements);
+        try
+        {
+            lock (_streamGate)
+            {
+                if (_data is null && _stream is null) throw new InvalidOperationException("The safetensors file has no backing data source.");
+                long position = _dataStart + tensor.BeginByte;
+                var stream = _stream;
+                if (stream is not null) stream.Seek(position, SeekOrigin.Begin);
+                for (long done = 0; done < total;)
+                {
+                    int count = (int)Math.Min(ChunkElements, total - done);
+                    int byteCount = count * elementSize;
+                    if (_data is { } data)
+                    {
+                        Array.Copy(data, position + done * elementSize, bytes, 0, byteCount);
+                    }
+                    else if (stream is not null)
+                    {
+                        for (int read = 0; read < byteCount;)
+                        {
+                            int n = stream.Read(bytes, read, byteCount - read);
+                            if (n <= 0) throw new InvalidDataException($"safetensors stream ended before tensor '{tensor.Name}' was fully read.");
+                            read += n;
+                        }
+                    }
+                    var src = new ReadOnlySpan<byte>(bytes, 0, byteCount);
+                    var dst = new Span<float>(values, 0, count);
+                    switch (kind)
+                    {
+                        case 0:
+                            for (int i = 0; i < count; i++) dst[i] = (float)BitConverter.ToDouble(bytes, i * 8);
+                            break;
+                        case 1:
+                            System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(src).CopyTo(dst);
+                            break;
+                        case 2:
+                            for (int i = 0; i < count; i++) dst[i] = HalfToFloat(BitConverter.ToUInt16(bytes, i * 2));
+                            break;
+                        default:
+                            WidenBf16(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(src), dst);
+                            break;
+                    }
+                    sink(checked((int)done), dst);
+                    done += count;
+                }
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+            System.Buffers.ArrayPool<float>.Shared.Return(values);
+        }
+    }
+
+    /// <summary>Widens bf16 values (the top half of an IEEE-754 float32) to float by a 16-bit left shift each.</summary>
+    [AiDotNet.Attributes.ScalarKernel("bf16 to float widening at checkpoint load (a bit shift per value; vectorized on net8+).")]
+    internal static void WidenBf16(ReadOnlySpan<ushort> bf16, Span<float> destination)
+    {
+        if (destination.Length < bf16.Length)
+            throw new ArgumentException("Destination is shorter than the source.", nameof(destination));
+        var bits = System.Runtime.InteropServices.MemoryMarshal.Cast<float, uint>(destination);
+        int i = 0;
+#if NET8_0_OR_GREATER
+        int lanes = System.Numerics.Vector<ushort>.Count;
+        int half = System.Numerics.Vector<uint>.Count;
+        for (; i + lanes <= bf16.Length; i += lanes)
+        {
+            System.Numerics.Vector.Widen(new System.Numerics.Vector<ushort>(bf16.Slice(i, lanes)), out var lo, out var hi);
+            System.Numerics.Vector.ShiftLeft(lo, 16).CopyTo(bits.Slice(i));
+            System.Numerics.Vector.ShiftLeft(hi, 16).CopyTo(bits.Slice(i + half));
+        }
+#endif
+        for (; i < bf16.Length; i++) bits[i] = (uint)bf16[i] << 16;
+    }
+
     private SafetensorsTensor Require(string name)
     {
         Guard.NotNull(name);

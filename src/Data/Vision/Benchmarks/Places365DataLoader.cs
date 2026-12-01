@@ -62,7 +62,7 @@ public class Places365DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
 
         if (!Directory.Exists(splitDir) && _options.AutoDownload)
         {
-            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractTarGzAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
         }
 
         if (!Directory.Exists(splitDir))
@@ -124,7 +124,7 @@ public class Places365DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
         LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, NumClasses });
         InitializeIndices(totalSamples);
 
-        await Task.CompletedTask;
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

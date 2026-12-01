@@ -62,8 +62,7 @@ public class GradientAccumulationStepParityTests
         var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(optimizer)
-            .ConfigureDataLoader(StreamingStepMonitorTests.Loader())
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(StreamingStepMonitorTests.Loader(), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 5,
                 MaxSteps = MaxSteps,

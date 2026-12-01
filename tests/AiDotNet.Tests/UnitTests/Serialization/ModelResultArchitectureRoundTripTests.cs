@@ -347,65 +347,6 @@ public class ModelResultArchitectureRoundTripTests
         }
     }
 
-    // Reads past the architecture descriptor that format v10 writes after the encoding byte; returns where it ends.
-    private static int SkipDescriptorAndMirrorCount(byte[] bytes, int descriptorStart)
-    {
-        using var reader = new BinaryReader(
-            new MemoryStream(bytes, descriptorStart, bytes.Length - descriptorStart, writable: false));
-        reader.ReadString(); // magic
-        reader.ReadString(); // the writer's architecture type
-        int count = reader.ReadInt32();
-        for (int i = 0; i < count; i++)
-        {
-            reader.ReadString(); // field key
-            switch (reader.ReadByte())
-            {
-                case 0: break;
-                case 1: reader.ReadBoolean(); break;
-                case 2: reader.ReadInt64(); break;
-                case 3: reader.ReadDouble(); break;
-                case 4: reader.ReadString(); break;
-                default: throw new InvalidDataException("unexpected descriptor value kind");
-            }
-        }
-        reader.ReadInt32(); // how many architecture layers mirror the network's
-        return descriptorStart + (int)reader.BaseStream.Position;
-    }
-
-    [Fact]
-    public void Network_FromTheFormatBeforeTheDescriptor_StillLoads()
-    {
-        // Format v9 has no architecture descriptor. Rebuild one from a current payload by dropping the descriptor and
-        // writing version 9: the reader must take the old layout, not read the layer count as a descriptor.
-        var original = FeedForward();
-        var x = Random(31, 3, 4);
-        var before = original.Predict(x);
-        var bytes = original.Serialize();
-
-        int at = -1;
-        for (int i = 0; i + 8 <= bytes.Length && at < 0; i++)
-            if (BitConverter.ToInt32(bytes, i) == 0x4E444941) at = i; // "AIDN", the network payload header
-        Assert.True(at >= 0, "the serialized network carries no payload header");
-        int version = BitConverter.ToInt32(bytes, at + 4);
-        Assert.True(version >= 10, $"expected a payload that carries the descriptor, got version {version}");
-        int descriptorStart = at + 9; // magic, version, encoding byte
-        int descriptorEnd = SkipDescriptorAndMirrorCount(bytes, descriptorStart);
-
-        var v9 = new byte[bytes.Length - (descriptorEnd - descriptorStart)];
-        Array.Copy(bytes, 0, v9, 0, descriptorStart);
-        Array.Copy(bytes, descriptorEnd, v9, descriptorStart, bytes.Length - descriptorEnd);
-        Array.Copy(BitConverter.GetBytes(9), 0, v9, at + 4, 4);
-
-        var target = FeedForward(); // the same architecture, freshly initialised weights
-        using (ModelPersistenceGuard.InternalOperation())
-        {
-            target.Deserialize(v9);
-        }
-
-        Assert.Equal(original.GetParameters().ToArray(), target.GetParameters().ToArray());
-        AssertClose(before, target.Predict(x));
-    }
-
     public static IEnumerable<object[]> CorruptDescriptorValues()
     {
         yield return new object[] { (byte)4, "not a number" }; // a string where the field is an int

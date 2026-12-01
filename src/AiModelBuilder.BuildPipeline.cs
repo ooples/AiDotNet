@@ -673,12 +673,37 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 T epochLossSum = numOps.Zero;
                 int batchCount = 0;
 
+                // A frozen sequential teacher with sparse targets runs over many batches at once, layer by layer; the
+                // batches then train in order on their slices of the targets (see TryLayerMajorTeacherTargets).
+                (Tensor<T> TopProbs, Tensor<int> TopIndices, DistillationLossAdapter<T> Adapter, int TargetClasses)? layerMajor = null;
+                int layerMajorStart = 0, layerMajorRows = 0;
+                try
+                {
                 for (int start = 0; start < rows; start += batchSize)
                 {
                     int count = Math.Min(batchSize, rows - start);
                     Tensor<T> inputBatch = SliceLeadingBatch(engine, studentInputs, start, count);
+                    if (validatedKd.TeacherForward is null && start >= layerMajorStart + layerMajorRows)
+                    {
+                        if (layerMajor is { } spent)
+                        {
+                            spent.TopProbs.Dispose();
+                            spent.TopIndices.Dispose();
+                            layerMajor = null;
+                        }
+                        int groupRows = Math.Min(rows - start, LayerMajorGroupBatches * batchSize);
+                        int groupStart = start;
+                        layerMajor = TryLayerMajorTeacherTargets(
+                            validatedKd.TeacherModel, validatedKd.FreezeTeacher, allowSparsePreExtraction, AdapterForClasses,
+                            () => SliceLeadingBatch(engine, studentInputs, groupStart, groupRows),
+                            batchSize, StudentOutputClasses(nnStudent));
+                        layerMajorStart = start;
+                        layerMajorRows = layerMajor is null ? rows - start : groupRows;
+                    }
                     var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) =
-                        ExecuteTeacherForDistillationBatch(
+                        layerMajor is { } lm
+                        ? SliceLayerMajorTargets(lm, start - layerMajorStart, count)
+                        : ExecuteTeacherForDistillationBatch(
                             teacherForward,
                             scopedTeacherForward,
                             teacherUsesCompiledPlan,
@@ -686,7 +711,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             inputBatch,
                             validatedKd.FreezeTeacher,
                             allowSparsePreExtraction,
-                            ref teacherWarmedUp);
+                            ref teacherWarmedUp,
+                            StudentOutputClasses(nnStudent));
 
                     try
                     {
@@ -756,6 +782,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     optimizerSteps++;
                     if (monitorEveryNSteps > 0 && optimizerSteps % monitorEveryNSteps == 0)
                         ReportInterval(epoch);
+                }
+                }
+                finally
+                {
+                    if (layerMajor is { } last)
+                    {
+                        last.TopProbs.Dispose();
+                        last.TopIndices.Dispose();
+                    }
                 }
 
                 if (reportEpochLoss)
@@ -2945,7 +2980,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // the in-memory path, so everything after this sees the adapted network.
         await ApplyConfiguredLoRAAdaptersAsync(() => PeekStreamingLoRAWarmupSampleAsync(
             (streamingLoader as Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>)?.InnerLoader ?? streamingLoader,
-            cancellationToken));
+            cancellationToken)).ConfigureAwait(false);
 
         var (mixedPrecisionEngaged, mixedPrecisionStatus) = ConfigureStreamingMixedPrecision();
 
@@ -3046,7 +3081,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 rawLoader,
                 distBackend,
                 distCoordinator,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
             ConfigureStochasticStreams(distBackend, streamingOptions?.Seed);
 
             if (gradientModelDistributed && distBackend is not null)
@@ -3057,30 +3092,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // The pending update of a model the loop steps itself (anything that is not a tape-trained network).
             var gradientStepState = new StreamingGradientStepState(numOps.Zero);
 
-            // Knowledge distillation replaces the ordinary step: each sample is trained against the teacher.
-            Func<TInput[], TOutput[], T>? distillationStep = CreateStreamingDistillationStep();
-
-            // Start a training-monitor session for this streaming run (the streaming path did not
-            // previously open one, so the configured monitor never received per-epoch metrics).
+            // Opened inside the guarded try below (with distillation setup and OnTrainBegin) so any setup failure
+            // still closes opened sessions cleanly in finally without firing orphan OnTrainEnd callbacks.
             string? streamingMonitorSessionId = null;
-            if (_trainingMonitor is not null)
-            {
-                streamingMonitorSessionId = _trainingMonitor.StartSession(
-                    sessionName: $"streaming-training-{_model.GetType().Name}",
-                    metadata: new Dictionary<string, object>
-                    {
-                        ["model_type"] = _model.GetType().Name,
-                        ["optimizer_type"] = _optimizer?.GetType().Name ?? "none",
-                        ["start_time"] = DateTime.UtcNow
-                    });
-            }
+            KnowledgeDistillation.DistillationTrainingMetrics<T>? streamingDistillationMetrics = null;
+            Func<TInput[], TOutput[], T>? distillationStep = null;
+            Action? endStreamingDistillationSession = null;
 
             // Per-epoch callback + abort-tracking state for the streaming loop.
             var streamingStart = DateTime.UtcNow;
             int streamingLastEpoch = 0;
             T streamingLastLoss = numOps.Zero;
 
-            // Step-level state (ConfigureStreamingTraining). A "step" is one optimizer update (across
+            // Step-level state (StreamingTrainingOptions from ConfigureDataLoader). A "step" is one optimizer update (across
             // GradientAccumulationSteps micro-batches). The sample cursor (epoch, samples-in-epoch) plus
             // the seeded shuffle make a resumed run consume the exact untrained samples even across world-size changes.
             long globalStep = 0;
@@ -3185,7 +3209,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 if (!rawLoader.IsLoaded)
                 {
-                    await rawLoader.LoadAsync(cancellationToken);
+                    await rawLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
                 }
 
                 var (resolvedFitSeed, resolvedFitBatchSize) = ResolveStreamingPipelineFitPlan(
@@ -3206,7 +3230,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 try
                 {
-                    await foreach (var (fitInputs, fitOutputs) in rawLoader.GetBatchesAsync(shuffle: true, seed: resolvedFitSeed, cancellationToken: cancellationToken))
+                    await foreach (var (fitInputs, fitOutputs) in rawLoader.GetBatchesAsync(shuffle: true, seed: resolvedFitSeed, cancellationToken: cancellationToken).ConfigureAwait(false))
                     {
                         if (fitInputs.Length == 0) continue;
                         FitStreamingPipelines(fitInputs, fitOutputs);
@@ -3236,21 +3260,66 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 (IStreamingDataLoader<T, TInput, TOutput>?)distLoader ?? rawLoader;
             if (!activeLoader.IsLoaded)
             {
-                await activeLoader.LoadAsync(cancellationToken);
+                await activeLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            InvokeTrainingCallbacksBegin(epochs);
-
-            // Step-level monitor reporting (MonitorEveryNSteps). Defaults apply when no streaming options were set.
-            var (stepReporter, restoreGradNormFlag) = CreateStreamingStepReporter(
-                streamingOptions, streamingMonitorSessionId, rawLoader, distBackend is not null,
-                gradientAccumulationSteps, epochs, globalStep);
+            int monitorEpochs = ResolveStreamingMonitorEpochCount(
+                rawLoader,
+                distBackend is not null,
+                gradientAccumulationSteps,
+                epochs,
+                streamingOptions,
+                startEpoch,
+                cursorSamplesInEpoch,
+                globalStep);
+            TrainingMonitoring.StreamingStepMonitorReporter<T>? stepReporter = null;
+            Action? restoreGradNormFlag = null;
+            bool callbacksBegun = false;
             long monitorSamplesSeen = 0L;
 
-            // #1790: guarantee OnTrainEnd fires (and the monitor session closes) even if the streaming loop
-            // throws — the "always called" contract, symmetric with the non-streaming path.
+            // #1790: guarantee OnTrainEnd fires once OnTrainBegin has succeeded (and the monitor/distillation sessions
+            // close even when setup throws before the loop) — symmetric with the non-streaming path.
             try
             {
+                if (_trainingMonitor is not null)
+                {
+                    streamingMonitorSessionId = _trainingMonitor.StartSession(
+                        sessionName: $"streaming-training-{_model.GetType().Name}",
+                        metadata: new Dictionary<string, object>
+                        {
+                            ["model_type"] = _model.GetType().Name,
+                            ["optimizer_type"] = _optimizer?.GetType().Name ?? "none",
+                            ["start_time"] = DateTime.UtcNow
+                        });
+                }
+
+                bool streamingDistillationRequested = _knowledgeDistillationOptions is not null || _configuredDistillationStrategy is not null;
+                bool streamingMonitorOrCallbacksActive = (_trainingMonitor is not null && streamingMonitorSessionId is not null)
+                    || _trainingCallbacks.Count > 0;
+                if (streamingDistillationRequested && streamingMonitorOrCallbacksActive)
+                {
+                    streamingDistillationMetrics = new KnowledgeDistillation.DistillationTrainingMetrics<T>(AiDotNetEngine.Current);
+                }
+
+                distillationStep = CreateStreamingDistillationStep(
+                    streamingDistillationMetrics,
+                    out endStreamingDistillationSession);
+
+                InvokeTrainingCallbacksBegin(monitorEpochs);
+                callbacksBegun = true;
+
+                // Step-level monitor reporting (MonitorEveryNSteps). Defaults apply when no streaming options were set.
+                (stepReporter, restoreGradNormFlag) = CreateStreamingStepReporter(
+                    streamingOptions,
+                    streamingMonitorSessionId,
+                    rawLoader,
+                    distBackend is not null,
+                    gradientAccumulationSteps,
+                    monitorEpochs,
+                    globalStep,
+                    streamingDistillationMetrics is not null ? () => streamingDistillationMetrics.TakeInterval() : null,
+                    startEpoch,
+                    cursorSamplesInEpoch);
                 // Train for the specified number of epochs
                 for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
                 {
@@ -3283,7 +3352,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // batch in a single optimizer step. So we now stack each batch's
                     // samples along a new leading batch dim and call _model.Train
                     // ONCE per batch.
-                    await foreach (var (inputs, outputs) in activeLoader.GetBatchesAsync(shuffle: true, seed: epochSeed, cancellationToken: cancellationToken))
+                    await foreach (var (inputs, outputs) in activeLoader.GetBatchesAsync(shuffle: true, seed: epochSeed, cancellationToken: cancellationToken).ConfigureAwait(false))
                     {
                         batchInEpoch++;
                         T stepLoss = streamingLastLoss;
@@ -3573,7 +3642,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             CurrentStreamingLearningRate(),
                             stepReporter.TotalSteps,
                             epoch + 1,
-                            epochs,
+                            monitorEpochs,
                             stepUpdates);
                         T runningEpochLoss = epochBatches > 0
                             ? numOps.Divide(epochLoss, numOps.FromDouble(epochBatches))
@@ -3583,7 +3652,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             && globalStep % streamingOptions.ValidateEveryNSteps == 0)
                         {
                             lastValidationLoss = await EvaluateStreamingValidationAsync(
-                                streamingOptions, globalStep, streamingMonitorSessionId);
+                                streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
                             hasValidationLoss = true;
                         }
 
@@ -3647,7 +3716,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 distCoordinator,
                                 gradientAccumulationSteps,
                                 activeFitSeed,
-                                activeFitBatchSize);
+                                activeFitBatchSize).ConfigureAwait(false);
                         if (globalStep > stepBeforeFlush)
                         {
                             stepReporter?.OnStep(
@@ -3658,7 +3727,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 CurrentStreamingLearningRate(),
                                 stepReporter.TotalSteps,
                                 epoch + 1,
-                                epochs);
+                                monitorEpochs);
                         }
                         cursorEpoch = epoch;
                         cursorBatchInEpoch = batchInEpoch;
@@ -3679,7 +3748,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             && globalStep % streamingOptions.ValidateEveryNSteps == 0)
                         {
                             lastValidationLoss = await EvaluateStreamingValidationAsync(
-                                streamingOptions, globalStep, streamingMonitorSessionId);
+                                streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
                             hasValidationLoss = true;
                         }
 
@@ -3726,19 +3795,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         : numOps.Zero;
                     streamingLastEpoch = epoch;
                     streamingLastLoss = avgEpochLoss;
-                    stepReporter?.OnEpochEnd(globalStep, epoch + 1, epochs);
+                    _knowledgeDistillationOptions?.OnEpochComplete?.Invoke(epoch, avgEpochLoss);
+                    stepReporter?.OnEpochEnd(globalStep, epoch + 1, monitorEpochs);
 
                     // Stream this epoch's metrics to the monitor, invoke user callbacks, and evaluate
                     // the abort signals (callback veto / cancellation / monitor issue).
                     bool continueTraining = InvokeTrainingEpoch(
                         epoch,
-                        epochs,
+                        monitorEpochs,
                         avgEpochLoss,
                         streamingMonitorSessionId,
                         DateTime.UtcNow - streamingStart,
                         cancellationToken,
                         out var epochStopReason,
-                        stepProgressReported: stepReporter is not null);
+                        stepProgressReported: stepReporter is not null,
+                        extraMetrics: streamingDistillationMetrics?.TakeEpoch());
                     if (SynchronizeDistributedStopSignal(distBackend, !continueTraining))
                     {
                         streamingEarlyStopTriggered = true;
@@ -3766,7 +3837,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && (streamingOptions.ValidateEveryNSteps == 0 || globalStep % streamingOptions.ValidateEveryNSteps != 0))
                 {
                     lastValidationLoss = await EvaluateStreamingValidationAsync(
-                        streamingOptions, globalStep, streamingMonitorSessionId);
+                        streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
                     hasValidationLoss = true;
                 }
 
@@ -3796,13 +3867,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             finally
             {
+                endStreamingDistillationSession?.Invoke();
                 restoreGradNormFlag?.Invoke();
 
-                // Notify callbacks that training has ended, then close the monitor session — always, even on
-                // throw. Isolate the two so a throwing OnTrainEnd callback can't leak the monitor session.
+                // Notify callbacks that training has ended once OnTrainBegin succeeded, then close the monitor
+                // session — always, even on throw. Isolate the two so a throwing OnTrainEnd can't leak the session.
                 try
                 {
-                    InvokeTrainingCallbacksEnd(streamingLastEpoch, epochs, streamingLastLoss, DateTime.UtcNow - streamingStart);
+                    if (callbacksBegun)
+                    {
+                        InvokeTrainingCallbacksEnd(streamingLastEpoch, monitorEpochs, streamingLastLoss, DateTime.UtcNow - streamingStart);
+                    }
                 }
                 finally
                 {
@@ -3817,7 +3892,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // the stream-trained model exactly as they run after the in-memory fit.
             if (HasConfiguredPostTrainingStage)
             {
-                _model = await RunConfiguredPostTrainingStagesAsync(_model, cancellationToken)
+                _model = await RunConfiguredPostTrainingStagesAsync(_model, cancellationToken).ConfigureAwait(false)
                     ?? throw new InvalidOperationException("A post-training stage returned no model.");
             }
 
@@ -4200,7 +4275,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var allOutputs = new List<TOutput>();
 
         // Collect all batches asynchronously
-        await foreach (var (inputs, outputs) in streamingLoader.GetBatchesAsync(shuffle: false))
+        await foreach (var (inputs, outputs) in streamingLoader.GetBatchesAsync(shuffle: false).ConfigureAwait(false))
         {
             foreach (var input in inputs)
             {
@@ -4633,7 +4708,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     autoMLXVal,
                     autoMLYVal,
                     _autoMLModel.TimeLimit,
-                    CancellationToken.None);
+                    CancellationToken.None).ConfigureAwait(false);
             }
             finally
             {
@@ -4775,7 +4850,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // LORA ADAPTATION (if configured)
         // Apply LoRA adapters to neural network layers for parameter-efficient fine-tuning. The streaming path
         // calls the same helper with a sample peeked from its loader.
-        await ApplyConfiguredLoRAAdaptersAsync(() => Task.FromResult(TrySliceFirstSampleForLoRAWarmup(x)));
+        await ApplyConfiguredLoRAAdaptersAsync(() => Task.FromResult(TrySliceFirstSampleForLoRAWarmup(x))).ConfigureAwait(false);
 
 
         // Wrap model and optimizer for distributed training if configured

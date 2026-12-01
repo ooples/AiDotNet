@@ -117,7 +117,7 @@ public partial class MT3<T> : AudioNeuralNetworkBase<T>, IMusicTranscriber<T>
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("mt3", "mt3.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("mt3", "mt3.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.VocabSize);

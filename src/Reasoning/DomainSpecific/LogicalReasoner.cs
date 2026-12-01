@@ -194,7 +194,7 @@ public class LogicalReasoner<T> : IDomainReasoner<T>
             : _cotStrategy;
 
         // Solve
-        var result = await strategy.ReasonAsync(enhancedProblem, config, cancellationToken);
+        var result = await strategy.ReasonAsync(enhancedProblem, config, cancellationToken).ConfigureAwait(false);
 
         // Check for contradictions
         if (result.Success && result.ReasoningChain != null && _contradictionDetector != null)
@@ -202,7 +202,7 @@ public class LogicalReasoner<T> : IDomainReasoner<T>
             var contradictions = await _contradictionDetector.DetectContradictionsAsync(
                 result.ReasoningChain,
                 cancellationToken
-            );
+            ).ConfigureAwait(false);
 
             if (contradictions.Count > 0)
             {
@@ -241,7 +241,7 @@ Solve this puzzle systematically:
 Show your reasoning clearly at each step:";
 
         // Use Tree-of-Thoughts for puzzle solving (explore multiple paths)
-        return await _totStrategy.ReasonAsync(prompt, config, cancellationToken);
+        return await _totStrategy.ReasonAsync(prompt, config, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -276,7 +276,7 @@ Evaluate this argument:
 
 Provide a detailed logical analysis:";
 
-        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken);
+        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -315,7 +315,7 @@ For each fallacy found:
 
 Provide your analysis:";
 
-        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken);
+        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -349,7 +349,7 @@ Construct a formal proof:
 
 Provide a rigorous proof:";
 
-        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken);
+        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -386,7 +386,7 @@ Analyze:
 
 Provide your analysis:";
 
-        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken);
+        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken).ConfigureAwait(false);
     }
 
     private string BuildLogicalPrompt(string problem, string logicType)

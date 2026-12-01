@@ -86,14 +86,14 @@ public sealed class BayesianOptimizationAutoML<T, TInput, TOutput> : BuiltInSupe
                     break;
                 }
 
-                var parameters = await SuggestNextTrialAsync();
+                var parameters = await SuggestNextTrialAsync().ConfigureAwait(false);
 
                 if (!parameters.TryGetValue(ModelTypeKey, out var modelTypeObj) || modelTypeObj is not Type modelType)
                 {
                     throw new InvalidOperationException("AutoML trial parameters must include a ModelType entry.");
                 }
 
-                _ = await ExecuteTrialAsync(modelType, parameters, inputs, targets, validationInputs, validationTargets, cancellationToken);
+                _ = await ExecuteTrialAsync(modelType, parameters, inputs, targets, validationInputs, validationTargets, cancellationToken).ConfigureAwait(false);
                 trialCount++;
             }
 
@@ -102,7 +102,7 @@ public sealed class BayesianOptimizationAutoML<T, TInput, TOutput> : BuiltInSupe
                 throw new InvalidOperationException("AutoML failed to find a valid model configuration within the given budget.");
             }
 
-            await TrySelectEnsembleAsBestAsync(inputs, targets, validationInputs, validationTargets, deadline, cancellationToken);
+            await TrySelectEnsembleAsBestAsync(inputs, targets, validationInputs, validationTargets, deadline, cancellationToken).ConfigureAwait(false);
 
             Status = AutoMLStatus.Completed;
             return BestModel;

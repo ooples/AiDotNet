@@ -291,7 +291,7 @@ internal class TrainingDataCollector<T>
 
         var json = JsonConvert.SerializeObject(_samples, settings);
         File.WriteAllText(filePath, json);  // net462 compatible
-        await Task.CompletedTask;  // Maintain async signature
+        await Task.CompletedTask.ConfigureAwait(false);  // Maintain async signature
     }
 
     /// <summary>
@@ -311,7 +311,7 @@ internal class TrainingDataCollector<T>
             _samples.AddRange(samples);
         }
 
-        await Task.CompletedTask;  // Maintain async signature
+        await Task.CompletedTask.ConfigureAwait(false);  // Maintain async signature
     }
 
     /// <summary>
@@ -325,9 +325,9 @@ internal class TrainingDataCollector<T>
 
         var (train, validation, test) = SplitData();
 
-        await SaveSplitAsync(Path.Combine(outputDirectory, "train.json"), train, cancellationToken);
-        await SaveSplitAsync(Path.Combine(outputDirectory, "validation.json"), validation, cancellationToken);
-        await SaveSplitAsync(Path.Combine(outputDirectory, "test.json"), test, cancellationToken);
+        await SaveSplitAsync(Path.Combine(outputDirectory, "train.json"), train, cancellationToken).ConfigureAwait(false);
+        await SaveSplitAsync(Path.Combine(outputDirectory, "validation.json"), validation, cancellationToken).ConfigureAwait(false);
+        await SaveSplitAsync(Path.Combine(outputDirectory, "test.json"), test, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task SaveSplitAsync(
@@ -342,7 +342,7 @@ internal class TrainingDataCollector<T>
 
         var json = JsonConvert.SerializeObject(samples, settings);
         File.WriteAllText(filePath, json);  // net462 compatible
-        await Task.CompletedTask;  // Maintain async signature
+        await Task.CompletedTask.ConfigureAwait(false);  // Maintain async signature
     }
 
     private DataStatistics<T> CalculateStatistics()

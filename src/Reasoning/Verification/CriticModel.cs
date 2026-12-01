@@ -70,7 +70,7 @@ internal class CriticModel<T> : ICriticModel<T>
         string prompt = BuildCritiquePrompt(step, context);
 
         // Get critique from LLM
-        string response = await _chatModel.GenerateResponseAsync(prompt);
+        string response = await _chatModel.GenerateResponseAsync(prompt).ConfigureAwait(false);
 
         // Parse the critique
         return ParseCritique(response);
@@ -88,7 +88,7 @@ internal class CriticModel<T> : ICriticModel<T>
         string prompt = BuildChainCritiquePrompt(chain);
 
         // Get critique from LLM
-        string response = await _chatModel.GenerateResponseAsync(prompt);
+        string response = await _chatModel.GenerateResponseAsync(prompt).ConfigureAwait(false);
 
         // Parse the critique
         return ParseCritique(response);

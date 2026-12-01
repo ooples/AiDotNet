@@ -12,7 +12,7 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet;
 
 /// <summary>
-/// Step-level streaming training support (<see cref="ConfigureStreamingTraining"/>): distributed coordinator lifecycle,
+/// Step-level streaming training support (<see cref="ConfigureDataLoader(IStreamingDataLoader{T, TInput, TOutput}, StreamingTrainingOptions{T, TInput, TOutput})"/>): distributed coordinator lifecycle,
 /// lazy-layer shape synchronization, gradient accumulation, coordinated Rank-0 auto-checkpointing, cross-world-size
 /// checkpoint resume, and synchronized held-out validation.
 /// </summary>
@@ -284,10 +284,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 if (!rawLoader.IsLoaded)
                 {
-                    await rawLoader.LoadAsync(cancellationToken);
+                    await rawLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                await foreach (var (peekInputs, _) in rawLoader.GetBatchesAsync(shuffle: false, cancellationToken: cancellationToken))
+                await foreach (var (peekInputs, _) in rawLoader.GetBatchesAsync(shuffle: false, cancellationToken: cancellationToken).ConfigureAwait(false))
                 {
                     if (peekInputs.Length == 0)
                     {
@@ -329,10 +329,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 if (!rawLoader.IsLoaded)
                 {
-                    await rawLoader.LoadAsync(cancellationToken);
+                    await rawLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                await foreach (var (peekInputs, _) in rawLoader.GetBatchesAsync(shuffle: false, cancellationToken: cancellationToken))
+                await foreach (var (peekInputs, _) in rawLoader.GetBatchesAsync(shuffle: false, cancellationToken: cancellationToken).ConfigureAwait(false))
                 {
                     if (peekInputs.Length == 0)
                     {
@@ -1387,16 +1387,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// A distributed resume hands every rank the optimizer payload as one array, which cannot carry a fused-plan state
-    /// stored beside it (a state over the in-payload limit). Fail with the reason rather than resume without the moments.
+    /// A distributed resume hands every rank the optimizer payload as one array, which cannot carry optimizer state
+    /// blocks stored beside it (fused-plan or moment state over the in-payload limit). Fail with the reason rather than resume without the moments.
     /// </summary>
     private static void RejectOutOfBandFusedStateForDistributedResume(Checkpoint<T, TInput, TOutput> checkpoint)
     {
-        if (checkpoint.OutOfBandFusedOptimizerState is not null)
+        if (checkpoint.OutOfBandOptimizerBlocks is { Count: > 0 })
         {
             throw new NotSupportedException(
-                $"Checkpoint '{checkpoint.CheckpointId}' keeps a fused optimizer state of " +
-                $"{checkpoint.OutOfBandFusedOptimizerState.Length:N0} bytes in its own file, which a distributed resume " +
+                $"Checkpoint '{checkpoint.CheckpointId}' keeps optimizer state of " +
+                $"{checkpoint.OutOfBandOptimizerBytes:N0} bytes in its own file, which a distributed resume " +
                 "cannot yet send to every rank. Resume it on a single process.");
         }
     }
@@ -1520,7 +1520,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             && globalStep % streamingOptions.ValidateEveryNSteps == 0)
         {
             lastValidationLoss = await EvaluateStreamingValidationAsync(
-                streamingOptions, globalStep, streamingMonitorSessionId);
+                streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
             hasValidationLoss = true;
         }
 
@@ -1666,7 +1666,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (!loader.IsLoaded)
         {
-            await loader.LoadAsync();
+            await loader.LoadAsync().ConfigureAwait(false);
         }
 
         var batchLosses = new List<T>();
@@ -1675,7 +1675,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         long localSampleCount = 0L;
         try
         {
-            await foreach (var (inputs, outputs) in loader.GetBatchesAsync(shuffle: false))
+            await foreach (var (inputs, outputs) in loader.GetBatchesAsync(shuffle: false).ConfigureAwait(false))
             {
                 if (options.ValidationMaxBatches is int maxBatches && batches >= maxBatches)
                 {
@@ -1806,6 +1806,52 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ConversionsHelper.ConvertToVector<T, TOutput>(y));
     }
 
+    private static long CeilDivPositive(long numerator, long denominator)
+        => numerator <= 0L ? 0L : ((numerator - 1L) / denominator) + 1L;
+
+    /// <summary>
+    /// Computes the planned epoch count reported to callbacks and the monitor: <paramref name="epochs"/>, or fewer
+    /// when <see cref="StreamingTrainingOptions{T, TInput, TOutput}.MaxSteps"/> ends the run sooner. Resumed runs
+    /// count from the restored cursor (<paramref name="startEpoch"/>, <paramref name="samplesConsumedInStartEpoch"/>,
+    /// and <paramref name="startStep"/>) so total epochs never drop below the epoch being trained after a BatchSize change.
+    /// </summary>
+    private static int ResolveStreamingMonitorEpochCount(
+        IStreamingDataLoader<T, TInput, TOutput> rawLoader,
+        bool distributed,
+        int gradientAccumulationSteps,
+        int epochs,
+        StreamingTrainingOptions<T, TInput, TOutput>? streamingOptions,
+        int startEpoch = 0,
+        long samplesConsumedInStartEpoch = 0L,
+        long startStep = 0L)
+    {
+        if (epochs <= 0 || distributed || streamingOptions?.MaxSteps is not long maxSteps || maxSteps <= 0)
+            return epochs;
+        if (rawLoader.SampleCount <= 0 || rawLoader.BatchSize <= 0)
+            return epochs;
+
+        int clampedStartEpoch = Math.Max(0, startEpoch);
+        if (clampedStartEpoch >= epochs)
+            return epochs;
+
+        long batchSize = rawLoader.BatchSize;
+        long accumulation = Math.Max(1, gradientAccumulationSteps);
+        long StepsForSamples(long samples) => CeilDivPositive(CeilDivPositive(samples, batchSize), accumulation);
+
+        long stepsPerEpoch = Math.Max(1L, StepsForSamples(rawLoader.SampleCount));
+        long remainingSteps = Math.Max(0L, maxSteps - Math.Max(0L, startStep));
+        long leftInStartEpoch = Math.Max(0L, rawLoader.SampleCount - Math.Max(0L, samplesConsumedInStartEpoch));
+        long stepsInStartEpoch = StepsForSamples(leftInStartEpoch);
+        long laterSteps = Math.Max(0L, remainingSteps - stepsInStartEpoch);
+        long laterEpochs = CeilDivPositive(laterSteps, stepsPerEpoch);
+
+        long maxAdditionalEpochs = (long)epochs - 1L - clampedStartEpoch;
+        if (laterEpochs >= maxAdditionalEpochs)
+            return epochs;
+
+        return (int)(clampedStartEpoch + 1L + laterEpochs);
+    }
+
     /// <summary>
     /// Builds the step-level monitor reporter for a streaming run, or null when no monitor session is open or
     /// <see cref="StreamingTrainingOptions{T, TInput, TOutput}.MonitorEveryNSteps"/> is 0. Also returns an action
@@ -1818,7 +1864,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool distributed,
         int gradientAccumulationSteps,
         int epochs,
-        long startStep)
+        long startStep,
+        Func<Dictionary<string, T>>? extraIntervalMetricsSource = null,
+        int startEpoch = 0,
+        long samplesConsumedInStartEpoch = 0L)
     {
         var defaults = streamingOptions ?? new StreamingTrainingOptions<T, TInput, TOutput>();
         if (_trainingMonitor is null || monitorSessionId is null || defaults.MonitorEveryNSteps <= 0)
@@ -1884,9 +1933,36 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         long totalSteps = 0L;
         if (!distributed && rawLoader.SampleCount > 0 && rawLoader.BatchSize > 0)
         {
-            long batchesPerEpoch = (rawLoader.SampleCount + rawLoader.BatchSize - 1) / rawLoader.BatchSize;
-            long stepsPerEpoch = (batchesPerEpoch + gradientAccumulationSteps - 1) / gradientAccumulationSteps;
-            totalSteps = stepsPerEpoch * Math.Max(0, epochs);
+            long batchSize = rawLoader.BatchSize;
+            long accumulation = Math.Max(1, gradientAccumulationSteps);
+            long StepsForSamples(long samples) => CeilDivPositive(CeilDivPositive(samples, batchSize), accumulation);
+
+            long stepsPerEpoch = StepsForSamples(rawLoader.SampleCount);
+            int clampedStartEpoch = Math.Max(0, startEpoch);
+            long baseStep = Math.Max(0L, startStep);
+            if (epochs <= 0)
+            {
+                totalSteps = 0L;
+            }
+            else if (clampedStartEpoch >= epochs)
+            {
+                totalSteps = baseStep;
+            }
+            else
+            {
+                long leftInStartEpoch = Math.Max(0L, rawLoader.SampleCount - Math.Max(0L, samplesConsumedInStartEpoch));
+                long stepsInStartEpoch = StepsForSamples(leftInStartEpoch);
+                long laterFullEpochs = (long)epochs - 1L - clampedStartEpoch;
+                long laterSteps = stepsPerEpoch > 0 && laterFullEpochs > long.MaxValue / stepsPerEpoch
+                    ? long.MaxValue
+                    : stepsPerEpoch * laterFullEpochs;
+                long remainingEpochSteps = stepsInStartEpoch > long.MaxValue - laterSteps
+                    ? long.MaxValue
+                    : stepsInStartEpoch + laterSteps;
+                totalSteps = baseStep > long.MaxValue - remainingEpochSteps
+                    ? long.MaxValue
+                    : baseStep + remainingEpochSteps;
+            }
         }
         if (defaults.MaxSteps is long maxSteps && (totalSteps == 0L || maxSteps < totalSteps))
             totalSteps = maxSteps;
@@ -1899,7 +1975,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             defaults.MonitorResourceIntervalSeconds,
             GradNorm,
             startStep,
-            totalSteps);
+            totalSteps,
+            extraIntervalMetricsSource);
         reporter.TakeResourceBaseline();
         return (reporter, restore);
     }

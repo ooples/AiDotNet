@@ -132,10 +132,23 @@ def prepare(out, archive, local_batch, steps, held_out, seed=None):
     (out / "fixture.json").write_text(json.dumps(fixture), encoding="utf8")
 
 
+def read_records(out, split):
+    """The split's raw records: one row of RECORD bytes (label, then the CHW image) per image."""
+    return np.fromfile(out / f"{split}.bin", dtype=np.uint8).reshape(-1, RECORD)
+
+
+def record_labels(records):
+    return torch.tensor(records[:, 0].copy(), dtype=torch.long)
+
+
 def dataset(out, split):
-    records = np.fromfile(out / f"{split}.bin", dtype=np.uint8).reshape(-1, RECORD)
-    return (torch.tensor(records[:, 1:].copy()).float().reshape(-1, 3, 32, 32) / 255.0,
-            torch.tensor(records[:, 0].copy(), dtype=torch.long))
+    records = read_records(out, split)
+    return (torch.tensor(records[:, 1:].copy()).float().reshape(-1, 3, 32, 32) / 255.0, record_labels(records))
+
+
+def labels_only(out, split):
+    """The split's labels, without decoding its images."""
+    return record_labels(read_records(out, split))
 
 
 TRAJECTORY_ENVELOPE = 2.0
@@ -612,7 +625,7 @@ def seed_list(value):
 
 def held_out_scores(out, name):
     """Per rank: cross-entropy and accuracy of the trained model (its own BN statistics) on the held-out set."""
-    _, labels = dataset(out, "test")
+    labels = labels_only(out, "test")
     scores = []
     for rank in range(2):
         flat = torch.from_numpy(np.fromfile(out / f"{name}-{rank}-logits.f32", dtype="<f4"))
@@ -652,7 +665,7 @@ def quality(root, archive, dll, seeds, local_batch, steps, held_out):
     failures = {}
     if not mean["aidotnet"] >= mean["torch"] - spread:
         failures["held_out_accuracy"] = (f"AiDotNet's mean held-out accuracy {mean['aidotnet']:.4f} is below PyTorch's "
-                                         f"{mean['torch']:.4f} less its seed spread {spread:.4f}.")
+                                         f"{mean['torch']:.4f} minus its seed spread {spread:.4f}.")
     receipt = dict(qualified=not failures, failed_gates=failures, dataset_source=SOURCE,
                    dataset_archive_sha256=base["ArchiveSha256"], benchmark_sha256=pinned_hashes[0],
                    aidotnet_sha256=pinned_hashes[1], tensors_sha256=pinned_hashes[2], torchvision_model="resnet18", torch_version=torch.__version__,

@@ -18,7 +18,7 @@ internal static class PointCloudTextParser
             throw new FileNotFoundException("Point cloud file not found.", path);
         }
 
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(path, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(path, cancellationToken).ConfigureAwait(false);
         var rows = new List<double[]>(lines.Length);
 
         foreach (string line in lines)

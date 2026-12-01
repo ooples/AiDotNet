@@ -259,7 +259,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
         }
 
-        await CalculateFeatureImportancesAsync(x.Columns);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -267,7 +267,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        var distributions = await PredictDistributionsAsync(input);
+        var distributions = await PredictDistributionsAsync(input).ConfigureAwait(false);
         if (distributions.Length == 0)
         {
             return new Vector<T>(0);
@@ -313,7 +313,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
                 return treePreds;
             }));
 
-        var allTreePredictions = await ParallelProcessingHelper.ProcessTasksInParallel(treePredictionTasks);
+        var allTreePredictions = await ParallelProcessingHelper.ProcessTasksInParallel(treePredictionTasks).ConfigureAwait(false);
 
         T lr = NumOps.FromDouble(_options.LearningRate);
         foreach (var treePreds in allTreePredictions)
@@ -343,7 +343,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <returns>Matrix where each row is a sample and each column is a quantile.</returns>
     public async Task<Matrix<T>> PredictQuantilesAsync(Matrix<T> input, Vector<double> quantiles)
     {
-        var distributions = await PredictDistributionsAsync(input);
+        var distributions = await PredictDistributionsAsync(input).ConfigureAwait(false);
         var result = new Matrix<T>(input.Rows, quantiles.Length);
 
         for (int i = 0; i < input.Rows; i++)
@@ -368,7 +368,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         double alpha = 1 - confidenceLevel;
         var quantiles = new Vector<double>(new[] { alpha / 2, 1 - alpha / 2 });
 
-        var quantileMatrix = await PredictQuantilesAsync(input, quantiles);
+        var quantileMatrix = await PredictQuantilesAsync(input, quantiles).ConfigureAwait(false);
 
         if (input.Rows == 0)
         {
@@ -640,7 +640,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
                 return Vector<T>.Concatenate(new[] { fi.GetSubVector(0, copyCount), new Vector<T>(featureCount - copyCount) });
             })));
 
-        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(importanceTasks);
+        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(importanceTasks).ConfigureAwait(false);
 
         foreach (var ti in allImportances)
         {

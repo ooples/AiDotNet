@@ -128,7 +128,7 @@ public partial class Zipformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("zipformer", $"zipformer_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("zipformer", $"zipformer_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.VocabSize);

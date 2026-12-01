@@ -1,0 +1,13 @@
+is_global = true
+
+# CA2007: every await in the AiDotNet library must say ConfigureAwait(false).
+#
+# The synchronous facade (AiModelBuilder.Build and friends) runs BuildAsync and blocks on it. If an
+# await inside captured the caller's synchronization context (WinForms, WPF, classic ASP.NET), its
+# continuation would be posted to the thread that is blocked waiting for it and the build would
+# deadlock. SyncBuildSynchronizationContextTests pins the behaviour; this rule keeps new awaits from
+# reintroducing the capture.
+#
+# Included only by src/AiDotNet.csproj: the ASP.NET and Blazor apps under src/ (Serving, Dashboard,
+# Playground) are application code, where resuming on the request or UI context is intended.
+dotnet_diagnostic.CA2007.severity = error

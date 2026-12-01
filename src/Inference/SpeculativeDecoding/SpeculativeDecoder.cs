@@ -169,7 +169,7 @@ internal class SpeculativeDecoder<T>
             Array.Copy(draft.Tokens.ToArray(), 0, verifyBuffer, tokens.Count, draft.NumTokens);
             var verifyTokens = Vector<int>.Wrap(verifyBuffer);
 
-            var targetProbs = await Task.Run(() => _targetForward(verifyTokens), cancellationToken);
+            var targetProbs = await Task.Run(() => _targetForward(verifyTokens), cancellationToken).ConfigureAwait(false);
 
             _totalVerificationCalls++;
 

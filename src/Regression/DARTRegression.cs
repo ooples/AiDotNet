@@ -181,7 +181,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
             }
         }
 
-        await CalculateFeatureImportancesAsync(x.Columns);
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -206,7 +206,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        return await Task.Run(() => Predict(input));
+        return await Task.Run(() => Predict(input)).ConfigureAwait(false);
     }
 
     /// <summary>

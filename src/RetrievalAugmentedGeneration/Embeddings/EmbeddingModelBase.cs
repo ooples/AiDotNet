@@ -106,7 +106,7 @@ public abstract class EmbeddingModelBase<T> : IEmbeddingModel<T>, IDisposable
             ValidateText(text);
         }
 
-        return await EmbedBatchCoreAsync(textList);
+        return await EmbedBatchCoreAsync(textList).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -173,7 +173,7 @@ public abstract class EmbeddingModelBase<T> : IEmbeddingModel<T>, IDisposable
         var embeddings = new List<Vector<T>>();
         foreach (var text in texts)
         {
-            embeddings.Add(await EmbedAsync(text));
+            embeddings.Add(await EmbedAsync(text).ConfigureAwait(false));
         }
 
         return CreateMatrixFromVectors(embeddings);

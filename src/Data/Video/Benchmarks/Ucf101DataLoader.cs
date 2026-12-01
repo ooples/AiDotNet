@@ -71,7 +71,7 @@ public class Ucf101DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         LoadedFeatures = new Tensor<T>(featuresData, new[] { totalSamples, _featureSize });
         LoadedLabels = new Tensor<int>(labelsData, new[] { totalSamples, NumClasses }).Cast<T>();
         InitializeIndices(totalSamples);
-        await Task.CompletedTask;
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     /// <inheritdoc />

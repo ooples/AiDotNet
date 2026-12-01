@@ -593,7 +593,7 @@ public abstract class GraphDataLoaderBase<T> : DataLoaderBase<T>, IGraphDataLoad
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         int graphIdx = iterationIndices[startIdx + i];
-                        await channel.Writer.WriteAsync(LoadedGraphs[graphIdx], cancellationToken);
+                        await channel.Writer.WriteAsync(LoadedGraphs[graphIdx], cancellationToken).ConfigureAwait(false);
                     }
                 }
             }
@@ -604,7 +604,7 @@ public abstract class GraphDataLoaderBase<T> : DataLoaderBase<T>, IGraphDataLoad
         }, cancellationToken);
 
         // Consume graphs (net471 compatible - no ReadAllAsync)
-        while (await channel.Reader.WaitToReadAsync(cancellationToken))
+        while (await channel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
             while (channel.Reader.TryRead(out var graph))
             {
@@ -613,7 +613,7 @@ public abstract class GraphDataLoaderBase<T> : DataLoaderBase<T>, IGraphDataLoad
         }
 
         // Ensure producer task completed without errors
-        await producerTask;
+        await producerTask.ConfigureAwait(false);
     }
 
     #endregion

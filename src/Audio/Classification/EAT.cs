@@ -141,7 +141,7 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         if (string.IsNullOrEmpty(modelPath))
         {
             var downloader = new OnnxModelDownloader();
-            modelPath = await downloader.DownloadAsync("eat", "eat_audioset.onnx", progress: progress, cancellationToken);
+            modelPath = await downloader.DownloadAsync("eat", "eat_audioset.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = modelPath;
         }
         var architecture = new NeuralNetworkArchitecture<T>(inputFeatures: options.EmbeddingDim, outputSize: (options.CustomLabels ?? AudioSetLabels).Length);

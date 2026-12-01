@@ -117,7 +117,7 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("spiking_fullsubnet", "spiking_fullsubnet.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("spiking_fullsubnet", "spiking_fullsubnet.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins);

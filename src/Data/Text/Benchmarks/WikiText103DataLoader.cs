@@ -85,8 +85,8 @@ public class WikiText103DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
         Geometry.DatasetSplit split,
         CancellationToken cancellationToken = default)
     {
-        string filePath = await EnsureSplitFileAsync(SplitFileName(split), cancellationToken);
-        return await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken);
+        string filePath = await EnsureSplitFileAsync(SplitFileName(split), cancellationToken).ConfigureAwait(false);
+        return await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<string> EnsureSplitFileAsync(string splitFile, CancellationToken cancellationToken)
@@ -98,7 +98,7 @@ public class WikiText103DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
             try
             {
                 await DatasetDownloader.DownloadAndExtractZipAsync(
-                    DownloadUrl, _dataPath, cancellationToken);
+                    DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -128,8 +128,8 @@ public class WikiText103DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
     /// <inheritdoc/>
     protected override async Task LoadDataCoreAsync(CancellationToken cancellationToken)
     {
-        string filePath = await EnsureSplitFileAsync(SplitFileName(_options.Split), cancellationToken);
-        string text = await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken);
+        string filePath = await EnsureSplitFileAsync(SplitFileName(_options.Split), cancellationToken).ConfigureAwait(false);
+        string text = await FilePolyfill.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
 
         // Tokenize entire text
         var tokens = TextLoaderHelper.Tokenize(text);

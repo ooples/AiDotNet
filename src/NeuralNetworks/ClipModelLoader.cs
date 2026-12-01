@@ -186,7 +186,7 @@ public static class ClipModelLoader
 
             if (!File.Exists(localPath))
             {
-                await DownloadFileAsync(modelId, fileName, localPath, cancellationToken);
+                await DownloadFileAsync(modelId, fileName, localPath, cancellationToken).ConfigureAwait(false);
             }
 
             fileIndex++;
@@ -484,13 +484,13 @@ public static class ClipModelLoader
         try
         {
             // Use streaming to handle large files without loading entire file into memory
-            using var response = await HttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await HttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
 
             if (response.IsSuccessStatusCode)
             {
-                using var contentStream = await response.Content.ReadAsStreamAsync();
+                using var contentStream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
                 using var fileStream = new FileStream(localPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 81920, useAsync: true);
-                await contentStream.CopyToAsync(fileStream, 81920, cancellationToken);
+                await contentStream.CopyToAsync(fileStream, 81920, cancellationToken).ConfigureAwait(false);
             }
             else if (response.StatusCode == System.Net.HttpStatusCode.NotFound &&
                      fileName.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase))

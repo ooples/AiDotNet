@@ -50,7 +50,7 @@ public class TemporalGraphDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
         if (interactionsFile == null)
             throw new FileNotFoundException($"Temporal graph interactions file not found at {_dataPath}.");
 
-        string[] lines = await FilePolyfill.ReadAllLinesAsync(interactionsFile, cancellationToken);
+        string[] lines = await FilePolyfill.ReadAllLinesAsync(interactionsFile, cancellationToken).ConfigureAwait(false);
 
         int nodeFeatDim = _options.NodeFeatureDimension;
         int edgeFeatDim = _options.EdgeFeatureDimension;
@@ -99,7 +99,7 @@ public class TemporalGraphDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>
         string? nodeFile = FindDataFile("node_features", "csv", "tsv", "txt");
         if (nodeFile != null)
         {
-            string[] nodeLines = await FilePolyfill.ReadAllLinesAsync(nodeFile, cancellationToken);
+            string[] nodeLines = await FilePolyfill.ReadAllLinesAsync(nodeFile, cancellationToken).ConfigureAwait(false);
             foreach (string line in nodeLines)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;

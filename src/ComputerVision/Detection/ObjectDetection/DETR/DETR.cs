@@ -259,11 +259,11 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
             pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
             using var download = AiDotNet.Helpers.SharedHttp.WithTimeout(AiDotNet.Helpers.SharedHttp.DefaultTimeout, cancellationToken);
-            data = await AiDotNet.Helpers.SharedHttp.Downloads.GetByteArrayWithCancellationAsync(pathOrUrl, download.Token);
+            data = await SharedHttp.Downloads.GetByteArrayWithCancellationAsync(pathOrUrl, download.Token).ConfigureAwait(false);
         }
         else
         {
-            data = await Task.Run(() => File.ReadAllBytes(pathOrUrl), cancellationToken);
+            data = await Task.Run(() => File.ReadAllBytes(pathOrUrl), cancellationToken).ConfigureAwait(false);
         }
 
         using var stream = new MemoryStream(data);

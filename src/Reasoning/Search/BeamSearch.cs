@@ -76,7 +76,7 @@ internal class BeamSearch<T> : ISearchAlgorithm<T>
             throw new ArgumentException("BeamWidth must be at least 1", nameof(config));
 
         // Evaluate root
-        root.EvaluationScore = await evaluator.EvaluateThoughtAsync(root, root.Thought, config, cancellationToken);
+        root.EvaluationScore = await evaluator.EvaluateThoughtAsync(root, root.Thought, config, cancellationToken).ConfigureAwait(false);
         root.IsVisited = true;
 
         // Current beam (starts with just the root)
@@ -119,7 +119,7 @@ internal class BeamSearch<T> : ISearchAlgorithm<T>
                     node,
                     config.BranchingFactor,
                     config,
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
 
                 // Evaluate each child against the original problem
                 foreach (var child in children)
@@ -128,7 +128,7 @@ internal class BeamSearch<T> : ISearchAlgorithm<T>
                         child,
                         root.Thought,
                         config,
-                        cancellationToken);
+                        cancellationToken).ConfigureAwait(false);
 
                     node.Children.Add(child);
                     nextBeam.Add(child);

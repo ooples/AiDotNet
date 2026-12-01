@@ -90,7 +90,7 @@ public class TimitDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
                     string txt = Path.ChangeExtension(wav, ".TXT");
                     if (!File.Exists(txt)) txt = Path.ChangeExtension(wav, ".txt");
                     if (!File.Exists(txt)) continue;
-                    string raw = (await FilePolyfill.ReadAllTextAsync(txt, cancellationToken)).Trim();
+                    string raw = (await FilePolyfill.ReadAllTextAsync(txt, cancellationToken).ConfigureAwait(false)).Trim();
                     // .TXT format: "<start_sample> <end_sample> <transcription>" — strip the two leading numbers.
                     int firstSpace = raw.IndexOf(' ');
                     int secondSpace = firstSpace > 0 ? raw.IndexOf(' ', firstSpace + 1) : -1;
@@ -129,7 +129,7 @@ public class TimitDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
         LoadedFeatures = new Tensor<int>(featuresData, new[] { totalSamples, textLen }).Cast<T>();
         LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, audioLen });
         InitializeIndices(totalSamples);
-        await Task.CompletedTask;
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

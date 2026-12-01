@@ -114,7 +114,7 @@ public class ImageNet21kDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
         LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, _numClasses });
         InitializeIndices(totalSamples);
 
-        await Task.CompletedTask;
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

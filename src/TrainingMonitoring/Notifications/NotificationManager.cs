@@ -230,7 +230,7 @@ public class NotificationManager : IDisposable
             return new Dictionary<string, bool> { ["buffered"] = true };
         }
 
-        return await SendImmediateAsync(notification, cancellationToken);
+        return await SendImmediateAsync(notification, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -312,7 +312,7 @@ public class NotificationManager : IDisposable
         {
             try
             {
-                await SendImmediateAsync(notification, CancellationToken.None);
+                await SendImmediateAsync(notification, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception)
             {
@@ -333,7 +333,7 @@ public class NotificationManager : IDisposable
         {
             try
             {
-                results[kvp.Key] = await kvp.Value.TestConnectionAsync(cancellationToken);
+                results[kvp.Key] = await kvp.Value.TestConnectionAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception)
             {
@@ -361,7 +361,7 @@ public class NotificationManager : IDisposable
 
         // Send a digest notification
         var digest = CreateDigestNotification(notifications);
-        await SendImmediateAsync(digest, cancellationToken);
+        await SendImmediateAsync(digest, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<Dictionary<string, bool>> SendImmediateAsync(
@@ -384,7 +384,7 @@ public class NotificationManager : IDisposable
             tasks.Add(SendToServiceAsync(serviceName, service, notification, cancellationToken));
         }
 
-        var sendResults = await Task.WhenAll(tasks);
+        var sendResults = await Task.WhenAll(tasks).ConfigureAwait(false);
 
         foreach (var (serviceName, success, ex) in sendResults)
         {
@@ -411,7 +411,7 @@ public class NotificationManager : IDisposable
     {
         try
         {
-            var success = await service.SendAsync(notification, cancellationToken);
+            var success = await service.SendAsync(notification, cancellationToken).ConfigureAwait(false);
             return (serviceName, success, null);
         }
         catch (Exception ex)

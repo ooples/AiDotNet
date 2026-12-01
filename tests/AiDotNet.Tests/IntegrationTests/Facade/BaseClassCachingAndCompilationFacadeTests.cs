@@ -439,8 +439,7 @@ public sealed class BaseClassCachingAndCompilationFacadeTests
             .ConfigureCreditRule(new TiedReadoutLocalErrorCreditRule<float>(readoutLayerCount: 1))
             .ConfigureCompilation(CompilationOptions.MaxAutotune)
             .ConfigureLossFunction(new CrossEntropyLoss<float>())
-            .ConfigureDataLoader(streamLoader)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            .ConfigureDataLoader(streamLoader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 MaxSteps = 6,
                 Seed = 42,

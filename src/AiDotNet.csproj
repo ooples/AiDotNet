@@ -73,6 +73,11 @@
     <InternalsVisibleTo Include="ConsistencyModelPerfDiag" />
   </ItemGroup>
 
+  <!-- CA2007 (ConfigureAwait) as an error for the library only; see the file for why. -->
+  <ItemGroup>
+    <GlobalAnalyzerConfigFiles Include="ConfigureAwait.globalconfig" />
+  </ItemGroup>
+
   <!-- Exclude other projects from this build -->
   <ItemGroup>
     <Compile Remove="AiDotNet.Playground\**" />

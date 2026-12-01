@@ -67,11 +67,11 @@ internal static class RobustFileOps
             // the caller — exactly the intended "clear failure" behavior.
             catch (IOException) when (attempt < maxAttempts)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(initialDelayMs * attempt), cancellationToken);
+                await Task.Delay(TimeSpan.FromMilliseconds(initialDelayMs * attempt), cancellationToken).ConfigureAwait(false);
             }
             catch (UnauthorizedAccessException) when (attempt < maxAttempts)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(initialDelayMs * attempt), cancellationToken);
+                await Task.Delay(TimeSpan.FromMilliseconds(initialDelayMs * attempt), cancellationToken).ConfigureAwait(false);
             }
         }
     }

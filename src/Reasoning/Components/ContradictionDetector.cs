@@ -85,14 +85,14 @@ internal class ContradictionDetector<T> : IContradictionDetector<T>
                 bool isContradictory = await AreContradictoryAsync(
                     chain.Steps[i],
                     chain.Steps[j],
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
 
                 if (isContradictory)
                 {
                     var contradiction = await AnalyzeContradictionAsync(
                         chain.Steps[i],
                         chain.Steps[j],
-                        cancellationToken);
+                        cancellationToken).ConfigureAwait(false);
 
                     contradictions.Add(contradiction);
                 }
@@ -117,14 +117,14 @@ internal class ContradictionDetector<T> : IContradictionDetector<T>
                 bool isContradictory = await AreContradictoryAsync(
                     chain.Steps[i],
                     chain.Steps[j],
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
 
                 if (isContradictory)
                 {
                     var contradiction = await AnalyzeContradictionAsync(
                         chain.Steps[i],
                         chain.Steps[j],
-                        cancellationToken);
+                        cancellationToken).ConfigureAwait(false);
 
                     contradictions.Add(contradiction);
                 }
@@ -151,7 +151,7 @@ internal class ContradictionDetector<T> : IContradictionDetector<T>
 
         // Use LLM for deeper analysis
         string prompt = BuildContradictionCheckPrompt(step1, step2);
-        string response = await _chatModel.GenerateResponseAsync(prompt, cancellationToken);
+        string response = await _chatModel.GenerateResponseAsync(prompt, cancellationToken).ConfigureAwait(false);
 
         return ParseContradictionResponse(response);
     }
@@ -165,7 +165,7 @@ internal class ContradictionDetector<T> : IContradictionDetector<T>
         CancellationToken cancellationToken)
     {
         string prompt = BuildContradictionAnalysisPrompt(step1, step2);
-        string response = await _chatModel.GenerateResponseAsync(prompt, cancellationToken);
+        string response = await _chatModel.GenerateResponseAsync(prompt, cancellationToken).ConfigureAwait(false);
 
         return ParseContradictionAnalysis(response, step1.StepNumber, step2.StepNumber);
     }

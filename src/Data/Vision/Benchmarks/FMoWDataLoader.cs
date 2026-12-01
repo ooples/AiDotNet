@@ -164,7 +164,7 @@ public class FMoWDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         LoadedLabels = new Tensor<T>(labelsData, new[] { totalSamples, NumClasses });
         InitializeIndices(totalSamples);
 
-        await Task.CompletedTask;
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

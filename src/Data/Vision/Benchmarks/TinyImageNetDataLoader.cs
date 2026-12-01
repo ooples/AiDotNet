@@ -59,7 +59,7 @@ public class TinyImageNetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
         string root = ResolveDataDir();
         if (!Directory.Exists(root) && _options.AutoDownload)
         {
-            await DatasetDownloader.DownloadAndExtractZipAsync(DownloadUrl, _dataPath, cancellationToken);
+            await DatasetDownloader.DownloadAndExtractZipAsync(DownloadUrl, _dataPath, cancellationToken).ConfigureAwait(false);
             root = ResolveDataDir();
         }
         if (!Directory.Exists(root))
@@ -69,7 +69,7 @@ public class TinyImageNetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
         string wnidsPath = Path.Combine(root, "wnids.txt");
         if (!File.Exists(wnidsPath))
             throw new FileNotFoundException($"wnids.txt not found at {wnidsPath}.");
-        var wnids = (await FilePolyfill.ReadAllLinesAsync(wnidsPath, cancellationToken))
+        var wnids = (await FilePolyfill.ReadAllLinesAsync(wnidsPath, cancellationToken).ConfigureAwait(false))
             .Where(l => !string.IsNullOrWhiteSpace(l))
             .Select(l => l.Trim())
             .ToArray();
@@ -91,7 +91,7 @@ public class TinyImageNetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
                     throw new DirectoryNotFoundException($"Split images dir not found: {imagesDir}");
                 if (File.Exists(annPath))
                 {
-                    foreach (string line in await FilePolyfill.ReadAllLinesAsync(annPath, cancellationToken))
+                    foreach (string line in await FilePolyfill.ReadAllLinesAsync(annPath, cancellationToken).ConfigureAwait(false))
                     {
                         if (string.IsNullOrWhiteSpace(line)) continue;
                         var parts = line.Split('\t');

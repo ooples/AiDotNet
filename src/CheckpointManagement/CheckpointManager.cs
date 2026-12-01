@@ -108,16 +108,23 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
                     Stage(OptimizerSuffix, stream => stream.Write(checkpoint.OptimizerData, 0, checkpoint.OptimizerData.Length));
                     checkpoint.OptimizerDataInSidecar = true;
                 }
-                var outOfBandFusedState = checkpoint.OutOfBandFusedOptimizerState;
-                if (outOfBandFusedState is not null)
-                    Stage(FusedOptimizerSuffix, outOfBandFusedState.CopyTo);
+                // Optimizer state blocks too large for the payload (fused-plan state, eager moments, or both), one after
+                // another in block order; the JSON records their lengths.
+                var outOfBandBlocks = checkpoint.OutOfBandOptimizerBlocks;
+                bool hasOutOfBandBlocks = outOfBandBlocks is { Count: > 0 };
+                if (outOfBandBlocks is { Count: > 0 })
+                    Stage(FusedOptimizerSuffix, stream =>
+                    {
+                        foreach (var block in outOfBandBlocks)
+                            block.CopyTo(stream);
+                    });
                 if (model is ICheckpointableModel checkpointable)
                     Stage(StateSuffix, checkpointable.SaveState);
                 Stage(string.Empty, stream => WriteJsonFile(checkpoint, stream));
 
                 if (checkpoint.OptimizerDataInSidecar)
                     Publish(OptimizerSuffix);
-                if (outOfBandFusedState is not null)
+                if (hasOutOfBandBlocks)
                     Publish(FusedOptimizerSuffix);
                 if (model is ICheckpointableModel)
                     Publish(StateSuffix);
@@ -205,8 +212,8 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
             if (checkpoint.OptimizerState is not null
                 && checkpoint.OptimizerState.TryGetValue(Checkpoint<T, TInput, TOutput>.OutOfBandFusedStateLengthKey, out var fusedLengthValue))
             {
-                // The fused-plan state that did not fit in the optimizer payload: without it the restore would refuse,
-                // so a missing or short file fails here, naming the file.
+                // The optimizer state blocks that did not fit in the optimizer payload: without them the restore would
+                // refuse, so a missing or short file fails here, naming the file.
                 var fusedPath = metadata.FilePath + FusedOptimizerSuffix;
                 ValidatePathWithinDirectory(fusedPath, CheckpointDirectory);
                 if (fusedLengthValue is null
@@ -221,11 +228,44 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
                 if (fusedFile.Length != fusedLength)
                     throw new InvalidDataException(
                         $"Checkpoint '{checkpointId}' fused optimizer state is {fusedFile.Length} bytes; {fusedLength} were saved.");
-                checkpoint.OutOfBandFusedOptimizerState = AiDotNet.Optimizers.FusedPlanStateBuffer.ReadFrom(fusedFile, fusedLength);
+                var blockLengths = ReadOutOfBandBlockLengths(checkpoint.OptimizerState, fusedLength, checkpointId);
+                var blocks = new AiDotNet.Optimizers.FusedPlanStateBuffer[blockLengths.Length];
+                for (int i = 0; i < blocks.Length; i++)
+                    blocks[i] = AiDotNet.Optimizers.FusedPlanStateBuffer.ReadFrom(fusedFile, blockLengths[i]);
+                checkpoint.OutOfBandOptimizerBlocks = blocks;
             }
 
             return checkpoint;
         }
+    }
+
+    /// <summary>
+    /// The length of each out-of-band optimizer block in a sidecar of <paramref name="totalLength"/> bytes: the recorded
+    /// list when the checkpoint has several blocks, or one block of the whole length (every checkpoint written before
+    /// blocks could be several, and every one with a single block).
+    /// </summary>
+    private static long[] ReadOutOfBandBlockLengths(Dictionary<string, object> optimizerState, long totalLength, string checkpointId)
+    {
+        if (!optimizerState.TryGetValue(Checkpoint<T, TInput, TOutput>.OutOfBandBlockLengthsKey, out var listValue))
+            return new[] { totalLength };
+
+        var text = listValue is null ? null : Convert.ToString(listValue, System.Globalization.CultureInfo.InvariantCulture);
+        if (text is null || text.Length == 0)
+            throw new InvalidDataException($"Checkpoint '{checkpointId}' has an invalid out-of-band optimizer block list.");
+        var parts = text.Split(',');
+        var lengths = new long[parts.Length];
+        long sum = 0;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (!long.TryParse(parts[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out lengths[i])
+                || lengths[i] > totalLength - sum)
+                throw new InvalidDataException($"Checkpoint '{checkpointId}' has an invalid out-of-band optimizer block list.");
+            sum += lengths[i];
+        }
+        if (sum != totalLength)
+            throw new InvalidDataException(
+                $"Checkpoint '{checkpointId}' out-of-band optimizer blocks add up to {sum} bytes; the sidecar holds {totalLength}.");
+        return lengths;
     }
 
     /// <summary>

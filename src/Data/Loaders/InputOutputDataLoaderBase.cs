@@ -460,7 +460,7 @@ public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
                     Array.Copy(iterationIndices, startIdx, batchIndices, 0, currentBatchSize);
 
                     var batch = ExtractBatch(batchIndices);
-                    await channel.Writer.WriteAsync(batch, cancellationToken);
+                    await channel.Writer.WriteAsync(batch, cancellationToken).ConfigureAwait(false);
                 }
             }
             finally
@@ -470,7 +470,7 @@ public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
         }, cancellationToken);
 
         // Consume batches (net471 compatible - no ReadAllAsync)
-        while (await channel.Reader.WaitToReadAsync(cancellationToken))
+        while (await channel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
             while (channel.Reader.TryRead(out var batch))
             {
@@ -479,7 +479,7 @@ public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
         }
 
         // Ensure producer task completed without errors
-        await producerTask;
+        await producerTask.ConfigureAwait(false);
     }
 
     #endregion

@@ -119,7 +119,7 @@ public partial class MPSENet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("mpsenet", $"mpsenet_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("mpsenet", $"mpsenet_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins);

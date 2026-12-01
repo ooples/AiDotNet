@@ -258,7 +258,7 @@ public partial class SceneClassifier<T> : AudioClassifierBase<T>, ISceneClassifi
                 "acoustic-scene-classifier",
                 "model.onnx",
                 progress: progress,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
             options.ModelPath = modelPath;
         }
 

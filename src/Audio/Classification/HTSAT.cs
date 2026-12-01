@@ -180,7 +180,7 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         {
             var downloader = new OnnxModelDownloader();
             modelPath = await downloader.DownloadAsync("htsat", "htsat_audioset.onnx",
-                progress: progress, cancellationToken);
+                progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = modelPath;
         }
 

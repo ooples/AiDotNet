@@ -73,7 +73,7 @@ public class GlueDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
                 "Download from https://gluebenchmark.com/tasks.");
         }
 
-        var lines = await FilePolyfill.ReadAllLinesAsync(tsvFile, cancellationToken);
+        var lines = await FilePolyfill.ReadAllLinesAsync(tsvFile, cancellationToken).ConfigureAwait(false);
         var texts = new List<string>();
         var labelValues = new List<double>();
         bool isRegression = _options.Task == GlueTask.STSB;

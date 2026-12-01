@@ -68,7 +68,7 @@ public class HellaswagDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
             try
             {
                 Directory.CreateDirectory(_dataPath);
-                await DatasetDownloader.DownloadFileAsync(url, filePath, cancellationToken);
+                await DatasetDownloader.DownloadFileAsync(url, filePath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -85,7 +85,7 @@ public class HellaswagDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
         bool isTestSplit = _options.Split == Geometry.DatasetSplit.Test;
 
         int lineNum = 0;
-        foreach (string line in await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken))
+        foreach (string line in await FilePolyfill.ReadAllLinesAsync(filePath, cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
             lineNum++;

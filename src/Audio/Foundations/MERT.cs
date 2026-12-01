@@ -125,7 +125,7 @@ public partial class MERT<T> : AudioNeuralNetworkBase<T>, IAudioFoundationModel<
         if (string.IsNullOrEmpty(mp))
         {
             var dl = new OnnxModelDownloader();
-            mp = await dl.DownloadAsync("mert", $"mert_{options.Variant}.onnx", progress: progress, cancellationToken);
+            mp = await dl.DownloadAsync("mert", $"mert_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
         var arch = new NeuralNetworkArchitecture<T>(inputFeatures: 1, outputSize: options.HiddenDim);
