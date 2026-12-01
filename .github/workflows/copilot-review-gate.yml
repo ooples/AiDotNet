@@ -55,7 +55,7 @@ jobs:
         run: |
           command -v gh >/dev/null && exit 0
           v=2.104.0
-          curl -fsSL "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_amd64.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_amd64.tar.gz" | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gh_${v}_linux_amd64/bin" >> "$GITHUB_PATH"
 
       - name: Check unresolved Copilot review threads

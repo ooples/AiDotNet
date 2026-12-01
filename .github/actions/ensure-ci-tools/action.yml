@@ -42,7 +42,7 @@ runs:
 
         if [ "$WANT_GH" = "true" ] && ! command -v gh >/dev/null; then
           archive="$RUNNER_TEMP/gh.tar.gz"
-          curl -fsSL "https://github.com/cli/cli/releases/download/v${gh_version}/gh_${gh_version}_linux_amd64.tar.gz" -o "$archive"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "https://github.com/cli/cli/releases/download/v${gh_version}/gh_${gh_version}_linux_amd64.tar.gz" -o "$archive"
           echo "${gh_sha256}  $archive" | sha256sum -c -
           tar xzf "$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gh_${gh_version}_linux_amd64/bin" >> "$GITHUB_PATH"
@@ -51,7 +51,7 @@ runs:
         if [ "$WANT_JQ" = "true" ] && ! command -v jq >/dev/null; then
           dir="$RUNNER_TEMP/jq-bin"
           mkdir -p "$dir"
-          curl -fsSL "https://github.com/jqlang/jq/releases/download/jq-${jq_version}/jq-linux-amd64" -o "$dir/jq"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "https://github.com/jqlang/jq/releases/download/jq-${jq_version}/jq-linux-amd64" -o "$dir/jq"
           echo "${jq_sha256}  $dir/jq" | sha256sum -c -
           chmod +x "$dir/jq"
           echo "$dir" >> "$GITHUB_PATH"
