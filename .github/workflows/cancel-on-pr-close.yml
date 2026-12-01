@@ -30,16 +30,21 @@ concurrency:
 #     2026-12-01 the close run for fix/network-format-v9-compat was created at 15:41:46Z and that
 #     PR's Build & SonarCloud and Codacy runs were cancelled at 15:41:48Z, while the eviction jobs
 #     themselves had no runner until 16:13Z. Their no-op bodies only have to finish somewhere.
-#   - Every job runs on the self-hosted aidotnet-cpu pool instead of the hosted queue. The repo
-#     variable CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides that: set it to
-#     '"ubuntu-latest"' while no aidotnet-cpu runner is online. GitHub picks the runner when it
-#     queues a job, so no job can detect an offline pool without itself waiting for a runner.
+#   - Every job runs on the aidotnet-control runners: self-hosted runner instances that only CI
+#     control jobs target. They carry no aidotnet-cpu label, so these jobs never queue behind the
+#     test shards that select-shards routes to the aidotnet-cpu pool.
+#   - Fork PRs and bot-authored PRs (Dependabot, release-please, Copilot) stay on ubuntu-latest: a
+#     same-repo PR runs this workflow from its own merge ref, and only human same-repo branches may
+#     run code on a self-hosted machine.
+#   - The repo variable CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool.
+#     control-runner-watchdog.yml sets it to '"ubuntu-latest"' while no aidotnet-control runner is
+#     online and deletes it when one is back. GitHub picks the runner when it queues a job, so no job
+#     can detect an offline pool without itself waiting for a runner.
 jobs:
   evict-ci-website-group:
     name: Evict ci-website concurrency group
-    # Self-hosted control pool, so this job never waits in the shared hosted queue. Fork PRs stay on
-    # ubuntu-latest: their close event must not run on a self-hosted machine.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-cpu"]') || '"ubuntu-latest"') }}
+    # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
     timeout-minutes: 2
     concurrency:
       group: ci-website-${{ github.event.pull_request.head.ref }}
@@ -49,9 +54,8 @@ jobs:
 
   evict-codacy-group:
     name: Evict codacy concurrency group
-    # Self-hosted control pool, so this job never waits in the shared hosted queue. Fork PRs stay on
-    # ubuntu-latest: their close event must not run on a self-hosted machine.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-cpu"]') || '"ubuntu-latest"') }}
+    # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
     timeout-minutes: 2
     concurrency:
       # On a merged close github.ref is the target branch, while PR scans used the synthetic merge ref.
@@ -61,15 +65,59 @@ jobs:
       - run: |
           echo "Evicted the Codacy PR group for #${{ github.event.pull_request.number }}."
 
+  evict-pr-title-group:
+    name: Evict Auto-Fix PR Title concurrency group
+    # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
+    timeout-minutes: 2
+    concurrency:
+      # The literal form of that workflow's group for this PR: its own key embeds a value (the workflow name or the PR
+      # number) that this workflow cannot reach through the same expression. The API sweep below caught these runs
+      # only about 35 minutes after the close.
+      group: Auto-Fix PR Title-refs/pull/${{ github.event.pull_request.number }}/merge
+      cancel-in-progress: true
+    steps:
+      - run: |
+          echo "Evicted the Auto-Fix PR Title PR group for #${{ github.event.pull_request.number }}."
+
+  evict-copilot-gate-group:
+    name: Evict Copilot Review Gate concurrency group
+    # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
+    timeout-minutes: 2
+    concurrency:
+      # The literal form of that workflow's group for this PR: its own key embeds a value (the workflow name or the PR
+      # number) that this workflow cannot reach through the same expression. The API sweep below caught these runs
+      # only about 35 minutes after the close.
+      group: Copilot Review Gate-refs/pull/${{ github.event.pull_request.number }}/merge
+      cancel-in-progress: true
+    steps:
+      - run: |
+          echo "Evicted the Copilot Review Gate PR group for #${{ github.event.pull_request.number }}."
+
+  evict-website-claims-group:
+    name: Evict Website Performance Claims concurrency group
+    # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
+    timeout-minutes: 2
+    concurrency:
+      # The literal form of that workflow's group for this PR: its own key embeds a value (the workflow name or the PR
+      # number) that this workflow cannot reach through the same expression. The API sweep below caught these runs
+      # only about 35 minutes after the close.
+      group: website-claims-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - run: |
+          echo "Evicted the Website Performance Claims PR group for #${{ github.event.pull_request.number }}."
+
   # ── API sweep (defense-in-depth) ──────────────────────────────────────────
   # Catches workflows whose group keys can't be reproduced here (group strings
   # embedding ${{ github.workflow }} evaluate to THIS workflow's name in this
   # context) plus queued-but-not-started runs.
   cancel:
     name: Cancel orphaned PR runs
-    # Self-hosted control pool, so this job never waits in the shared hosted queue. Fork PRs stay on
-    # ubuntu-latest: their close event must not run on a self-hosted machine.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-cpu"]') || '"ubuntu-latest"') }}
+    # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
     timeout-minutes: 5
     steps:
       - name: Ensure gh is installed

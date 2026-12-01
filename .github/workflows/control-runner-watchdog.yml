@@ -1,0 +1,84 @@
+name: Control runner watchdog
+
+# Keeps the CI control jobs (cancel-on-pr-close, cancel-superseded-merged-runs, cancellation-report,
+# resume-deferred-ci) on a runner that exists. They target the self-hosted aidotnet-control runners. GitHub
+# picks a job's runner when it queues the job, so while every aidotnet-control runner is offline those jobs
+# would wait for one indefinitely. Every 10 minutes this sets the repo variable CI_CONTROL_RUNS_ON to
+# '"ubuntu-latest"' when no aidotnet-control runner is online, and deletes it again when one is back.
+#
+# Only the watchdog's own value is ever replaced or deleted: a different CI_CONTROL_RUNS_ON set by hand is a
+# deliberate override and is left alone.
+#
+# Listing self-hosted runners and writing repo variables need more than GITHUB_TOKEN can be granted, so this uses
+# SELF_HOSTED_RUNNER_TOKEN (the token the self-hosted routing probes already use). It needs "Administration: read"
+# and "Variables: read and write" (fine-grained) or the repo scope (classic). A pull request that changes this file
+# runs it in check mode: it reads the runners and the variable and changes nothing, which proves the token's scopes
+# before merge.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/control-runner-watchdog.yml
+
+permissions: {}
+
+concurrency:
+  group: control-runner-watchdog
+  cancel-in-progress: true
+
+jobs:
+  watchdog:
+    name: Route control jobs to an online runner
+    # The fallback itself must not depend on the runners it watches. Fork PRs get no secrets, so they skip.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Route CI_CONTROL_RUNS_ON
+        env:
+          GH_TOKEN: ${{ secrets.SELF_HOSTED_RUNNER_TOKEN }}
+          REPO: ${{ github.repository }}
+          CHECK_ONLY: ${{ github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::SELF_HOSTED_RUNNER_TOKEN is not set; the control jobs cannot fall back to hosted runners."
+            exit 1
+          fi
+          fallback='"ubuntu-latest"'
+
+          online=$(gh api "repos/$REPO/actions/runners?per_page=100" --paginate \
+            --jq '[.runners[] | select(.status == "online" and any(.labels[]; .name == "aidotnet-control"))] | length' \
+            | awk '{ s += $1 } END { print s + 0 }')
+
+          if current=$(gh api "repos/$REPO/actions/variables/CI_CONTROL_RUNS_ON" --jq .value 2>/dev/null); then
+            present=true
+          else
+            # A missing variable is a 404; anything else (a token without Variables: read) must fail loudly.
+            status=$(gh api "repos/$REPO/actions/variables/CI_CONTROL_RUNS_ON" -i 2>/dev/null | head -1 || true)
+            case "$status" in
+              *404*) present=false; current='' ;;
+              *) echo "::error::Cannot read CI_CONTROL_RUNS_ON ($status). The token needs Variables: read and write."; exit 1 ;;
+            esac
+          fi
+          echo "Online aidotnet-control runners: $online. CI_CONTROL_RUNS_ON: ${current:-<unset>}."
+
+          if [ "$CHECK_ONLY" = "true" ]; then
+            echo "Check mode (pull request): the token can list runners and read the variable; nothing changed."
+            exit 0
+          fi
+
+          if [ "$online" -gt 0 ]; then
+            if [ "$present" = true ] && [ "$current" = "$fallback" ]; then
+              gh api -X DELETE "repos/$REPO/actions/variables/CI_CONTROL_RUNS_ON" >/dev/null
+              echo "A control runner is online: removed the hosted fallback."
+            fi
+          elif [ "$present" = false ]; then
+            gh api -X POST "repos/$REPO/actions/variables" -f name=CI_CONTROL_RUNS_ON -f value="$fallback" >/dev/null
+            echo "::warning::No aidotnet-control runner is online: control jobs now run on ubuntu-latest."
+          elif [ "$current" != "$fallback" ]; then
+            echo "::warning::No aidotnet-control runner is online, but CI_CONTROL_RUNS_ON holds a manual override ($current); left as is."
+          fi

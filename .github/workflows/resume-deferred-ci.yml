@@ -27,8 +27,8 @@ jobs:
     # Self-hosted: a deferred master push waits for this job, which waited about an hour on the
     # hosted queue.
     # CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool, e.g. '"ubuntu-latest"' while no
-    # aidotnet-cpu runner is online; see cancel-on-pr-close.yml.
-    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-cpu"]') }}
+    # aidotnet-control runner is online (control-runner-watchdog.yml maintains it); see cancel-on-pr-close.yml.
+    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') }}
     timeout-minutes: 10
     steps:
       - name: Ensure gh is installed

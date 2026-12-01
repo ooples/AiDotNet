@@ -31,8 +31,8 @@ jobs:
     # one; on the hosted queue 22 of them sat waiting at once (the per-run group never serializes
     # them), so use the self-hosted pool.
     # CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool, e.g. '"ubuntu-latest"' while no
-    # aidotnet-cpu runner is online; see cancel-on-pr-close.yml.
-    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-cpu"]') }}
+    # aidotnet-control runner is online (control-runner-watchdog.yml maintains it); see cancel-on-pr-close.yml.
+    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') }}
     timeout-minutes: 5
     steps:
       - name: Ensure gh is installed

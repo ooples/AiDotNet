@@ -39,8 +39,8 @@ jobs:
     name: Cancel superseded merged-PR runs
     # Self-hosted: on the hosted queue this sweep waited up to 2.5 hours behind the runs it cancels.
     # CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool, e.g. '"ubuntu-latest"' while no
-    # aidotnet-cpu runner is online; see cancel-on-pr-close.yml.
-    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-cpu"]') }}
+    # aidotnet-control runner is online (control-runner-watchdog.yml maintains it); see cancel-on-pr-close.yml.
+    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') }}
     timeout-minutes: 5
     permissions:
       actions: write        # list the Build & SonarCloud runs and cancel them
