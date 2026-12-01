@@ -190,7 +190,12 @@ public static class MoEModelBuilder<T>
         {
             var block = blocks[i];
             string p = $"model.layers.{i}.";
-            if (incremental) block.Moe.Materialize();
+            // A packed bank is written whole below: allocate it without the random init the writes would overwrite.
+            if (incremental)
+            {
+                if (block.Moe.PackedExperts) block.Moe.MaterializeForLoad();
+                else block.Moe.Materialize();
+            }
 
             LlamaModelBuilder<T>.LoadGamma(block.Norm1, weights, p + "input_layernorm.weight", hidden, addOne: false);
             LlamaModelBuilder<T>.LoadGamma(block.Norm2, weights, p + "post_attention_layernorm.weight", hidden, addOne: false);

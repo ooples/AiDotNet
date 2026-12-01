@@ -140,6 +140,11 @@ public partial class MoEFeedForwardLayer<T> : LayerBase<T>, IShapeContract
 
     private bool _packedAllocated;
 
+    // Experts of a bank allocated by SetPackedExpertWeights that no write has reached yet, or null when every expert
+    // holds its values. Such a bank is allocated without the random fill a loader would overwrite; any expert still
+    // unwritten gets that init (FillUnwrittenPackedExperts) before the bank is otherwise used.
+    private bool[]? _packedUnwritten;
+
     /// <summary>
     /// While set, a packed layer's forward computes the router but leaves the expert bank unallocated and adds no routed
     /// output. A loader sets it for the shape-discovery forward it runs before loading, so that forward neither
@@ -258,7 +263,16 @@ public partial class MoEFeedForwardLayer<T> : LayerBase<T>, IShapeContract
     /// forward only routes tokens to the top-k experts, so the remaining experts would stay unshaped and
     /// could not be weight-loaded; call this once after construction to materialize them all.
     /// </summary>
-    public void Materialize()
+    public void Materialize() => MaterializeCore(fillPackedBank: true);
+
+    /// <summary>
+    /// <see cref="Materialize"/> for a loader about to write every packed expert with
+    /// <see cref="SetPackedExpertWeights"/>: the bank is allocated without the random init those writes would overwrite.
+    /// An expert the loader leaves unwritten still gets that init before the bank is used.
+    /// </summary>
+    internal void MaterializeForLoad() => MaterializeCore(fillPackedBank: false);
+
+    private void MaterializeCore(bool fillPackedBank)
     {
         var dummyHidden = new Tensor<T>(new[] { 1, _hidden });
         dummyHidden.Fill(Ops.Zero);
@@ -284,7 +298,7 @@ public partial class MoEFeedForwardLayer<T> : LayerBase<T>, IShapeContract
         if (_packedExperts)
         {
             DeferPackedExperts = false;
-            EnsurePackedBank();
+            EnsurePackedBank(fillPackedBank);
         }
     }
 
@@ -310,12 +324,24 @@ public partial class MoEFeedForwardLayer<T> : LayerBase<T>, IShapeContract
         if (_packedExperts && !DeferPackedExperts) EnsurePackedBank();
     }
 
-    private void EnsurePackedBank()
+    private void EnsurePackedBank() => EnsurePackedBank(fill: true);
+
+    // fill: false allocates a new bank without its random init, every expert marked unwritten (a loader's first write).
+    // fill: true completes the init of any expert still unwritten.
+    private void EnsurePackedBank(bool fill)
     {
-        if (_packedAllocated) return;
+        if (_packedAllocated)
+        {
+            if (fill && _packedUnwritten is not null) FillUnwrittenPackedExperts();
+            return;
+        }
         lock (InitializationLock)
         {
-            if (_packedAllocated) return;
+            if (_packedAllocated)
+            {
+                if (fill && _packedUnwritten is not null) FillUnwrittenPackedExperts();
+                return;
+            }
             if (!(WeightsAlreadyAllocated(_packedGate, _numExperts, _hidden, _ffnDim)
                   && WeightsAlreadyAllocated(_packedUp, _numExperts, _hidden, _ffnDim)
                   && WeightsAlreadyAllocated(_packedDown, _numExperts, _ffnDim, _hidden)))
@@ -323,9 +349,18 @@ public partial class MoEFeedForwardLayer<T> : LayerBase<T>, IShapeContract
                 _packedGate = AllocateLazyWeight(new[] { _numExperts, _hidden, _ffnDim });
                 _packedUp = AllocateLazyWeight(new[] { _numExperts, _hidden, _ffnDim });
                 _packedDown = AllocateLazyWeight(new[] { _numExperts, _ffnDim, _hidden });
-                FillUniform(_packedGate, _hidden);
-                FillUniform(_packedUp, _hidden);
-                FillUniform(_packedDown, _ffnDim);
+                if (fill)
+                {
+                    FillUniform(_packedGate, _hidden);
+                    FillUniform(_packedUp, _hidden);
+                    FillUniform(_packedDown, _ffnDim);
+                }
+                else
+                {
+                    var unwritten = new bool[_numExperts];
+                    for (int e = 0; e < unwritten.Length; e++) unwritten[e] = true;
+                    _packedUnwritten = unwritten;
+                }
             }
             RegisterTrainableParameter(_packedGate, PersistentTensorRole.Weights);
             RegisterTrainableParameter(_packedUp, PersistentTensorRole.Weights);
@@ -335,10 +370,11 @@ public partial class MoEFeedForwardLayer<T> : LayerBase<T>, IShapeContract
     }
 
     // U(-1/sqrt(fanIn), 1/sqrt(fanIn)), the dense layers' default scale.
-    [AiDotNet.Attributes.ScalarKernel("One-time random initialization of a packed expert bank (a loader overwrites it).")]
-    private void FillUniform(Tensor<T> weight, int fanIn)
+    private void FillUniform(Tensor<T> weight, int fanIn) => FillUniform(weight.AsWritableSpan(), fanIn);
+
+    [AiDotNet.Attributes.ScalarKernel("One-time random initialization of packed experts no loader writes.")]
+    private void FillUniform(Span<T> span, int fanIn)
     {
-        var span = weight.AsWritableSpan();
         PackedRandomFillValues += span.Length;
         double bound = 1.0 / Math.Sqrt(fanIn);
         var random = Random;
@@ -358,11 +394,38 @@ public partial class MoEFeedForwardLayer<T> : LayerBase<T>, IShapeContract
         if (up.Length != slice) throw new ArgumentException($"Expected {slice} up values, got {up.Length}.", nameof(up));
         if (down.Length != slice) throw new ArgumentException($"Expected {slice} down values, got {down.Length}.", nameof(down));
         DeferPackedExperts = false;
-        EnsurePackedBank();
+        EnsurePackedBank(fill: false);
         int offset = checked(expert * slice);
         gate.CopyTo(_packedGate.AsWritableSpan().Slice(offset, slice));
         up.CopyTo(_packedUp.AsWritableSpan().Slice(offset, slice));
         down.CopyTo(_packedDown.AsWritableSpan().Slice(offset, slice));
+        lock (InitializationLock)
+        {
+            if (_packedUnwritten is { } unwritten)
+            {
+                unwritten[expert] = false;
+                if (Array.IndexOf(unwritten, true) < 0) _packedUnwritten = null;
+            }
+        }
+    }
+
+    // Gives every expert no write has reached the dense layers' default init, in expert order (gate, up, down each).
+    private void FillUnwrittenPackedExperts()
+    {
+        lock (InitializationLock)
+        {
+            if (_packedUnwritten is not { } unwritten) return;
+            int slice = checked(_hidden * _ffnDim);
+            for (int e = 0; e < unwritten.Length; e++)
+            {
+                if (!unwritten[e]) continue;
+                int offset = checked(e * slice);
+                FillUniform(_packedGate.AsWritableSpan().Slice(offset, slice), _hidden);
+                FillUniform(_packedUp.AsWritableSpan().Slice(offset, slice), _hidden);
+                FillUniform(_packedDown.AsWritableSpan().Slice(offset, slice), _ffnDim);
+            }
+            _packedUnwritten = null;
+        }
     }
 
     // The packed bank through the fused op. Its gates are the selected probabilities over their sum (Mixtral); without

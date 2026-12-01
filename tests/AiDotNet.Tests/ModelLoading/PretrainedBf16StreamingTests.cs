@@ -152,6 +152,10 @@ public sealed class PretrainedBf16StreamingTests : IDisposable
         net.SetTrainingMode(false);
         Assert.True(source.RegisteredAtFirstRead[1] > source.RegisteredAtFirstRead[0],
             $"store entries at block 1's first read {source.RegisteredAtFirstRead[1]}, at block 0's {source.RegisteredAtFirstRead[0]}: block 0 was not stored before block 1 loaded");
+        // Every packed expert was written by the loader, so none was random-filled first.
+        foreach (var layer in net.Layers)
+            if (layer is MoEDecoderBlock<double> block)
+                Assert.Equal(0, block.Moe.PackedRandomFillValues);
         var streamed = net.Predict(ids).ToVector();
         Assert.Equal(2L * net.ParameterCount, WeightRegistry.GetStreamingReport().ResidentBytes);
         for (int i = 0; i < resident.Length; i++)
