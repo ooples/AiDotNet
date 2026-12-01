@@ -236,4 +236,23 @@ public class CompiledGradientAccumulationTests
         for (int i = 0; i < steps; i++) s[i] = rows;
         return s;
     }
+    /// <summary>
+    /// A single-batch step records which route ran it: the fused compiled plan when it engaged, the eager tape when it
+    /// declined. Both used to read "fused attempt", so an audit could not tell a compiled run from an eager one.
+    /// </summary>
+    [Fact]
+    public void SingleBatchStep_RecordsWhetherTheCompiledPlanOrTheEagerTapeRanIt()
+    {
+        string? Route(bool compile)
+        {
+            var model = Model<float>(compile);
+            var (x, y) = Group<float>(0, new[] { 8 })[0];
+            for (int step = 0; step < 3; step++) model.Train(x, y);
+            _output.WriteLine($"compile={compile}: route '{model.LastTrainingRoute}', gate '{model.LastFusedGateMissReason}', session '{model.FusedSession.LastMissReason}'");
+            return model.LastTrainingRoute;
+        }
+
+        Assert.Equal("compiled fused plan", Route(compile: true));
+        Assert.Equal("eager tape", Route(compile: false));
+    }
 }

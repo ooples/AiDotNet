@@ -17446,9 +17446,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             LastTrainingRoute = compilableCreditRule
                 ? "compiled fused plan (local-objective credit rule)"
-                : "fused attempt";
+                : "compiled fused plan";
             return;
         }
+        // The fused path declined (or ran the step outside its plan and returned false): the eager tape below runs it.
+        if (!creditRuleActive) LastTrainingRoute = "eager tape";
 
         // Loud one-time fallback warning. The fused path above is the fast path;
         // when it doesn't engage we drop to the eager tape every step — a large,
