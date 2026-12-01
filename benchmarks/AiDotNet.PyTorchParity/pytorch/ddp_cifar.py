@@ -657,7 +657,9 @@ if __name__ == "__main__":
             if len(args.seeds) < 2 or len(set(args.seeds)) != len(args.seeds):
                 parser.error("--seeds needs at least two distinct seeds to measure their spread")
             quality(args.output.resolve(), args.cifar_archive, args.aidotnet_dll.resolve(), args.seeds,
-                    args.local_batch or QUALITY_LOCAL_BATCH, args.steps or QUALITY_STEPS, args.held_out or QUALITY_HELD_OUT)
+                    QUALITY_LOCAL_BATCH if args.local_batch is None else args.local_batch,
+                    QUALITY_STEPS if args.steps is None else args.steps,
+                    QUALITY_HELD_OUT if args.held_out is None else args.held_out)
             sys.exit(0)
         if args.run_prepared and any(value is not None for value in
                                      (args.cifar_archive, args.local_batch, args.steps, args.held_out)):

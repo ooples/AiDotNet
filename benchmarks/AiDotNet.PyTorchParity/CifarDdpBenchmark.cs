@@ -94,8 +94,9 @@ internal static class CifarDdpBenchmark
                 var architecture = new NeuralNetworkArchitecture<float>(inputType: InputType.ThreeDimensional,
                     taskType: NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 32,
                     inputDepth: 3, outputSize: 10);
-                if (fixture.Seed is int seed) architecture.RandomSeed = seed;
-                using var model = new GradientRetainingResNet(architecture, optimizer);
+                if (fixture.Seed is int seeded) architecture.RandomSeed = seeded;
+                int seed = fixture.Seed ?? 1369;
+                using var model = new GradientRetainingResNet(architecture, optimizer, seed);
                 if (state is not null)
                 {
                     if (state.Length != model.ParameterCount)
@@ -116,7 +117,7 @@ internal static class CifarDdpBenchmark
                     .ConfigureGpuAcceleration(new GpuAccelerationConfig { DeviceType = GpuDeviceType.CPU, UsageLevel = GpuUsageLevel.AlwaysCpu })
                     .ConfigureDistributedTraining(backend, DistributedStrategy.DDP)
                     .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
-                        { Seed = fixture.Seed ?? 1369, MaxSteps = probeStep is null ? fixture.Steps : 1 });
+                        { Seed = seed, MaxSteps = probeStep is null ? fixture.Steps : 1 });
                 if (!ready.SignalAndWait(TimeSpan.FromMinutes(2))) throw new TimeoutException("ResNet-18 rank startup timed out.");
                 long start = Stopwatch.GetTimestamp();
                 await builder.BuildAsync();
@@ -170,9 +171,9 @@ internal static class CifarDdpBenchmark
     private sealed class GradientRetainingResNet : ResNetNetwork<float>
     {
         public GradientRetainingResNet(NeuralNetworkArchitecture<float> architecture,
-            StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>> optimizer)
+            StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>> optimizer, int seed)
             : base(architecture, new ResNetConfiguration(ResNetVariant.ResNet18, 10, 32, 32), optimizer,
-                new CrossEntropyWithLogitsLoss<float>(), new ResNetOptions { Seed = 1369, MaxGradNorm = 0 })
+                new CrossEntropyWithLogitsLoss<float>(), new ResNetOptions { Seed = seed, MaxGradNorm = 0 })
         {
         }
 
