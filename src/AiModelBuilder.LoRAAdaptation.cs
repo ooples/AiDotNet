@@ -34,7 +34,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             await loader.LoadAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await foreach (var (peekInputs, _) in loader.GetBatchesAsync(shuffle: false, cancellationToken: cancellationToken))
+        await foreach (var (peekInputs, _) in loader.GetBatchesAsync(shuffle: false, cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             if (peekInputs.Length == 0)
             {

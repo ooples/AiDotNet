@@ -212,7 +212,7 @@ namespace AiDotNet.AutoML
                 var importance = new Dictionary<int, double>();
                 // This would be overridden by specific implementations
                 return importance;
-            }));
+            })).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -254,7 +254,7 @@ namespace AiDotNet.AutoML
                         _trialsSinceImprovement++;
                     }
                 }
-            }));
+            })).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -381,7 +381,7 @@ namespace AiDotNet.AutoML
             Type modelType,
             Dictionary<string, object> parameters)
         {
-            var candidate = await CreateModelAsync(modelType, parameters);
+            var candidate = await CreateModelAsync(modelType, parameters).ConfigureAwait(false);
             OnCandidateCreated?.Invoke(candidate);
             return candidate;
         }
@@ -398,7 +398,7 @@ namespace AiDotNet.AutoML
             {
                 var evaluationResult = EvaluateModelDirectly(model, validationInputs, validationTargets);
                 return ExtractMetricFromEvaluation(evaluationResult);
-            }));
+            })).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -1084,7 +1084,7 @@ namespace AiDotNet.AutoML
                     _trialHistory.Add(trial);
                     _trialsSinceImprovement++;
                 }
-            }));
+            })).ConfigureAwait(false);
         }
 
         #region IAutoMLModel Additional Interface Members

@@ -129,11 +129,11 @@ public class CodeReasoner<T> : IDomainReasoner<T>
         {
             config.ExplorationDepth = Math.Max(config.ExplorationDepth, 3);
             config.BranchingFactor = Math.Max(config.BranchingFactor, 2);
-            result = await _totStrategy.ReasonAsync(problem, config, cancellationToken);
+            result = await _totStrategy.ReasonAsync(problem, config, cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            result = await _cotStrategy.ReasonAsync(problem, config, cancellationToken);
+            result = await _cotStrategy.ReasonAsync(problem, config, cancellationToken).ConfigureAwait(false);
         }
 
         // Extract code from the result
@@ -183,7 +183,7 @@ Requirements:
 
 Language: {language}";
 
-        return await SolveAsync(problem, config, useTreeSearch: false, cancellationToken);
+        return await SolveAsync(problem, config, useTreeSearch: false, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -219,7 +219,7 @@ Task:
 3. Provide the corrected code
 4. Explain what was fixed";
 
-        return await SolveAsync(problem, config, useTreeSearch: false, cancellationToken);
+        return await SolveAsync(problem, config, useTreeSearch: false, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -250,7 +250,7 @@ Provide:
 3. Key concepts used
 4. Time/space complexity if applicable";
 
-        return await SolveAsync(problem, config, useTreeSearch: false, cancellationToken);
+        return await SolveAsync(problem, config, useTreeSearch: false, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

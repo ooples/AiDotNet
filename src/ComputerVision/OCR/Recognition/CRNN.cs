@@ -321,7 +321,7 @@ public partial class CRNN<T> : OCRBase<T>
         {
             var downloader = new WeightDownloader();
             string fileName = Path.GetFileName(new Uri(pathOrUrl).LocalPath);
-            localPath = await downloader.DownloadIfNeededAsync(pathOrUrl, fileName, null, cancellationToken);
+            localPath = await downloader.DownloadIfNeededAsync(pathOrUrl, fileName, null, cancellationToken).ConfigureAwait(false);
         }
 
         // Check if this is our native format (starts with CRNN magic number)

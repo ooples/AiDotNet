@@ -80,15 +80,15 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
             var requestBody = new { inputs = new[] { text } };
 
             using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
-            using var response = await _httpClient.PostAsync(endpoint, content);
+            using var response = await _httpClient.PostAsync(endpoint, content).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                var errorContent = await response.Content.ReadAsStringAsync();
+                var errorContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new HttpRequestException($"HuggingFace API request failed with status code {response.StatusCode}: {errorContent}");
             }
 
-            var responseJson = await response.Content.ReadAsStringAsync();
+            var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             var result = JsonConvert.DeserializeObject<double[][]>(responseJson);
 
             if (result == null || result.Length == 0)
@@ -113,7 +113,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
             foreach (var text in textList)
                 ValidateText(text);
 
-            return await EmbedBatchCoreAsync(textList);
+            return await EmbedBatchCoreAsync(textList).ConfigureAwait(false);
         }
 
         /// <inheritdoc />
@@ -123,15 +123,15 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
             var requestBody = new { inputs = texts };
 
             using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
-            using var response = await _httpClient.PostAsync(endpoint, content);
+            using var response = await _httpClient.PostAsync(endpoint, content).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                var errorContent = await response.Content.ReadAsStringAsync();
+                var errorContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new HttpRequestException($"HuggingFace API request failed with status code {response.StatusCode}: {errorContent}");
             }
 
-            var responseJson = await response.Content.ReadAsStringAsync();
+            var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             var result = JsonConvert.DeserializeObject<double[][]>(responseJson);
 
             if (result == null || result.Length != texts.Count)

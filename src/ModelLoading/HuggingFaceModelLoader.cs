@@ -143,7 +143,7 @@ public class HuggingFaceModelLoader<T> : IDisposable
         }
 
         // Get list of files in repository
-        var files = await GetRepoFilesAsync(repoId, revision, cancellationToken);
+        var files = await GetRepoFilesAsync(repoId, revision, cancellationToken).ConfigureAwait(false);
 
         // Filter files by patterns
         var filteredFiles = files.Where(f => (string?)f["type"] == "file" && f["path"]?.Type == JTokenType.String
@@ -158,7 +158,7 @@ public class HuggingFaceModelLoader<T> : IDisposable
         foreach (var file in filteredFiles)
         {
             var fileName = (string)file["path"]!;
-            result[fileName] = await DownloadVerifiedAsync(repoId, revision, fileName, HubFileDigest.FromEntry(file), cancellationToken);
+            result[fileName] = await DownloadVerifiedAsync(repoId, revision, fileName, HubFileDigest.FromEntry(file), cancellationToken).ConfigureAwait(false);
         }
 
         return result;
@@ -173,9 +173,9 @@ public class HuggingFaceModelLoader<T> : IDisposable
         var url = $"{HF_API_URL}/api/models/{EscapeHubPath(repoId)}/tree/{Uri.EscapeDataString(revision)}";
         try
         {
-            using var response = await _httpClient.GetAsync(url, cancellationToken);
+            using var response = await _httpClient.GetAsync(url, cancellationToken).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
-            return JArray.Parse(await response.Content.ReadAsStringAsync());
+            return JArray.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
         }
         catch (HttpRequestException ex)
         {
@@ -209,25 +209,25 @@ public class HuggingFaceModelLoader<T> : IDisposable
             using var receipt = File.Open(metadataPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             using var reader = new StreamReader(receipt);
             if (HubFileDigest.ParseReceipt(reader.ReadToEnd()) is { } cached
-                && await cached.MatchesFileAsync(localPath, cancellationToken))
+                && await cached.MatchesFileAsync(localPath, cancellationToken).ConfigureAwait(false))
                 return localPath;
         }
 
         var url = $"{HF_API_URL}/api/models/{EscapeHubPath(repoId)}/paths-info/{Uri.EscapeDataString(revision)}";
         using var request = new FormUrlEncodedContent(new[] { new KeyValuePair<string, string>("paths", fileName) });
-        using var response = await _httpClient.PostAsync(url, request, cancellationToken);
+        using var response = await _httpClient.PostAsync(url, request, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
-        var entries = JArray.Parse(await response.Content.ReadAsStringAsync());
+        var entries = JArray.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
         var file = entries.FirstOrDefault(entry => (string?)entry["path"] == fileName && (string?)entry["type"] == "file")
             ?? throw new InvalidDataException($"The hub returned no file metadata for {fileName}.");
-        return await DownloadVerifiedAsync(repoId, revision, fileName, HubFileDigest.FromEntry(file), cancellationToken);
+        return await DownloadVerifiedAsync(repoId, revision, fileName, HubFileDigest.FromEntry(file), cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<string> DownloadVerifiedAsync(string repoId, string revision, string fileName, HubFileDigest digest, CancellationToken cancellationToken)
     {
         ValidateHubPath(fileName);
         var localPath = Path.Combine(GetCachePath(repoId, revision), fileName);
-        if (!await digest.MatchesFileAsync(localPath, cancellationToken))
+        if (!await digest.MatchesFileAsync(localPath, cancellationToken).ConfigureAwait(false))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
             string temporary = localPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -235,15 +235,15 @@ public class HuggingFaceModelLoader<T> : IDisposable
             {
                 var resource = EscapeHubPath(fileName);
                 var url = $"{HF_API_URL}/{EscapeHubPath(repoId)}/resolve/{Uri.EscapeDataString(revision)}/{resource}";
-                using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
-                using (var source = await response.Content.ReadAsStreamAsync())
+                using (var source = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                 using (var destination = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
                 {
-                    if (!await digest.VerifyAsync(source, destination, _verbose ? fileName : null, cancellationToken))
+                    if (!await digest.VerifyAsync(source, destination, _verbose ? fileName : null, cancellationToken).ConfigureAwait(false))
                         throw new InvalidDataException($"The downloaded content of {fileName} does not match its published hub digest.");
                 }
-                await PublishAsync(temporary, localPath, cancellationToken);
+                await PublishAsync(temporary, localPath, cancellationToken).ConfigureAwait(false);
             }
             catch (HttpRequestException ex)
             {
@@ -261,7 +261,7 @@ public class HuggingFaceModelLoader<T> : IDisposable
         try
         {
             File.WriteAllText(receipt, digest.Receipt);
-            await PublishAsync(receipt, metadataPath, cancellationToken);
+            await PublishAsync(receipt, metadataPath, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -297,7 +297,7 @@ public class HuggingFaceModelLoader<T> : IDisposable
             }
             catch (Exception ex) when (attempt < 5 && (ex is IOException || ex is UnauthorizedAccessException))
             {
-                await Task.Delay(200 * attempt, cancellationToken);
+                await Task.Delay(200 * attempt, cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -351,7 +351,7 @@ public class HuggingFaceModelLoader<T> : IDisposable
         bool strict = false,
         CancellationToken cancellationToken = default)
     {
-        var localPath = await DownloadFileAsync(repoId, revision, weightsFile, cancellationToken);
+        var localPath = await DownloadFileAsync(repoId, revision, weightsFile, cancellationToken).ConfigureAwait(false);
         return LoadWeights(model, localPath, mapping, strict);
     }
 

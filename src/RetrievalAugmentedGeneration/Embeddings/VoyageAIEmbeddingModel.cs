@@ -100,7 +100,7 @@ public class VoyageAIEmbeddingModel<T> : EmbeddingModelBase<T>
     {
         ValidateText(text);
 
-        var result = await PostEmbeddingsAsync(new[] { text });
+        var result = await PostEmbeddingsAsync(new[] { text }).ConfigureAwait(false);
 
         if (result?.Data == null || result.Data.Count == 0)
         {
@@ -124,13 +124,13 @@ public class VoyageAIEmbeddingModel<T> : EmbeddingModelBase<T>
         foreach (var text in textList)
             ValidateText(text);
 
-        return await EmbedBatchCoreAsync(textList);
+        return await EmbedBatchCoreAsync(textList).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
     protected override async Task<Matrix<T>> EmbedBatchCoreAsync(IList<string> texts)
     {
-        var result = await PostEmbeddingsAsync(texts);
+        var result = await PostEmbeddingsAsync(texts).ConfigureAwait(false);
 
         if (result?.Data == null || result.Data.Count != texts.Count)
         {
@@ -150,15 +150,15 @@ public class VoyageAIEmbeddingModel<T> : EmbeddingModelBase<T>
         };
 
         using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
-        using var response = await _httpClient.PostAsync(EmbeddingsEndpoint, content);
+        using var response = await _httpClient.PostAsync(EmbeddingsEndpoint, content).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorContent = await response.Content.ReadAsStringAsync();
+            var errorContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             throw new HttpRequestException($"Voyage AI API request failed with status code {response.StatusCode}: {errorContent}");
         }
 
-        var responseJson = await response.Content.ReadAsStringAsync();
+        var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
         return JsonConvert.DeserializeObject<VoyageEmbeddingResponse>(responseJson);
     }
 

@@ -89,7 +89,7 @@ internal class MonteCarloTreeSearch<T> : ISearchAlgorithm<T>
             throw new ArgumentNullException(nameof(config));
 
         // Initialize root
-        root.EvaluationScore = await evaluator.EvaluateThoughtAsync(root, root.Thought, config, cancellationToken);
+        root.EvaluationScore = await evaluator.EvaluateThoughtAsync(root, root.Thought, config, cancellationToken).ConfigureAwait(false);
         root.Metadata["visits"] = 0;
         root.Metadata["total_value"] = 0.0;
 
@@ -105,11 +105,11 @@ internal class MonteCarloTreeSearch<T> : ISearchAlgorithm<T>
             // 2. Expansion: Add children if not terminal
             if (!node.IsTerminal && node.Depth < config.ExplorationDepth)
             {
-                var children = await generator.GenerateThoughtsAsync(node, config.BranchingFactor, config, cancellationToken);
+                var children = await generator.GenerateThoughtsAsync(node, config.BranchingFactor, config, cancellationToken).ConfigureAwait(false);
 
                 foreach (var child in children)
                 {
-                    child.EvaluationScore = await evaluator.EvaluateThoughtAsync(child, child.Thought, config, cancellationToken);
+                    child.EvaluationScore = await evaluator.EvaluateThoughtAsync(child, child.Thought, config, cancellationToken).ConfigureAwait(false);
                     child.Metadata["visits"] = 0;
                     child.Metadata["total_value"] = 0.0;
                     node.Children.Add(child);

@@ -90,7 +90,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
             foreach (var text in textList)
                 ValidateText(text);
 
-            return await EmbedBatchCoreAsync(textList);
+            return await EmbedBatchCoreAsync(textList).ConfigureAwait(false);
         }
 
         /// <inheritdoc />
@@ -103,15 +103,15 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
             };
 
             using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
-            using var response = await _httpClient.PostAsync("https://api.openai.com/v1/embeddings", content);
+            using var response = await _httpClient.PostAsync("https://api.openai.com/v1/embeddings", content).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                var errorContent = await response.Content.ReadAsStringAsync();
+                var errorContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new HttpRequestException($"OpenAI API request failed with status code {response.StatusCode}: {errorContent}");
             }
 
-            var responseJson = await response.Content.ReadAsStringAsync();
+            var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             var result = JsonConvert.DeserializeObject<OpenAIEmbeddingResponse>(responseJson);
 
             if (result?.Data == null || result.Data.Count != texts.Count)
@@ -138,15 +138,15 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
             };
 
             using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
-            using var response = await _httpClient.PostAsync("https://api.openai.com/v1/embeddings", content);
+            using var response = await _httpClient.PostAsync("https://api.openai.com/v1/embeddings", content).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                var errorContent = await response.Content.ReadAsStringAsync();
+                var errorContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new HttpRequestException($"OpenAI API request failed with status code {response.StatusCode}: {errorContent}");
             }
 
-            var responseJson = await response.Content.ReadAsStringAsync();
+            var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             var result = JsonConvert.DeserializeObject<OpenAIEmbeddingResponse>(responseJson);
 
             if (result?.Data == null || result.Data.Count == 0)

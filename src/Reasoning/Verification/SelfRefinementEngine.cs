@@ -72,7 +72,7 @@ internal class SelfRefinementEngine<T> : ISelfRefinementEngine<T>
         string prompt = BuildRefinementPrompt(step, critique, context);
 
         // Generate refined version
-        string refinedContent = await _chatModel.GenerateResponseAsync(prompt);
+        string refinedContent = await _chatModel.GenerateResponseAsync(prompt).ConfigureAwait(false);
 
         // Create refined step
         var refinedStep = new ReasoningStep<T>
@@ -129,7 +129,7 @@ internal class SelfRefinementEngine<T> : ISelfRefinementEngine<T>
             for (int attempt = 0; attempt < _maxIterations; attempt++)
             {
                 // Get critique
-                var critique = await critic.CritiqueStepAsync(currentStep, context, cancellationToken);
+                var critique = await critic.CritiqueStepAsync(currentStep, context, cancellationToken).ConfigureAwait(false);
 
                 // Update step score
                 currentStep.Score = critique.Score;
@@ -149,7 +149,7 @@ internal class SelfRefinementEngine<T> : ISelfRefinementEngine<T>
                 }
 
                 // Refine the step
-                currentStep = await RefineStepAsync(currentStep, critique, context, cancellationToken);
+                currentStep = await RefineStepAsync(currentStep, critique, context, cancellationToken).ConfigureAwait(false);
             }
 
             refinedChain.AddStep(currentStep);

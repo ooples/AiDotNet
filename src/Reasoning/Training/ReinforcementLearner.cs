@@ -247,12 +247,12 @@ internal class ReinforcementLearner<T>
             Console.WriteLine($"\n=== Epoch {epoch + 1}/{_config.Epochs} ===");
 
             // Training phase
-            var epochMetrics = await TrainEpochAsync(trainingSet, epoch, cancellationToken);
+            var epochMetrics = await TrainEpochAsync(trainingSet, epoch, cancellationToken).ConfigureAwait(false);
 
             // Validation phase
             if ((epoch + 1) % _config.ValidationFrequency == 0)
             {
-                var evalMetrics = await EvaluateAsync(validationSet, cancellationToken);
+                var evalMetrics = await EvaluateAsync(validationSet, cancellationToken).ConfigureAwait(false);
 
                 epochMetrics.Accuracy = evalMetrics.Accuracy;
                 epochMetrics.ValidationReward = evalMetrics.AverageReward;
@@ -271,7 +271,7 @@ internal class ReinforcementLearner<T>
                     // Save checkpoint
                     if (_config.SaveCheckpoints)
                     {
-                        await SaveCheckpointAsync($"checkpoint_epoch_{epoch + 1}.bin", cancellationToken);
+                        await SaveCheckpointAsync($"checkpoint_epoch_{epoch + 1}.bin", cancellationToken).ConfigureAwait(false);
                     }
                 }
                 else
@@ -323,10 +323,10 @@ internal class ReinforcementLearner<T>
             var trainingMetrics = await _trainer.TrainSTaRAsync(
                 problems,
                 answers,
-                async (problem) => await GenerateMultipleChainsAsync(problem, samplesPerProblem, cancellationToken),
+                async (problem) => await GenerateMultipleChainsAsync(problem, samplesPerProblem, cancellationToken).ConfigureAwait(false),
                 samplesPerProblem,
                 cancellationToken
-            );
+            ).ConfigureAwait(false);
 
             Console.WriteLine($"STaR Chains Collected: {trainingMetrics.ChainCount}");
             Console.WriteLine($"Average Reward: {Convert.ToDouble(trainingMetrics.AverageReward):F3}");
@@ -334,7 +334,7 @@ internal class ReinforcementLearner<T>
             // Validate
             if ((epoch + 1) % _config.ValidationFrequency == 0)
             {
-                var evalMetrics = await EvaluateAsync(validationSet, cancellationToken);
+                var evalMetrics = await EvaluateAsync(validationSet, cancellationToken).ConfigureAwait(false);
 
                 if (evalMetrics.Accuracy > bestAccuracy)
                 {
@@ -382,7 +382,7 @@ internal class ReinforcementLearner<T>
 
             foreach (var (problem, answer) in batch)
             {
-                var result = await _reasoningStrategy.ReasonAsync(problem, cancellationToken: cancellationToken);
+                var result = await _reasoningStrategy.ReasonAsync(problem, cancellationToken: cancellationToken).ConfigureAwait(false);
 
                 if (result.ReasoningChain != null)
                 {
@@ -390,8 +390,8 @@ internal class ReinforcementLearner<T>
                     answers.Add(answer);
 
                     // Collect training sample
-                    var reward = await _rewardModel.CalculateChainRewardAsync(result.ReasoningChain, answer, cancellationToken);
-                    var outcomeReward = await _rewardModel.CalculateChainRewardAsync(result.ReasoningChain, answer, cancellationToken);
+                    var reward = await _rewardModel.CalculateChainRewardAsync(result.ReasoningChain, answer, cancellationToken).ConfigureAwait(false);
+                    var outcomeReward = await _rewardModel.CalculateChainRewardAsync(result.ReasoningChain, answer, cancellationToken).ConfigureAwait(false);
 
                     _dataCollector.AddSample(new TrainingSample<T>
                     {
@@ -407,7 +407,7 @@ internal class ReinforcementLearner<T>
             // Train on batch
             if (chains.Count > 0)
             {
-                var batchMetrics = await _trainer.TrainBatchAsync(chains, answers, cancellationToken);
+                var batchMetrics = await _trainer.TrainBatchAsync(chains, answers, cancellationToken).ConfigureAwait(false);
                 allTrainingMetrics.Add(batchMetrics);
             }
 
@@ -448,11 +448,11 @@ internal class ReinforcementLearner<T>
             validationSet,
             async (problem) =>
             {
-                var result = await _reasoningStrategy.ReasonAsync(problem, cancellationToken: cancellationToken);
+                var result = await _reasoningStrategy.ReasonAsync(problem, cancellationToken: cancellationToken).ConfigureAwait(false);
                 return result.ReasoningChain ?? new ReasoningChain<T>();
             },
             cancellationToken
-        );
+        ).ConfigureAwait(false);
     }
 
     private async Task<List<ReasoningChain<T>>> GenerateMultipleChainsAsync(
@@ -464,7 +464,7 @@ internal class ReinforcementLearner<T>
 
         for (int i = 0; i < count; i++)
         {
-            var result = await _reasoningStrategy.ReasonAsync(problem, cancellationToken: cancellationToken);
+            var result = await _reasoningStrategy.ReasonAsync(problem, cancellationToken: cancellationToken).ConfigureAwait(false);
             if (result.ReasoningChain != null)
             {
                 chains.Add(result.ReasoningChain);
@@ -506,7 +506,7 @@ internal class ReinforcementLearner<T>
 
         using (var fileStream = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 4096, useAsync: true))
         {
-            await fileStream.WriteAsync(bytes, 0, bytes.Length, cancellationToken);
+            await fileStream.WriteAsync(bytes, 0, bytes.Length, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -530,7 +530,7 @@ internal class ReinforcementLearner<T>
             throw new FileNotFoundException($"Checkpoint file not found: {filePath}", filePath);
 
 #if NET7_0_OR_GREATER
-        byte[] bytes = await File.ReadAllBytesAsync(filePath, cancellationToken);
+        byte[] bytes = await File.ReadAllBytesAsync(filePath, cancellationToken).ConfigureAwait(false);
 #else
         byte[] bytes = await Task.Run(() => File.ReadAllBytes(filePath), cancellationToken);
 #endif

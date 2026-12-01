@@ -109,15 +109,15 @@ public class GooglePalmEmbeddingModel<T> : EmbeddingModelBase<T>
         };
 
         using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
-        using var response = await _httpClient.PostAsync(endpoint, content);
+        using var response = await _httpClient.PostAsync(endpoint, content).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorContent = await response.Content.ReadAsStringAsync();
+            var errorContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             throw new HttpRequestException($"Vertex AI API request failed with status code {response.StatusCode}: {errorContent}");
         }
 
-        var responseJson = await response.Content.ReadAsStringAsync();
+        var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
         var result = JsonConvert.DeserializeObject<VertexAIPredictionResponse>(responseJson);
 
         if (result?.Predictions == null || result.Predictions.Count == 0)
@@ -142,7 +142,7 @@ public class GooglePalmEmbeddingModel<T> : EmbeddingModelBase<T>
         foreach (var text in textList)
             ValidateText(text);
 
-        return await EmbedBatchCoreAsync(textList);
+        return await EmbedBatchCoreAsync(textList).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -156,15 +156,15 @@ public class GooglePalmEmbeddingModel<T> : EmbeddingModelBase<T>
         };
 
         using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
-        using var response = await _httpClient.PostAsync(endpoint, content);
+        using var response = await _httpClient.PostAsync(endpoint, content).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorContent = await response.Content.ReadAsStringAsync();
+            var errorContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             throw new HttpRequestException($"Vertex AI API request failed with status code {response.StatusCode}: {errorContent}");
         }
 
-        var responseJson = await response.Content.ReadAsStringAsync();
+        var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
         var result = JsonConvert.DeserializeObject<VertexAIPredictionResponse>(responseJson);
 
         if (result?.Predictions == null || result.Predictions.Count != texts.Count)

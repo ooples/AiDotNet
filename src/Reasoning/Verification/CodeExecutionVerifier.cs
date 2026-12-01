@@ -123,7 +123,7 @@ internal class CodeExecutionVerifier<T>
                     testCase,
                     language,
                     cancellationToken
-                );
+                ).ConfigureAwait(false);
 
                 testResults.Add(testResult);
 
@@ -212,7 +212,7 @@ internal class CodeExecutionVerifier<T>
         string language = DetectLanguage(code);
 
         // Execute verification
-        var executionResult = await VerifyCodeAsync(code, testCases, language, cancellationToken);
+        var executionResult = await VerifyCodeAsync(code, testCases, language, cancellationToken).ConfigureAwait(false);
 
         return new VerificationResult<T>
         {
@@ -281,7 +281,7 @@ internal class CodeExecutionVerifier<T>
                     return process.HasExited;
                 },
                     cancellationToken
-                );
+                ).ConfigureAwait(false);
 
                 stopwatch.Stop();
                 result.ExecutionTime = stopwatch.Elapsed;

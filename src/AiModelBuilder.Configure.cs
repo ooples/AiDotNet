@@ -1502,7 +1502,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Use episodes from options (default: 1000)
             int episodes = _rlOptions.Episodes;
             bool verbose = _rlOptions.LogFrequency > 0;
-            result = await BuildRLInternalAsync(episodes, verbose);
+            result = await BuildRLInternalAsync(episodes, verbose).ConfigureAwait(false);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -1513,7 +1513,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // the model's own Train. Detected by capability (ISelfSupervisedModel), not by type.
         if (_model is Interfaces.ISelfSupervisedModel)
         {
-            result = await BuildSelfSupervisedInternalAsync(cancellationToken);
+            result = await BuildSelfSupervisedInternalAsync(cancellationToken).ConfigureAwait(false);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -1524,7 +1524,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Load data if not already loaded
             if (!_dataLoader.IsLoaded)
             {
-                await _dataLoader.LoadAsync(cancellationToken);
+                await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -1534,7 +1534,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var labels = inputOutputLoader.Labels;
 
             // Delegate to the internal supervised training method
-            result = await BuildSupervisedInternalAsync(features, labels, cancellationToken);
+            result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -1545,13 +1545,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Load/prepare the streaming loader if not already loaded
             if (!_dataLoader.IsLoaded)
             {
-                await _dataLoader.LoadAsync(cancellationToken);
+                await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
 
             // True streaming training - train on batches without materializing all data
-            result = await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken);
+            result = await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -1593,7 +1593,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // skipped cleanly (no synthetic-data hacks that would confuse downstream metrics).
         if (_imageDataLoader is not null && _model is NeuralRadianceFields.Interfaces.IImageTrainable<T>)
         {
-            result = await BuildImageOnlyInternalAsync(cancellationToken);
+            result = await BuildImageOnlyInternalAsync(cancellationToken).ConfigureAwait(false);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -2149,7 +2149,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "the model derives its training target from the input sample.");
         }
 
-        var samples = await GatherSelfSupervisedSamplesAsync(cancellationToken);
+        var samples = await GatherSelfSupervisedSamplesAsync(cancellationToken).ConfigureAwait(false);
         if (samples.Count == 0)
         {
             throw new InvalidOperationException(
@@ -2388,7 +2388,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             if (!_dataLoader.IsLoaded)
             {
-                await _dataLoader.LoadAsync(cancellationToken);
+                await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
             }
             SplitBatchedSamples(loader.Features, samples);
         }

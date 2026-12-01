@@ -205,7 +205,7 @@ internal class PolicyGradientTrainer<T>
                 ? correctAnswers[i]
                 : null;
 
-            T reward = await CalculateRewardAsync(chain, correctAnswer, cancellationToken);
+            T reward = await CalculateRewardAsync(chain, correctAnswer, cancellationToken).ConfigureAwait(false);
             rewards.Add(reward);
         }
 
@@ -262,8 +262,8 @@ internal class PolicyGradientTrainer<T>
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var chain = await generateChain(problem);
-            T reward = await CalculateRewardAsync(chain, correctAnswer, cancellationToken);
+            var chain = await generateChain(problem).ConfigureAwait(false);
+            T reward = await CalculateRewardAsync(chain, correctAnswer, cancellationToken).ConfigureAwait(false);
             rewards.Add(reward);
 
             if (Convert.ToDouble(reward) >= 0.9)
@@ -300,12 +300,12 @@ internal class PolicyGradientTrainer<T>
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var chains = await generateMultipleChains(problems[i]);
+            var chains = await generateMultipleChains(problems[i]).ConfigureAwait(false);
 
             // Keep only correct chains
             foreach (var chain in chains)
             {
-                T reward = await CalculateRewardAsync(chain, correctAnswers[i], cancellationToken);
+                T reward = await CalculateRewardAsync(chain, correctAnswers[i], cancellationToken).ConfigureAwait(false);
 
                 if (Convert.ToDouble(reward) >= 0.9)
                 {
@@ -317,7 +317,7 @@ internal class PolicyGradientTrainer<T>
         // Train on correct chains
         if (correctChains.Count > 0)
         {
-            return await TrainBatchAsync(correctChains, cancellationToken: cancellationToken);
+            return await TrainBatchAsync(correctChains, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 
         return new TrainingMetrics<T>
@@ -334,7 +334,7 @@ internal class PolicyGradientTrainer<T>
     {
         if (_rewardModel != null)
         {
-            return await _rewardModel.CalculateChainRewardAsync(chain, correctAnswer, cancellationToken);
+            return await _rewardModel.CalculateChainRewardAsync(chain, correctAnswer, cancellationToken).ConfigureAwait(false);
         }
 
         // Fallback: Simple outcome-based reward

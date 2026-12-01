@@ -764,12 +764,12 @@ public class FileGraphStore<T> : IGraphStore<T>, IDisposable
 
             // Read length prefix - ensure all 4 bytes are read
             var lengthBytes = new byte[4];
-            await ReadExactlyAsync(stream, lengthBytes, 0, 4);
+            await ReadExactlyAsync(stream, lengthBytes, 0, 4).ConfigureAwait(false);
             var length = BitConverter.ToInt32(lengthBytes, 0);
 
             // Read JSON data - ensure all bytes are read
             var jsonBytes = new byte[length];
-            await ReadExactlyAsync(stream, jsonBytes, 0, length);
+            await ReadExactlyAsync(stream, jsonBytes, 0, length).ConfigureAwait(false);
             var json = Encoding.UTF8.GetString(jsonBytes);
 
             // Deserialize
@@ -810,12 +810,12 @@ public class FileGraphStore<T> : IGraphStore<T>, IDisposable
 
             // Read length prefix - ensure all 4 bytes are read
             var lengthBytes = new byte[4];
-            await ReadExactlyAsync(stream, lengthBytes, 0, 4);
+            await ReadExactlyAsync(stream, lengthBytes, 0, 4).ConfigureAwait(false);
             var length = BitConverter.ToInt32(lengthBytes, 0);
 
             // Read JSON data - ensure all bytes are read
             var jsonBytes = new byte[length];
-            await ReadExactlyAsync(stream, jsonBytes, 0, length);
+            await ReadExactlyAsync(stream, jsonBytes, 0, length).ConfigureAwait(false);
             var json = Encoding.UTF8.GetString(jsonBytes);
 
             // Deserialize
@@ -847,7 +847,7 @@ public class FileGraphStore<T> : IGraphStore<T>, IDisposable
 
         try
         {
-            var node = await GetNodeAsync(nodeId);
+            var node = await GetNodeAsync(nodeId).ConfigureAwait(false);
             if (node == null)
                 return false;
 
@@ -864,7 +864,7 @@ public class FileGraphStore<T> : IGraphStore<T>, IDisposable
                 }
                 foreach (var edgeId in edgesToRemove)
                 {
-                    await RemoveEdgeAsync(edgeId);
+                    await RemoveEdgeAsync(edgeId).ConfigureAwait(false);
                 }
                 _outgoingEdges.TryRemove(nodeId, out _);
             }
@@ -879,7 +879,7 @@ public class FileGraphStore<T> : IGraphStore<T>, IDisposable
                 }
                 foreach (var edgeId in edgesToRemove)
                 {
-                    await RemoveEdgeAsync(edgeId);
+                    await RemoveEdgeAsync(edgeId).ConfigureAwait(false);
                 }
                 _incomingEdges.TryRemove(nodeId, out _);
             }
@@ -931,7 +931,7 @@ public class FileGraphStore<T> : IGraphStore<T>, IDisposable
         }
 
         var tasks = snapshot.Select(id => GetEdgeAsync(id));
-        var results = await Task.WhenAll(tasks);
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
         return results.OfType<GraphEdge<T>>().ToList();
     }
 
@@ -949,7 +949,7 @@ public class FileGraphStore<T> : IGraphStore<T>, IDisposable
         }
 
         var tasks = snapshot.Select(id => GetEdgeAsync(id));
-        var results = await Task.WhenAll(tasks);
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
         return results.OfType<GraphEdge<T>>().ToList();
     }
 
@@ -967,7 +967,7 @@ public class FileGraphStore<T> : IGraphStore<T>, IDisposable
         }
 
         var tasks = snapshot.Select(id => GetNodeAsync(id));
-        var results = await Task.WhenAll(tasks);
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
         return results.OfType<GraphNode<T>>().ToList();
     }
 
@@ -975,7 +975,7 @@ public class FileGraphStore<T> : IGraphStore<T>, IDisposable
     public async Task<IEnumerable<GraphNode<T>>> GetAllNodesAsync()
     {
         var tasks = _nodeIndex.GetAllKeys().Select(id => GetNodeAsync(id));
-        var results = await Task.WhenAll(tasks);
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
         return results.OfType<GraphNode<T>>().ToList();
     }
 
@@ -983,7 +983,7 @@ public class FileGraphStore<T> : IGraphStore<T>, IDisposable
     public async Task<IEnumerable<GraphEdge<T>>> GetAllEdgesAsync()
     {
         var tasks = _edgeIndex.GetAllKeys().Select(id => GetEdgeAsync(id));
-        var results = await Task.WhenAll(tasks);
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
         return results.OfType<GraphEdge<T>>().ToList();
     }
 
@@ -1050,7 +1050,7 @@ public class FileGraphStore<T> : IGraphStore<T>, IDisposable
         int totalRead = 0;
         while (totalRead < count)
         {
-            int bytesRead = await stream.ReadAsync(buffer, offset + totalRead, count - totalRead);
+            int bytesRead = await stream.ReadAsync(buffer, offset + totalRead, count - totalRead).ConfigureAwait(false);
             if (bytesRead == 0)
                 throw new EndOfStreamException($"Unexpected end of stream. Expected {count} bytes, got {totalRead}.");
             totalRead += bytesRead;

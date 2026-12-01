@@ -175,7 +175,7 @@ public class SlackNotificationService : INotificationService
             if (!string.IsNullOrWhiteSpace(_config.WebhookUrl))
             {
                 // Use webhook - just check HTTP status
-                response = await _httpClient.PostAsync(_config.WebhookUrl, content, cancellationToken);
+                response = await _httpClient.PostAsync(_config.WebhookUrl, content, cancellationToken).ConfigureAwait(false);
                 return response.IsSuccessStatusCode;
             }
             else
@@ -184,13 +184,13 @@ public class SlackNotificationService : INotificationService
                 using var request = new HttpRequestMessage(HttpMethod.Post, SlackApiUrl);
                 request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _config.BotToken);
                 request.Content = content;
-                response = await _httpClient.SendAsync(request, cancellationToken);
+                response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
                     return false;
 
                 // Parse response to check "ok" field
-                var responseContent = await response.Content.ReadAsStringAsync();
+                var responseContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 var responseData = JsonConvert.DeserializeObject<Dictionary<string, object>>(responseContent);
                 if (responseData != null && responseData.TryGetValue("ok", out var okValue))
                 {
@@ -240,7 +240,7 @@ public class SlackNotificationService : INotificationService
             Type = NotificationType.Custom
         };
 
-        return await SendAsync(testNotification, cancellationToken);
+        return await SendAsync(testNotification, cancellationToken).ConfigureAwait(false);
     }
 
     private object CreatePayload(TrainingNotification notification)
