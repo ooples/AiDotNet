@@ -18880,7 +18880,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         Tensor<T> teacherOutput,
         LossFunctions.LossFunctionBase<T> distillationLoss,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        => TrainDistillationBatchCore(input, teacherOutput, distillationLoss, optimizer);
+    {
+        // Builder distillation (in-memory and streaming) steps here rather than through Train, so it opens the
+        // optimizer-step hooks itself: one OnOptimizerStepStarting / OnOptimizerStepEnded pair per distillation step,
+        // as on every other training path. Without it, per-update state a subclass keeps in the hooks (step counters,
+        // deferred router-bias updates, schedules) never advanced during distillation.
+        T loss = NumOps.Zero;
+        RunWithOptimizerStepHooks(() => loss = TrainDistillationBatchCore(input, teacherOutput, distillationLoss, optimizer));
+        return loss;
+    }
 
     /// <summary>
     /// Sticky disable for the fused training path on this model instance. Set

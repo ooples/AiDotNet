@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
+using AiDotNet.KnowledgeDistillation;
+using AiDotNet.NeuralNetworks.CreditAssignment;
 using AiDotNet.Engines;
 using AiDotNet.Enums;
 using AiDotNet.FitnessCalculators;
@@ -270,5 +272,91 @@ public class OptimizerStepHookTests
         Assert.Equal((int)steps, network.Outcomes.Count);
         Assert.All(network.Outcomes, outcome => Assert.True(outcome));
         Assert.Equal(1, network.MaxOpen);
+    }
+
+    /// <summary>
+    /// Builder knowledge distillation trains through TrainDistillationBatch, which bypassed Train and so never opened the
+    /// step hooks: a student keeping per-update state there (a step counter, deferred router-bias nudges) froze for the
+    /// whole distillation run. Each distillation step must run exactly one hook pair, in memory and streaming, with
+    /// back-propagation and with a non-backprop credit rule.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task FacadeKnowledgeDistillation_RunsTheHooksOncePerStep(bool streaming, bool creditRule)
+    {
+        var network = CreateNetwork();
+        var (inputs, targets) = CreateSamples(12, seed: 13);
+        // Each distillation step asks the teacher for its batch once, so the teacher's call count is the step count.
+        int teacherCalls = 0;
+        Tensor<float> Teacher(Tensor<float> input)
+        {
+            teacherCalls++;
+            int rows = input.Rank > 1 ? input.Shape[0] : 1;
+            var data = new float[rows * OutDim];
+            for (int i = 0; i < data.Length; i++) data[i] = (i % OutDim) * 0.25f;
+            return new Tensor<float>(new[] { rows, OutDim }, new Vector<float>(data));
+        }
+
+        var optimizer = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(
+            null,
+            new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.01,
+                UseAdaptiveLearningRate = false,
+                UseEarlyStopping = false,
+                FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(),
+            });
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(network)
+            .ConfigureOptimizer(optimizer)
+            .ConfigureGpuAcceleration(CpuOnly());
+        if (creditRule) builder.ConfigureCreditRule(new FeedbackAlignmentCreditRule<float>(seed: 3));
+
+        if (streaming)
+        {
+            const long steps = 4;
+            builder.ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+            {
+                TeacherForward = Teacher,
+                Temperature = 2.0,
+                Alpha = 0.5,
+            });
+            builder.ConfigureDataLoader(
+                new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
+                    sampleCount: inputs.Length,
+                    sampleReader: (idx, ct) => Task.FromResult((inputs[idx], targets[idx])),
+                    batchSize: 2,
+                    prefetchCount: 1,
+                    numWorkers: 1),
+                new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 17, MaxSteps = steps });
+        }
+        else
+        {
+            builder.ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+            {
+                TeacherForward = Teacher,
+                Temperature = 2.0,
+                Alpha = 0.5,
+                BatchSize = 4,
+                Epochs = 2,
+                ValidateAfterEpoch = false,
+            });
+            builder.ConfigureDataLoader(new InMemoryDataLoader<float, Tensor<float>, Tensor<float>>(Stack(inputs, InDim), Stack(targets, OutDim)));
+        }
+
+        await builder.BuildAsync();
+
+        int expectedSteps = teacherCalls;
+        Assert.True(expectedSteps > 0, "distillation ran no steps");
+        if (streaming) Assert.Equal(4, expectedSteps);
+
+        Assert.Equal(expectedSteps, network.Started);
+        Assert.Equal(expectedSteps, network.Outcomes.Count);
+        Assert.All(network.Outcomes, outcome => Assert.True(outcome));
+        Assert.Equal(1, network.MaxOpen);
+        Assert.Equal(0, network.Open);
     }
 }
