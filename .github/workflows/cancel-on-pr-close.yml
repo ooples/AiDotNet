@@ -3,10 +3,6 @@ name: Cancel in-progress runs on PR close
 # Reclaim PR runs on close. A merge into a branch with a Build & SonarCloud push
 # keeps that PR's validation available for exact-tree or delta reuse.
 
-on:
-#   - pull_request.closed (merged OR closed-without-merge — both leave the
-#     run orphaned)
-#
 # Permissions: actions:write is the minimum needed for `gh run cancel`.
 
 on:
@@ -36,7 +32,7 @@ jobs:
       group: ci-website-${{ github.event.pull_request.head.ref }}
       cancel-in-progress: true
     steps:
-      - run: echo "Evicted concurrency group ci-website-${{ github.event.pull_request.head.ref }}."
+      - run: echo "Evicted the website PR concurrency group."
 
   evict-codacy-group:
     name: Evict codacy concurrency group
@@ -47,7 +43,8 @@ jobs:
       group: codacy-refs/pull/${{ github.event.pull_request.number }}/merge
       cancel-in-progress: true
     steps:
-      - run: echo "Evicted the Codacy PR group for #${{ github.event.pull_request.number }}."
+      - run: |
+          echo "Evicted the Codacy PR group for #${{ github.event.pull_request.number }}."
 
   # ── API sweep (defense-in-depth) ──────────────────────────────────────────
   # Catches workflows whose group keys can't be reproduced here (group strings
