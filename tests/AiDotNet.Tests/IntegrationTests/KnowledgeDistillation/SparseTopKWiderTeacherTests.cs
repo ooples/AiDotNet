@@ -23,8 +23,43 @@ namespace AiDotNet.Tests.IntegrationTests.KnowledgeDistillation;
 /// keep the teacher's full-width softmax probabilities, take indices only below the student's width, and leave the
 /// excluded mass to the tail bucket.
 /// </summary>
+[Collection("TrainingDiagnosticsSequential")]
 public class SparseTopKWiderTeacherTests
 {
+    /// <summary>Makes the CPU engine, or the GPU engine (skipping when none is available), current until disposed.</summary>
+    private sealed class EngineScope : IDisposable
+    {
+        private readonly IEngine _previous;
+        private readonly DirectGpuTensorEngine? _gpu;
+
+        public EngineScope(bool gpu)
+        {
+            _previous = AiDotNetEngine.Current;
+            if (gpu)
+            {
+                _gpu = new DirectGpuTensorEngine();
+                if (Environment.GetEnvironmentVariable("AIDOTNET_REQUIRE_GPU_TESTS") == "1")
+                    Assert.True(_gpu.IsGpuAvailable, "The required GPU backend failed to initialize.");
+                if (!_gpu.IsGpuAvailable)
+                {
+                    _gpu.Dispose();
+                    Skip.If(true, "No DirectGpuTensorEngine available.");
+                }
+                AiDotNetEngine.Current = _gpu;
+            }
+            else
+            {
+                AiDotNetEngine.Current = new CpuEngine();
+            }
+        }
+
+        public void Dispose()
+        {
+            AiDotNetEngine.Current = _previous;
+            _gpu?.Dispose();
+        }
+    }
+
     private static float[,] TeacherLogits(int rows, int cols, int seed)
     {
         var rng = RandomHelper.CreateSeededRandom(seed);
@@ -37,12 +72,14 @@ public class SparseTopKWiderTeacherTests
         return z;
     }
 
-    [Theory]
-    [InlineData(1.0)]
-    [InlineData(2.0)]
-    public void ClassLimit_KeepsFullWidthProbabilities_AndIndicesBelowLimit(double temperature)
+    [SkippableTheory]
+    [InlineData(false, 1.0)]
+    [InlineData(false, 2.0)]
+    [InlineData(true, 1.0)]
+    [InlineData(true, 2.0)]
+    public void ClassLimit_KeepsFullWidthProbabilities_AndIndicesBelowLimit(bool gpu, double temperature)
     {
-        AiDotNetEngine.Current = new CpuEngine();
+        using var engine = new EngineScope(gpu);
         const int rows = 3, cols = 12, limit = 10, k = 4;
         var z = TeacherLogits(rows, cols, seed: 7);
         var logits = new Tensor<float>(new[] { rows, cols });
@@ -78,10 +115,12 @@ public class SparseTopKWiderTeacherTests
         }
     }
 
-    [Fact]
-    public void ClassLimitAtOrPastWidth_IsThePlainExtraction()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClassLimitAtOrPastWidth_IsThePlainExtraction(bool gpu)
     {
-        AiDotNetEngine.Current = new CpuEngine();
+        using var engine = new EngineScope(gpu);
         var z = TeacherLogits(2, 12, seed: 3);
         var logits = new Tensor<float>(new[] { 2, 12 });
         for (int r = 0; r < 2; r++)
@@ -97,10 +136,12 @@ public class SparseTopKWiderTeacherTests
         }
     }
 
-    [Fact]
-    public async Task Facade_TeacherWiderThanStudent_TrainsWithSparseTargets()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Facade_TeacherWiderThanStudent_TrainsWithSparseTargets(bool gpu)
     {
-        AiDotNetEngine.Current = new CpuEngine();
+        using var engine = new EngineScope(gpu);
         const int rows = 32, inputDim = 8, studentClasses = 10, teacherClasses = 12, epochs = 4;
         var rng = RandomHelper.CreateSeededRandom(5);
         var x = new Tensor<float>(new[] { rows, inputDim });
