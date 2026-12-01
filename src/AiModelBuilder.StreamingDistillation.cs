@@ -239,8 +239,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             || !(sparse.TopK < target || target < teacherClasses))
             return null;
         if (stackInputs() is not { } all) return null;
-        var (probs, indices) = LayerMajorTeacherTargets<T>.Run(teacher, all, sparse, target, subBatch);
-        return (probs, indices, adapter, target);
+        if (LayerMajorTeacherTargets<T>.TryRun(teacher, all, sparse, target, subBatch) is not { } targets) return null;
+        return (targets.TopProbs, targets.TopIndices, adapter, target);
     }
 
     // One sub-batch's slice of layer-major targets, as ExecuteTeacherForDistillationBatch returns its sparse targets: the

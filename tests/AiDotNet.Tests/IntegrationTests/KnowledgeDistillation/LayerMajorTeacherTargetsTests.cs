@@ -44,7 +44,16 @@ public class LayerMajorTeacherTargetsTests
         }
     }
 
-    private static NeuralNetwork<float> Teacher(ILayer<float>? head = null)
+    // A supported per-sample teacher. Its logits are for the first input even when passed a whole batch.
+    private sealed class SingleRowLayer : DenseLayer<float>
+    {
+        public SingleRowLayer(int outputs) : base(outputs, activationFunction: new IdentityActivation<float>()) { }
+
+        protected override Tensor<float> ForwardTraced(Tensor<float> input)
+            => base.ForwardTraced(AiDotNetEngine.Current.TensorNarrow(input, 0, 0, 1));
+    }
+
+    private static NeuralNetwork<float> Teacher(ILayer<float>? head = null, ILayer<float>? hidden = null)
     {
         var arch = new NeuralNetworkArchitecture<float>(
             inputType: InputType.OneDimensional,
@@ -54,7 +63,7 @@ public class LayerMajorTeacherTargetsTests
             outputSize: Classes,
             layers: new List<ILayer<float>>
             {
-                new DenseLayer<float>(16, activationFunction: new SiLUActivation<float>()),
+                hidden ?? new DenseLayer<float>(16, activationFunction: new SiLUActivation<float>()),
                 head ?? new DenseLayer<float>(Classes, activationFunction: new IdentityActivation<float>()),
             });
         return new NeuralNetwork<float>(arch, lossFunction: new CrossEntropyLoss<float>());
@@ -102,7 +111,8 @@ public class LayerMajorTeacherTargetsTests
             var x = Inputs(rows, seed: 3);
             var sparse = new SparseTopKTailBucketDistillationStrategy<float>(k, temperature: 1.0, alpha: 0.5);
             var expected = sparse.ExtractTopKTargetsTensor(teacher.Predict(x), classLimit > 0 ? classLimit : Classes);
-            var got = LayerMajorTeacherTargets<float>.Run(teacher, x, sparse, classLimit > 0 ? classLimit : Classes, subBatch);
+            var got = LayerMajorTeacherTargets<float>.TryRun(teacher, x, sparse, classLimit > 0 ? classLimit : Classes, subBatch)
+                ?? throw new InvalidOperationException("The layer-major teacher declined a batched head.");
             AssertSameTargets(expected, got, rows, k);
         }
         finally { AiDotNetEngine.Current = previous; }
@@ -125,7 +135,8 @@ public class LayerMajorTeacherTargetsTests
             head.Samples.Clear();
             // Room for three samples' outputs (one row of Classes floats each).
             LayerMajorTeacherTargets<float>.HeadChunkBytes = perChunk * Classes * sizeof(float);
-            var got = LayerMajorTeacherTargets<float>.Run(teacher, x, sparse, Classes, subBatch: 8);
+            var got = LayerMajorTeacherTargets<float>.TryRun(teacher, x, sparse, Classes, subBatch: 8)
+                ?? throw new InvalidOperationException("The layer-major teacher declined a batched head.");
             Assert.NotEmpty(head.Samples);
             Assert.All(head.Samples, n => Assert.InRange(n, 1, perChunk));
             Assert.Equal(rows, head.Samples.Sum());
@@ -223,6 +234,32 @@ public class LayerMajorTeacherTargetsTests
             for (int e = 0; e < perBatch.Losses.Count; e++)
                 Assert.True(Math.Abs(perBatch.Losses[e] - layerMajor.Losses[e]) <= 1e-4f * Math.Max(1f, Math.Abs(perBatch.Losses[e])),
                     $"epoch {e}: loss {layerMajor.Losses[e]} layer-major vs {perBatch.Losses[e]} per batch");
+        }
+        finally { AiDotNetEngine.Current = previous; }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sparse_distillation_preserves_the_per_sample_teacher_fallback(bool singleRowHidden)
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            const int rows = 8;
+            var x = Inputs(rows, seed: 17);
+            var y = new Tensor<float>(new[] { rows, Classes });
+            for (int i = 0; i < rows; i++) y[i, i % Classes] = 1f;
+            var teacher = singleRowHidden ? Teacher(hidden: new SingleRowLayer(16)) : Teacher(new SingleRowLayer(Classes));
+            var initial = Student();
+            _ = teacher.Predict(x);
+            _ = initial.Predict(x);
+            var parameters = initial.GetParameters();
+            var expected = await DistillInMemory(false, teacher, parameters, x, y);
+            var actual = await DistillInMemory(true, teacher, parameters, x, y);
+            Assert.Equal(3, actual.Losses.Count);
+            Assert.Equal(expected.Losses, actual.Losses);
         }
         finally { AiDotNetEngine.Current = previous; }
     }
