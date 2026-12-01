@@ -293,7 +293,12 @@ public partial class StreamingDistillationDashboardAnd8BitWiringTests
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(student)
             .ConfigureOptimizer(opt)
-            .ConfigureDataLoader(loader)
+            .ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            {
+                Seed = 123,
+                MaxSteps = 2,
+                MonitorEveryNSteps = 1,
+            })
             .ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
             {
                 TeacherModel = teacher,
@@ -301,12 +306,6 @@ public partial class StreamingDistillationDashboardAnd8BitWiringTests
                 Alpha = 0.4,
                 BatchSize = 4,
                 OnEpochComplete = (_, _) => kdEpochCallbacks++,
-            })
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
-            {
-                Seed = 123,
-                MaxSteps = 2,
-                MonitorEveryNSteps = 1,
             })
             .ConfigureTrainingMonitor(dashboard)
             .BuildAsync();
@@ -492,9 +491,8 @@ public partial class StreamingDistillationDashboardAnd8BitWiringTests
 
         await Assert.ThrowsAnyAsync<Exception>(() => new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(student)
-            .ConfigureDataLoader(loader)
+            .ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1, MaxSteps = 2 })
             .ConfigureDistillationStrategy(new AiDotNet.KnowledgeDistillation.DistillationLoss<float>(temperature: 2.0, alpha: 0.5))
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1, MaxSteps = 2 })
             .ConfigureTrainingMonitor(monitor)
             .ConfigureTrainingCallback(callback)
             .BuildAsync());
@@ -525,8 +523,7 @@ public partial class StreamingDistillationDashboardAnd8BitWiringTests
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(student)
-            .ConfigureDataLoader(loader)
-            .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1, MaxSteps = 2 })
+            .ConfigureDataLoader(loader, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 1, MaxSteps = 2 })
             .ConfigureTrainingMonitor(monitor)
             .ConfigureTrainingCallback(throwingCallback)
             .BuildAsync());
@@ -629,13 +626,12 @@ public partial class StreamingDistillationDashboardAnd8BitWiringTests
             await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model1)
                 .ConfigureOptimizer(opt1)
-                .ConfigureDataLoader(loader1)
-                .ConfigureCheckpointManager(ckpt1)
-                .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                .ConfigureDataLoader(loader1, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                 {
                     Seed = seed,
                     MaxSteps = 8,
                 })
+                .ConfigureCheckpointManager(ckpt1)
                 .BuildAsync();
 
             // Phase 2: Resume with BatchSize = 4 (2 steps/epoch) and MaxSteps = 10 (2 remaining steps in epoch 1).
@@ -658,17 +654,16 @@ public partial class StreamingDistillationDashboardAnd8BitWiringTests
             await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(model2)
                 .ConfigureOptimizer(opt2)
-                .ConfigureDataLoader(loader2)
-                .ConfigureCheckpointManager(ckpt2)
-                .ConfigureTrainingMonitor(monitor)
-                .ConfigureTrainingCallback(callback)
-                .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                .ConfigureDataLoader(loader2, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
                 {
                     Seed = seed,
                     MaxSteps = 10,
                     MonitorEveryNSteps = 1,
                     ResumeFromLatestCheckpoint = true,
                 })
+                .ConfigureCheckpointManager(ckpt2)
+                .ConfigureTrainingMonitor(monitor)
+                .ConfigureTrainingCallback(callback)
                 .BuildAsync();
 
             // Epoch 0 was skipped (all 8 samples already consumed); epoch 1 (1-based epoch 2) trained steps 9 and 10.

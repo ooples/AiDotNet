@@ -14422,8 +14422,25 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
         }
 
-        var rebuilt = new List<List<TLayer>>(partitionSizes.Count);
+        // The inner lists are refilled in place when the partitioning matches. A model registers its own layer-list
+        // fields as these partitions (VisionLanguageModelBase's auxiliary streams hold Emu's _decoderLayers), and
+        // new lists here split them: the restored model then predicted through its fields while training and
+        // counting the stream copies (a clone reported 175 parameter chunks for the original's 115).
         int replacementIndex = 0;
+        if (collections.Count == partitionSizes.Count)
+        {
+            for (int partitionIndex = 0; partitionIndex < partitionSizes.Count; partitionIndex++)
+            {
+                var partition = collections[partitionIndex];
+                partition.Clear();
+                partition.AddRange(aliases[partitionIndex]);
+                for (int i = 0; i < partitionSizes[partitionIndex]; i++)
+                    partition.Add((TLayer)replacements[replacementIndex++]);
+            }
+            return;
+        }
+
+        var rebuilt = new List<List<TLayer>>(partitionSizes.Count);
         for (int partitionIndex = 0; partitionIndex < partitionSizes.Count; partitionIndex++)
         {
             var partition = new List<TLayer>();
