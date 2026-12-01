@@ -37,12 +37,15 @@ internal static class LicensingEndpoints
     internal const string LegacyBaseUrl = "https://yfkqwpgjahoamlgckjib.supabase.co";
 
     /// <summary>
-    /// TBD: the public anon key of the self-hosted Supabase stack at <see cref="PrimaryBaseUrl"/>.
+    /// The public anon key of the self-hosted Supabase stack at <see cref="PrimaryBaseUrl"/>.
     /// </summary>
-    /// <remarks>Only calls that send an <c>apikey</c> header (telemetry inserts into <c>/rest/v1</c>) use it.
-    /// While it is empty those calls skip the primary host and go straight to the legacy host. License
-    /// validation sends no anon key, so it is not affected. Fill this in once the self-hosted stack is live.</remarks>
-    internal const string PrimaryAnonKey = "";
+    /// <remarks>This is the stack's <c>anon</c>-role JWT (payload <c>{"role":"anon"}</c>), which is public by
+    /// design: row-level security only lets it INSERT into <c>telemetry_events</c>. It is NOT the service-role
+    /// key. Only calls that send an <c>apikey</c> header (telemetry inserts into <c>/rest/v1</c>) use it; license
+    /// validation sends no anon key. If this is ever emptied, telemetry skips the primary host and goes straight
+    /// to the legacy host.</remarks>
+    internal const string PrimaryAnonKey =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzk2MDcyOTYxLCJleHAiOjE5NTM3NTI5NjF9.cPDFtNj143oIMaslZoOmhRlgvmejuCDDN83tq6oiu48";
 
     /// <summary>
     /// The public anon key the SDK sends to <see cref="LegacyBaseUrl"/>. Empty, as before this change: the
@@ -329,11 +332,64 @@ internal static class LicensingHttp
             }
         }
 
-        using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        string body = response.Content is null
-            ? string.Empty
-            : await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-        return new LicensingHttpResponse((int)response.StatusCode, body);
+        // Headers first: once the status is known, a failure while reading the body must not hide it. A 2xx/3xx/4xx
+        // is the host's final answer (e.g. license_revoked); an unreadable body there must not send the request on
+        // to the legacy host, which could answer differently.
+        using var response = await client
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        int statusCode = (int)response.StatusCode;
+        string body;
+        try
+        {
+            body = await ReadBodyAsync(response, client.Timeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!IsRetryableStatus(statusCode) && !cancellationToken.IsCancellationRequested)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "LicensingHttp: " + url + " answered HTTP " + statusCode + " but its body could not be read (" +
+                ex.GetType().Name + ": " + ex.Message + "); keeping the status, with an empty body.");
+            body = string.Empty;
+        }
+
+        return new LicensingHttpResponse(statusCode, body);
+    }
+
+    /// <summary>
+    /// Reads the response body within <paramref name="timeout"/> (the client's timeout, which with
+    /// <see cref="HttpCompletionOption.ResponseHeadersRead"/> no longer covers the body).
+    /// </summary>
+    private static async Task<string> ReadBodyAsync(
+        HttpResponseMessage response, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        if (response.Content is null)
+        {
+            return string.Empty;
+        }
+
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (timeout != Timeout.InfiniteTimeSpan)
+        {
+            timeoutSource.CancelAfter(timeout);
+        }
+
+#if AIDN_LEGACY_TFM
+        Task<string> read = response.Content.ReadAsStringAsync();
+        Task finished = await Task.WhenAny(read, Task.Delay(Timeout.Infinite, timeoutSource.Token)).ConfigureAwait(false);
+        if (!ReferenceEquals(finished, read))
+        {
+            // Abort the stalled read and observe its eventual fault so it is not reported as unobserved.
+            response.Dispose();
+            _ = read.ContinueWith(
+                t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new TimeoutException("Reading the response body timed out.");
+        }
+
+        return await read.ConfigureAwait(false);
+#else
+        return await response.Content.ReadAsStringAsync(timeoutSource.Token).ConfigureAwait(false);
+#endif
     }
 
     /// <summary>Synchronous form of <see cref="SendAsync"/> for the existing sync call sites.</summary>

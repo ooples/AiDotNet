@@ -249,6 +249,68 @@ public class LicensingEndpointFallbackTests : IDisposable
     }
 #endif
 
+    [Fact(Timeout = 60000)]
+    public async Task PrimaryDefinitiveStatus_WithUnreadableBody_IsFinal_NoLegacyCall()
+    {
+        // The primary's headers say 403 but its body cannot be read. The status is still the primary's final answer,
+        // so the request must not move on to the legacy host (which could answer differently).
+        await Task.Yield();
+        var handler = new FakeLicenseHandler(url => url == PrimaryValidateUrl
+            ? Unreadable(HttpStatusCode.Forbidden)
+            : Json(HttpStatusCode.OK, ValidJson));
+
+        var result = Validate(handler, new AiDotNetLicenseKey(ServerKey));
+
+        Assert.NotEqual(LicenseKeyStatus.Active, result.Status);
+        Assert.Equal(new[] { PrimaryValidateUrl }, handler.ValidateCalls);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task SendAsync_UnreadableBody_KeepsNon5xxStatus_And5xxStillFails()
+    {
+        await Task.Yield();
+        using var forbidden = new HttpClient(new FakeLicenseHandler(_ => Unreadable(HttpStatusCode.Forbidden)));
+        var response = await LicensingHttp.SendAsync(
+            forbidden, HttpMethod.Post, PrimaryValidateUrl, "{}", null, CancellationToken.None);
+        Assert.Equal(403, response.StatusCode);
+        Assert.Equal(string.Empty, response.Body);
+
+        // A 5xx is retryable anyway, so its body-read failure propagates as a transport failure.
+        using var unavailable = new HttpClient(new FakeLicenseHandler(_ => Unreadable(HttpStatusCode.ServiceUnavailable)));
+        // HttpClient wraps the stream's IOException in an HttpRequestException on newer runtimes.
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => LicensingHttp.SendAsync(
+            unavailable, HttpMethod.Post, PrimaryValidateUrl, "{}", null, CancellationToken.None));
+        Assert.True(LicensingHttp.IsTransportFailure(ex, CancellationToken.None));
+    }
+
+    private static HttpResponseMessage Unreadable(HttpStatusCode status) =>
+        new(status) { Content = new StreamContent(new FailingReadStream()) };
+
+    /// <summary>A response body whose read fails mid-transfer, as when the connection drops after the headers.</summary>
+    private sealed class FailingReadStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new IOException("The connection was closed while reading the body.");
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            Task.FromException<int>(new IOException("The connection was closed while reading the body."));
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     private static LicenseValidationResult Validate(FakeLicenseHandler handler, AiDotNetLicenseKey key)
     {
         using (LicensingHttp.OverrideClientForTesting(new HttpClient(handler)))
