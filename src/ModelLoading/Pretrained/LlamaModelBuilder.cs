@@ -408,6 +408,7 @@ public static class LlamaModelBuilder<T>
         if (!HasTensor(weights, name))
             throw new InvalidDataException($"checkpoint is missing required tensor '{name}'.");
         var result = new T[expectedCount];
+        if (result is float[] floats && TryDecodeFloat(weights, name, floats)) return result;
         if (TryDecode(weights, name, expectedCount, (offset, values) =>
             {
                 for (int i = 0; i < values.Length; i++) result[offset + i] = NumOps.FromDouble(values[i]);
@@ -442,13 +443,80 @@ public static class LlamaModelBuilder<T>
         return true;
     }
 
+    // The safetensors file holding name when T is float and the source streams safetensors; float decode then skips the
+    // per-element double conversion. Null otherwise (the caller takes the generic double path).
+    private static SafetensorsFile? FloatDecodeFile(INamedTensorSource weights, string name, int expectedCount)
+    {
+        if (typeof(T) != typeof(float)) return null;
+        SafetensorsFile? file = weights switch
+        {
+            SafetensorsFile single => single,
+            ShardedSafetensorsSource sharded => sharded.FileOf(name),
+            _ => null,
+        };
+        var descriptor = file?.Get(name);
+        if (file is null || descriptor is null) return null;
+        if (descriptor.ElementCount != expectedCount)
+            throw new InvalidDataException(
+                $"tensor '{name}' has {descriptor.ElementCount} elements, expected {expectedCount}.");
+        return file;
+    }
+
+    // T = float: decodes an HF [outDim, inDim] row-major matrix into destination as [inDim, outDim] row-major. Whole rows
+    // of a decoded run are transposed as a block, column by column, so each column's writes are contiguous in the
+    // destination and its reads stay within the run (a cache-resident 256 KiB). False when the float path does not apply.
+    [AiDotNet.Attributes.ScalarKernel("Blocked transpose of decoded checkpoint values at load.")]
+    internal static bool TryDecodeTransposedFloat(INamedTensorSource weights, string name, int outDim, int inDim, float[] destination)
+    {
+        int count = checked(outDim * inDim);
+        if (FloatDecodeFile(weights, name, count) is not { } file) return false;
+        file.DecodeFloat(name, (offset, values) =>
+        {
+            int o = offset / inDim, i = offset - o * inDim, k = 0;
+            // A partial first row.
+            for (; i != 0 && k < values.Length; k++)
+            {
+                destination[i * outDim + o] = values[k];
+                if (++i == inDim) { i = 0; o++; }
+            }
+            int rows = (values.Length - k) / inDim;
+            if (rows > 0)
+            {
+                var block = values.Slice(k, rows * inDim);
+                for (int col = 0; col < inDim; col++)
+                {
+                    int d = col * outDim + o;
+                    for (int r = 0; r < rows; r++) destination[d + r] = block[r * inDim + col];
+                }
+                k += rows * inDim;
+                o += rows;
+            }
+            // A partial last row.
+            for (; k < values.Length; k++)
+            {
+                destination[i * outDim + o] = values[k];
+                if (++i == inDim) { i = 0; o++; }
+            }
+        });
+        return true;
+    }
+
+    // T = float: decodes a tensor in stored order into destination. False when the float path does not apply.
+    internal static bool TryDecodeFloat(INamedTensorSource weights, string name, float[] destination)
+    {
+        if (FloatDecodeFile(weights, name, destination.Length) is not { } file) return false;
+        file.DecodeFloat(name, (offset, values) => values.CopyTo(destination.AsSpan(offset)));
+        return true;
+    }
+
     // Reads an HF [outDim, inDim] row-major matrix into destination[0 .. outDim*inDim) as [inDim, outDim] row-major.
     [AiDotNet.Attributes.ScalarKernel("Converts decoded checkpoint values (double) to T once each at load; there is no bulk double-to-T conversion.")]
-    private static void DecodeTransposed(INamedTensorSource weights, string name, int outDim, int inDim, T[] destination)
+    internal static void DecodeTransposed(INamedTensorSource weights, string name, int outDim, int inDim, T[] destination)
     {
         if (!HasTensor(weights, name))
             throw new InvalidDataException($"checkpoint is missing required tensor '{name}'.");
         int count = checked(outDim * inDim);
+        if (destination is float[] floats && TryDecodeTransposedFloat(weights, name, outDim, inDim, floats)) return;
         if (TryDecode(weights, name, count, (offset, values) =>
             {
                 int o = offset / inDim, i = offset - o * inDim;

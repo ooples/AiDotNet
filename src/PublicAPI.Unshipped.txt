@@ -26700,8 +26700,21 @@ AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.ConfigureProjection
 AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.UsesProjectionNorm.get -> bool
 *REMOVED*AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.MoEFeedForwardLayer(int hiddenSize, int ffnDim, int numExperts, int topK, AiDotNet.Interfaces.IActivationFunction<T>? activation = null, int sharedFfnDim = 0) -> void
 AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.MoEFeedForwardLayer(int hiddenSize, int ffnDim, int numExperts, int topK, AiDotNet.Interfaces.IActivationFunction<T>? activation, int sharedFfnDim) -> void
-AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.MoEFeedForwardLayer(int hiddenSize, int ffnDim, int numExperts, int topK, AiDotNet.Interfaces.IActivationFunction<T>? activation = null, int sharedFfnDim = 0, bool normalizeTopK = true) -> void
+AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.MoEFeedForwardLayer(int hiddenSize, int ffnDim, int numExperts, int topK, AiDotNet.Interfaces.IActivationFunction<T>? activation, int sharedFfnDim, bool normalizeTopK) -> void
 AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.NormalizeTopK.get -> bool
+AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.MoEFeedForwardLayer(int hiddenSize, int ffnDim, int numExperts, int topK, AiDotNet.Interfaces.IActivationFunction<T>? activation = null, int sharedFfnDim = 0, bool normalizeTopK = true, bool packedExperts = false) -> void
+override AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.DeclaredParameterShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.LinearAlgebra.TensorShape Expected, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.HasActiveDeclaredParameterShapes.get -> bool
+override AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.PackedExperts.get -> bool
+AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.SetPackedExpertWeights(int expert, System.ReadOnlySpan<T> gate, System.ReadOnlySpan<T> up, System.ReadOnlySpan<T> down) -> void
+const AiDotNet.NeuralNetworks.Layers.MoEFeedForwardLayer<T>.MaxPackedTopK = 16 -> int
 AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionStepState<T>
 AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionStepState<T>.BatchSize.get -> int
 AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionStepState<T>.Position.get -> int

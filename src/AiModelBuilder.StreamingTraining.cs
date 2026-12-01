@@ -1387,16 +1387,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// A distributed resume hands every rank the optimizer payload as one array, which cannot carry a fused-plan state
-    /// stored beside it (a state over the in-payload limit). Fail with the reason rather than resume without the moments.
+    /// A distributed resume hands every rank the optimizer payload as one array, which cannot carry optimizer state
+    /// blocks stored beside it (fused-plan or moment state over the in-payload limit). Fail with the reason rather than resume without the moments.
     /// </summary>
     private static void RejectOutOfBandFusedStateForDistributedResume(Checkpoint<T, TInput, TOutput> checkpoint)
     {
-        if (checkpoint.OutOfBandFusedOptimizerState is not null)
+        if (checkpoint.OutOfBandOptimizerBlocks is { Count: > 0 })
         {
             throw new NotSupportedException(
-                $"Checkpoint '{checkpoint.CheckpointId}' keeps a fused optimizer state of " +
-                $"{checkpoint.OutOfBandFusedOptimizerState.Length:N0} bytes in its own file, which a distributed resume " +
+                $"Checkpoint '{checkpoint.CheckpointId}' keeps optimizer state of " +
+                $"{checkpoint.OutOfBandOptimizerBytes:N0} bytes in its own file, which a distributed resume " +
                 "cannot yet send to every rank. Resume it on a single process.");
         }
     }

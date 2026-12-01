@@ -8485,6 +8485,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         try
         {
+            if (TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
+            {
+                DropGpuActivationCacheForEagerStep();
+                return;
+            }
+
             PrepareMixedPrecisionWorkingWeights(mpCtx, selectedParameters, out mpSnapshots, out mpTargets, ref mpRestored);
 
             using var arena = TensorArena.Create();

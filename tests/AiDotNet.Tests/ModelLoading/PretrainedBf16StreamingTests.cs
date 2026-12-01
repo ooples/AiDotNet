@@ -5,6 +5,8 @@ using AiDotNet.Agentic.Models.Local;
 using AiDotNet.Deployment.Configuration;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -150,10 +152,69 @@ public sealed class PretrainedBf16StreamingTests : IDisposable
         net.SetTrainingMode(false);
         Assert.True(source.RegisteredAtFirstRead[1] > source.RegisteredAtFirstRead[0],
             $"store entries at block 1's first read {source.RegisteredAtFirstRead[1]}, at block 0's {source.RegisteredAtFirstRead[0]}: block 0 was not stored before block 1 loaded");
+        // Every packed expert was written by the loader, so none was random-filled first.
+        foreach (var layer in net.Layers)
+            if (layer is MoEDecoderBlock<double> block)
+                Assert.Equal(0, block.Moe.PackedRandomFillValues);
         var streamed = net.Predict(ids).ToVector();
         Assert.Equal(2L * net.ParameterCount, WeightRegistry.GetStreamingReport().ResidentBytes);
         for (int i = 0; i < resident.Length; i++)
             Assert.True(Math.Abs(resident[i] - streamed[i]) <= 1e-12, $"[{i}] {streamed[i]} vs {resident[i]}");
+    }
+
+    /// <summary>
+    /// A layer forward on a GPU engine reads each bf16-streamed weight from the engine's bf16 device copy, so it restores
+    /// no fp32 host copy. Before, every layer forward restored one for each weight it reached (LayerBase.Forward called
+    /// Materialize): a 6.9B-parameter mixture of experts grew the host by a full fp32 copy of the model (27.6 GB) beside
+    /// its 13.8 GB bf16 store, and its forward ran at host speed. The logits still match the resident CPU model's.
+    /// </summary>
+    [SkippableFact]
+    public void A_bf16_streamed_MoE_forward_on_the_gpu_restores_no_fp32_host_copies()
+    {
+        DirectGpuTensorEngine gpu;
+        try { gpu = new DirectGpuTensorEngine(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Skip.If(true, "No GPU backend"); return; }
+        if (!gpu.IsGpuAvailable) { gpu.Dispose(); Skip.If(true, "No GPU available"); return; }
+        try
+        {
+            var (config, t) = Checkpoint(layers: 2);
+            var ids = new Tensor<float>(new[] { 1, 4 });
+            for (int i = 0; i < 4; i++) ids[0, i] = i + 1;
+            float[] resident;
+            using (AiDotNetEngine.UseInCurrentContext(new CpuEngine()))
+            {
+                var residentNet = MoEModelBuilder<float>.Build(config, new InMemorySource(t));
+                residentNet.SetTrainingMode(false);
+                resident = residentNet.Predict(ids).ToArray();
+            }
+            using var scope = AiDotNetEngine.UseInCurrentContext(gpu);
+            var net = MoEModelBuilder<float>.BuildStreamed(config, new InMemorySource(Checkpoint(layers: 2).Weights), StreamingStoreDtype.Bf16);
+            net.SetTrainingMode(false);
+            var streamed = net.Predict(ids).ToArray();
+
+            int checkedWeights = 0;
+            var visited = new HashSet<object>();
+            void Check(AiDotNet.Interfaces.ILayer<float> layer)
+            {
+                if (layer is not LayerBase<float> lb || !visited.Add(lb)) return;
+                foreach (var w in lb.GetTrainableParametersWithoutMaterialization())
+                {
+                    // The weight matrices: a bias or norm gain a layer reshapes is a view, which pages its vector back in
+                    // by design (one row of floats, not a copy of the model).
+                    if (w.Rank < 2 || w.StreamingPoolHandle < 0 || w.StreamingStoreEncoding != StreamingEncoding.Bf16 || !w.IsContiguous) continue;
+                    checkedWeights++;
+                    Assert.True(w.DataVector.Length != w.Length,
+                        $"{lb.GetType().Name}: the forward restored an fp32 host copy of a [{string.Join(", ", w.Shape.ToArray())}] bf16 weight");
+                }
+                foreach (var sub in lb.GetSubLayers()) Check(sub);
+            }
+            foreach (var layer in net.Layers) Check(layer);
+            Assert.True(checkedWeights > 0, "no bf16-streamed weights were found");
+            Assert.Equal(resident.Length, streamed.Length);
+            for (int i = 0; i < resident.Length; i++)
+                Assert.True(Math.Abs(resident[i] - streamed[i]) <= 1e-3f * (1f + Math.Abs(resident[i])), $"[{i}] {streamed[i]} vs {resident[i]}");
+        }
+        finally { gpu.Dispose(); }
     }
 
     [Fact]

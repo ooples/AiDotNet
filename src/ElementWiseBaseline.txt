@@ -4114,8 +4114,6 @@
 5	ADNELEM002|AiDotNet.Optimizers.GeneticAlgorithmOptimizer<T, TInput, TOutput>.Minimize(AiDotNet.Tensors.LinearAlgebra.Vector<T>, System.Func<AiDotNet.Tensors.LinearAlgebra.Vector<T>, T>, int, T)
 2	ADNELEM002|AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ApplyTapeGlobalNormGradientClipping(AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<T>, double)
 1	ADNELEM002|AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.CalculateGradient(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>, TInput, TOutput)
-1	ADNELEM002|AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ReadTapeTensor(System.IO.BinaryReader)
-1	ADNELEM002|AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.WriteTapeTensor(System.IO.BinaryWriter, AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
 1	ADNELEM002|AiDotNet.Optimizers.NadamOptimizer<T, TInput, TOutput>.DeserializeVector(System.IO.BinaryReader)
 1	ADNELEM002|AiDotNet.Optimizers.NadamOptimizer<T, TInput, TOutput>.SerializeVector(System.IO.BinaryWriter, AiDotNet.Tensors.LinearAlgebra.Vector<T>?)
 3	ADNELEM002|AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput>.AdjustParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>, double, double)
