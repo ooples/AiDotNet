@@ -200,7 +200,7 @@ public class HybridGraphRetriever<T>
     {
         // For now, just wrap the synchronous version
         // In a real implementation, you'd use async vector DB operations
-        return await Task.Run(() => Retrieve(queryEmbedding, topK, expansionDepth, maxResults));
+        return await Task.Run(() => Retrieve(queryEmbedding, topK, expansionDepth, maxResults)).ConfigureAwait(false);
     }
 
     /// <summary>

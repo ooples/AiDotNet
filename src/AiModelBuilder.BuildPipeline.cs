@@ -2945,7 +2945,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // the in-memory path, so everything after this sees the adapted network.
         await ApplyConfiguredLoRAAdaptersAsync(() => PeekStreamingLoRAWarmupSampleAsync(
             (streamingLoader as Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>)?.InnerLoader ?? streamingLoader,
-            cancellationToken));
+            cancellationToken)).ConfigureAwait(false);
 
         var (mixedPrecisionEngaged, mixedPrecisionStatus) = ConfigureStreamingMixedPrecision();
 
@@ -3046,7 +3046,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 rawLoader,
                 distBackend,
                 distCoordinator,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
             ConfigureStochasticStreams(distBackend, streamingOptions?.Seed);
 
             if (gradientModelDistributed && distBackend is not null)
@@ -3174,7 +3174,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 if (!rawLoader.IsLoaded)
                 {
-                    await rawLoader.LoadAsync(cancellationToken);
+                    await rawLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
                 }
 
                 var (resolvedFitSeed, resolvedFitBatchSize) = ResolveStreamingPipelineFitPlan(
@@ -3195,7 +3195,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 try
                 {
-                    await foreach (var (fitInputs, fitOutputs) in rawLoader.GetBatchesAsync(shuffle: true, seed: resolvedFitSeed, cancellationToken: cancellationToken))
+                    await foreach (var (fitInputs, fitOutputs) in rawLoader.GetBatchesAsync(shuffle: true, seed: resolvedFitSeed, cancellationToken: cancellationToken).ConfigureAwait(false))
                     {
                         if (fitInputs.Length == 0) continue;
                         FitStreamingPipelines(fitInputs, fitOutputs);
@@ -3225,7 +3225,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 (IStreamingDataLoader<T, TInput, TOutput>?)distLoader ?? rawLoader;
             if (!activeLoader.IsLoaded)
             {
-                await activeLoader.LoadAsync(cancellationToken);
+                await activeLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
             }
 
             int monitorEpochs = ResolveStreamingMonitorEpochCount(
@@ -3317,7 +3317,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // batch in a single optimizer step. So we now stack each batch's
                     // samples along a new leading batch dim and call _model.Train
                     // ONCE per batch.
-                    await foreach (var (inputs, outputs) in activeLoader.GetBatchesAsync(shuffle: true, seed: epochSeed, cancellationToken: cancellationToken))
+                    await foreach (var (inputs, outputs) in activeLoader.GetBatchesAsync(shuffle: true, seed: epochSeed, cancellationToken: cancellationToken).ConfigureAwait(false))
                     {
                         batchInEpoch++;
                         T stepLoss = streamingLastLoss;
@@ -3617,7 +3617,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             && globalStep % streamingOptions.ValidateEveryNSteps == 0)
                         {
                             lastValidationLoss = await EvaluateStreamingValidationAsync(
-                                streamingOptions, globalStep, streamingMonitorSessionId);
+                                streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
                             hasValidationLoss = true;
                         }
 
@@ -3681,7 +3681,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 distCoordinator,
                                 gradientAccumulationSteps,
                                 activeFitSeed,
-                                activeFitBatchSize);
+                                activeFitBatchSize).ConfigureAwait(false);
                         if (globalStep > stepBeforeFlush)
                         {
                             stepReporter?.OnStep(
@@ -3713,7 +3713,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             && globalStep % streamingOptions.ValidateEveryNSteps == 0)
                         {
                             lastValidationLoss = await EvaluateStreamingValidationAsync(
-                                streamingOptions, globalStep, streamingMonitorSessionId);
+                                streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
                             hasValidationLoss = true;
                         }
 
@@ -3802,7 +3802,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && (streamingOptions.ValidateEveryNSteps == 0 || globalStep % streamingOptions.ValidateEveryNSteps != 0))
                 {
                     lastValidationLoss = await EvaluateStreamingValidationAsync(
-                        streamingOptions, globalStep, streamingMonitorSessionId);
+                        streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
                     hasValidationLoss = true;
                 }
 
@@ -3857,7 +3857,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // the stream-trained model exactly as they run after the in-memory fit.
             if (HasConfiguredPostTrainingStage)
             {
-                _model = await RunConfiguredPostTrainingStagesAsync(_model, cancellationToken)
+                _model = await RunConfiguredPostTrainingStagesAsync(_model, cancellationToken).ConfigureAwait(false)
                     ?? throw new InvalidOperationException("A post-training stage returned no model.");
             }
 
@@ -4240,7 +4240,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var allOutputs = new List<TOutput>();
 
         // Collect all batches asynchronously
-        await foreach (var (inputs, outputs) in streamingLoader.GetBatchesAsync(shuffle: false))
+        await foreach (var (inputs, outputs) in streamingLoader.GetBatchesAsync(shuffle: false).ConfigureAwait(false))
         {
             foreach (var input in inputs)
             {
@@ -4673,7 +4673,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     autoMLXVal,
                     autoMLYVal,
                     _autoMLModel.TimeLimit,
-                    CancellationToken.None);
+                    CancellationToken.None).ConfigureAwait(false);
             }
             finally
             {
@@ -4815,7 +4815,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // LORA ADAPTATION (if configured)
         // Apply LoRA adapters to neural network layers for parameter-efficient fine-tuning. The streaming path
         // calls the same helper with a sample peeked from its loader.
-        await ApplyConfiguredLoRAAdaptersAsync(() => Task.FromResult(TrySliceFirstSampleForLoRAWarmup(x)));
+        await ApplyConfiguredLoRAAdaptersAsync(() => Task.FromResult(TrySliceFirstSampleForLoRAWarmup(x))).ConfigureAwait(false);
 
 
         // Wrap model and optimizer for distributed training if configured

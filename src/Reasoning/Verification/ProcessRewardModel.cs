@@ -83,7 +83,7 @@ internal class ProcessRewardModel<T> : IRewardModel<T>
         string prompt = BuildStepRewardPrompt(step, context);
 
         // Get reward score from LLM (pass cancellationToken)
-        string response = await _chatModel.GenerateResponseAsync(prompt, cancellationToken);
+        string response = await _chatModel.GenerateResponseAsync(prompt, cancellationToken).ConfigureAwait(false);
 
         // Check cancellation after LLM call
         cancellationToken.ThrowIfCancellationRequested();
@@ -131,7 +131,7 @@ internal class ProcessRewardModel<T> : IRewardModel<T>
             }
             else
             {
-                T reward = await CalculateStepRewardAsync(step, context, cancellationToken);
+                T reward = await CalculateStepRewardAsync(step, context, cancellationToken).ConfigureAwait(false);
                 stepRewards.Add(reward);
             }
         }

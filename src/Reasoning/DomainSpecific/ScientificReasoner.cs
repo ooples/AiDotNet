@@ -169,12 +169,12 @@ public class ScientificReasoner<T> : IDomainReasoner<T>
             : _cotStrategy;
 
         // Solve
-        var result = await strategy.ReasonAsync(enhancedProblem, config, cancellationToken);
+        var result = await strategy.ReasonAsync(enhancedProblem, config, cancellationToken).ConfigureAwait(false);
 
         // Scientific validation
         if (result.Success && _criticModel != null)
         {
-            result = await ValidateScientificSolutionAsync(result, domain, config, cancellationToken);
+            result = await ValidateScientificSolutionAsync(result, domain, config, cancellationToken).ConfigureAwait(false);
         }
 
         return result;
@@ -213,7 +213,7 @@ Your hypothesis should be:
 
 Provide your reasoning and hypothesis:";
 
-        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken);
+        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -245,7 +245,7 @@ Include:
 
 Provide a detailed experimental design:";
 
-        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken);
+        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -277,7 +277,7 @@ Steps:
 
 Provide your analysis:";
 
-        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken);
+        return await _cotStrategy.ReasonAsync(prompt, config, cancellationToken).ConfigureAwait(false);
     }
 
     private string BuildScientificPrompt(string problem, string domain, bool useFormulas)
@@ -339,7 +339,7 @@ Solve this problem systematically:";
         // Critique the solution
         foreach (var step in result.ReasoningChain.Steps)
         {
-            var critique = await _criticModel.CritiqueStepAsync(step, context, cancellationToken);
+            var critique = await _criticModel.CritiqueStepAsync(step, context, cancellationToken).ConfigureAwait(false);
 
             if (Convert.ToDouble(critique.Score) < 0.6)
             {

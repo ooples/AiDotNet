@@ -284,10 +284,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 if (!rawLoader.IsLoaded)
                 {
-                    await rawLoader.LoadAsync(cancellationToken);
+                    await rawLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                await foreach (var (peekInputs, _) in rawLoader.GetBatchesAsync(shuffle: false, cancellationToken: cancellationToken))
+                await foreach (var (peekInputs, _) in rawLoader.GetBatchesAsync(shuffle: false, cancellationToken: cancellationToken).ConfigureAwait(false))
                 {
                     if (peekInputs.Length == 0)
                     {
@@ -329,10 +329,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 if (!rawLoader.IsLoaded)
                 {
-                    await rawLoader.LoadAsync(cancellationToken);
+                    await rawLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                await foreach (var (peekInputs, _) in rawLoader.GetBatchesAsync(shuffle: false, cancellationToken: cancellationToken))
+                await foreach (var (peekInputs, _) in rawLoader.GetBatchesAsync(shuffle: false, cancellationToken: cancellationToken).ConfigureAwait(false))
                 {
                     if (peekInputs.Length == 0)
                     {
@@ -1520,7 +1520,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             && globalStep % streamingOptions.ValidateEveryNSteps == 0)
         {
             lastValidationLoss = await EvaluateStreamingValidationAsync(
-                streamingOptions, globalStep, streamingMonitorSessionId);
+                streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
             hasValidationLoss = true;
         }
 
@@ -1666,7 +1666,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (!loader.IsLoaded)
         {
-            await loader.LoadAsync();
+            await loader.LoadAsync().ConfigureAwait(false);
         }
 
         var batchLosses = new List<T>();
@@ -1675,7 +1675,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         long localSampleCount = 0L;
         try
         {
-            await foreach (var (inputs, outputs) in loader.GetBatchesAsync(shuffle: false))
+            await foreach (var (inputs, outputs) in loader.GetBatchesAsync(shuffle: false).ConfigureAwait(false))
             {
                 if (options.ValidationMaxBatches is int maxBatches && batches >= maxBatches)
                 {

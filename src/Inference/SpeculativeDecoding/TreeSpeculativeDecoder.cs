@@ -121,7 +121,7 @@ internal class TreeSpeculativeDecoder<T>
             }
 
             // Verify all paths in parallel
-            var allTargetProbs = await Task.Run(() => _batchTargetForward(batchSequences), cancellationToken);
+            var allTargetProbs = await Task.Run(() => _batchTargetForward(batchSequences), cancellationToken).ConfigureAwait(false);
 
             // Find best accepted path
             int bestPathIdx = -1;

@@ -75,7 +75,7 @@ internal class BestFirstSearch<T> : ISearchAlgorithm<T>
             throw new ArgumentNullException(nameof(config));
 
         // Evaluate root
-        root.EvaluationScore = await evaluator.EvaluateThoughtAsync(root, root.Thought, config, cancellationToken);
+        root.EvaluationScore = await evaluator.EvaluateThoughtAsync(root, root.Thought, config, cancellationToken).ConfigureAwait(false);
         root.IsVisited = true;
 
         // Priority queue with unique counter to prevent duplicate dropping
@@ -137,7 +137,7 @@ internal class BestFirstSearch<T> : ISearchAlgorithm<T>
                 config.BranchingFactor,
                 config,
                 cancellationToken
-            );
+            ).ConfigureAwait(false);
 
             // Evaluate and add children to queue (with unique counter)
             foreach (var child in children)
@@ -147,7 +147,7 @@ internal class BestFirstSearch<T> : ISearchAlgorithm<T>
                     root.Thought,
                     config,
                     cancellationToken
-                );
+                ).ConfigureAwait(false);
 
                 currentNode.Children.Add(child);
                 priorityQueue.Add((child, nodeCounter++));

@@ -125,7 +125,7 @@ public class ChainOfThoughtStrategy<T> : ReasoningStrategyBase<T>
         string llmResponse;
         try
         {
-            llmResponse = await ChatModel.GenerateResponseAsync(prompt);
+            llmResponse = await ChatModel.GenerateResponseAsync(prompt).ConfigureAwait(false);
             AppendTrace($"Received response ({llmResponse.Length} chars)");
         }
         catch (Exception ex)

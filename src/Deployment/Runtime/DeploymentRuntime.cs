@@ -92,7 +92,7 @@ public class DeploymentRuntime<T>
         // Run warm-up iterations with dummy input
         for (int i = 0; i < numIterations; i++)
         {
-            await PerformInferenceAsync(modelVersion, dummyInput);
+            await PerformInferenceAsync(modelVersion, dummyInput).ConfigureAwait(false);
         }
 
         stopwatch.Stop();
@@ -140,7 +140,7 @@ public class DeploymentRuntime<T>
             }
 
             // Perform inference
-            var result = await PerformInferenceAsync(modelVersion, input);
+            var result = await PerformInferenceAsync(modelVersion, input).ConfigureAwait(false);
 
             // Cache result
             if (_config.EnableCaching)
@@ -211,7 +211,7 @@ public class DeploymentRuntime<T>
         var randomValue = _random.NextDouble();
         var selectedVersion = randomValue < abTest.TrafficSplit ? abTest.VersionA : abTest.VersionB;
 
-        var output = await InferAsync(abTest.ModelName, selectedVersion, input);
+        var output = await InferAsync(abTest.ModelName, selectedVersion, input).ConfigureAwait(false);
 
         _telemetry.RecordEvent("ABTestInference", new Dictionary<string, object>
         {
@@ -412,7 +412,7 @@ public class DeploymentRuntime<T>
                     }
                 }
             }
-        });
+        }).ConfigureAwait(false);
     }
 
     private int[] CalculateInputShape(InferenceSession session, int inputLength)
