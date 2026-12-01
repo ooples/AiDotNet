@@ -22945,6 +22945,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             byId.Add(groups[i].StableId, groups[i]);
         }
 
+        // One layer can belong to two groups (a model's duration-predictor field that is also the first entry of
+        // its base's component list). Each group saves its own copy, but the restored model must keep ONE layer
+        // there, or the copy runs one instance and trains and counts both. Map every constructed layer to the
+        // layer that holds its restored state, and let a later group that owns the same layer reuse it.
+        var restoredLayers = new Dictionary<object, ILayer<T>>(ReferenceIdentityComparer.Instance);
+
         int groupCount = reader.ReadInt32();
         for (int groupIndex = 0; groupIndex < groupCount; groupIndex++)
         {
@@ -23019,27 +23025,66 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             bool canReplace = savedPartitionSizes is null
                 ? targetGroup.Replace is not null
                 : targetGroup.ReplacePartitioned is not null;
-            bool canRestoreInPlace = current.Count == saved.Count;
-            if (canRestoreInPlace && savedPartitionSizes is not null)
+            bool aligned = current.Count == saved.Count;
+            if (aligned && savedPartitionSizes is not null)
             {
                 var currentPartitionSizes = targetGroup.GetPartitionSizes?.Invoke();
-                canRestoreInPlace = currentPartitionSizes is not null
+                aligned = currentPartitionSizes is not null
                     && currentPartitionSizes.SequenceEqual(savedPartitionSizes);
             }
-            for (int i = 0; canRestoreInPlace && i < saved.Count; i++)
-            {
-                var layer = current[i];
-                var item = saved[i];
-                // A constructor can build the same layer type with different dimensions from the fitted model.
-                // Rebuild replaceable groups from the saved geometry before loading their parameter vectors.
-                canRestoreInPlace = string.Equals(GetPersistentLayerTypeName(layer), item.TypeName, StringComparison.Ordinal)
-                    && (!canReplace || (layer.GetInputShape().AsSpan().SequenceEqual(item.InputShape)
-                        && layer.GetOutputShape().AsSpan().SequenceEqual(item.OutputShape)));
-            }
+            for (int i = 0; aligned && i < saved.Count; i++)
+                aligned = string.Equals(GetPersistentLayerTypeName(current[i]), saved[i].TypeName, StringComparison.Ordinal);
 
-            if (canRestoreInPlace)
+            if (aligned)
             {
-                for (int i = 0; i < saved.Count; i++) DeserializeAdditionalLayer(current[i], saved[i]);
+                // Restore each constructed layer in place where it can take the saved state, and rebuild only the
+                // ones that cannot. A rebuilt layer is a new object: every other reference to the old one (a helper
+                // that runs it, a field or another group that also names it) would keep the unrestored weights.
+                var restored = new List<ILayer<T>>(saved.Count);
+                bool rebuiltAny = false;
+                for (int i = 0; i < saved.Count; i++)
+                {
+                    var layer = current[i];
+                    var item = saved[i];
+                    if (restoredLayers.TryGetValue(layer, out var prior))
+                    {
+                        restored.Add(prior);
+                        rebuiltAny |= !ReferenceEquals(prior, layer);
+                        continue;
+                    }
+
+                    ILayer<T> result;
+                    // A lazy layer not yet resolved (-1 dimensions) is the saved layer before its first forward.
+                    if (!canReplace || (ShapeAdmitsSaved(layer.GetInputShape(), item.InputShape)
+                            && ShapeAdmitsSaved(layer.GetOutputShape(), item.OutputShape)))
+                    {
+                        DeserializeAdditionalLayer(layer, item);
+                        result = layer;
+                    }
+                    // A layer the source re-resolved at its first forward (a projection sized from the features it
+                    // first saw) takes the saved geometry from its own state when its persistence contract allows.
+                    else if (TryDeserializeAdditionalLayerInPlace(layer, item))
+                    {
+                        result = layer;
+                    }
+                    // A constructor can build the same layer type with different dimensions from the fitted model.
+                    else
+                    {
+                        result = RebuildAdditionalLayer(item);
+                        rebuiltAny = true;
+                    }
+                    restoredLayers[layer] = result;
+                    restored.Add(result);
+                }
+
+                if (!rebuiltAny) continue;
+                if (!canReplace)
+                {
+                    throw new InvalidDataException(
+                        $"Auxiliary-layer group '{stableId}' shares a layer another group rebuilt, but it is not " +
+                        "replaceable, so the restored model would hold two copies of that layer.");
+                }
+                ReplaceAdditionalLayerGroup(targetGroup, restored, savedPartitionSizes);
                 continue;
             }
 
@@ -23051,24 +23096,67 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
 
             var replacements = new List<ILayer<T>>(saved.Count);
-            for (int i = 0; i < saved.Count; i++)
-            {
-                var item = saved[i];
-                var layer = DeserializationHelper.CreateLayerFromType<T>(
-                    item.TypeName, item.InputShape, item.OutputShape, item.Metadata);
-                if (layer is not LayerBase<T>)
-                    throw new InvalidDataException(
-                        $"Auxiliary layer '{item.TypeName}' was reconstructed outside LayerBase<{typeof(T).Name}>.");
-                DeserializeAdditionalLayer(layer, item);
-                replacements.Add(layer);
-            }
-            if (savedPartitionSizes is not null)
-                (targetGroup.ReplacePartitioned ?? throw new InvalidOperationException("targetGroup.ReplacePartitioned is null where it is required."))(replacements, savedPartitionSizes);
-            else
-                (targetGroup.Replace ?? throw new InvalidOperationException("targetGroup.Replace is null where it is required."))(replacements);
+            for (int i = 0; i < saved.Count; i++) replacements.Add(RebuildAdditionalLayer(saved[i]));
+            ReplaceAdditionalLayerGroup(targetGroup, replacements, savedPartitionSizes);
         }
 
         InvalidateParameterCountCache();
+    }
+
+    private static void ReplaceAdditionalLayerGroup(
+        GeneratedAdditionalLayerGroup group,
+        IReadOnlyList<ILayer<T>> layers,
+        IReadOnlyList<int>? partitionSizes)
+    {
+        if (partitionSizes is not null)
+            (group.ReplacePartitioned ?? throw new InvalidOperationException("group.ReplacePartitioned is null where it is required."))(layers, partitionSizes);
+        else
+            (group.Replace ?? throw new InvalidOperationException("group.Replace is null where it is required."))(layers);
+    }
+
+    private static ILayer<T> RebuildAdditionalLayer(SerializedAdditionalLayer item)
+    {
+        var layer = DeserializationHelper.CreateLayerFromType<T>(
+            item.TypeName, item.InputShape, item.OutputShape, item.Metadata);
+        if (layer is not LayerBase<T>)
+            throw new InvalidDataException(
+                $"Auxiliary layer '{item.TypeName}' was reconstructed outside LayerBase<{typeof(T).Name}>.");
+        DeserializeAdditionalLayer(layer, item);
+        return layer;
+    }
+
+    // Loads saved state whose geometry differs from the constructed layer's; true only when the layer read the whole
+    // state and now has the saved geometry.
+    private static bool TryDeserializeAdditionalLayerInPlace(ILayer<T> layer, SerializedAdditionalLayer saved)
+    {
+        try
+        {
+            using var buffer = new MemoryStream(saved.State, writable: false);
+            using var stateReader = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: false);
+            ((LayerBase<T>)layer).Deserialize(stateReader);
+            return buffer.Position == buffer.Length
+                && layer.GetInputShape().AsSpan().SequenceEqual(saved.InputShape)
+                && layer.GetOutputShape().AsSpan().SequenceEqual(saved.OutputShape);
+        }
+        catch (Exception ex) when (ex is ArgumentException
+                                   or InvalidDataException
+                                   or InvalidOperationException
+                                   or NotSupportedException
+                                   or EndOfStreamException)
+        {
+            return false;
+        }
+    }
+
+    // A constructed shape admits a saved one when they agree on every dimension the constructed layer has resolved.
+    private static bool ShapeAdmitsSaved(int[] constructed, int[] saved)
+    {
+        if (constructed.Length != saved.Length) return false;
+        for (int i = 0; i < constructed.Length; i++)
+        {
+            if (constructed[i] >= 0 && constructed[i] != saved[i]) return false;
+        }
+        return true;
     }
 
     private static void DeserializeAdditionalLayer(ILayer<T> layer, SerializedAdditionalLayer saved)
