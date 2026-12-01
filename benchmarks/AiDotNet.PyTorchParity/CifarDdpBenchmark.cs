@@ -20,7 +20,13 @@ namespace AiDotNet.PyTorchParity;
 internal static class CifarDdpBenchmark
 {
     private const int Pixels = 3 * 32 * 32;
-    private sealed record Fixture(int LocalBatch, int Steps, int HeldOut, float LearningRate);
+    // Seed (the held-out quality runs) fixes the initial weights and the data order; without it the runs keep the
+    // architecture's default initialization and order seed 1369.
+    private sealed record Fixture(int LocalBatch, int Steps, int HeldOut, float LearningRate, int? Seed = null);
+
+    /// <summary>Held-out images per prediction call: 10,000 at once would hold several GB of activations. Inference
+    /// outputs are per image, so this (like ddp_cifar.py's EVAL_CHUNK) bounds memory only; the two need not match.</summary>
+    private const int PredictChunk = 500;
 
     internal static Task RunAsync(string directory) => TrainAsync(directory, probeStep: null);
 
@@ -89,7 +95,9 @@ internal static class CifarDdpBenchmark
                 var architecture = new NeuralNetworkArchitecture<float>(inputType: InputType.ThreeDimensional,
                     taskType: NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 32,
                     inputDepth: 3, outputSize: 10);
-                using var model = new GradientRetainingResNet(architecture, optimizer);
+                if (fixture.Seed is int seeded) architecture.RandomSeed = seeded;
+                int seed = fixture.Seed ?? 1369;
+                using var model = new GradientRetainingResNet(architecture, optimizer, seed);
                 if (state is not null)
                 {
                     if (state.Length != model.ParameterCount)
@@ -110,7 +118,7 @@ internal static class CifarDdpBenchmark
                     .ConfigureGpuAcceleration(new GpuAccelerationConfig { DeviceType = GpuDeviceType.CPU, UsageLevel = GpuUsageLevel.AlwaysCpu })
                     .ConfigureDistributedTraining(backend, DistributedStrategy.DDP)
                     .ConfigureStreamingTraining(new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
-                        { Seed = 1369, MaxSteps = probeStep is null ? fixture.Steps : 1 });
+                        { Seed = seed, MaxSteps = probeStep is null ? fixture.Steps : 1 });
                 if (!ready.SignalAndWait(TimeSpan.FromMinutes(2))) throw new TimeoutException("ResNet-18 rank startup timed out.");
                 long start = Stopwatch.GetTimestamp();
                 await builder.BuildAsync();
@@ -141,9 +149,15 @@ internal static class CifarDdpBenchmark
                 var stats = model.Layers.OfType<BatchNormalizationLayer<float>>()
                     .SelectMany(bn => bn.GetRunningMean().ToArray().Concat(bn.GetRunningVariance().ToArray())).ToArray();
                 WriteFloats(prefix + "-batchnorm.f32", stats);
-                var images = Enumerable.Range(0, fixture.HeldOut).SelectMany(row => Image(test, row)).ToArray();
-                var output = model.Predict(new Tensor<float>(new[] { fixture.HeldOut, 3, 32, 32 }, new Vector<float>(images)));
-                WriteFloats(prefix + "-logits.f32", output.ToArray());
+                var logits = new List<float>(fixture.HeldOut * 10);
+                for (int first = 0; first < fixture.HeldOut; first += PredictChunk)
+                {
+                    int count = Math.Min(PredictChunk, fixture.HeldOut - first);
+                    var images = new float[count * Pixels];
+                    for (int row = 0; row < count; row++) FillImage(test, first + row, images.AsSpan(row * Pixels, Pixels));
+                    logits.AddRange(model.Predict(new Tensor<float>(new[] { count, 3, 32, 32 }, new Vector<float>(images))).ToArray());
+                }
+                WriteFloats(prefix + "-logits.f32", logits.ToArray());
                 File.WriteAllText(prefix + ".json", JsonSerializer.Serialize(new { Rows = rows, TrainStartTicks = start,
                     TrainEndTicks = end, TicksPerSecond = Stopwatch.Frequency, InitialSha256 = initialSha256, FinalSha256 = finalSha256 }));
             })));
@@ -159,9 +173,9 @@ internal static class CifarDdpBenchmark
     private sealed class GradientRetainingResNet : ResNetNetwork<float>
     {
         public GradientRetainingResNet(NeuralNetworkArchitecture<float> architecture,
-            StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>> optimizer)
+            StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>> optimizer, int seed)
             : base(architecture, new ResNetConfiguration(ResNetVariant.ResNet18, 10, 32, 32), optimizer,
-                new CrossEntropyWithLogitsLoss<float>(), new ResNetOptions { Seed = 1369, MaxGradNorm = 0 })
+                new CrossEntropyWithLogitsLoss<float>(), new ResNetOptions { Seed = seed, MaxGradNorm = 0 })
         {
         }
 
@@ -171,9 +185,14 @@ internal static class CifarDdpBenchmark
     private static float[] Image(byte[] records, int row)
     {
         var image = new float[Pixels];
+        FillImage(records, row, image);
+        return image;
+    }
+
+    private static void FillImage(byte[] records, int row, Span<float> image)
+    {
         int offset = checked(row * (Pixels + 1) + 1);
         for (int i = 0; i < image.Length; i++) image[i] = records[offset + i] / 255f;
-        return image;
     }
 
     private static float[] ReadFloats(string path)

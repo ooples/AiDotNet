@@ -13,12 +13,18 @@ against the other runtime's FP32 trajectory:
   be within 2x PyTorch FP32's distance from the FP64 trajectory;
 - speed: AiDotNet's two-rank training wall time must beat PyTorch DDP's by the issue #1369 target for
   medium CPU models (1.2x).
+
+--held-out-quality trains one epoch over all 50,000 training images per seed (three seeds by default; a seed
+fixes the initial weights and the data order, and both runtimes start from the same weights and see the same
+order) and scores both ranks of each runtime on the 10,000 test images. AiDotNet's mean accuracy over the
+seeds must be at least PyTorch's mean less PyTorch's spread over the seeds (its highest seed less its lowest).
 """
 import argparse
 from contextlib import closing
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 import tarfile
@@ -33,6 +39,11 @@ import torch.multiprocessing as mp
 from torchvision.models import resnet18
 
 from ddp_iris import timed
+
+# Held-out images per evaluation forward. Evaluation-mode outputs are per image, so this (like the C# side's
+# PredictChunk) only bounds activation memory; the two need not match.
+EVAL_CHUNK = 500
+QUALITY_LOCAL_BATCH, QUALITY_STEPS, QUALITY_HELD_OUT = 4, 6250, 10000
 
 SOURCE = "https://www.cs.toronto.edu/~kriz/cifar-10-binary.tar.gz"
 # Toronto publishes MD5. The SHA-256 is also pinned in tensorflow/datasets@24211da0508a86f0a9efd82c69bab9d25cda0a20,
@@ -60,12 +71,15 @@ class ArchiveReader:
         return data
 
 
-def prepare(out, archive, local_batch, steps, held_out):
+def prepare(out, archive, local_batch, steps, held_out, seed=None):
     train_count = 2 * local_batch * steps
-    if not (local_batch >= 2 and steps >= 1 and train_count <= 10000 and 10 <= held_out <= 10000 and held_out % 10 == 0):
-        raise ValueError("Expected a batch of at least two, at most 10,000 train records, and a balanced held-out set.")
+    if not (local_batch >= 2 and steps >= 1 and train_count <= 50000 and 10 <= held_out <= 10000 and held_out % 10 == 0):
+        raise ValueError("Expected a batch of at least two, at most 50,000 train records, and a balanced held-out set.")
     out.mkdir(parents=True, exist_ok=False)
-    members = {"cifar-10-batches-bin/data_batch_1.bin": "train", "cifar-10-batches-bin/test_batch.bin": "test"}
+    # The training records are the first train_count of data_batch_1..5 in order; the held-out set is balanced.
+    batches = (train_count + 9999) // 10000
+    members = {f"cifar-10-batches-bin/data_batch_{k}.bin": f"train{k}" for k in range(1, batches + 1)}
+    members["cifar-10-batches-bin/test_batch.bin"] = "test"
     selected = {}
     images = {}
     with closing(archive.open("rb") if archive else urlopen(SOURCE, timeout=60)) as source:
@@ -78,6 +92,9 @@ def prepare(out, archive, local_batch, steps, held_out):
                 if split in images or info.size != 10000 * RECORD:
                     raise ValueError(f"Invalid official CIFAR-10 member {info.name}.")
                 stream = tar.extractfile(info)
+                # Every record is still read and validated (the archive checksum needs the whole stream), but a
+                # training batch buffers only the records within train_count.
+                keep = 10000 if split == "test" else min(10000, train_count - (int(split[5:]) - 1) * 10000)
                 indices = []
                 records = bytearray()
                 per_class = [0] * 10
@@ -88,23 +105,30 @@ def prepare(out, archive, local_batch, steps, held_out):
                     label = data[0]
                     if split == "test" and per_class[label] >= held_out // 10:
                         continue
+                    if row >= keep:
+                        continue
                     per_class[label] += 1
                     indices.append(row)
                     records.extend(data)
-                    if len(indices) == (train_count if split == "train" else held_out):
+                    if split == "test" and len(indices) == held_out:
                         break
                 selected[split] = indices
                 images[split] = records
         while reader.read(1024 * 1024):
             pass
     if (reader.md5.hexdigest() != ARCHIVE_MD5 or reader.sha.hexdigest() != ARCHIVE_SHA256
-            or set(images) != {"train", "test"}):
+            or set(images) != set(members.values())):
         raise ValueError("CIFAR-10 archive failed its published checksum or member checks.")
+    train = b"".join(images.pop(f"train{k}") for k in range(1, batches + 1))[:train_count * RECORD]
+    images["train"] = train
+    selected = dict(train=list(range(train_count)), test=selected["test"])
     for split, records in images.items():
         (out / f"{split}.bin").write_bytes(records)
     fixture = dict(LocalBatch=local_batch, Steps=steps, HeldOut=held_out, LearningRate=0.01, Dataset=SOURCE,
                    ArchiveMd5=ARCHIVE_MD5, ArchiveSha256=reader.sha.hexdigest(), RowIds=selected,
                    SplitSha256={split: digest(out / f"{split}.bin") for split in images})
+    if seed is not None:
+        fixture["Seed"] = seed
     (out / "fixture.json").write_text(json.dumps(fixture), encoding="utf8")
 
 
@@ -222,7 +246,7 @@ def torch_rank(rank, out):
         end = time.perf_counter_ns()
         model.eval()
         with torch.no_grad():
-            logits = model(test_x).contiguous().numpy()
+            logits = torch.cat([model(chunk) for chunk in test_x.split(EVAL_CHUNK)]).contiguous().numpy()
             weights = torch.cat([part.flatten() for _, part, _ in checkpoint_parts(model)]).numpy()
             buffers = torch.cat([value for layer in model.modules() if isinstance(layer, torch.nn.BatchNorm2d)
                                  for value in (layer.running_mean, layer.running_var)]).numpy()
@@ -238,22 +262,24 @@ def torch_rank(rank, out):
         dist.destroy_process_group()
 
 
-def compare(out, dll):
+def single_thread_env():
+    return dict(os.environ, AIDOTNET_DISABLE_GPU="1", AIDOTNET_CPU_THREADS="1", OMP_NUM_THREADS="1",
+                OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+
+
+def load_fixture(out):
     fixture_bytes = (out / "fixture.json").read_bytes()
     fixture = json.loads(fixture_bytes)
-    fixture_hash = hashlib.sha256(fixture_bytes).hexdigest()
     if (fixture["ArchiveMd5"] != ARCHIVE_MD5 or fixture["ArchiveSha256"] != ARCHIVE_SHA256
             or any(digest(out / f"{s}.bin") != fixture["SplitSha256"][s] for s in ("train", "test"))):
         raise ValueError("Prepared image bytes no longer match the verified source receipt.")
     if any(out.glob("aidotnet-*.json")) or (out / "initial.f32").exists():
         raise ValueError("Use a fresh output directory to preserve preceding training evidence.")
-    env = dict(os.environ, AIDOTNET_DISABLE_GPU="1", AIDOTNET_CPU_THREADS="1", OMP_NUM_THREADS="1",
-               OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
-    artifacts = (dll, dll.with_name("AiDotNet.dll"), dll.with_name("AiDotNet.Tensors.dll"))
-    pinned_hashes = tuple(digest(p) for p in artifacts)
-    def verify_binaries():
-        if tuple(digest(p) for p in artifacts) != pinned_hashes:
-            raise ValueError("A benchmark assembly changed during the paired run.")
+    return fixture, hashlib.sha256(fixture_bytes).hexdigest()
+
+
+def free_runs(out, dll, fixture, env, verify_binaries):
+    """Trains both runtimes from the same initial weights on AiDotNet's DDP schedule; returns cold wall times."""
     cold = {"aidotnet": timed(["dotnet", dll, "--ddp-cifar-cpu", out], env)}
     verify_binaries()
     ai = rank_records(out, "aidotnet")
@@ -266,10 +292,27 @@ def compare(out, dll):
         raise ValueError("Initial weights differed between AiDotNet ranks.")
     (out / "schedule.json").write_text(json.dumps(schedule))
     with tempfile.TemporaryDirectory(prefix="cifar-ddp-") as rendezvous:
-        env["CIFAR_DDP_RENDEZVOUS"] = str(Path(rendezvous) / "store")
+        env = dict(env, CIFAR_DDP_RENDEZVOUS=str(Path(rendezvous) / "store"))
         verify_binaries()
         cold["torch"] = timed([sys.executable, Path(__file__).resolve(), "--torch-launch", out], env)
         verify_binaries()
+    return cold, schedule
+
+
+def pinned(dll):
+    artifacts = (dll, dll.with_name("AiDotNet.dll"), dll.with_name("AiDotNet.Tensors.dll"))
+    hashes = tuple(digest(p) for p in artifacts)
+    def verify_binaries():
+        if tuple(digest(p) for p in artifacts) != hashes:
+            raise ValueError("A benchmark assembly changed during the paired run.")
+    return hashes, verify_binaries
+
+
+def compare(out, dll):
+    fixture, fixture_hash = load_fixture(out)
+    env = single_thread_env()
+    pinned_hashes, verify_binaries = pinned(dll)
+    cold, schedule = free_runs(out, dll, fixture, env, verify_binaries)
     states, reference = reference_trajectory(out, schedule, fixture)
     for step, state in enumerate(states):
         state.float().numpy().tofile(out / f"probe-state-{step}.f32")
@@ -542,6 +585,86 @@ def verify_results(out, pinned_hashes, cold, fixture, fixture_hash, states, refe
         raise ValueError("CIFAR-10 qualification failed; see comparison.json for each failed gate.")
 
 
+def share(source, target):
+    """Hard link, else symbolic link, else copy (with a warning): load_fixture re-verifies the bytes either way."""
+    try:
+        os.link(source, target)
+        return
+    except OSError:
+        pass
+    try:
+        os.symlink(source.resolve(), target)
+        return
+    except OSError:
+        pass
+    print(f"Warning: no hard or symbolic links here; copying {source.name} ({source.stat().st_size:,} bytes) "
+          f"into {target.parent.name}.", file=sys.stderr)
+    shutil.copyfile(source, target)
+
+
+def seed_list(value):
+    try:
+        seeds = [int(part) for part in value.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected comma-separated integers, got {value!r}") from None
+    return seeds
+
+
+def held_out_scores(out, name):
+    """Per rank: cross-entropy and accuracy of the trained model (its own BN statistics) on the held-out set."""
+    _, labels = dataset(out, "test")
+    scores = []
+    for rank in range(2):
+        flat = torch.from_numpy(np.fromfile(out / f"{name}-{rank}-logits.f32", dtype="<f4"))
+        if flat.numel() != labels.numel() * 10 or not bool(torch.isfinite(flat).all().item()):
+            raise ValueError(f"{name} rank {rank} wrote {flat.numel()} logits or nonfinite ones; expected {labels.numel() * 10}.")
+        logits = flat.reshape(-1, 10)
+        scores.append(dict(cross_entropy=torch.nn.functional.cross_entropy(logits, labels).item(),
+                           accuracy=(logits.argmax(1) == labels).double().mean().item()))
+    return scores
+
+
+def quality(root, archive, dll, seeds, local_batch, steps, held_out):
+    root.mkdir(parents=True, exist_ok=False)
+    data = root / "data"
+    prepare(data, archive, local_batch, steps, held_out)
+    base = json.loads((data / "fixture.json").read_text())
+    env = single_thread_env()
+    pinned_hashes, verify_binaries = pinned(dll)
+    runs = []
+    for seed in seeds:
+        out = root / f"seed-{seed}"
+        out.mkdir()
+        for split in ("train", "test"):
+            share(data / f"{split}.bin", out / f"{split}.bin")
+        (out / "fixture.json").write_text(json.dumps(dict(base, Seed=seed)), encoding="utf8")
+        fixture, _ = load_fixture(out)
+        cold, _ = free_runs(out, dll, fixture, env, verify_binaries)
+        run = dict(seed=seed, cold_process_seconds=cold)
+        for name in ("aidotnet", "torch"):
+            ranks = held_out_scores(out, name)
+            run[name] = dict(ranks=ranks, accuracy=float(np.mean([r["accuracy"] for r in ranks])),
+                             cross_entropy=float(np.mean([r["cross_entropy"] for r in ranks])))
+        runs.append(run)
+        print(json.dumps(run), flush=True)
+    mean = {name: float(np.mean([r[name]["accuracy"] for r in runs])) for name in ("aidotnet", "torch")}
+    spread = max(r["torch"]["accuracy"] for r in runs) - min(r["torch"]["accuracy"] for r in runs)
+    failures = {}
+    if not mean["aidotnet"] >= mean["torch"] - spread:
+        failures["held_out_accuracy"] = (f"AiDotNet's mean held-out accuracy {mean['aidotnet']:.4f} is below PyTorch's "
+                                         f"{mean['torch']:.4f} less its seed spread {spread:.4f}.")
+    receipt = dict(qualified=not failures, failed_gates=failures, dataset_source=SOURCE,
+                   dataset_archive_sha256=base["ArchiveSha256"], benchmark_sha256=pinned_hashes[0],
+                   aidotnet_sha256=pinned_hashes[1], tensors_sha256=pinned_hashes[2], torchvision_model="resnet18", torch_version=torch.__version__,
+                   ranks=2, threads_per_rank=1, train_images=2 * local_batch * steps, held_out=held_out,
+                   local_batch=local_batch, updates=steps, seeds=list(seeds), mean_accuracy=mean,
+                   torch_seed_spread=spread, runs=runs)
+    (root / "quality.json").write_text(json.dumps(receipt, indent=2, allow_nan=False))
+    print(json.dumps(receipt, indent=2))
+    if failures:
+        raise ValueError("CIFAR-10 held-out quality failed; see quality.json.")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--torch-launch":
         mp.spawn(torch_rank, args=(Path(sys.argv[2]),), nprocs=2)
@@ -556,7 +679,21 @@ if __name__ == "__main__":
         actions = parser.add_mutually_exclusive_group()
         actions.add_argument("--prepare-only", action="store_true")
         actions.add_argument("--run-prepared", action="store_true")
+        actions.add_argument("--held-out-quality", action="store_true",
+                             help="One epoch over the 50,000 training images per seed; the held-out accuracy gate.")
+        parser.add_argument("--seeds", type=seed_list, default=[1, 2, 3],
+                            help="Seeds of --held-out-quality (comma-separated).")
         args = parser.parse_args()
+        if args.held_out_quality:
+            if args.aidotnet_dll is None:
+                parser.error("--aidotnet-dll is required to run the held-out quality gate")
+            if len(args.seeds) < 2 or len(set(args.seeds)) != len(args.seeds):
+                parser.error("--seeds needs at least two distinct seeds to measure their spread")
+            quality(args.output.resolve(), args.cifar_archive, args.aidotnet_dll.resolve(), args.seeds,
+                    QUALITY_LOCAL_BATCH if args.local_batch is None else args.local_batch,
+                    QUALITY_STEPS if args.steps is None else args.steps,
+                    QUALITY_HELD_OUT if args.held_out is None else args.held_out)
+            sys.exit(0)
         if args.run_prepared and any(value is not None for value in
                                      (args.cifar_archive, args.local_batch, args.steps, args.held_out)):
             parser.error("--run-prepared uses the existing fixture and takes no preparation options")
