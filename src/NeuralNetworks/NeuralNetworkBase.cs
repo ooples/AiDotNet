@@ -8912,6 +8912,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         using var noGrad = new NoGradScope<T>();
         T weightScalar = NumOps.FromDouble(mbTokens);
+        bool onDevice = Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine;
         for (int i = 0; i < selectedParameters.Count; i++)
         {
             var param = selectedParameters[i];
@@ -8921,19 +8922,27 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 selectedParameters.Count,
                 Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
 
-            var weighted = mbTokens == 1L ? grad : Engine.TensorMultiplyScalar(grad, weightScalar);
-            if (accumWeightedGrads.TryGetValue(param, out var existing))
+            bool hasSum = accumWeightedGrads.TryGetValue(param, out var existing);
+            if (onDevice && !hasSum)
+            {
+                // On a GPU engine the running sum is the engine's own result, so it stays bound to its device buffer
+                // and every later in-place add, the final scale and clipping run there. A pinned host sum made each of
+                // them download it, run on the host, and upload it again. Kept out of the step's scope and arena:
+                // the sum lives until the last micro-batch.
+                using (TensorScope.Suspend())
+                using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+                {
+                    accumWeightedGrads[param] = Engine.TensorMultiplyScalar(grad, weightScalar);
+                }
+                continue;
+            }
+
+            // On a GPU engine the addend is a fresh engine result too: an in-place add runs on the device only when
+            // both operands are device-resident.
+            var weighted = mbTokens == 1L && !onDevice ? grad : Engine.TensorMultiplyScalar(grad, weightScalar);
+            if (hasSum && existing is not null)
             {
                 Engine.TensorAddInPlace(existing, weighted);
-            }
-            else if (weighted.IsGpuResident || weighted.HasPendingGpuData)
-            {
-                // A device-resident gradient gets a device-resident running sum. A pinned host sum made every later
-                // in-place add, the final scale, and clipping download it, run on the host, and upload it again.
-                using (TensorScope.Suspend())
-                {
-                    accumWeightedGrads[param] = AiDotNet.Training.TensorCheckpoint<T>.Capture(new[] { weighted })[0];
-                }
             }
             else
             {
