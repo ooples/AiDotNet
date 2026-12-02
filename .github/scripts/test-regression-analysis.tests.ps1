@@ -477,6 +477,16 @@ internal static class TouchedRegressionProbe
     Assert-Matches 'VisibleFailure' $reporterOutput `
         'the failure digest still reports every recorded assertion alongside the lifecycle failure'
 
+    # Skipped tests are counted as notExecuted: the digest must not call them tests that never ran.
+    $skipRoot = Join-Path $testRoot 'reporter-skipped'
+    Write-SyntheticShard $skipRoot 'sk01' 'Shard Reporter Skipped' 'VisibleFailure' 'Failed' -Total 65 -Executed 1 -NotExecuted 64
+    $skipWorkingDirectory = Join-Path $skipRoot 'coverage-sk01-Shard_Reporter_Skipped'
+    $skipOutput = & pwsh -NoLogo -NoProfile -Command `
+        "Set-Location -LiteralPath '$($skipWorkingDirectory.Replace("'", "''"))'; & '$($reporter.Replace("'", "''"))'" 2>&1 | Out-String
+    Assert-Equal 0 $LASTEXITCODE 'the failure reporter stays non-gating'
+    if ($skipOutput -match 'never ran') { throw "Skipped tests were reported as never run: $skipOutput" }
+    Assert-Matches 'VisibleFailure' $skipOutput 'the recorded failure is still reported'
+
     # ---- #2086: a dispatched shard that uploaded nothing must not read as success ----
     # Before this, inventory mode (no baseline) had no expected set: counts were taken over
     # whatever artifacts arrived, so a shard whose runner died was simply absent and the run
