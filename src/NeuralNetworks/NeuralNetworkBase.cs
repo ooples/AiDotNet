@@ -10653,9 +10653,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 (_layersSeededAtConstruction ??= new HashSet<ILayer<T>>(Helpers.TensorReferenceComparer<ILayer<T>>.Instance))
                     .Add(layer);
             }
-            else if (_layersSeededAtConstruction is { } seededLayers && seededLayers.Remove(layer))
+            else if ((_layersSeededAtConstruction is { } seededLayers && seededLayers.Remove(layer))
+                || baseLayer.RandomSeedCameFromConstructionScope)
             {
-                // The model has no seed any more, so the seed it gave this layer goes too.
+                // The model has no seed (any more), so neither the seed it gave this layer nor one the layer drew from
+                // a scope an earlier model left armed on this thread stays: an unseeded model's layers are unseeded.
+                // Keeping the stale one tied this model's dropout masks to whichever model was last built on the
+                // thread, so the same run drew different masks depending on what had run before it.
                 baseLayer.RandomSeed = null;
             }
         }

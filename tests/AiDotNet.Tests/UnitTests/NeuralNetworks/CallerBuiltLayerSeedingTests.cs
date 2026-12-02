@@ -106,6 +106,40 @@ public class CallerBuiltLayerSeedingTests
     }
 
     [Fact]
+    public void AnUnseededModel_DropsASeedItsLayersDrewFromAnEarlierModelsScope()
+    {
+        // A seeded model leaves its construction scope armed on the thread, so a layer the caller builds next draws a
+        // seed from it. An unseeded model adopting that layer kept the seed, which tied its dropout masks to whichever
+        // model was built last on the thread: a distributed resume test drew different masks after an unrelated test
+        // had built a seeded model on the same pool thread.
+        Exception? failure = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                NeuralNetworkArchitecture<double> Architecture(List<ILayer<double>> layers, int? seed) => new(
+                    inputType: InputType.TwoDimensional, taskType: NeuralNetworkTaskType.SequenceToSequence,
+                    inputHeight: Sequence, inputWidth: Width, outputSize: Width, layers: layers)
+                {
+                    RandomSeed = seed,
+                };
+
+                _ = new SuppliedStack(Architecture(new List<ILayer<double>> { new DropoutLayer<double>(0.3) }, seed: 11));
+                var dropout = new DropoutLayer<double>(0.3);
+                Assert.True(dropout.RandomSeedCameFromConstructionScope, "the earlier model's scope was not left armed");
+
+                _ = new SuppliedStack(Architecture(new List<ILayer<double>> { dropout }, seed: null));
+
+                Assert.Null(dropout.RandomSeed);
+            }
+            catch (Exception e) { failure = e; }
+        });
+        thread.Start();
+        thread.Join();
+        if (failure is not null) throw new InvalidOperationException("Stale construction seed survived.", failure);
+    }
+
+    [Fact]
     public void AnExplicitConstructorSeed_IsNotOverriddenByAnAssignedSeed()
     {
         // The caller chose the constructor seed, so the same one must win whatever is wired on afterwards: both
