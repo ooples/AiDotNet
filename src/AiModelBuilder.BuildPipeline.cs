@@ -3392,9 +3392,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             monitorSamplesSeen += inputs.Length;
                         }
 
-                        // Re-assert thread-local compilation & derived-weight caching settings on whichever
-                        // ThreadPool thread resumed after awaiting the streaming batch iterator.
-                        ApplyCompilationSettings(setAsProcessDefault: false);
+                        // Apply this build's thread-local compilation & derived-weight caching settings on whichever
+                        // ThreadPool thread resumed after awaiting the streaming batch iterator, for this batch only:
+                        // the scope puts the thread back when the batch ends and before the batch awaits, so the pooled
+                        // thread is not left with them for whatever runs on it next.
+                        using var batchCompilation = new SuspendableCompilationScope(PushCompilationSettings);
 
                         TOutput[] processedOutputs = outputs;
                         TInput[] processedInputs = inputs;
@@ -3661,8 +3663,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         if (streamingOptions?.ValidationLoader is not null && streamingOptions.ValidateEveryNSteps > 0
                             && globalStep % streamingOptions.ValidateEveryNSteps == 0)
                         {
+                            batchCompilation.Suspend();
                             lastValidationLoss = await EvaluateStreamingValidationAsync(
                                 streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
+                            batchCompilation.Resume();
                             hasValidationLoss = true;
                         }
 
@@ -3700,12 +3704,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         && microBatchBuffer is not null
                         && _model is NeuralNetworks.NeuralNetworkBase<T> flushNn)
                     {
-                        // The batch loop's last await can resume on a different ThreadPool thread, so re-assert
-                        // this build's thread-local compilation settings before the tail step reads them.
-                        ApplyCompilationSettings(setAsProcessDefault: false);
+                        // The batch loop's last await can resume on a different ThreadPool thread, so apply this
+                        // build's thread-local compilation settings for the part of the tail step that runs here, and
+                        // put the thread back before awaiting it.
                         long stepBeforeFlush = globalStep;
-                        (epochLoss, epochBatches, globalStep, lastValidationLoss, hasValidationLoss, lastCheckpointStep, stepBudgetReached) =
-                            await FlushRemainingAccumulatedMicroBatchesAsync(
+                        var flushCompilation = PushCompilationSettings();
+                        var flushTask = FlushRemainingAccumulatedMicroBatchesAsync(
                                 flushNn,
                                 microBatchBuffer,
                                 _optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>,
@@ -3727,6 +3731,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 gradientAccumulationSteps,
                                 activeFitSeed,
                                 activeFitBatchSize).ConfigureAwait(false);
+                        flushCompilation.Dispose();
+                        (epochLoss, epochBatches, globalStep, lastValidationLoss, hasValidationLoss, lastCheckpointStep, stepBudgetReached) =
+                            await flushTask;
                         if (globalStep > stepBeforeFlush)
                         {
                             stepReporter?.OnStep(

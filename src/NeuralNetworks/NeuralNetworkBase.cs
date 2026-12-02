@@ -7744,6 +7744,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
     private Tensor<T> PredictFunnel(Tensor<T> input, bool differentiable)
     {
+        using var ownCompilation = PushOwnCompilationSettings();
         differentiable |= t_differentiablePredict;
         RequireArchitectureAgreesWithInput();
         // A model that assembles its layers lazily does so here; the seed must be wired onto those layers.
@@ -8414,6 +8415,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         bool rankInvariant = false)
     {
+        using var ownCompilation = PushOwnCompilationSettings();
         if (microBatches is null) throw new ArgumentNullException(nameof(microBatches));
         ThrowIfCannotTrain();
         EnsureLayerRandomSeedsWired();
@@ -15446,6 +15448,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <inheritdoc />
     public virtual void Train(Tensor<T> input, Tensor<T> expectedOutput)
     {
+        using var ownCompilation = PushOwnCompilationSettings();
         Guard.NotNull(input);
         Guard.NotNull(expectedOutput);
         ThrowIfCannotTrain();
@@ -17522,6 +17525,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     protected void TrainWithTape(Tensor<T> input, Tensor<T> expected,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
     {
+        using var ownCompilation = PushOwnCompilationSettings();
         // Reentrancy guard: a single instance is single-thread-per-step until
         // the multi-thread training story (HOGWILD / DDP-shard) ships. The
         // using-declaration generates the try/finally that releases the
@@ -19007,6 +19011,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         LossFunctions.LossFunctionBase<T> distillationLoss,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
     {
+        using var ownCompilation = PushOwnCompilationSettings();
         // Builder distillation (in-memory and streaming) steps here rather than through Train, so it opens the
         // optimizer-step hooks itself: one OnOptimizerStepStarting / OnOptimizerStepEnded pair per distillation step,
         // as on every other training path. Without it, per-update state a subclass keeps in the hooks (step counters,

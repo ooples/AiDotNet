@@ -73,6 +73,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "trained on before calling this, or drop the ConfigureDataPreprocessor call.");
         }
 
+        // The calling thread gets back what it had when this returns; the model and the result keep the settings.
+        using var callingThread = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
         ApplyCompilationSettings(setAsProcessDefault: true);
 
         var options = new AiModelResultOptions<T, TInput, TOutput>
