@@ -223,7 +223,10 @@ foreach ($trx in $trxFiles) {
     $counters = $doc.SelectSingleNode('//*[local-name()="Counters"]')
     if ($counters) {
       $total    += [int]$counters.total
-      $executed += [int]$counters.executed
+      # VSTest records skipped tests as notExecuted: they are accounted for, not truncation (the same rule as
+      # test-regression-analysis.ps1). Counting only `executed` reported every skip as a test that never ran.
+      $notExecutedCount = if ($counters.notExecuted) { [int]$counters.notExecuted } else { 0 }
+      $executed += [int]$counters.executed + $notExecutedCount
     }
   } catch {
     # Reporter, never a gate -- a malformed TRX must not mask the failures we did
