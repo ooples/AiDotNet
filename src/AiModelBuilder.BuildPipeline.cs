@@ -731,12 +731,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         lossAdapter.CurrentTrueLabelBatch = targetRows == rows
                             ? SliceLeadingBatch(engine, studentTargets, start, count)
                             : null;
+                        var lossTeacherTarget = AsConstantSparseTeacherTargets(effectiveTeacherOutput, lossAdapter);
 
                         if (nnStudent is not null && tensorGradOptimizer is not null)
                         {
                             T stepLoss = nnStudent.TrainDistillationBatch(
                                 inputBatch,
-                                effectiveTeacherOutput,
+                                lossTeacherTarget,
                                 lossAdapter,
                                 tensorGradOptimizer);
                             if (reportEpochLoss)
@@ -758,13 +759,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 {
                                     epochLossSum = AddLossScalars(
                                         epochLossSum,
-                                        lossAdapter.CalculateBatchLoss(predTensor, effectiveTeacherOutput));
+                                        lossAdapter.CalculateBatchLoss(predTensor, lossTeacherTarget));
                                     batchCount++;
                                 }
                             }
 
                             var gradients = student.ComputeGradients(
-                                (TInput)(object)inputBatch, (TOutput)(object)effectiveTeacherOutput, lossAdapter);
+                                (TInput)(object)inputBatch, (TOutput)(object)lossTeacherTarget, lossAdapter);
                             if (typedGradOptimizer is not null && fullStudent is not null)
                             {
                                 typedGradOptimizer.ApplyGradients(gradients, fullStudent);

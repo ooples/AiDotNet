@@ -112,6 +112,9 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
     /// <summary>The class count <see cref="PreExtractedTopIndices"/> indexes (0 when none are set).</summary>
     internal int PreExtractedOutputClasses => _preExtractedOutputClasses;
 
+    /// <summary>Whether the teacher output this adapter is handed is pre-extracted sparse top-K probabilities.</summary>
+    internal bool HasPreExtractedSparseTeacherTargets => _preExtractedTopIndices is not null;
+
     internal void ClearPreExtractedSparseTeacherTargets()
     {
         _preExtractedTopIndices = null;

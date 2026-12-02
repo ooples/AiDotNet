@@ -159,8 +159,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     lossAdapter.CurrentTrueLabel = null;
                     lossAdapter.CurrentTrueLabelIndices = null;
                     lossAdapter.CurrentTrueLabelBatch = targetBatch;
+                    var lossTeacherTarget = AsConstantSparseTeacherTargets(effectiveTeacherOutput, lossAdapter);
 
-                    consume(inputBatch, effectiveTeacherOutput, lossAdapter);
+                    consume(inputBatch, lossTeacherTarget, lossAdapter);
                 }
                 finally
                 {
@@ -409,6 +410,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"[{string.Join(",", probs.Shape.ToArray())}] and class ids [{string.Join(",", ids.Shape.ToArray())}].");
         adapter.SetPreExtractedSparseTeacherTargets(ids, studentClasses);
         return (probs, adapter, false, null);
+    }
+
+    /// <summary>
+    /// The teacher target the student's loss reads. Pre-extracted sparse top-K probabilities (SparseTeacherForward's, or
+    /// a frozen teacher's) are constants: they are flattened to the [rows, K] layout the sparse loss reads, under no-grad,
+    /// so the loss does not reshape them on the student's tape. A recorded reshape gave the constant targets a gradient
+    /// function, and a backward could then treat them as needing a gradient and take its far more expensive path.
+    /// Any other target (full-width teacher logits) is returned as it is.
+    /// </summary>
+    private static Tensor<T> AsConstantSparseTeacherTargets(Tensor<T> target, DistillationLossAdapter<T> adapter)
+    {
+        if (!adapter.HasPreExtractedSparseTeacherTargets || target.Rank == 2 || target.Length == 0)
+            return target;
+        int k = target.Rank == 0 ? 1 : target.Shape[target.Rank - 1];
+        if (k <= 0 || target.Length % k != 0)
+            return target;
+        using (new NoGradScope<T>())
+            return AiDotNetEngine.Current.Reshape(target, new[] { target.Length / k, k });
     }
 
     // Stands in for the full-width teacher when SparseTeacherForward supplies the targets; never called.
