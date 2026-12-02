@@ -8491,6 +8491,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 return;
             }
 
+            // A non-backprop credit rule supplies each micro-batch's gradients exactly as TrainWithTape does for one batch.
+            // Back-propagating the loss here would silently train a different rule than the one configured.
+            if (_creditRule is { IsExactBackprop: false } accumulatedRule)
+            {
+                if (mpCtx is not null)
+                    throw new NotSupportedException(
+                        $"Credit rule '{accumulatedRule.Name}' cannot be combined with mixed-precision training yet.");
+                TrainAccumulatedWithCreditRule(accumulatedRule, preparedMicroBatches, loss, selectedParameters, resolvedOptimizer);
+                DropGpuActivationCacheForEagerStep();
+                return;
+            }
+
             PrepareMixedPrecisionWorkingWeights(mpCtx, selectedParameters, out mpSnapshots, out mpTargets, ref mpRestored);
 
             using var arena = TensorArena.Create();
@@ -8604,6 +8616,107 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
             if (!wasTraining) SetTrainingMode(false);
         }
+    }
+
+    /// <summary>
+    /// One accumulated step under a non-backprop credit rule: every micro-batch's gradients come from the rule (the same
+    /// computers <see cref="TrainWithTape"/> uses), are token-weighted into one logical-batch mean, and take the single
+    /// clip and optimizer step of the accumulated path (or the distributed group update).
+    /// </summary>
+    private void TrainAccumulatedWithCreditRule(
+        Interfaces.ICreditRule<T> rule,
+        IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> preparedMicroBatches,
+        LossFunctions.LossFunctionBase<T> loss,
+        IReadOnlyList<Tensor<T>> selectedParameters,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> resolvedOptimizer)
+    {
+        var accumState = default(AccumulationStepState);
+        Tensor<T>? lastAlignedTarget = null;
+        foreach (var mb in preparedMicroBatches)
+        {
+            CreditAssignment.LocalObjectiveGradients<T>? localResult = null;
+            try
+            {
+                Dictionary<Tensor<T>, Tensor<T>> mbGrads;
+                Tensor<T> lossTensor;
+                Tensor<T> alignedTarget;
+                if (rule is ILocalObjectiveCreditRule<T> localRule)
+                {
+                    localResult = CreditAssignment.LocalObjectiveGradientComputer<T>.Compute(
+                        this, mb.Input, mb.Target, localRule, loss, AlignTargetToOutputShape);
+                    mbGrads = localResult.Gradients;
+                    lossTensor = localResult.OutputLoss;
+                    alignedTarget = AlignTargetToOutputShape(localResult.Prediction, mb.Target);
+                }
+                else
+                {
+                    var flat = CreditAssignment.CreditAssignmentGradientComputer<T>.ComputeGradients(
+                        this, mb.Input, mb.Target, rule, _creditRuleRandom, loss);
+                    mbGrads = UnflattenParameterChunkGradients(flat);
+                    var output = GuardedTrainingForward(mb.Input);
+                    alignedTarget = AlignTargetToOutputShape(output, mb.Target);
+                    lossTensor = loss.ComputeTapeLoss(output, alignedTarget);
+                }
+
+                lastAlignedTarget = alignedTarget;
+                long tokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(alignedTarget, loss);
+                if (tokens <= 0) continue;
+                accumState.LocalTotalTokens += tokens;
+                accumState.LocalWeightedUnscaledLossSum += ReadScalarLossAsDouble(lossTensor) * tokens;
+                SparseEmbeddingOptimizerHelpers.MaterializeSparseGradients(selectedParameters, mbGrads, Engine);
+                using (TensorScope.Suspend())
+                {
+                    AccumulateWeightedMicroBatchGradients(selectedParameters, mbGrads, tokens, ref accumState.WeightedGrads);
+                }
+            }
+            finally
+            {
+                localResult?.Dispose();
+            }
+        }
+
+        long totalTokens = accumState.LocalTotalTokens;
+        double meanLoss = totalTokens > 0 ? accumState.LocalWeightedUnscaledLossSum / totalTokens : 0.0;
+        var weighted = accumState.WeightedGrads;
+        Dictionary<Tensor<T>, Tensor<T>> MeanGradients()
+        {
+            var mean = new Dictionary<Tensor<T>, Tensor<T>>(
+                selectedParameters.Count, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+            if (weighted is null || totalTokens <= 0) return mean;
+            using var noGrad = new NoGradScope<T>();
+            T inv = NumOps.FromDouble(1.0 / totalTokens);
+            foreach (var kvp in weighted)
+            {
+                Engine.TensorMultiplyScalarInPlace(kvp.Value, inv);
+                mean[kvp.Key] = kvp.Value;
+            }
+            return mean;
+        }
+
+        var last = preparedMicroBatches[preparedMicroBatches.Count - 1];
+        var contextTarget = lastAlignedTarget ?? last.Target;
+        if (_distributedCoordinator is { } activeCoord)
+        {
+            CompleteDistributedAccumulatedUpdate(
+                activeCoord, preparedMicroBatches, loss, contextTarget, selectedParameters, resolvedOptimizer,
+                totalTokens, meanLoss, MeanGradients, restoreFp32Masters: null, gradientsPersist: false);
+            return;
+        }
+
+        if (totalTokens <= 0) return;
+        var finalGrads = MeanGradients();
+        T avgLossT = NumOps.FromDouble(meanLoss);
+        LastLoss = avgLossT;
+        CompleteAccumulatedUpdate(resolvedOptimizer, selectedParameters, finalGrads, avgLossT,
+            skipUpdate: false, createContext: () => new TapeStepContext<T>(
+                selectedParameters.ToList(),
+                finalGrads,
+                avgLossT,
+                last.Input,
+                contextTarget,
+                (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, coord: null),
+                (recomputedLoss, _) => recomputedLoss,
+                parameterBuffer: null));
     }
 
     /// <summary>Reduces token-weighted rank means and applies one distributed optimizer update for the group.</summary>
