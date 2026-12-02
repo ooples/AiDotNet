@@ -13,6 +13,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -312,6 +313,104 @@ public class SparseTeacherForwardTests
             .ConfigureKnowledgeDistillation(kd)
             .BuildAsync(x, y));
         Assert.Contains("SparseTeacherForward", Flatten(build), StringComparison.Ordinal);
+    }
+
+    // Counts reshapes of [B, 1, K] float tensors (the teacher probabilities below; nothing else in these runs has that
+    // shape), and those of them recorded on a gradient tape.
+    private sealed class TeacherTargetProbeEngine : CpuEngine
+    {
+        public int TargetReshapes;
+        public int RecordedTargetReshapes;
+
+        public override Tensor<T> Reshape<T>(Tensor<T> tensor, int[] newShape)
+        {
+            if (typeof(T) == typeof(float) && tensor.Rank == 3 && tensor.Shape[1] == 1 && tensor.Shape[2] == SparseTeacherForwardTests.TopK)
+            {
+                TargetReshapes++;
+                if (DifferentiableOps.IsRecording<T>() && !NoGradScope<T>.IsSuppressed) RecordedTargetReshapes++;
+            }
+            return base.Reshape(tensor, newShape);
+        }
+    }
+
+    // [B, 1, K] / [B, 1, Classes]: a sequence-shaped teacher output over a [B, Classes] student, so the loss has to bring
+    // the targets to [rows, K] itself.
+    private static Tensor<T> WithUnitSequenceAxis<T>(Tensor<T> t) => t.Reshape(new[] { t.Shape[0], 1, t.Shape[1] });
+
+    /// <summary>
+    /// Pre-extracted sparse targets are constants: with a small student (a short tape), neither SparseTeacherForward's
+    /// targets nor a frozen teacher's extracted ones may reach the loss through a view recorded on the student's tape.
+    /// Such a view made the backward treat them as needing a gradient, and run its dense teacher-probability path.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("sparse-forward", false)]
+    [InlineData("sparse-forward", true)]
+    [InlineData("frozen-teacher", false)]
+    [InlineData("frozen-teacher", true)]
+    public async Task PreExtractedSparseTargets_ReachTheLossAsConstants(string source, bool streaming)
+    {
+        var previous = AiDotNetEngine.Current;
+        var disableGpu = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
+        var probe = new TeacherTargetProbeEngine();
+        try
+        {
+            // The opt-out resets any non-CpuEngine to the CPU engine; a caller-assigned engine is kept without it.
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            AiDotNetEngine.Current = probe;
+            var (x, y) = Data();
+            var w = TeacherWeights();
+            var student = Student(null);
+            var kd = Options(new List<float>(), batchSize: 8);
+            if (source == "sparse-forward")
+            {
+                kd.SparseTeacherForward = input =>
+                {
+                    var (p, ids) = SparseTeacher(w, input);
+                    return (WithUnitSequenceAxis(p), WithUnitSequenceAxis(ids));
+                };
+            }
+            else
+            {
+                kd.TeacherForward = input => WithUnitSequenceAxis(DenseTeacher(w, input));
+            }
+
+            var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(student)
+                .ConfigureCompilation(CompilationOptions.Eager)
+                .ConfigureKnowledgeDistillation(kd);
+            if (streaming)
+            {
+                var inputs = new Tensor<float>[Rows];
+                var targets = new Tensor<float>[Rows];
+                for (int r = 0; r < Rows; r++)
+                {
+                    inputs[r] = new Tensor<float>(new[] { InputDim });
+                    targets[r] = new Tensor<float>(new[] { Classes });
+                    for (int d = 0; d < InputDim; d++) inputs[r][d] = x[r, d];
+                    for (int c = 0; c < Classes; c++) targets[r][c] = y[r, c];
+                }
+                await builder
+                    .ConfigureOptimizer(Optimizer(null))
+                    .ConfigureDataLoader(
+                        new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
+                            sampleCount: Rows, sampleReader: (idx, ct) => Task.FromResult((inputs[idx], targets[idx])),
+                            batchSize: 8, prefetchCount: 1, numWorkers: 1),
+                        new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 17, MaxSteps = 4 })
+                    .BuildAsync();
+            }
+            else
+            {
+                await builder.ConfigureOptimizer(Optimizer(student)).BuildAsync(x, y);
+            }
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previous;
+        }
+
+        Assert.True(probe.TargetReshapes > 0, "the teacher probabilities were never brought to [rows, K]");
+        Assert.True(probe.RecordedTargetReshapes == 0,
+            $"{probe.RecordedTargetReshapes} of {probe.TargetReshapes} reshapes of the teacher probabilities were recorded on the student's tape");
     }
 
     private static Tensor<float> SliceRows(Tensor<float> input, int rows)

@@ -12,6 +12,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TrainingMonitoring;
 using Xunit;
@@ -163,6 +164,38 @@ public sealed class DistillationLossComponentsTests
         var expectedS = ReferenceSparse(s.Select(v => (double)v).ToArray(), topP.ToArray().Select(v => (double)v).ToArray(),
             topI.ToArray(), idx, rows, cols, k, temp, alpha);
         AssertSums(expectedS, accS, "sparse");
+    }
+
+    [Fact]
+    public void Bridge_SparseTopKTail_DifferentiatesTrainableTeacherProbabilities()
+    {
+        // A trainable teacher's top-K probabilities sit on the tape as a [rows, 1, K] source, so the bridge's reshape to
+        // [rows, K] is recorded and the loss must hand a gradient back to them through it.
+        const int rows = 4, cols = 23, k = 5;
+        const double temp = 2.0;
+        IEngine engine = AiDotNetEngine.Current;
+        var student = new Tensor<float>(Random(3, rows * cols), new[] { rows, cols });
+        var (topP2D, topI) = DistillationTensorEngineBridge<float>.TemperatureSoftmaxTopK(
+            engine, new Tensor<float>(Random(11, rows * cols), new[] { rows, cols }), temp, k);
+        var q = new Tensor<float>(topP2D.ToArray(), new[] { rows, 1, k });
+
+        IReadOnlyDictionary<Tensor<float>, Tensor<float>> grads;
+        using (var tape = new GradientTape<float>())
+        {
+            var loss = DistillationTensorEngineBridge<float>.SparseTopKTailDistillationLoss(
+                engine, student, q, topI, null, null, temp, 0.0);
+            grads = tape.ComputeGradients(loss, new[] { student, q });
+        }
+
+        Assert.True(grads.TryGetValue(q, out var dq), "no gradient reached the trainable teacher probabilities");
+        Assert.Equal(q.Length, dq.Length);
+        double norm = 0;
+        foreach (var g in dq.ToArray())
+        {
+            Assert.False(float.IsNaN(g) || float.IsInfinity(g), "the teacher-probability gradient is not finite");
+            norm += Math.Abs(g);
+        }
+        Assert.True(norm > 1e-6, "the teacher-probability gradient vanished");
     }
 
     [Fact]
