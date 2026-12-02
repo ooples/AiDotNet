@@ -521,7 +521,7 @@ internal static class DistillationTensorEngineBridge<T>
                                 temperature,
                                 effectiveAlpha,
                                 hasLabels);
-                            wg = ft.ComputeGradients(wl, new[] { sF, qF });
+                            wg = ft.ComputeGradients(wl, new[] { sF, tF });
                         }
                         T upstream = gradOutput.Length > 0 ? gradOutput.GetFlat(0) : NumOps.One;
                         if (wg.TryGetValue(sF, out var sg))
@@ -529,7 +529,7 @@ internal static class DistillationTensorEngineBridge<T>
                             var scaled = eng.TensorMultiplyScalar(sg.Cast<T>(), upstream);
                             DifferentiableOps.AccumulateGrad(grads, inputs[0], scaled, eng);
                         }
-                        if (wg.TryGetValue(qF, out var qg))
+                        if (wg.TryGetValue(tF, out var qg))
                         {
                             var scaledQ = eng.TensorMultiplyScalar(qg.Cast<T>().Reshape(inputs[1].Shape.ToArray()), upstream);
                             DifferentiableOps.AccumulateGrad(grads, inputs[1], scaledQ, eng);
@@ -708,7 +708,7 @@ internal static class DistillationTensorEngineBridge<T>
                                 temperature,
                                 effectiveAlpha,
                                 hasLabels);
-                            wg = ft.ComputeGradients(wl, new[] { sF, tF });
+                            wg = ft.ComputeGradients(wl, new[] { sF, qF });
                         }
                         T upstream = gradOutput.Length > 0 ? gradOutput.GetFlat(0) : NumOps.One;
                         if (wg.TryGetValue(sF, out var sg))
@@ -716,7 +716,7 @@ internal static class DistillationTensorEngineBridge<T>
                             var scaled = eng.TensorMultiplyScalar(sg.Cast<T>(), upstream);
                             DifferentiableOps.AccumulateGrad(grads, inputs[0], scaled, eng);
                         }
-                        if (wg.TryGetValue(tF, out var tg))
+                        if (wg.TryGetValue(qF, out var tg))
                         {
                             var scaledT = eng.TensorMultiplyScalar(tg.Cast<T>().Reshape(inputs[1].Shape.ToArray()), upstream);
                             DifferentiableOps.AccumulateGrad(grads, inputs[1], scaledT, eng);
