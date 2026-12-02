@@ -19197,7 +19197,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private int _cachedModelParametersStructureVersion = -1;
     private int _cachedModelParametersSurfaceEpoch = -1;
 
-    private string? _cachedLayerGraphBreakReason;
+    private LayerBase<T>[]? _cachedGraphBreakDeclarers;
     private int _cachedGraphBreakStructureVersion = -1;
     private int _cachedGraphBreakSurfaceEpoch = -1;
 
@@ -19267,29 +19267,41 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     private protected string? LayerGraphBreakReason()
     {
+        // Only WHICH layers can declare a break is cached: a declaration may change from step to step (a sampler that
+        // reads its forward on the host on some steps), so each declarer is asked again on every call.
         int sv = _layerStructureVersion;
         int pe = LayerBase<T>.ParameterSurfaceEpoch;
-        if (_cachedGraphBreakStructureVersion == sv && _cachedGraphBreakSurfaceEpoch == pe)
-            return _cachedLayerGraphBreakReason;
-
-        string? found = null;
-        var pending = new Stack<ILayer<T>>(Layers);
-        var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
-        while (pending.Count > 0)
+        if (_cachedGraphBreakDeclarers is null || _cachedGraphBreakStructureVersion != sv || _cachedGraphBreakSurfaceEpoch != pe)
         {
-            var layer = pending.Pop();
-            if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.CompiledTrainingGraphBreakReason is { } reason) { found = reason; break; }
-            var subLayers = owner.GetSubLayers();
-            if (subLayers is not null)
-                foreach (var child in subLayers) pending.Push(child);
+            var declarers = new List<LayerBase<T>>();
+            var pending = new Stack<ILayer<T>>(Layers);
+            var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
+            while (pending.Count > 0)
+            {
+                var layer = pending.Pop();
+                if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
+                if (DeclaresGraphBreaks(owner.GetType())) declarers.Add(owner);
+                var subLayers = owner.GetSubLayers();
+                if (subLayers is not null)
+                    foreach (var child in subLayers) pending.Push(child);
+            }
+            _cachedGraphBreakDeclarers = declarers.ToArray();
+            _cachedGraphBreakStructureVersion = sv;
+            _cachedGraphBreakSurfaceEpoch = pe;
         }
 
-        _cachedLayerGraphBreakReason = found;
-        _cachedGraphBreakStructureVersion = sv;
-        _cachedGraphBreakSurfaceEpoch = pe;
-        return found;
+        foreach (var declarer in _cachedGraphBreakDeclarers)
+            if (declarer.CompiledTrainingGraphBreakReason is { } reason) return reason;
+        return null;
     }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> s_declaresGraphBreaks = new();
+
+    // Whether a layer type overrides CompiledTrainingGraphBreakReason; the base implementation never declares one.
+    private static bool DeclaresGraphBreaks(Type layerType) => s_declaresGraphBreaks.GetOrAdd(layerType, static type =>
+        type.GetProperty(nameof(LayerBase<T>.CompiledTrainingGraphBreakReason),
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetMethod is { } getter
+        && getter.DeclaringType != getter.GetBaseDefinition().DeclaringType);
 
     /// <summary>Whether any layer, at any depth, declares its own learning rate.</summary>
     private bool HasLayerLearningRatePolicy()
