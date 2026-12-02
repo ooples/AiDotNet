@@ -106,6 +106,12 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         _preExtractedOutputClasses = outputClasses;
     }
 
+    /// <summary>The pre-extracted top-K class ids the next loss call scores against, or null.</summary>
+    internal Tensor<int>? PreExtractedTopIndices => _preExtractedTopIndices;
+
+    /// <summary>The class count <see cref="PreExtractedTopIndices"/> indexes (0 when none are set).</summary>
+    internal int PreExtractedOutputClasses => _preExtractedOutputClasses;
+
     internal void ClearPreExtractedSparseTeacherTargets()
     {
         _preExtractedTopIndices = null;
