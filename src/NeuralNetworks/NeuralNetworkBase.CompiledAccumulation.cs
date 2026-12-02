@@ -206,6 +206,7 @@ public abstract partial class NeuralNetworkBase<T>
         if (AuxiliaryInput is not null) return "auxiliary-input training requires the eager tape";
         if (_mixedPrecisionContext is not null && typeof(T) != typeof(float)) return "mixed precision trains float models only";
         if (_creditRule is { IsExactBackprop: false }) return "non-backprop credit rule";
+        if (_accumulationMicroBatchBinder is not null) return "per-micro-batch distillation targets run on the eager tape";
         if (selectedParameters.Count == 0) return "no trainable parameters";
         return null;
     }

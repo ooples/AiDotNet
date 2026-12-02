@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation;
@@ -17,11 +18,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <see cref="ConfigureKnowledgeDistillation"/>, or returns <c>null</c> when distillation is not configured.
     /// </summary>
     /// <exception cref="NotSupportedException">The student does not expose its gradient.</exception>
-    private Func<TInput[], TOutput[], T>? CreateStreamingDistillationStep(
+    private Func<TInput[], TOutput[], long, (T Loss, int Updates)>? CreateStreamingDistillationStep(
         DistillationTrainingMetrics<T>? componentMetrics,
-        out Action? endDistillationSession)
+        out Action? endDistillationSession,
+        out StreamingDistillationAccumulator? accumulator)
     {
         endDistillationSession = null;
+        accumulator = null;
         if (_configuredDistillationStrategy is not null && _knowledgeDistillationOptions is null)
         {
             _knowledgeDistillationOptions = new KnowledgeDistillationOptions<T, TInput, TOutput>
@@ -92,16 +95,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new NotSupportedException(
                 "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
 
-        return (inputs, targets) =>
+        // Runs the teacher over one call's inputs, kd.BatchSize rows at a time, and hands each sub-batch's stacked input,
+        // its teacher target and the adapter bound to that sub-batch (labels and any pre-extracted top-K ids) to consume.
+        // The sub-batch's targets are released when consume returns.
+        // maxSubBatches: a step budget that ends inside this loader batch stops after that many sub-batches (each one
+        // optimizer step).
+        void ForEachSubBatch(TInput[] inputs, TOutput[] targets, Action<Tensor<T>, Tensor<T>, DistillationLossAdapter<T>> consume,
+            long maxSubBatches = long.MaxValue)
         {
-            if (inputs.Length == 0)
-            {
-                return numOps.Zero;
-            }
-
-            T lossSum = numOps.Zero;
-            int lossBatches = 0;
-
             // A frozen sequential teacher with sparse targets runs once over every input of this call, layer by layer
             // (see LayerMajorTeacherTargets); each sub-batch then takes its slice of the targets.
             var layerMajor = kd.TeacherForward is null && sparseTeacherForward is null && inputs.Length > 0 && inputs[0] is Tensor<T>
@@ -113,7 +114,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 : null;
             try
             {
-            for (int start = 0; start < inputs.Length; start += maxSubBatchSize)
+            long subBatches = 0;
+            for (int start = 0; start < inputs.Length && subBatches < maxSubBatches; start += maxSubBatchSize, subBatches++)
             {
                 int count = Math.Min(maxSubBatchSize, inputs.Length - start);
                 var sampleInputs = new Tensor<T>[count];
@@ -158,35 +160,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     lossAdapter.CurrentTrueLabelIndices = null;
                     lossAdapter.CurrentTrueLabelBatch = targetBatch;
 
-                    if (nnStudent is not null && tensorGradOptimizer is not null)
-                    {
-                        T stepLoss = nnStudent.TrainDistillationBatch(
-                            inputBatch,
-                            effectiveTeacherOutput,
-                            lossAdapter,
-                            tensorGradOptimizer);
-                        lossSum = AddLossScalars(lossSum, stepLoss);
-                        lossBatches++;
-                    }
-                    else
-                    {
-                        var typedInput = (TInput)(object)inputBatch;
-                        if (model.Predict(typedInput) is Tensor<T> predictedBatch)
-                        {
-                            lossSum = AddLossScalars(lossSum, lossAdapter.CalculateBatchLoss(predictedBatch, effectiveTeacherOutput));
-                            lossBatches++;
-                        }
-
-                        var gradients = student.ComputeGradients(typedInput, (TOutput)(object)effectiveTeacherOutput, lossAdapter);
-                        if (typedGradOptimizer is not null)
-                        {
-                            typedGradOptimizer.ApplyGradients(gradients, model);
-                        }
-                        else
-                        {
-                            student.ApplyGradients(gradients, learningRate);
-                        }
-                    }
+                    consume(inputBatch, effectiveTeacherOutput, lossAdapter);
                 }
                 finally
                 {
@@ -212,9 +186,130 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     done.TopIndices.Dispose();
                 }
             }
+        }
 
-            return lossBatches > 0 ? numOps.Divide(lossSum, numOps.FromDouble(lossBatches)) : numOps.Zero;
+        if (nnStudent is not null && tensorGradOptimizer is not null)
+        {
+            // Gradient accumulation and data-parallel ranks: the sub-batches of several loader batches (or of this
+            // rank's shard) become the micro-batches of one optimizer step. Each keeps its own copy of its teacher target,
+            // labels and top-K ids, since the per-sub-batch targets are released as soon as the teacher pass moves on.
+            var pending = new List<NeuralNetworks.NeuralNetworkBase<T>.DistillationMicroBatch>();
+            DistillationLossAdapter<T>? pendingAdapter = null;
+            void DisposePending()
+            {
+                foreach (var mb in pending)
+                {
+                    mb.TeacherTarget.Dispose();
+                    mb.TopIndices?.Dispose();
+                }
+                pending.Clear();
+            }
+
+            accumulator = new StreamingDistillationAccumulator(
+                append: (inputs, targets) =>
+                {
+                    if (inputs.Length == 0) return;
+                    ForEachSubBatch(inputs, targets, (inputBatch, effectiveTeacherOutput, lossAdapter) =>
+                    {
+                        pendingAdapter = lossAdapter;
+                        pending.Add(new NeuralNetworks.NeuralNetworkBase<T>.DistillationMicroBatch(
+                            inputBatch,
+                            effectiveTeacherOutput.Clone(),
+                            lossAdapter.CurrentTrueLabelBatch,
+                            lossAdapter.PreExtractedTopIndices?.Clone(),
+                            lossAdapter.PreExtractedOutputClasses));
+                    });
+                },
+                step: () =>
+                {
+                    try
+                    {
+                        // A rank with no samples this step still joins the group update (its adapter is the shared one).
+                        var adapter = pendingAdapter ?? AdapterForClasses(StudentOutputClasses(nnStudent));
+                        return nnStudent.TrainDistillationAccumulated(pending, adapter, tensorGradOptimizer);
+                    }
+                    finally
+                    {
+                        DisposePending();
+                    }
+                },
+                discard: DisposePending);
+        }
+
+        // Each sub-batch is one optimizer step: the step returns how many it took (at most maxUpdates, the steps left in
+        // the budget), so the loop's step count, budget and reporting count optimizer steps, not loader batches.
+        return (inputs, targets, maxUpdates) =>
+        {
+            if (inputs.Length == 0 || maxUpdates <= 0)
+            {
+                return (numOps.Zero, 0);
+            }
+
+            T lossSum = numOps.Zero;
+            int lossBatches = 0, updates = 0;
+            ForEachSubBatch(inputs, targets, (inputBatch, effectiveTeacherOutput, lossAdapter) =>
+            {
+                updates++;
+                if (nnStudent is not null && tensorGradOptimizer is not null)
+                {
+                    T stepLoss = nnStudent.TrainDistillationBatch(
+                        inputBatch,
+                        effectiveTeacherOutput,
+                        lossAdapter,
+                        tensorGradOptimizer);
+                    lossSum = AddLossScalars(lossSum, stepLoss);
+                    lossBatches++;
+                }
+                else
+                {
+                    var typedInput = (TInput)(object)inputBatch;
+                    if (model.Predict(typedInput) is Tensor<T> predictedBatch)
+                    {
+                        lossSum = AddLossScalars(lossSum, lossAdapter.CalculateBatchLoss(predictedBatch, effectiveTeacherOutput));
+                        lossBatches++;
+                    }
+
+                    var gradients = student.ComputeGradients(typedInput, (TOutput)(object)effectiveTeacherOutput, lossAdapter);
+                    if (typedGradOptimizer is not null)
+                    {
+                        typedGradOptimizer.ApplyGradients(gradients, model);
+                    }
+                    else
+                    {
+                        student.ApplyGradients(gradients, learningRate);
+                    }
+                }
+            }, maxUpdates);
+
+            return (lossBatches > 0 ? numOps.Divide(lossSum, numOps.FromDouble(lossBatches)) : numOps.Zero, updates);
         };
+    }
+
+    /// <summary>
+    /// The streaming distillation step's accumulating form: <see cref="Append"/> buffers a loader batch's sub-batches
+    /// (with their teacher targets) as micro-batches, and <see cref="Step"/> takes one optimizer step over all of them.
+    /// </summary>
+    private sealed class StreamingDistillationAccumulator
+    {
+        private readonly Action<TInput[], TOutput[]> _append;
+        private readonly Func<T> _step;
+        private readonly Action _discard;
+
+        internal StreamingDistillationAccumulator(Action<TInput[], TOutput[]> append, Func<T> step, Action discard)
+        {
+            _append = append;
+            _step = step;
+            _discard = discard;
+        }
+
+        /// <summary>Buffers one loader batch's sub-batches as micro-batches of the next step.</summary>
+        internal void Append(TInput[] inputs, TOutput[] targets) => _append(inputs, targets);
+
+        /// <summary>Takes one optimizer step over the buffered micro-batches and returns its mean loss.</summary>
+        internal T Step() => _step();
+
+        /// <summary>Drops the buffered micro-batches without a step.</summary>
+        internal void Discard() => _discard();
     }
 
     // Batches whose teacher targets the in-memory loop computes in one layer-major run (the run itself splits them into

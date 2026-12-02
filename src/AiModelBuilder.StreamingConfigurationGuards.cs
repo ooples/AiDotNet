@@ -104,7 +104,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var refused = new List<string>();
-        if (_knowledgeDistillationOptions is not null || _configuredDistillationStrategy is not null)
+        // A neural-network student stepped by a tensor gradient optimizer distils through the accumulated tape step,
+        // which takes part in the ranks' gradient exchange; any other student trains alone on each rank.
+        bool distillationExchangesGradients = _model is NeuralNetworks.NeuralNetworkBase<T>
+            && (_optimizer is null || (object)_optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>);
+        if ((_knowledgeDistillationOptions is not null || _configuredDistillationStrategy is not null)
+            && !distillationExchangesGradients)
         {
             refused.Add(nameof(ConfigureKnowledgeDistillation));
         }

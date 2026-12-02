@@ -1487,7 +1487,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private async Task<(T EpochLoss, int EpochBatches, long GlobalStep, T? LastValidationLoss, bool HasValidationLoss, long LastCheckpointStep, bool StepBudgetReached)>
         FlushRemainingAccumulatedMicroBatchesAsync(
             NeuralNetworks.NeuralNetworkBase<T> neuralNet,
-            List<(Tensor<T> Input, Tensor<T> Target)> microBatchBuffer,
+            StreamingDistillationAccumulator? distillationAccumulator,
+            List<(Tensor<T> Input, Tensor<T> Target)>? microBatchBuffer,
             IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? gboTrain,
             int epoch,
             int batchInEpoch,
@@ -1508,8 +1509,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             int? fitSeed,
             int? fitBatchSize)
     {
-        ExecuteAccumulatedStreamingStep(neuralNet, microBatchBuffer, gboTrain);
-        var lastLoss = neuralNet.GetLastLoss();
+        T lastLoss;
+        if (distillationAccumulator is not null)
+        {
+            // An accumulated distillation run buffers its micro-batches (with their teacher targets) in the accumulator.
+            lastLoss = distillationAccumulator.Step();
+        }
+        else if (microBatchBuffer is not null)
+        {
+            ExecuteAccumulatedStreamingStep(neuralNet, microBatchBuffer, gboTrain);
+            lastLoss = neuralNet.GetLastLoss();
+        }
+        else
+        {
+            throw new InvalidOperationException("An accumulated tail step has neither micro-batches nor a distillation accumulator.");
+        }
+
         epochLoss = AddLossScalars(epochLoss, lastLoss);
         epochBatches++;
         globalStep++;

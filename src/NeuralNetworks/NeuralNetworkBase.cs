@@ -8451,6 +8451,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         bool leadingAxisIsBatch = !PredictCoreOwnsPublicInputPreparation();
         var preparedMicroBatches = PrepareAccumulatedMicroBatches(
             microBatches, normalizeAndPrepareInputs, leadingAxisIsBatch);
+        if (_accumulationMicroBatchBinder is not null && preparedMicroBatches.Count != microBatches.Count)
+            throw new InvalidOperationException(
+                $"Per-micro-batch targets were bound for {microBatches.Count} micro-batches, but {preparedMicroBatches.Count} " +
+                "remained after preparation; every bound micro-batch must be non-empty.");
 
         if (preparedMicroBatches.Count > 0 && HasLazyUninitializedLayers())
         {
@@ -8526,6 +8530,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 arena.Reset();
                 var mb = preparedMicroBatches[m];
+                _accumulationMicroBatchBinder?.Invoke(m);
                 RunAccumulationMicroBatch(
                     mb.Input,
                     mb.Target,
@@ -8536,6 +8541,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
             arena.Reset();
             var lastMb = preparedMicroBatches[count - 1];
+            _accumulationMicroBatchBinder?.Invoke(count - 1);
             using var lastMbScope = TensorScope.Begin();
             using var lastTape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
             var (lastLossTensor, lastAlignedTarget) = ComputeAccumulationMicroBatchObjective(
@@ -8634,8 +8640,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         var accumState = default(AccumulationStepState);
         Tensor<T>? lastAlignedTarget = null;
-        foreach (var mb in preparedMicroBatches)
+        for (int mbIndex = 0; mbIndex < preparedMicroBatches.Count; mbIndex++)
         {
+            var mb = preparedMicroBatches[mbIndex];
+            _accumulationMicroBatchBinder?.Invoke(mbIndex);
             CreditAssignment.LocalObjectiveGradients<T>? localResult = null;
             try
             {
@@ -8839,6 +8847,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         for (int i = 0; i < preparedMicroBatches.Count; i++)
         {
             var (mbInput, mbTarget) = preparedMicroBatches[i];
+            _accumulationMicroBatchBinder?.Invoke(i);
             var (lossTensor, alignedTarget) = ComputeAccumulationMicroBatchObjective(mbInput, mbTarget, loss);
             long mbTokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(alignedTarget, loss);
             if (mbTokens <= 0) continue;
