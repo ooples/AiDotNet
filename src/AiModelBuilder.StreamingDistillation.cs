@@ -46,7 +46,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "AiModelResult.KnowledgeDistillationOptions.");
         }
 
-        var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = ResolveTeacherForward(kd);
+        kd.ValidateTeacherSources();
+        var sparseTeacherForward = kd.SparseTeacherForward;
+        var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = sparseTeacherForward is null
+            ? ResolveTeacherForward(kd)
+            : (new Func<Tensor<T>, Tensor<T>>(NoFullWidthTeacher), (Action<Tensor<T>, Action<Tensor<T>>>?)null, false);
         DistillationLossAdapter<T>? lossAdapterSlot = null;
         DistillationLossAdapter<T> AdapterForClasses(int outputClasses)
             => lossAdapterSlot ??= new DistillationLossAdapter<T>(
@@ -84,6 +88,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var typedGradOptimizer = _optimizer as IGradientBasedOptimizer<T, TInput, TOutput>;
         bool allowSparsePreExtraction = kd.FreezeTeacher && nnStudent is not null && tensorGradOptimizer is not null;
         bool teacherWarmedUp = false;
+        if (sparseTeacherForward is not null && (nnStudent is null || tensorGradOptimizer is null))
+            throw new NotSupportedException(
+                "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
 
         return (inputs, targets) =>
         {
@@ -97,7 +104,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // A frozen sequential teacher with sparse targets runs once over every input of this call, layer by layer
             // (see LayerMajorTeacherTargets); each sub-batch then takes its slice of the targets.
-            var layerMajor = kd.TeacherForward is null && inputs.Length > 0 && inputs[0] is Tensor<T>
+            var layerMajor = kd.TeacherForward is null && sparseTeacherForward is null && inputs.Length > 0 && inputs[0] is Tensor<T>
                 ? TryLayerMajorTeacherTargets(
                     kd.TeacherModel, kd.FreezeTeacher, allowSparsePreExtraction, AdapterForClasses,
                     () => TryStackTensorBatch(Array.ConvertAll(inputs, i => i as Tensor<T> ?? throw new NotSupportedException(
@@ -132,6 +139,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) = layerMajor is { } lm
                     ? SliceLayerMajorTargets(lm, start, count)
+                    : sparseTeacherForward is not null
+                    ? ExecuteSparseTeacherForward(sparseTeacherForward, AdapterForClasses, inputBatch, StudentOutputClasses(nnStudent))
                     : ExecuteTeacherForDistillationBatch(
                     teacherForward,
                     scopedTeacherForward,
@@ -268,6 +277,48 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw;
         }
     }
+
+    /// <summary>
+    /// One batch's targets from <see cref="KnowledgeDistillationOptions{T, TInput, TOutput}.SparseTeacherForward"/>,
+    /// returned as <see cref="ExecuteTeacherForDistillationBatch"/> returns extracted sparse targets: the probabilities
+    /// as the effective teacher output and the class ids set on the adapter. The tensors are the caller's and are not
+    /// disposed.
+    /// </summary>
+    private static (Tensor<T> EffectiveTeacherTarget, DistillationLossAdapter<T> Adapter, bool DisposeEffectiveTarget,
+        Tensor<int>? DisposableTopIndices) ExecuteSparseTeacherForward(
+            Func<TInput, (Tensor<T> TopProbabilities, Tensor<int> TopIndices)> sparseTeacherForward,
+            Func<int, DistillationLossAdapter<T>> adapterFactory,
+            Tensor<T> inputBatch,
+            int studentClasses)
+    {
+        if (studentClasses <= 0)
+            throw new NotSupportedException(
+                "SparseTeacherForward needs a student whose architecture states its output class count (OutputSize).");
+        var adapter = adapterFactory(studentClasses);
+        if (adapter.Strategy is not SparseTopKTailBucketDistillationStrategy<T> { SupportsTensorExecution: true })
+            throw new InvalidOperationException(
+                "SparseTeacherForward needs the sparse top-K tail-bucket distillation strategy, but " +
+                $"{adapter.Strategy.GetType().Name} is in use for {studentClasses} classes. Leave Strategy unset with " +
+                $"SparseTopKMinimumClasses at most {studentClasses}, or set a SparseTopKTailBucketDistillationStrategy.");
+
+        var (probs, ids) = sparseTeacherForward((TInput)(object)inputBatch);
+        if (probs is null || ids is null)
+            throw new InvalidOperationException("SparseTeacherForward returned a null probability or class-id tensor.");
+        int rows = inputBatch.Rank >= 2 ? inputBatch.Shape[0] : 1;
+        int probRows = probs.Rank >= 2 ? probs.Shape[0] : 1;
+        int k = probs.Rank >= 1 ? probs.Shape[probs.Rank - 1] : 0;
+        if (k < 1 || k > studentClasses || probRows != rows || !probs.Shape.ToArray().SequenceEqual(ids.Shape.ToArray()))
+            throw new InvalidOperationException(
+                $"SparseTeacherForward must return probabilities and class ids of one shape [{rows}, ..., K] with K in " +
+                $"[1, {studentClasses}] for a batch of {rows} rows; got probabilities " +
+                $"[{string.Join(",", probs.Shape.ToArray())}] and class ids [{string.Join(",", ids.Shape.ToArray())}].");
+        adapter.SetPreExtractedSparseTeacherTargets(ids, studentClasses);
+        return (probs, adapter, false, null);
+    }
+
+    // Stands in for the full-width teacher when SparseTeacherForward supplies the targets; never called.
+    private static Tensor<T> NoFullWidthTeacher(Tensor<T> input) =>
+        throw new InvalidOperationException("SparseTeacherForward supplies the teacher targets; there is no full-width teacher.");
 
     /// <summary>
     /// The student's class count (its architecture's output size), or 0 when unknown. A teacher whose output is wider

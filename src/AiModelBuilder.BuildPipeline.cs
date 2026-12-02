@@ -608,7 +608,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var validatedKd = kd ?? throw new InvalidOperationException("kd is null where it is required.");
-        var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = ResolveTeacherForward(validatedKd);
+        validatedKd.ValidateTeacherSources();
+        var sparseTeacherForward = validatedKd.SparseTeacherForward;
+        var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = sparseTeacherForward is null
+            ? ResolveTeacherForward(validatedKd)
+            : (new Func<Tensor<T>, Tensor<T>>(NoFullWidthTeacher), (Action<Tensor<T>, Action<Tensor<T>>>?)null, false);
         var numOps = MathHelper.GetNumericOperations<T>();
         var engine = AiDotNetEngine.Current;
 
@@ -644,6 +648,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var fullStudent = student as IFullModel<T, TInput, TOutput>;
         bool allowSparsePreExtraction = validatedKd.FreezeTeacher && nnStudent is not null && tensorGradOptimizer is not null;
         bool teacherWarmedUp = false;
+        if (sparseTeacherForward is not null && (nnStudent is null || tensorGradOptimizer is null))
+            throw new NotSupportedException(
+                "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
         bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
         long optimizerSteps = 0L;
         double intervalLossSum = 0.0;
@@ -683,7 +690,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     int count = Math.Min(batchSize, rows - start);
                     Tensor<T> inputBatch = SliceLeadingBatch(engine, studentInputs, start, count);
-                    if (validatedKd.TeacherForward is null && start >= layerMajorStart + layerMajorRows)
+                    if (validatedKd.TeacherForward is null && sparseTeacherForward is null
+                        && start >= layerMajorStart + layerMajorRows)
                     {
                         if (layerMajor is { } spent)
                         {
@@ -703,6 +711,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) =
                         layerMajor is { } lm
                         ? SliceLayerMajorTargets(lm, start - layerMajorStart, count)
+                        : sparseTeacherForward is not null
+                        ? ExecuteSparseTeacherForward(sparseTeacherForward, AdapterForClasses, inputBatch, StudentOutputClasses(nnStudent))
                         : ExecuteTeacherForDistillationBatch(
                             teacherForward,
                             scopedTeacherForward,
