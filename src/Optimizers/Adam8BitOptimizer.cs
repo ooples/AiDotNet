@@ -946,15 +946,6 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
         return true;
     }
 
-    /// <summary>
-    /// Whether <paramref name="backing"/> holds all <paramref name="length"/> elements from <paramref name="offset"/>.
-    /// The writable accessor does not materialize a streamed weight, so a parameter that is paged out exposes
-    /// storage shorter than its logical length; the fused pass must leave that one to the tensor-op recurrence, which
-    /// rehydrates it.
-    /// </summary>
-    private static bool CoversHostRange<TElement>(
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] TElement[]? backing, int offset, int length)
-        => backing is not null && offset >= 0 && backing.Length - offset >= length;
 
     /// <summary>The per-step scalars of the fused BF16 Adam pass, in the element type the pass computes in.</summary>
     internal readonly struct Bf16AdamCoefficients<TScalar>

@@ -453,7 +453,8 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
             var p = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
             var v = ((Tensor<float>)(object)velocity).GetCpuBackingForContiguousWrite(out int vO);
             var g = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
-            if (p is null || v is null || g is null) return false;
+            if (!CoversHostRange(p, pO, param.Length) || !CoversHostRange(v, vO, param.Length)
+                || !CoversHostRange(g, gO, param.Length)) return false;
             float momentum = (float)NumOps.ToDouble(CurrentMomentum), lr = (float)NumOps.ToDouble(CurrentLearningRate);
             HostMomentumStep(p, pO, g, gO, v, vO, param.Length, momentum, lr);
         }
@@ -462,7 +463,8 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
             var p = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
             var v = ((Tensor<double>)(object)velocity).GetCpuBackingForContiguousWrite(out int vO);
             var g = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
-            if (p is null || v is null || g is null) return false;
+            if (!CoversHostRange(p, pO, param.Length) || !CoversHostRange(v, vO, param.Length)
+                || !CoversHostRange(g, gO, param.Length)) return false;
             HostMomentumStep(p, pO, g, gO, v, vO, param.Length, NumOps.ToDouble(CurrentMomentum), NumOps.ToDouble(CurrentLearningRate));
         }
         else
