@@ -663,7 +663,9 @@ public sealed partial class StreamingTrainingConfigurationTests
 
             foreach (string message in refusals)
             {
-                Assert.Contains(nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureKnowledgeDistillation), message, StringComparison.Ordinal);
+                // A neural-network student distils through the accumulated tape step, which joins the ranks' gradient
+                // exchange, so distillation is not among the refused trainers; the training pipeline still is.
+                Assert.DoesNotContain(nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureKnowledgeDistillation), message, StringComparison.Ordinal);
                 Assert.Contains(nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureTrainingPipeline), message, StringComparison.Ordinal);
                 Assert.Contains("2 ranks", message, StringComparison.Ordinal);
             }
