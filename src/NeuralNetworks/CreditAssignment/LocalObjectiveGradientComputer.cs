@@ -110,6 +110,56 @@ internal static class LocalObjectiveGradientComputer<T>
         return result;
     }
 
+    /// <summary>
+    /// The sequential block path's verdict that a fused readout head accepts the terminal loss, for one loss instance and
+    /// one set of hidden, target and pre-head readout shapes. The path used to learn this each step by evaluating the
+    /// whole fused loss on a detached copy of the hidden state and discarding the value; with the verdict cached, later
+    /// steps with the same loss instance and shapes skip that evaluation.
+    /// </summary>
+    private sealed class FusedProbeVerdict
+    {
+        public readonly object Loss;
+        public readonly int[] HiddenShape;
+        public readonly int[] TargetShape;
+        public readonly int[] ReadoutShape;
+
+        public FusedProbeVerdict(object loss, int[] hiddenShape, int[] targetShape, int[] readoutShape)
+        {
+            Loss = loss;
+            HiddenShape = hiddenShape;
+            TargetShape = targetShape;
+            ReadoutShape = readoutShape;
+        }
+
+        public bool Matches(object loss, Tensor<T> hidden, Tensor<T> target)
+            => ReferenceEquals(Loss, loss) && SameDims(HiddenShape, hidden) && SameDims(TargetShape, target);
+
+        private static bool SameDims(int[] dims, Tensor<T> tensor)
+        {
+            if (dims.Length != tensor.Rank) return false;
+            for (int i = 0; i < dims.Length; i++)
+            {
+                if (dims[i] != tensor.Shape[i]) return false;
+            }
+            return true;
+        }
+    }
+
+    private sealed class FusedProbeVerdictSlot
+    {
+        public volatile FusedProbeVerdict? Verdict;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IFusedReadoutLossLayer<T>, FusedProbeVerdictSlot>
+        s_fusedProbeVerdicts = new();
+
+    /// <summary>
+    /// Test seam: when set on the current thread, called each time the sequential block path evaluates the fused loss
+    /// only to learn whether the head accepts it. Null outside tests.
+    /// </summary>
+    [ThreadStatic]
+    internal static Action? FusedProbeObserver;
+
     private sealed class CachedNetworkParameterTopology
     {
         public readonly object Gate = new();
@@ -966,6 +1016,7 @@ internal static class LocalObjectiveGradientComputer<T>
         var auxGrads = new Dictionary<Tensor<T>, Tensor<T>>(aux.Count, TensorReferenceComparer<Tensor<T>>.Instance);
 
         bool targetPrepared = false;
+        bool verdictFromCache = false;
         Tensor<T> alignedTarget = target;
         Tensor<int>? preparedIds = null;
         int preparedVocabSize = 0;
@@ -980,6 +1031,25 @@ internal static class LocalObjectiveGradientComputer<T>
         void EnsureAlignedAndPrepared(Tensor<T> sampleHidden)
         {
             if (targetPrepared) return;
+
+            // A cached verdict for this head, loss instance and shapes replaces the probe: the result matches the
+            // uncached path, where an accepted probe sets the aligned target to the raw target, after the detachable
+            // head has had its chance to prepare class ids (it gets the same pre-head readout shape here).
+            if (fusedHead is not null && canTryFuseTerminal
+                && s_fusedProbeVerdicts.TryGetValue(fusedHead, out var cachedSlot)
+                && cachedSlot.Verdict is { } verdict && verdict.Matches(loss, sampleHidden, target))
+            {
+                if (detachableFusedHead is not null)
+                {
+                    preparedIds = detachableFusedHead.TryPrepareClassIndexTarget(
+                        target, loss, verdict.ReadoutShape.Length, (int[])verdict.ReadoutShape.Clone(), out preparedVocabSize);
+                }
+                alignedTarget = target;
+                targetPrepared = true;
+                verdictFromCache = true;
+                return;
+            }
+
             using var suspend = TensorScope.Suspend();
             using var noGrad = new NoGradScope<T>();
             var r = engine.StopGradient(sampleHidden);
@@ -998,11 +1068,25 @@ internal static class LocalObjectiveGradientComputer<T>
                 }
             }
 
-            if (fusedHead is not null && canTryFuseTerminal && fusedHead.TryComputeFusedLoss(r, target, loss) is not null)
+            if (fusedHead is not null && canTryFuseTerminal)
             {
-                alignedTarget = target;
-                targetPrepared = true;
-                return;
+                FusedProbeObserver?.Invoke();
+                var slot = s_fusedProbeVerdicts.GetValue(fusedHead, _ => new FusedProbeVerdictSlot());
+                if (fusedHead.TryComputeFusedLoss(r, target, loss) is not null)
+                {
+                    // A cached verdict hands every later step the raw target. That equals what the uncached path gives
+                    // even in a step where the head would decline (it aligns the target to the head's prediction) only
+                    // when aligning leaves the target unchanged, which depends on the shapes alone, all in the key.
+                    // Checked once here with the head's real prediction; otherwise every step keeps probing.
+                    bool alignKeepsTarget = ReferenceEquals(alignTarget(layers[headIndex].Forward(r), target), target);
+                    slot.Verdict = alignKeepsTarget
+                        ? new FusedProbeVerdict(loss, sampleHidden.Shape.ToArray(), target.Shape.ToArray(), r.Shape.ToArray())
+                        : null;
+                    alignedTarget = target;
+                    targetPrepared = true;
+                    return;
+                }
+                slot.Verdict = null;
             }
 
             var probePred = layers[headIndex].Forward(r);
@@ -1359,6 +1443,10 @@ internal static class LocalObjectiveGradientComputer<T>
                 }
                 else
                 {
+                    // A head that accepted this loss and these shapes earlier declined now, so the verdict depends on
+                    // more than the cache key: drop it and let the next step probe again.
+                    if (verdictFromCache && fusedHead is not null && s_fusedProbeVerdicts.TryGetValue(fusedHead, out var staleSlot))
+                        staleSlot.Verdict = null;
                     prediction = layers[headIndex].Forward(preHeadFinal);
                     defaultLoss = LossFn(prediction, alignedTarget);
                 }
