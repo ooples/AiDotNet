@@ -44,7 +44,7 @@ JWT. The `ServingSecurity` section is validated at startup: an invalid value sto
 | `ServingSecurity__ApiKeys__HeaderName` | No | API key header (default `X-AiDotNet-ApiKey`). The legacy `ApiKeyAuthenticationOptions__HeaderName` still overrides it, with a startup warning |
 | `ServingSecurity__ApiKeys__Pbkdf2Iterations` | No | PBKDF2 iterations for newly created keys (default 600,000; existing keys keep theirs) |
 | `ServingSecurity__ApiKeys__HmacSecrets__0` | No | HMAC secrets, newest first. When set, every static key must carry `HmacIdBase64` = HMAC-SHA256(secret, keyId) under one of them |
-| `ServingSecurity__ApiKeys__StaticApiKeys__0__Prefix` | No | Static key id, then `__HmacIdBase64`, `__Pbkdf2SaltBase64`, `__Pbkdf2HashBase64`, `__Pbkdf2Iterations`, `__Tier` (`Free`, `Premium` = Pro, `Enterprise`), `__ExpiresAt`, `__Revoked` |
+| `ServingSecurity__ApiKeys__StaticApiKeys__0__Prefix` | No | Static key id, then `__HmacIdBase64`, `__Pbkdf2SaltBase64`, `__Pbkdf2HashBase64`, `__Pbkdf2Iterations`, `__Tier` (`Free`, `Premium` = Pro, `Enterprise`), `__Scopes` (optional, e.g. `All` or `Inference, Admin`; defaults to the tier's scopes, which never include `Admin`), `__ExpiresAt`, `__Revoked` |
 
 **JWT.** With `Enabled`, a bearer token that is not an `aidn.` key is validated as a JWT, against an OpenID Connect
 authority or a symmetric signing key. Claim names are kept as issued.
@@ -59,6 +59,27 @@ authority or a symmetric signing key. Claim names are kept as issued.
 | `ServingSecurity__JwtAuthentication__RequireHttpsMetadata` | No | Fetch authority metadata over HTTPS only (default `true`) |
 | `ServingSecurity__Jwt__TierClaimType` | No | Claim holding the caller's tier, `Free`/`Pro`/`Enterprise` (default `tier`) |
 | `ServingSecurity__Admin__ClaimType` / `__ClaimValue` | No | Claim that grants a JWT caller the admin endpoints (default `role` = `admin`). API keys need the `Admin` scope |
+
+**Authorization.** Each endpoint needs one scope:
+
+| Scope | Endpoints |
+|-------|-----------|
+| `Admin` | `/api/admin/*`, loading (`POST /api/models`) and unloading (`DELETE /api/models/{name}`) models |
+| `Inference` | Inference, generation, embeddings, OpenAI/Anthropic-compatible routes, program synthesis, `GET /api/models` |
+| `Federated` | `/api/federated/*` |
+| `ArtifactDownload` | `GET /api/models/{name}/artifact`, `GET /api/federated/runs/{id}/artifact` (also needs `Federated`) |
+| `ArtifactKeyRelease` | `POST .../artifact/key` on models and federated runs |
+
+API keys hold the scopes they were created with; without explicit `Scopes`, a key gets its tier's defaults: Free =
+`Inference, Federated`; Pro adds `ArtifactDownload, ArtifactKeyRelease`; Enterprise = every scope except `Admin`.
+`Admin` is never a tier default, so an administrator key must be created with it (`"Scopes": "All"`, or
+`__Scopes` on a static key). JWT callers get their tier's default scopes, unless the token's `scope`/`scp` claim names
+scopes from the table, which then limits it to those (a token can never grant itself `Admin`). Callers with `Admin`
+pass every scope check. Tier rules (artifact access, attestation) still apply on top of the scopes.
+
+A federated run belongs to the caller that created it, and each client id to the caller that joined with it: only the
+creator (or an administrator) aggregates rounds, only a client's own caller reads its parameters or submits its
+updates, and run status and artifacts are limited to the creator, joined callers and administrators.
 
 ### Model Serving
 

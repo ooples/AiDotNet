@@ -11,6 +11,8 @@ using AiDotNet.Serving.Services;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Validation;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Authorization;
+using AiDotNet.Serving.Security;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
@@ -23,6 +25,7 @@ namespace AiDotNet.Serving.Controllers;
 /// Bridges the text-based Anthropic protocol to the token-ID-native generation engine via the per-model tokenizer.
 /// </summary>
 [ApiController]
+[Authorize(Policy = ServingAuthorizationPolicies.Inference)]
 [Produces("application/json")]
 public sealed class AnthropicController : ControllerBase
 {

@@ -134,7 +134,7 @@ public static class StaticApiKeys
         }
 
         SubscriptionTier tier = ToSubscriptionTier(entry.Tier);
-        result = new ApiKeyAuthenticationResult(entry.Prefix, tier, ApiKeyService.DefaultScopesForTier(tier));
+        result = new ApiKeyAuthenticationResult(entry.Prefix, tier, entry.Scopes ?? ApiKeyService.DefaultScopesForTier(tier));
         return true;
     }
 
