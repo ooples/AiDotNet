@@ -83,6 +83,15 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
 
         var creatorId = RequireCallerId();
 
+        // Participants receive the global weights, so a run may only be created by a caller whose tier may
+        // download the model artifact (or an administrator); otherwise run creation would sidestep server-only tiers.
+        var httpContext = _httpContextAccessor.HttpContext;
+        if (!CallerIsAdmin() &&
+            (httpContext is null || !_tierPolicyProvider.GetPolicy(_tierResolver.ResolveTier(httpContext)).AllowArtifactDownload))
+        {
+            throw new UnauthorizedAccessException("This tier cannot create federated runs.");
+        }
+
         var modelInfo = _modelRepository.GetModelInfo(request.ModelName);
         if (modelInfo == null)
         {

@@ -201,6 +201,14 @@ public sealed class ServingEndpointAuthorizationTests
         Assert.Throws<InvalidOperationException>(() => coordinator.AggregateRound(runId));
         Assert.Equal(new[] { 1.0, 2.0 }, coordinator.GetParameters(runId, aliceId).Parameters);
 
+        // A tier that may not download the model cannot create a run (participants receive the weights).
+        accessor.HttpContext = new DefaultHttpContext { User = mallory };
+        Assert.Throws<UnauthorizedAccessException>(() => coordinator.CreateRun(new CreateFederatedRunRequest { ModelName = "fed-auth" }));
+
+        // A tier that may download passes authorization; the model is not loaded, so creation reports it missing.
+        accessor.HttpContext = new DefaultHttpContext { User = alice };
+        Assert.Throws<FileNotFoundException>(() => coordinator.CreateRun(new CreateFederatedRunRequest { ModelName = "no-such-model" }));
+
         // Callers without an identity cannot create runs.
         accessor.HttpContext = new DefaultHttpContext();
         Assert.Throws<UnauthorizedAccessException>(() => coordinator.CreateRun(new CreateFederatedRunRequest { ModelName = "fed-auth" }));

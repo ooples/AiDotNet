@@ -79,7 +79,9 @@ pass every scope check. Tier rules (artifact access, attestation) still apply on
 
 A federated run belongs to the caller that created it, and each client id to the caller that joined with it: only the
 creator (or an administrator) aggregates rounds, only a client's own caller reads its parameters or submits its
-updates, and run status and artifacts are limited to the creator, joined callers and administrators.
+updates, and run status and artifacts are limited to the creator, joined callers and administrators. Participants
+receive the model weights, so only callers whose tier may download the model artifact (Pro and up) or administrators
+can create runs.
 
 ### Model Serving
 
