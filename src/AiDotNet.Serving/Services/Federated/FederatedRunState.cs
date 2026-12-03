@@ -48,6 +48,17 @@ public sealed class FederatedRunState
 
     public HashSet<int> JoinedClients { get; } = new();
 
+    /// <summary>
+    /// Gets or sets the identity of the caller that created the run. Only that caller or an administrator may
+    /// aggregate rounds.
+    /// </summary>
+    public string? CreatorId { get; set; }
+
+    /// <summary>
+    /// Gets the identity of the caller that joined as each client id. Only that caller or an administrator may read
+    /// parameters or submit updates for the client id.
+    /// </summary>
+    public Dictionary<int, string> ClientOwners { get; } = new();
     public Dictionary<int, double[]> PendingClientParameters { get; } = new();
 
     public Dictionary<int, double> PendingClientWeights { get; } = new();

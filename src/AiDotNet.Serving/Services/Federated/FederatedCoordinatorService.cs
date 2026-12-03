@@ -10,6 +10,7 @@ using AiDotNet.Serving.Services;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using AiDotNet.Validation;
 
 namespace AiDotNet.Serving.Services.Federated;
@@ -30,6 +31,7 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
     private readonly ITierPolicyProvider _tierPolicyProvider;
     private readonly IAttestationVerifier _attestationVerifier;
     private readonly IHttpContextAccessor _httpContextAccessor;
+    private readonly AdminAuthorizationOptions _adminOptions;
     private readonly IModelArtifactProtector _artifactProtector;
     private readonly IModelArtifactStore _artifactStore;
 
@@ -42,7 +44,8 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
         IAttestationVerifier attestationVerifier,
         IHttpContextAccessor httpContextAccessor,
         IModelArtifactProtector artifactProtector,
-        IModelArtifactStore artifactStore)
+        IModelArtifactStore artifactStore,
+        IOptions<ServingSecurityOptions> securityOptions)
     {
         Guard.NotNull(runStore);
         _runStore = runStore;
@@ -62,6 +65,8 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
         _artifactProtector = artifactProtector;
         Guard.NotNull(artifactStore);
         _artifactStore = artifactStore;
+        Guard.NotNull(securityOptions);
+        _adminOptions = securityOptions.Value.Admin;
     }
 
     public CreateFederatedRunResponse CreateRun(CreateFederatedRunRequest request)
@@ -74,6 +79,17 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
         if (string.IsNullOrWhiteSpace(request.ModelName))
         {
             throw new ArgumentException("ModelName is required.", nameof(request));
+        }
+
+        var creatorId = RequireCallerId();
+
+        // Participants receive the global weights, so a run may only be created by a caller whose tier may
+        // download the model artifact (or an administrator); otherwise run creation would sidestep server-only tiers.
+        var httpContext = _httpContextAccessor.HttpContext;
+        if (!CallerIsAdmin() &&
+            (httpContext is null || !_tierPolicyProvider.GetPolicy(_tierResolver.ResolveTier(httpContext)).AllowArtifactDownload))
+        {
+            throw new UnauthorizedAccessException("This tier cannot create federated runs.");
         }
 
         var modelInfo = _modelRepository.GetModelInfo(request.ModelName);
@@ -104,7 +120,10 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
             options: request.Options ?? new FederatedLearningOptions(),
             minClientUpdatesPerRound: request.MinClientUpdatesPerRound,
             parameterCount: parameterCount,
-            globalParameters: globalParameters);
+            globalParameters: globalParameters)
+        {
+            CreatorId = creatorId
+        };
 
         _runStore.Create(state);
 
@@ -131,9 +150,9 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
             throw new InvalidOperationException("JoinRunAsync requires an HTTP context.");
         }
 
+        var callerId = RequireCallerId();
         var tier = _tierResolver.ResolveTier(httpContext);
         var policy = _tierPolicyProvider.GetPolicy(tier);
-
         if (policy.RequireAttestationForJoin)
         {
             if (request.Attestation == null)
@@ -165,6 +184,7 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
                 throw new InvalidOperationException($"Client {assignedId} has already joined run '{state.RunId}'.");
             }
 
+            state.ClientOwners[assignedId] = callerId;
             if (assignedId >= state.NextClientId)
             {
                 state.NextClientId = assignedId + 1;
@@ -186,11 +206,7 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
 
         lock (state.SyncRoot)
         {
-            if (!state.JoinedClients.Contains(clientId))
-            {
-                throw new UnauthorizedAccessException("Client has not joined this run.");
-            }
-
+            EnsureClientOwner(state, clientId);
             return new FederatedRunParametersResponse
             {
                 RunId = state.RunId,
@@ -207,11 +223,7 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
 
         lock (state.SyncRoot)
         {
-            if (!state.JoinedClients.Contains(request.ClientId))
-            {
-                throw new UnauthorizedAccessException("Client has not joined this run.");
-            }
-
+            EnsureClientOwner(state, request.ClientId);
             if (request.RoundNumber != state.CurrentRound)
             {
                 throw new InvalidOperationException($"Update round mismatch. Expected {state.CurrentRound}, got {request.RoundNumber}.");
@@ -257,9 +269,10 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
     public AggregateFederatedRoundResponse AggregateRound(string runId)
     {
         var state = GetStateOrThrow(runId);
-
         lock (state.SyncRoot)
         {
+            EnsureCreatorOrAdmin(state);
+
             if (state.PendingClientParameters.Count < state.MinClientUpdatesPerRound)
             {
                 throw new InvalidOperationException(
@@ -296,6 +309,8 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
         var state = GetStateOrThrow(runId);
         lock (state.SyncRoot)
         {
+            EnsureRunMember(state);
+
             return new FederatedRunStatusResponse
             {
                 RunId = state.RunId,
@@ -305,6 +320,76 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
                 UpdatesReceivedForCurrentRound = state.PendingClientParameters.Count,
                 MinUpdatesRequired = state.MinClientUpdatesPerRound
             };
+        }
+    }
+
+    private string RequireCallerId()
+    {
+        var callerId = ServingCallerClaims.GetCallerId(_httpContextAccessor.HttpContext?.User);
+        if (callerId is null)
+        {
+            throw new UnauthorizedAccessException("The caller has no identity.");
+        }
+
+        return callerId;
+    }
+
+    private bool CallerIsAdmin()
+    {
+        return ServingCallerClaims.IsAdmin(_httpContextAccessor.HttpContext?.User, _adminOptions);
+    }
+
+    // Callers must hold state.SyncRoot.
+    private void EnsureClientOwner(FederatedRunState state, int clientId)
+    {
+        if (!state.JoinedClients.Contains(clientId))
+        {
+            throw new UnauthorizedAccessException("Client has not joined this run.");
+        }
+
+        if (CallerIsAdmin())
+        {
+            return;
+        }
+
+        var callerId = ServingCallerClaims.GetCallerId(_httpContextAccessor.HttpContext?.User);
+        if (callerId is null ||
+            !state.ClientOwners.TryGetValue(clientId, out var owner) ||
+            !string.Equals(owner, callerId, StringComparison.Ordinal))
+        {
+            throw new UnauthorizedAccessException("Client id belongs to another caller.");
+        }
+    }
+
+    // Callers must hold state.SyncRoot.
+    private void EnsureCreatorOrAdmin(FederatedRunState state)
+    {
+        if (CallerIsAdmin())
+        {
+            return;
+        }
+
+        var callerId = ServingCallerClaims.GetCallerId(_httpContextAccessor.HttpContext?.User);
+        if (callerId is null || !string.Equals(state.CreatorId, callerId, StringComparison.Ordinal))
+        {
+            throw new UnauthorizedAccessException("Only the run creator or an administrator can do this.");
+        }
+    }
+
+    // Callers must hold state.SyncRoot.
+    private void EnsureRunMember(FederatedRunState state)
+    {
+        if (CallerIsAdmin())
+        {
+            return;
+        }
+
+        var callerId = ServingCallerClaims.GetCallerId(_httpContextAccessor.HttpContext?.User);
+        if (callerId is null ||
+            (!string.Equals(state.CreatorId, callerId, StringComparison.Ordinal) &&
+             !state.ClientOwners.ContainsValue(callerId)))
+        {
+            throw new UnauthorizedAccessException("The caller is not a member of this run.");
         }
     }
 
@@ -473,6 +558,11 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
     public string GetRunArtifactPath(string runId)
     {
         var state = GetStateOrThrow(runId);
+        lock (state.SyncRoot)
+        {
+            EnsureRunMember(state);
+        }
+
         if (string.IsNullOrWhiteSpace(state.RunArtifactPath) || !File.Exists(state.RunArtifactPath))
         {
             throw new FileNotFoundException("Federated run artifact not found.");
@@ -486,6 +576,8 @@ public sealed class FederatedCoordinatorService : IFederatedCoordinatorService
         var state = GetStateOrThrow(runId);
         lock (state.SyncRoot)
         {
+            EnsureRunMember(state);
+
             if (string.IsNullOrWhiteSpace(state.RunArtifactPath) || !File.Exists(state.RunArtifactPath))
             {
                 throw new FileNotFoundException("Federated run artifact not found.");

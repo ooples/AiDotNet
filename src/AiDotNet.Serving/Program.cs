@@ -207,6 +207,17 @@ public class Program
                     context.User.HasClaim(ApiKeyClaimTypes.Scope, ApiKeyScopes.Admin.ToString()) ||
                     context.User.HasClaim(adminOptions.ClaimType, adminOptions.ClaimValue)));
 
+            // Every non-admin endpoint names the scope it needs. API keys carry scopes; JWT callers get the scopes
+            // of their tier (ServingScopeAuthorizationHandler). Administrators pass every scope policy.
+            options.AddPolicy(ServingAuthorizationPolicies.Inference, policy =>
+                policy.RequireAuthenticatedUser().AddRequirements(new ServingScopeRequirement(ApiKeyScopes.Inference)));
+            options.AddPolicy(ServingAuthorizationPolicies.Federated, policy =>
+                policy.RequireAuthenticatedUser().AddRequirements(new ServingScopeRequirement(ApiKeyScopes.Federated)));
+            options.AddPolicy(ServingAuthorizationPolicies.ArtifactDownload, policy =>
+                policy.RequireAuthenticatedUser().AddRequirements(new ServingScopeRequirement(ApiKeyScopes.ArtifactDownload)));
+            options.AddPolicy(ServingAuthorizationPolicies.ArtifactKeyRelease, policy =>
+                policy.RequireAuthenticatedUser().AddRequirements(new ServingScopeRequirement(ApiKeyScopes.ArtifactKeyRelease)));
+
             // Default authorization is REQUIRED for every endpoint that
             // doesn't explicitly opt out with [AllowAnonymous]. Without
             // this fallback, the AddAuthentication registration above
@@ -250,6 +261,7 @@ public class Program
         });
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddSingleton<ITierResolver, ClaimsTierResolver>();
+        builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, ServingScopeAuthorizationHandler>();
         builder.Services.AddSingleton<ITierPolicyProvider, DefaultTierPolicyProvider>();
         builder.Services.AddSingleton<IModelArtifactStore, DbModelArtifactStore>();
         builder.Services.AddSingleton<IModelArtifactProtector, AesGcmModelArtifactProtector>();
