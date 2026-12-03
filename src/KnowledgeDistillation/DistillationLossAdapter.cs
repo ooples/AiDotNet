@@ -74,7 +74,14 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
     /// <summary>
     /// Gets a value indicating whether this adapter can be traced and replayed inside a compiled training plan.
     /// </summary>
-    public bool SupportsCompiledTrainingPlan => _strategy is ITensorDistillationStrategy<T> { SupportsCompiledTrainingPlan: true };
+    public bool SupportsCompiledTrainingPlan =>
+        AuxiliaryObjective is null && _strategy is ITensorDistillationStrategy<T> { SupportsCompiledTrainingPlan: true };
+
+    /// <summary>
+    /// The multi-token prediction objective added to every training-step loss (<see cref="ComputeTapeLoss"/>), or null.
+    /// It recomputes the student's hidden states from the step input, so a step that carries it runs on the eager tape.
+    /// </summary>
+    internal MultiTokenPredictionObjective<T>? AuxiliaryObjective { get; set; }
 
     /// <inheritdoc />
     internal override bool ReadsTargetOnHost => !SupportsCompiledTrainingPlan;
@@ -378,6 +385,15 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
 
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
+    {
+        var loss = ComputeDistillationTapeLoss(predicted, target);
+        if (AuxiliaryObjective?.ComputeTapeLoss(predicted) is not { } auxiliary)
+            return loss;
+
+        return Engine.TensorAdd(loss, Engine.Reshape(auxiliary, loss.Shape.ToArray()));
+    }
+
+    private Tensor<T> ComputeDistillationTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
         if (ComponentAccumulator is null || _strategy is not DistillationStrategyBase<T> reporting)
             return ComputeTapeLossCore(predicted, target);

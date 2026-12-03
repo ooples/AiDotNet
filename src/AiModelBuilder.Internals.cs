@@ -1793,6 +1793,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             QuantizationStrategy.SmoothQuant => new Deployment.Optimization.Quantization.Strategies.SmoothQuantQuantizer<T, TInput, TOutput>(internalConfig),
             QuantizationStrategy.SpinQuant => new Deployment.Optimization.Quantization.Strategies.SpinQuantQuantizer<T, TInput, TOutput>(internalConfig),
             QuantizationStrategy.QuIPSharp => new Deployment.Optimization.Quantization.Strategies.QuIPSharpQuantizer<T, TInput, TOutput>(internalConfig),
+            QuantizationStrategy.OSTQuant => new Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>(internalConfig),
+            QuantizationStrategy.FlatQuant => new Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>(internalConfig),
+            QuantizationStrategy.QTIPTrellis => new Deployment.Optimization.Quantization.Strategies.QTIPTrellisQuantizer<T, TInput, TOutput>(internalConfig),
             QuantizationStrategy.MinMax or QuantizationStrategy.Dynamic => internalConfig.Mode switch
             {
                 QuantizationMode.Int8 => new Deployment.Optimization.Quantization.Int8Quantizer<T, TInput, TOutput>(),

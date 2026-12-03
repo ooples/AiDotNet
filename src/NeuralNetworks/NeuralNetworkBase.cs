@@ -14220,10 +14220,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// Override-point for subclasses that own trainable layers outside
     /// <see cref="Layers"/> (e.g. a lazy patch-embedding conv kept in its
     /// own field) so those layers' tensors also flow through the weight
-    /// registry. Default implementation returns an empty enumerable.
+    /// registry. Default implementation returns the training-only auxiliary heads attached by knowledge distillation
+    /// (none unless multi-token prediction is configured), so overrides that fold in <c>base</c> keep them.
     /// </summary>
     protected virtual IEnumerable<LayerBase<T>?> GetExtraTrainableLayers()
-        => System.Linq.Enumerable.Empty<LayerBase<T>?>();
+        => AttachedAuxiliaryTrainingHeads;
 
     /// <summary>One generated, stable ownership group for layers held outside <see cref="Layers"/>.</summary>
     protected sealed class GeneratedAdditionalLayerGroup

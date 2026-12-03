@@ -204,6 +204,8 @@ public class QuantizationConfiguration
     /// <item><description><b>EfficientQAT:</b> Memory-efficient, good for large models</description></item>
     /// <item><description><b>ZeroQAT:</b> Extreme memory efficiency, fits on 8GB GPU</description></item>
     /// <item><description><b>ParetoQ:</b> Best accuracy across all bit widths</description></item>
+    /// <item><description><b>PVTuning:</b> Alternates continuous steps with periodic discrete code updates</description></item>
+    /// <item><description><b>QuEST:</b> Hadamard-rotated Gaussian-optimal clipping with a trust gradient estimator</description></item>
     /// </list>
     /// </remarks>
     public QATMethod QATMethod { get; set; } = QATMethod.Standard;
@@ -216,6 +218,24 @@ public class QuantizationConfiguration
     /// simulation. This helps the model converge before adding the quantization constraint.</para>
     /// </remarks>
     public int QATWarmupEpochs { get; set; } = 1;
+
+    /// <summary>
+    /// QuEST trust-region multiplier: gradients of elements whose quantization error exceeds this many half
+    /// quantization steps are masked. Set from <see cref="AiDotNet.Deployment.Configuration.QuantizationConfig.QATTrustClipFactor"/>.
+    /// </summary>
+    internal double QATTrustClipFactor { get; set; } = 1.0;
+
+    /// <summary>
+    /// Number of teacher top-k logits used by KL-Top calibration / distillation. Set from
+    /// <see cref="AiDotNet.Deployment.Configuration.QuantizationConfig.QATTopKLogitCount"/>.
+    /// </summary>
+    internal int QATTopKLogitCount { get; set; } = 100;
+
+    /// <summary>
+    /// Steps between PV-Tuning discrete code / scale updates. Set from
+    /// <see cref="AiDotNet.Deployment.Configuration.QuantizationConfig.PVTuningScaleStepInterval"/>.
+    /// </summary>
+    internal int PVTuningScaleStepInterval { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the percentile to use for histogram-based calibration.

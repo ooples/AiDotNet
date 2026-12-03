@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.NeuralNetworks;
@@ -8,6 +10,39 @@ namespace AiDotNet.NeuralNetworks;
 public abstract partial class NeuralNetworkBase<T>
 {
     private object? _activeDistillationObjectiveIdentity;
+    private List<LayerBase<T>>? _auxiliaryTrainingHeads;
+
+    /// <summary>
+    /// The training-only auxiliary heads (for example multi-token prediction modules) attached by knowledge
+    /// distillation. They are model-owned trainable layers outside <see cref="Layers"/>: their parameters receive
+    /// gradients and updates on every tape step and are part of the parameter vector while attached, but they never take
+    /// part in <c>Predict</c>.
+    /// </summary>
+    internal IReadOnlyList<LayerBase<T>?> AttachedAuxiliaryTrainingHeads
+        => (IReadOnlyList<LayerBase<T>?>?)_auxiliaryTrainingHeads ?? Array.Empty<LayerBase<T>?>();
+
+    /// <summary>Attaches training-only auxiliary heads; see <see cref="AttachedAuxiliaryTrainingHeads"/>.</summary>
+    internal void AttachAuxiliaryTrainingHeads(IEnumerable<LayerBase<T>> heads)
+    {
+        if (heads is null) throw new ArgumentNullException(nameof(heads));
+        var list = _auxiliaryTrainingHeads ?? new List<LayerBase<T>>();
+        foreach (var head in heads)
+        {
+            if (head is null) throw new ArgumentException("Auxiliary heads cannot be null.", nameof(heads));
+            if (!list.Contains(head)) list.Add(head);
+        }
+
+        _auxiliaryTrainingHeads = list.Count > 0 ? list : null;
+        InvalidateParameterCountCache();
+    }
+
+    /// <summary>Removes every attached auxiliary head, restoring the model's own parameter set.</summary>
+    internal void DetachAuxiliaryTrainingHeads()
+    {
+        if (_auxiliaryTrainingHeads is null) return;
+        _auxiliaryTrainingHeads = null;
+        InvalidateParameterCountCache();
+    }
     private int _currentDistillationCompiledSteps;
     private int _currentDistillationEagerSteps;
 

@@ -381,120 +381,15 @@ public class SpinQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     /// </summary>
     private Matrix<T> CayleyToRotation(Matrix<T> cayleyParam)
     {
-        int n = cayleyParam.Rows;
-
-        // Compute (I + A) and (I - A)
-        var iPlusA = new Matrix<T>(n, n);
-        var iMinusA = new Matrix<T>(n, n);
-
-        for (int i = 0; i < n; i++)
+        var rotation = TransformQuantizationHelper.CayleyToRotation(cayleyParam);
+        if (rotation is null)
         {
-            for (int j = 0; j < n; j++)
-            {
-                T identity = i == j ? NumOps.One : NumOps.Zero;
-                iPlusA[i, j] = NumOps.Add(identity, cayleyParam[i, j]);
-                iMinusA[i, j] = NumOps.Subtract(identity, cayleyParam[i, j]);
-            }
-        }
-
-        // Compute inverse of (I + A) using Gaussian elimination
-        var iPlusAInv = InvertMatrix(iPlusA);
-
-        // Multiply: R = (I + A)^-1 * (I - A)
-        var rotation = new Matrix<T>(n, n);
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j < n; j++)
-            {
-                T sum = NumOps.Zero;
-                for (int k = 0; k < n; k++)
-                {
-                    sum = NumOps.Add(sum, NumOps.Multiply(iPlusAInv[i, k], iMinusA[k, j]));
-                }
-                rotation[i, j] = sum;
-            }
+            // Matrix is singular - add warning and return identity as fallback
+            _calibrationWarnings.Add("Warning: Singular matrix detected during Cayley transform, falling back to identity rotation.");
+            return Matrix<T>.CreateIdentity(cayleyParam.Rows);
         }
 
         return rotation;
-    }
-
-    /// <summary>
-    /// Inverts a matrix using Gaussian elimination with partial pivoting.
-    /// </summary>
-    private Matrix<T> InvertMatrix(Matrix<T> matrix)
-    {
-        int n = matrix.Rows;
-        var augmented = new Matrix<T>(n, 2 * n);
-
-        // Create augmented matrix [A | I]
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j < n; j++)
-            {
-                augmented[i, j] = matrix[i, j];
-            }
-            augmented[i, n + i] = NumOps.One;
-        }
-
-        // Gaussian elimination
-        for (int col = 0; col < n; col++)
-        {
-            // Find pivot
-            int maxRow = col;
-            for (int row = col + 1; row < n; row++)
-            {
-                if (NumOps.Compare(NumOps.Abs(augmented[row, col]), NumOps.Abs(augmented[maxRow, col])) > 0)
-                {
-                    maxRow = row;
-                }
-            }
-
-            // Swap rows
-            for (int j = 0; j < 2 * n; j++)
-            {
-                (augmented[col, j], augmented[maxRow, j]) = (augmented[maxRow, j], augmented[col, j]);
-            }
-
-            // Scale pivot row
-            T pivot = augmented[col, col];
-            T pivotThreshold = NumOps.FromDouble(1e-10);
-            if (NumOps.Compare(NumOps.Abs(pivot), pivotThreshold) < 0)
-            {
-                // Matrix is singular - add warning and return identity as fallback
-                _calibrationWarnings.Add($"Warning: Singular matrix detected at column {col} during Cayley transform, falling back to identity rotation.");
-                return Matrix<T>.CreateIdentity(n);
-            }
-
-            for (int j = 0; j < 2 * n; j++)
-            {
-                augmented[col, j] = NumOps.Divide(augmented[col, j], pivot);
-            }
-
-            // Eliminate column
-            for (int row = 0; row < n; row++)
-            {
-                if (row != col)
-                {
-                    T factor = augmented[row, col];
-                    for (int j = 0; j < 2 * n; j++)
-                    {
-                        augmented[row, j] = NumOps.Subtract(augmented[row, j], NumOps.Multiply(factor, augmented[col, j]));
-                    }
-                }
-            }
-        }
-
-        // Extract inverse
-        var inverse = new Matrix<T>(n, n);
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j < n; j++)
-            {
-                inverse[i, j] = augmented[i, n + j];
-            }
-        }
-
-        return inverse;
     }
 
     /// <summary>

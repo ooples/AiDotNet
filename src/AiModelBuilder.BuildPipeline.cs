@@ -644,6 +644,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var fullStudent = student as IFullModel<T, TInput, TOutput>;
         bool allowSparsePreExtraction = validatedKd.FreezeTeacher && nnStudent is not null && tensorGradOptimizer is not null;
         bool teacherWarmedUp = false;
+        var multiTokenObjective = AttachMultiTokenPrediction(validatedKd, student, tensorGradOptimizer is not null);
         bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
         long optimizerSteps = 0L;
         double intervalLossSum = 0.0;
@@ -724,6 +725,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                         if (nnStudent is not null && tensorGradOptimizer is not null)
                         {
+                            if (multiTokenObjective is not null)
+                            {
+                                multiTokenObjective.BeginStep(inputBatch);
+                                lossAdapter.AuxiliaryObjective = multiTokenObjective;
+                            }
+
                             T stepLoss = nnStudent.TrainDistillationBatch(
                                 inputBatch,
                                 effectiveTeacherOutput,
@@ -809,6 +816,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         finally
         {
             nnStudent?.EndDistillationTrainingSession();
+            if (lossAdapterSlot is not null) lossAdapterSlot.AuxiliaryObjective = null;
+            multiTokenObjective?.Finish(validatedKd.DiscardAuxiliaryHeadsOnExport);
         }
     }
 

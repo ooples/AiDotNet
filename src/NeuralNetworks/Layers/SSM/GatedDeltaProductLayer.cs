@@ -1,6 +1,7 @@
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks.Attention;
 
 namespace AiDotNet.NeuralNetworks.Layers.SSM;
 
@@ -61,6 +62,11 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 /// <b>Reference:</b> Siems et al., "DeltaProduct: Increasing the Expressivity of DeltaNet Through
 /// Products of Householders", 2025. https://arxiv.org/abs/2502.10297
 /// </para>
+/// <para>
+/// <see cref="UseAttentionSinkFreeSigmoidGate"/> switches the existing output gate from Swish to the sigmoid
+/// form of Qiu et al., "Gated Attention for Large Language Models: Non-linearity, Sparsity, and
+/// Attention-Sink-Free" (NeurIPS 2025, arXiv:2505.06708).
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 [LayerCategory(LayerCategory.StateSpaceModel)]
@@ -76,7 +82,7 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GatedDeltaProductLayer<T> : LayerBase<T>, IShapeContract
+public partial class GatedDeltaProductLayer<T> : LayerBase<T>, IShapeContract, IAttentionSinkFreeGatedLayer
 {
     private readonly int _modelDimension;
     private readonly int _numHeads;
@@ -187,6 +193,38 @@ public partial class GatedDeltaProductLayer<T> : LayerBase<T>, IShapeContract
 
     /// <summary>Construction state: the 'sequenceLength' the layer was built with.</summary>
     private readonly int _sequenceLength;
+
+    /// <summary>
+    /// Gets or sets whether the per-head recurrent read-out is gated by the attention-sink-free sigmoid gate
+    /// instead of the default Swish output gate.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This layer already has an elementwise, input-conditioned output gate on the per-head read-out,
+    /// <c>O = (S·q) ⊙ swish(X·W_g + b_g)</c>, with W_g of shape [modelDim, numHeads·headDim]. That is exactly the
+    /// position and shape of the G1 gate of Qiu et al., "Gated Attention for Large Language Models: Non-linearity,
+    /// Sparsity, and Attention-Sink-Free", NeurIPS 2025 (arXiv:2505.06708), so the flag does not stack a second gate:
+    /// it changes the existing gate's non-linearity from Swish to sigmoid, <c>O = (S·q) ⊙ sigmoid(X·W_g + b_g)</c>,
+    /// using the same W_g and b_g. The paper finds the bounded sigmoid form gives the sparse, query-dependent gating
+    /// that removes attention sinks, where an unbounded activation can amplify as well as suppress.
+    /// </para>
+    /// <para>
+    /// Because the gate weights are shared, the parameter count and layout are the same whether the flag is on or
+    /// off, and it can be changed at any time; the default (off) keeps the original Swish gate. The flag is saved
+    /// with the layer and restored on load and clone.
+    /// </para>
+    /// <para><b>For Beginners:</b> The output gate becomes a "dimmer switch" between 0 and 1 for every value each head
+    /// reads out of its memory, rather than a gate that can also boost values.</para>
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// var layer = new GatedDeltaProductLayer&lt;float&gt;(sequenceLength: 32, modelDimension: 64, numHeads: 4)
+    /// {
+    ///     UseAttentionSinkFreeSigmoidGate = true
+    /// };
+    /// </code>
+    /// </example>
+    public bool UseAttentionSinkFreeSigmoidGate { get; set; }
 
     /// <summary>
     /// Creates a new Gated DeltaProduct layer.
@@ -323,25 +361,37 @@ public partial class GatedDeltaProductLayer<T> : LayerBase<T>, IShapeContract
             Engine.TensorAdd(alphaProjection, alphaBias), new[] { batchSize, seqLen, _numHeads });
         var alpha = Engine.Sigmoid(alphaRaw);
 
-        var gateProjection = Engine.TensorMatMul(inputFlat, _outputGateWeights);
-        var gateBias = Engine.TensorBroadcastTo(
-            Engine.Reshape(_outputGateBias, new[] { 1, _modelDimension }),
-            new[] { batchSize * seqLen, _modelDimension });
-        var gateRaw = Engine.Reshape(
-            Engine.TensorAdd(gateProjection, gateBias), new[] { batchSize, seqLen, _modelDimension });
-        var gate = Engine.Swish(gateRaw);
-
         // Step 3: Compute Householder vectors
         var hVecs = ComputeHouseholderVectors(inputFlat, batchSize, seqLen);
 
         // Step 4: Gated DeltaProduct recurrence
         var recOutput = GatedDeltaProductRecurrence(q, k, v, alpha, beta, hVecs, batchSize, seqLen);
 
-        // Step 5: Gated output
-        var gatedOutput = Engine.TensorMultiply(recOutput, gate);
+        // Step 5: Gated output - Swish by default, or the attention-sink-free sigmoid gate on the same weights.
+        Tensor<T> gatedFlat;
+        if (UseAttentionSinkFreeSigmoidGate)
+        {
+            gatedFlat = AttentionSinkFreeOutputGate.Apply(
+                Engine,
+                Engine.Reshape(recOutput, new[] { batchSize * seqLen, _modelDimension }),
+                inputFlat,
+                _outputGateWeights,
+                _outputGateBias);
+        }
+        else
+        {
+            var gateProjection = Engine.TensorMatMul(inputFlat, _outputGateWeights);
+            var gateBias = Engine.TensorBroadcastTo(
+                Engine.Reshape(_outputGateBias, new[] { 1, _modelDimension }),
+                new[] { batchSize * seqLen, _modelDimension });
+            var gateRaw = Engine.Reshape(
+                Engine.TensorAdd(gateProjection, gateBias), new[] { batchSize, seqLen, _modelDimension });
+            var gate = Engine.Swish(gateRaw);
+            var gatedOutput = Engine.TensorMultiply(recOutput, gate);
+            gatedFlat = Engine.Reshape(gatedOutput, new[] { batchSize * seqLen, _modelDimension });
+        }
 
         // Step 6: Output projection
-        var gatedFlat = Engine.Reshape(gatedOutput, new[] { batchSize * seqLen, _modelDimension });
         var outputFlat = Engine.TensorMatMul(gatedFlat, _outputProjectionWeights);
         var outBias = Engine.TensorBroadcastTo(
             Engine.Reshape(_outputProjectionBias, new[] { 1, _modelDimension }),
@@ -633,6 +683,7 @@ public partial class GatedDeltaProductLayer<T> : LayerBase<T>, IShapeContract
         metadata["NumHeads"] = _numHeads.ToString();
         metadata["HeadDimension"] = _headDimension.ToString();
         metadata["NumHouseholders"] = _numHouseholders.ToString();
+        if (UseAttentionSinkFreeSigmoidGate) metadata[AttentionSinkFreeOutputGate.MetadataKey] = bool.TrueString;
         return metadata;
     }
 

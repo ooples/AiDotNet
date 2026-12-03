@@ -251,6 +251,7 @@ public partial class MixtureOfExpertsNeuralNetwork<T> : VectorModelLayoutBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayers(Layers);
+            ApplyAuxiliaryLossFreeLoadBalancing();
             return;
         }
 
@@ -259,11 +260,15 @@ public partial class MixtureOfExpertsNeuralNetwork<T> : VectorModelLayoutBase<T>
             .WithExperts(_options.NumExperts)
             .WithDimensions(_options.InputDim, _options.OutputDim)
             .WithTopK(_options.TopK)
-            .WithLoadBalancing(_options.UseLoadBalancing, _options.LoadBalancingWeight)
+            // The auxiliary loss is replaced, not supplemented, by the routing bias when that strategy is on.
+            .WithLoadBalancing(
+                _options.UseLoadBalancing && !_options.UseAuxiliaryLossFreeLoadBalancing,
+                _options.LoadBalancingWeight)
             .WithHiddenExpansion(_options.HiddenExpansion)
             .Build();
 
         Layers.Add(_moeLayer);
+        ApplyAuxiliaryLossFreeLoadBalancing();
 
         // Add output layer if needed
         if (_options.OutputDim != Architecture.OutputSize)
@@ -273,6 +278,21 @@ public partial class MixtureOfExpertsNeuralNetwork<T> : VectorModelLayoutBase<T>
                 NeuralNetworkHelper<T>.GetDefaultActivationFunction(Architecture.TaskType)
             );
             Layers.Add(outputLayer);
+        }
+    }
+
+    /// <summary>
+    /// Puts every mixture-of-experts layer of this network on auxiliary-loss-free load balancing when
+    /// <see cref="MixtureOfExpertsOptions{T}.UseAuxiliaryLossFreeLoadBalancing"/> is set (DeepSeek-V3,
+    /// arXiv:2412.19437, Section 2.1.2), with the configured <see cref="MixtureOfExpertsOptions{T}.RouterBiasUpdateRate"/>.
+    /// </summary>
+    private void ApplyAuxiliaryLossFreeLoadBalancing()
+    {
+        if (!_options.UseAuxiliaryLossFreeLoadBalancing) return;
+        foreach (var layer in Layers)
+        {
+            if (layer is MixtureOfExpertsLayer<T> moe)
+                moe.ConfigureAuxiliaryLossFreeLoadBalancing(_options.RouterBiasUpdateRate);
         }
     }
 
@@ -394,6 +414,8 @@ public partial class MixtureOfExpertsNeuralNetwork<T> : VectorModelLayoutBase<T>
                 { "HiddenExpansion", _options.HiddenExpansion },
                 { "UseLoadBalancing", _options.UseLoadBalancing },
                 { "LoadBalancingWeight", _options.LoadBalancingWeight },
+                { "UseAuxiliaryLossFreeLoadBalancing", _options.UseAuxiliaryLossFreeLoadBalancing },
+                { "RouterBiasUpdateRate", _options.RouterBiasUpdateRate },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() },
                 { "TaskType", Architecture.TaskType.ToString() },

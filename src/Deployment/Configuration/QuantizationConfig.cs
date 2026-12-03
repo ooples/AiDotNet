@@ -154,6 +154,8 @@ public class QuantizationConfig
     /// <item><description><b>Standard:</b> Basic QAT with Straight-Through Estimator</description></item>
     /// <item><description><b>EfficientQAT:</b> Memory-efficient, good for large models</description></item>
     /// <item><description><b>ZeroQAT:</b> Extreme memory efficiency, fits on 8GB GPU</description></item>
+    /// <item><description><b>PVTuning:</b> Periodic discrete code updates between continuous steps</description></item>
+    /// <item><description><b>QuEST:</b> Hadamard rotation, Gaussian-optimal clipping, trust gradient masking</description></item>
     /// </list>
     /// </remarks>
     public QATMethod QATMethod { get; set; } = QATMethod.Standard;
@@ -166,6 +168,84 @@ public class QuantizationConfig
     /// simulation. This helps the model converge before adding the quantization constraint.</para>
     /// </remarks>
     public int QATWarmupEpochs { get; set; } = 1;
+
+    private double _qatTrustClipFactor = 1.0;
+    private int _qatTopKLogitCount = 100;
+    private int _pvTuningScaleStepInterval = 1;
+
+    /// <summary>
+    /// Gets or sets the QuEST trust-region clip multiplier (default: 1.0). Must be positive and finite.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Used when <see cref="QATMethod"/> is <see cref="QATMethod.QuEST"/>. During the
+    /// backward pass, the gradient of a weight is kept only if its quantization error is at most this factor times
+    /// half a quantization step. With 1.0, every value inside the clipping range keeps its gradient (its rounding error
+    /// is at most half a step) and values clipped far outside the range are masked. Larger values trust more elements;
+    /// smaller values mask more.</para>
+    /// <para><b>Reference:</b> Panferov et al., QuEST (2025, arXiv:2502.05003)</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not positive and finite.</exception>
+    public double QATTrustClipFactor
+    {
+        get => _qatTrustClipFactor;
+        set
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value) || value <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "QATTrustClipFactor must be positive and finite.");
+            }
+            _qatTrustClipFactor = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets K, the number of full-precision (teacher) top logits used by KL-Top calibration and distillation
+    /// (default: 100). Must be at least 1.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> KL-Top compares the full-precision and quantized models only on the K classes or
+    /// tokens the full-precision model ranks highest, ignoring the long tail of near-zero probabilities. It is used by
+    /// the <see cref="QuantizationStrategy.OSTQuant"/> strategy during calibration. When the model has fewer outputs
+    /// than K, all outputs are used.</para>
+    /// <para><b>Reference:</b> Hu et al., OSTQuant (ICLR 2025, arXiv:2501.13987)</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is less than 1.</exception>
+    public int QATTopKLogitCount
+    {
+        get => _qatTopKLogitCount;
+        set
+        {
+            if (value < 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "QATTopKLogitCount must be at least 1.");
+            }
+            _qatTopKLogitCount = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets how many training steps pass between PV-Tuning discrete code / scale updates (default: 1, i.e.
+    /// alternate every step). Must be at least 1.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Used when <see cref="QATMethod"/> is <see cref="QATMethod.PVTuning"/>. Between
+    /// updates, the integer codes and scale are frozen and the continuous weights keep training; every this many steps
+    /// the codes are re-assigned from the current weights and the scale is refit in closed form.</para>
+    /// <para><b>Reference:</b> Malinovskii et al., PV-Tuning (NeurIPS 2024, arXiv:2405.14852)</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is less than 1.</exception>
+    public int PVTuningScaleStepInterval
+    {
+        get => _pvTuningScaleStepInterval;
+        set
+        {
+            if (value < 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "PVTuningScaleStepInterval must be at least 1.");
+            }
+            _pvTuningScaleStepInterval = value;
+        }
+    }
 
     /// <summary>
     /// Converts this config to a QuantizationConfiguration for internal use.
@@ -185,7 +265,10 @@ public class QuantizationConfig
             QuantizeActivations = QuantizeActivations,
             UseQuantizationAwareTraining = UseQuantizationAwareTraining,
             QATMethod = QATMethod,
-            QATWarmupEpochs = QATWarmupEpochs
+            QATWarmupEpochs = QATWarmupEpochs,
+            QATTrustClipFactor = QATTrustClipFactor,
+            QATTopKLogitCount = QATTopKLogitCount,
+            PVTuningScaleStepInterval = PVTuningScaleStepInterval
         };
     }
 

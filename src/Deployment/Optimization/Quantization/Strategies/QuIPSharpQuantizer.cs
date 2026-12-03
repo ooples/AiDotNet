@@ -216,32 +216,10 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     /// <summary>
     /// Applies the Walsh-Hadamard transform (multiplication-free).
     /// </summary>
-    private double[] ApplyHadamard(double[] input)
+    private static double[] ApplyHadamard(double[] input)
     {
-        int n = input.Length;
-        if ((n & (n - 1)) != 0)
-        {
-            throw new ArgumentException("Input length must be a power of 2", nameof(input));
-        }
-
-        var output = new double[n];
-        Array.Copy(input, output, n);
-
-        // Fast Walsh-Hadamard Transform (in-place)
-        for (int len = 1; len < n; len *= 2)
-        {
-            for (int i = 0; i < n; i += len * 2)
-            {
-                for (int j = 0; j < len; j++)
-                {
-                    double u = output[i + j];
-                    double v = output[i + j + len];
-                    output[i + j] = u + v;
-                    output[i + j + len] = u - v;
-                }
-            }
-        }
-
+        var output = (double[])input.Clone();
+        TransformQuantizationHelper.FastWalshHadamard(output, 0, output.Length);
         return output;
     }
 
@@ -262,15 +240,5 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     /// <summary>
     /// Returns the next power of two greater than or equal to n.
     /// </summary>
-    private static int NextPowerOfTwo(int n)
-    {
-        if (n <= 0) return 1;
-        n--;
-        n |= n >> 1;
-        n |= n >> 2;
-        n |= n >> 4;
-        n |= n >> 8;
-        n |= n >> 16;
-        return n + 1;
-    }
+    private static int NextPowerOfTwo(int n) => TransformQuantizationHelper.NextPowerOfTwo(n);
 }

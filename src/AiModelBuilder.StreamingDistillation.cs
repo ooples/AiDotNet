@@ -13,6 +13,44 @@ namespace AiDotNet;
 public partial class AiModelBuilder<T, TInput, TOutput>
 {
     /// <summary>
+    /// Attaches the multi-token prediction heads <see cref="KnowledgeDistillationOptions{T, TInput, TOutput}.MultiTokenLookaheadSteps"/>
+    /// asks for to the student, or returns <c>null</c> when multi-token prediction is off. Shared by the in-memory and
+    /// streaming distillation loops.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The multi-token options are out of range.</exception>
+    /// <exception cref="NotSupportedException">The student cannot train multi-token prediction heads.</exception>
+    private static MultiTokenPredictionObjective<T>? AttachMultiTokenPrediction(
+        KnowledgeDistillationOptions<T, TInput, TOutput> kd,
+        object student,
+        bool tapeStepAvailable)
+    {
+        if (kd.MultiTokenLookaheadSteps < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(kd.MultiTokenLookaheadSteps), kd.MultiTokenLookaheadSteps, "MultiTokenLookaheadSteps cannot be negative.");
+        }
+
+        if (kd.MultiTokenLookaheadSteps == 0)
+            return null;
+
+        double weight = kd.MultiTokenLossWeight;
+        if (double.IsNaN(weight) || double.IsInfinity(weight) || weight < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(kd.MultiTokenLossWeight), weight, "MultiTokenLossWeight must be finite and non-negative.");
+        }
+
+        if (!tapeStepAvailable)
+        {
+            throw new NotSupportedException(
+                "KnowledgeDistillationOptions.MultiTokenLookaheadSteps trains its heads on the student's gradient tape, which needs "
+                + "a neural-network student and a gradient-based optimizer over Tensor<T>.");
+        }
+
+        return MultiTokenPredictionObjective<T>.Attach(student, kd.MultiTokenLookaheadSteps, weight);
+    }
+
+    /// <summary>
     /// Builds the per-batch training step for a streaming run configured with
     /// <see cref="ConfigureKnowledgeDistillation"/>, or returns <c>null</c> when distillation is not configured.
     /// </summary>
@@ -64,10 +102,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int maxSubBatchSize = Math.Max(1, kd.BatchSize);
 
         var nnStudent = student as NeuralNetworks.NeuralNetworkBase<T>;
-        if (nnStudent is not null)
-        {
-            endDistillationSession = () => nnStudent.EndDistillationTrainingSession();
-        }
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? tensorGradOptimizer =
             (object?)_optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (nnStudent is not null && _optimizer is null)
@@ -79,6 +113,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     InitialLearningRate = effectiveLr,
                     UseAMSGrad = false,
                 });
+        }
+
+        var multiTokenObjective = AttachMultiTokenPrediction(kd, student, tensorGradOptimizer is not null);
+        if (nnStudent is not null)
+        {
+            endDistillationSession = () =>
+            {
+                nnStudent.EndDistillationTrainingSession();
+                if (lossAdapterSlot is not null) lossAdapterSlot.AuxiliaryObjective = null;
+                multiTokenObjective?.Finish(kd.DiscardAuxiliaryHeadsOnExport);
+            };
         }
 
         var typedGradOptimizer = _optimizer as IGradientBasedOptimizer<T, TInput, TOutput>;
@@ -151,6 +196,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                     if (nnStudent is not null && tensorGradOptimizer is not null)
                     {
+                        if (multiTokenObjective is not null)
+                        {
+                            multiTokenObjective.BeginStep(inputBatch);
+                            lossAdapter.AuxiliaryObjective = multiTokenObjective;
+                        }
+
                         T stepLoss = nnStudent.TrainDistillationBatch(
                             inputBatch,
                             effectiveTeacherOutput,

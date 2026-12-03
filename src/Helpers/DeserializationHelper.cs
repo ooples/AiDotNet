@@ -2634,8 +2634,13 @@ public static class DeserializationHelper
 
                 gatingNoise = parsedNoise;
             }
-            instance = new MixtureOfExpertsLayer<T>(experts, router, inputShape, outputShape, topK,
+            var restoredMoe = new MixtureOfExpertsLayer<T>(experts, router, inputShape, outputShape, topK,
                 gatingNoise: gatingNoise);
+            // Auxiliary-loss-free balancing adds a routing-bias buffer; recreate the slot before the saved values
+            // (which include the trained bias) are poured in.
+            if (TryGetDouble(additionalParams, "RouterBiasUpdateRate") is double routerBiasRate)
+                restoredMoe.ConfigureAuxiliaryLossFreeLoadBalancing(routerBiasRate);
+            instance = restoredMoe;
         }
         else if (genericDef == typeof(ReservoirLayer<>))
         {
@@ -3875,6 +3880,8 @@ public static class DeserializationHelper
             throw new InvalidOperationException($"Failed to create instance of layer type {layerType}.");
         }
 
+        RestoreAttentionSinkFreeGate((ILayer<T>)instance, additionalParams);
+
         // Resolve lazy layers from the serialized inputShape so SetParameters
         // can land trained weights. Layers whose lazy SetParameters can self-
         // resolve from the parameter vector (DenseLayer, FullyConnectedLayer,
@@ -4693,6 +4700,20 @@ public static class DeserializationHelper
     }
 
     /// <summary>
+    /// Restores the attention-sink-free output gate flag, which attention layers take after construction and which
+    /// (for most of them) adds a weight. Runs before the parameters are poured in so the layout matches the payload;
+    /// payloads written before the flag existed carry no key and keep it off.
+    /// </summary>
+    private static void RestoreAttentionSinkFreeGate<T>(ILayer<T> layer, Dictionary<string, object>? additionalParams)
+    {
+        if (layer is NeuralNetworks.Attention.IAttentionSinkFreeGatedLayer gated
+            && TryGetBool(additionalParams, NeuralNetworks.Attention.AttentionSinkFreeOutputGate.MetadataKey) == true)
+        {
+            gated.UseAttentionSinkFreeSigmoidGate = true;
+        }
+    }
+
+    /// <summary>
     /// Restores Gemma-2's <c>query_pre_attn_scalar</c>, which the layer takes after construction. Payloads written
     /// before it was persisted (or with 0) keep the head-dimension scale.
     /// </summary>
@@ -4717,6 +4738,8 @@ public static class DeserializationHelper
         ILayer<T> layer,
         Dictionary<string, object>? additionalParams)
     {
+        RestoreAttentionSinkFreeGate(layer, additionalParams);
+
         if (layer is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> groupedQuery)
             RestoreQueryPreAttentionScalar(groupedQuery, additionalParams);
 

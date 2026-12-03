@@ -395,6 +395,42 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public int? OutputDimension { get; set; }
 
     /// <summary>
+    /// Gets or sets the number of multi-token prediction (MTP) lookahead steps <c>D</c> trained on the student during
+    /// distillation (default <c>0</c> = off).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// When positive, the student gets <c>D</c> sequential <see cref="NeuralNetworks.Layers.MultiTokenPredictionHeadLayer{T}"/>
+    /// modules (DeepSeek-V3, arXiv:2412.19437, Section 2.2). Depth <c>k</c> combines the depth <c>k - 1</c> hidden state at
+    /// position <c>i</c> with the embedding of token <c>t_{i+k}</c> and predicts token <c>t_{i+k+1}</c> through the
+    /// student's own output head, and <see cref="MultiTokenLossWeight"/> times the mean of the <c>D</c> cross-entropies is
+    /// added to the distillation loss. The student must be a token-level network: an <c>EmbeddingLayer</c> over token ids
+    /// (<c>[batch, sequence]</c>) first and the vocabulary output head last, with sequences of at least <c>D + 2</c> tokens.
+    /// </para>
+    /// <para><b>For Beginners:</b> Besides learning the next token, the student also practices guessing the tokens after
+    /// it, which gives it a denser training signal. The extra heads are only used during training.</para>
+    /// </remarks>
+    public int MultiTokenLookaheadSteps { get; set; }
+
+    /// <summary>
+    /// Gets or sets the weight of the multi-token prediction loss added to the distillation loss (default <c>0.3</c>, the
+    /// DeepSeek-V3 value for early training).
+    /// </summary>
+    /// <remarks>Only used when <see cref="MultiTokenLookaheadSteps"/> is positive. Must be finite and non-negative.</remarks>
+    public double MultiTokenLossWeight { get; set; } = 0.3;
+
+    /// <summary>
+    /// Gets or sets whether the training-only auxiliary heads (the multi-token prediction modules) are removed from the
+    /// trained model when distillation finishes (default <c>true</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para>The heads never change the main model's predictions. When removed, the exported model has exactly the
+    /// student's own parameters. When kept, the heads stay attached to the student as extra trainable layers (their
+    /// parameters remain part of its parameter vector), for example for speculative decoding.</para>
+    /// </remarks>
+    public bool DiscardAuxiliaryHeadsOnExport { get; set; } = true;
+
+    /// <summary>
     /// Validates the options and throws if any are invalid.
     /// </summary>
     public void Validate()
@@ -423,6 +459,10 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
             throw new ArgumentException("LabelSmoothingFactor must be between 0 and 1", nameof(LabelSmoothingFactor));
         if (SelfDistillationGenerations < 1)
             throw new ArgumentException("SelfDistillationGenerations must be at least 1", nameof(SelfDistillationGenerations));
+        if (MultiTokenLookaheadSteps < 0)
+            throw new ArgumentOutOfRangeException(nameof(MultiTokenLookaheadSteps), MultiTokenLookaheadSteps, "MultiTokenLookaheadSteps cannot be negative.");
+        if (double.IsNaN(MultiTokenLossWeight) || double.IsInfinity(MultiTokenLossWeight) || MultiTokenLossWeight < 0)
+            throw new ArgumentOutOfRangeException(nameof(MultiTokenLossWeight), MultiTokenLossWeight, "MultiTokenLossWeight must be finite and non-negative.");
 
         // Validate validation data consistency
         if (ValidationInputs != null || ValidationLabels != null)
