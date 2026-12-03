@@ -13,7 +13,7 @@
 # To enable this hook (once per clone/worktree), run from the repository root:
 #   git config core.hooksPath .githooks
 #
-# If python3 is unavailable the hook no-ops; the commitlint.yml CI check still
+# If no working Python 3 is found the hook no-ops; the commitlint.yml CI check still
 # enforces compliance (it just won't auto-fix), so nothing silently slips through.
 
 set -euo pipefail
@@ -22,7 +22,24 @@ msg_file="$1"
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null || echo .)"
 script="$repo_root/.github/scripts/commit-msg-autofix.py"
 
-if [ -f "$script" ] && command -v python3 >/dev/null 2>&1; then
+# A PYTHON THAT RUNS, NOT ONE THAT EXISTS. On Windows `python3` is usually the
+# WindowsApps Store alias: `command -v` finds it, but it prints "Python was not
+# found" and exits 49, so the hook only warned and every over-long header reached
+# CI. Probe each candidate by running it, in order: python3, python, py -3.
+python_cmd=()
+for candidate in "python3" "python" "py -3"; do
+    read -r -a argv <<< "$candidate"
+    if command -v "${argv[0]}" >/dev/null 2>&1 \
+        && "${argv[@]}" -c 'import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1; then
+        python_cmd=("${argv[@]}")
+        break
+    fi
+done
+if [ -f "$script" ] && [ "${#python_cmd[@]}" -eq 0 ]; then
+    echo "commit-msg: no working Python 3 found (tried python3, python, py -3); keeping your message as written." >&2
+fi
+
+if [ -f "$script" ] && [ "${#python_cmd[@]}" -gt 0 ]; then
     # The fixer reads the raw message on stdin and prints the corrected message.
     # It leaves already-compliant messages (and Merge/Revert/bot commits) unchanged.
     #
@@ -59,7 +76,7 @@ if [ -f "$script" ] && command -v python3 >/dev/null 2>&1; then
     # `|| status=$?` puts the assignment in a compound list, where errexit is
     # suppressed, so the status reaches the check below instead of killing the shell.
     status=0
-    fixed="$(python3 "$script" < "$msg_file" 2>"$err_file")" || status=$?
+    fixed="$("${python_cmd[@]}" "$script" < "$msg_file" 2>"$err_file")" || status=$?
     err="$(cat "$err_file" 2>/dev/null || true)"
 
     # EMPTY OUTPUT MUST NOT OVERWRITE THE MESSAGE. Accepting any exit-0 result
