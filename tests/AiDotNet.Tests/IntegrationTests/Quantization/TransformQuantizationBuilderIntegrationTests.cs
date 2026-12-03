@@ -87,6 +87,7 @@ public class TransformQuantizationBuilderIntegrationTests
         Assert.Equal(method, result.QuantizationInfo?.QATMethod);
 
         var predictions = result.Predict(x);
+        Assert.Equal(x.Rows, predictions.Length);
         for (int i = 0; i < predictions.Length; i++)
         {
             Assert.False(double.IsNaN(predictions[i]) || double.IsInfinity(predictions[i]), $"prediction {i} = {predictions[i]}");

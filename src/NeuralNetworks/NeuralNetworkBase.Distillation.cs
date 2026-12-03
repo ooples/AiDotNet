@@ -36,12 +36,20 @@ public abstract partial class NeuralNetworkBase<T>
         InvalidateParameterCountCache();
     }
 
-    /// <summary>Removes every attached auxiliary head, restoring the model's own parameter set.</summary>
+    /// <summary>
+    /// Removes every attached auxiliary head, restoring the model's own parameter set, and disposes the heads: they are
+    /// owned by this model (outside <see cref="Layers"/>), so nothing else returns their pool-rented buffers.
+    /// </summary>
     internal void DetachAuxiliaryTrainingHeads()
     {
-        if (_auxiliaryTrainingHeads is null) return;
+        var heads = _auxiliaryTrainingHeads;
+        if (heads is null) return;
         _auxiliaryTrainingHeads = null;
         InvalidateParameterCountCache();
+        foreach (var head in heads)
+        {
+            (head as IDisposable)?.Dispose();
+        }
     }
     private int _currentDistillationCompiledSteps;
     private int _currentDistillationEagerSteps;

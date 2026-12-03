@@ -1785,6 +1785,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Convert user-facing config to internal configuration
         var internalConfig = config.ToQuantizationConfiguration();
 
+        // QTIP encodes 1-4 bits per weight; record the width it actually uses so the reported bit width and the size
+        // estimate match the encoded weights (Int8 mode without TargetBitWidth would otherwise report 8 bits).
+        if (internalConfig.Strategy == QuantizationStrategy.QTIPTrellis)
+        {
+            internalConfig.TargetBitWidth = Deployment.Optimization.Quantization.Strategies.QTIPTrellisQuantizer<T, TInput, TOutput>
+                .BitsPerWeight(internalConfig.EffectiveBitWidth);
+        }
+
         // Create the appropriate quantizer based on strategy
         Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput> quantizer = internalConfig.Strategy switch
         {

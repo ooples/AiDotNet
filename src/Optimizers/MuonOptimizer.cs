@@ -54,9 +54,9 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
     private MuonOptimizerOptions<T, TInput, TOutput> _options;
 
     // Tape-path per-parameter state
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _muonMomentum = new(TensorReferenceComparer<Tensor<T>>.Instance);
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _adamFirstMoment = new(TensorReferenceComparer<Tensor<T>>.Instance);
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _adamSecondMoment = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeMuonMomentum = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeAdamFirstMoment = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeAdamSecondMoment = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private int _tapeStep;
 
     // Flat-vector / matrix standalone API state
@@ -148,7 +148,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
             var currentStepData = EvaluateSolution(currentSolution, inputData);
             UpdateBestSolution(currentStepData, ref bestStepData);
             UpdateAdaptiveParameters(currentStepData, previousStepData);
-            OnEpochEnd();
+            // NotifyEpochStart(epoch + 1) advances a per-epoch schedule; calling OnEpochEnd here too would advance it twice.
 
             if (UpdateIterationHistoryAndCheckEarlyStopping(epoch, bestStepData))
             {
@@ -204,6 +204,18 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
     protected override void StepCore(TapeStepContext<T> context)
     {
         PrepareTapeState(context);
+
+        // Anomaly guard (as AdamW): skip the whole step before any moment, counter or parameter changes when a
+        // gradient holds NaN/Inf, so one bad batch cannot permanently poison the Muon momentum or AdamW moments.
+        bool anomalous = TryGetClippedAheadGradNormSq(out double preNormSq)
+            ? double.IsNaN(preNormSq) || (double.IsInfinity(preNormSq) && (typeof(T) == typeof(float) || HasAnomalousTapeGradients(context)))
+            : HasAnomalousTapeGradients(context);
+        if (anomalous)
+        {
+            ReportRetainedOutputUpdateRejected();
+            return;
+        }
+
         _tapeStep++;
 
         bool gpuResident = typeof(T) == typeof(float)
@@ -229,13 +241,13 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
             if ((adamOnly is null || !adamOnly.Contains(param)) && ShouldOrthogonalizeShape(param.Shape))
             {
-                var mom = _muonMomentum.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
+                var mom = _tapeMuonMomentum.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
                 ApplyMuonMatrixUpdateInPlace(param, g, mom, lr, wd, hasWd);
             }
             else
             {
-                var m1 = _adamFirstMoment.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
-                var m2 = _adamSecondMoment.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
+                var m1 = _tapeAdamFirstMoment.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
+                var m2 = _tapeAdamSecondMoment.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
                 ApplyAuxiliaryAdamWUpdateInPlace(param, g, m1, m2, _tapeStep, lr, wd, hasWd);
             }
         }
@@ -457,9 +469,9 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
     private void ResetOptimizerBuffers()
     {
-        _muonMomentum.Clear();
-        _adamFirstMoment.Clear();
-        _adamSecondMoment.Clear();
+        _tapeMuonMomentum.Clear();
+        _tapeAdamFirstMoment.Clear();
+        _tapeAdamSecondMoment.Clear();
         _tapeStep = 0;
         _flatM1 = Vector<T>.Empty();
         _flatM2 = Vector<T>.Empty();

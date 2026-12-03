@@ -102,7 +102,8 @@ internal sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, T
     internal Vector<T> QuantizeParameters(Vector<T> parameters, int k)
     {
         int length = parameters.Length;
-        int group = Math.Min(_groupSize, TransformQuantizationHelper.NextPowerOfTwo(Math.Max(2, length)));
+        // Cap before rounding: rounding a vector longer than 2^30 up to a power of two overflows int.
+        int group = length >= _groupSize ? _groupSize : Math.Min(_groupSize, TransformQuantizationHelper.NextPowerOfTwo(Math.Max(2, length)));
         var data = TransformQuantizationHelper.ToPaddedRows(parameters, group, out int groupCount);
         var signs = RandomSigns(group);
         double scaleSum = 0;
@@ -215,6 +216,9 @@ internal sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, T
     /// <summary>Decodes a trellis code by replaying the bit shifts from the initial state.</summary>
     internal double[] Decode(TrellisCode code)
     {
+        // An empty sequence encodes to an empty reconstruction and decodes to one.
+        if (code.Reconstruction.Length == 0)
+            return Array.Empty<double>();
         var table = CodeTable(code.StateBits);
         int mask = (1 << code.StateBits) - 1;
         var result = new double[code.Symbols.Length + 1];

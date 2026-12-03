@@ -4706,8 +4706,10 @@ public static class DeserializationHelper
     /// </summary>
     private static void RestoreAttentionSinkFreeGate<T>(ILayer<T> layer, Dictionary<string, object>? additionalParams)
     {
+        // ReadBooleanOption rejects a malformed value ("tru") instead of silently leaving the gate off; an absent key
+        // (legacy payload) still keeps it off.
         if (layer is NeuralNetworks.Attention.IAttentionSinkFreeGatedLayer gated
-            && TryGetBool(additionalParams, NeuralNetworks.Attention.AttentionSinkFreeOutputGate.MetadataKey) == true)
+            && ReadBooleanOption(additionalParams, NeuralNetworks.Attention.AttentionSinkFreeOutputGate.MetadataKey, legacyDefault: false))
         {
             gated.UseAttentionSinkFreeSigmoidGate = true;
         }

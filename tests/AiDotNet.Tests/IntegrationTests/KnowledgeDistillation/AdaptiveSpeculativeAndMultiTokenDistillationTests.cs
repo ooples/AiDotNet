@@ -122,6 +122,7 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
     [InlineData(true, 4)]
     public async Task Taid_trains_through_the_builder_and_advances_its_schedule(bool streaming, int topK)
     {
+        await Task.Yield();
         var previous = AiDotNetEngine.Current;
         AiDotNetEngine.Current = new CpuEngine();
         try
@@ -148,6 +149,7 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
     [InlineData(true, 3)]
     public async Task Speculative_contrastive_trains_through_the_builder(bool streaming, int topK)
     {
+        await Task.Yield();
         var previous = AiDotNetEngine.Current;
         AiDotNetEngine.Current = new CpuEngine();
         try
@@ -168,6 +170,7 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
     [Fact(Timeout = 120000)]
     public async Task ConfigureDistillationStrategy_alone_uses_the_new_strategy()
     {
+        await Task.Yield();
         var previous = AiDotNetEngine.Current;
         AiDotNetEngine.Current = new CpuEngine();
         try
@@ -280,6 +283,7 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
     [InlineData(true)]
     public async Task Multi_token_heads_train_and_are_discarded_on_export_by_default(bool streaming)
     {
+        await Task.Yield();
         var previous = AiDotNetEngine.Current;
         AiDotNetEngine.Current = new CpuEngine();
         try
@@ -297,6 +301,7 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
     [InlineData(true)]
     public async Task Multi_token_heads_are_kept_and_trained_when_requested(bool streaming)
     {
+        await Task.Yield();
         var previous = AiDotNetEngine.Current;
         AiDotNetEngine.Current = new CpuEngine();
         try

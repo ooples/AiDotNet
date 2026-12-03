@@ -26643,6 +26643,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             Training.TapeTrainingStep<T>.InvalidateCache();
             _compileHost.Dispose();
 
+            // Auxiliary training heads (retained after distillation) live outside Layers; release them too.
+            DetachAuxiliaryTrainingHeads();
+
             // Cascade Dispose into every layer that owns releasable state
             // (pool-rented weight tensors, GPU handles, native buffers).
             //

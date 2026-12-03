@@ -86,6 +86,9 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 [PipelineStage(PipelineStage.Training)]
 public class SpeculativeContrastiveDistillationStrategy<T> : DistillationStrategyBase<T>
 {
+    // Floor for the skew mixtures before their log (see ComputeLoss).
+    private const double MixtureFloor = 1e-30;
+
     private readonly int _acceptanceTopK;
     private readonly double _skew;
     private readonly double _reverseWeight;
@@ -210,7 +213,10 @@ public class SpeculativeContrastiveDistillationStrategy<T> : DistillationStrateg
 
         // Skew forward KL against the mixture a p + (1 - a) q, through the shared distillation kernels: their log-softmax
         // of log(mixture) is the mixture itself (it sums to one), so the kernels' student input is log(mixture) at T = 1.
-        var logForwardMixture = engine.TensorLog(engine.TensorAddScaled(p, q, a, oneMinusA));
+        // Floor the mixture before the log: for a class where both p and q underflow to 0 (padded or masked slots in
+        // float), log(0) = -inf and 0 * -inf = NaN would poison the whole batch. 1e-30 is above float's smallest
+        // normal and below any class with real mass.
+        var logForwardMixture = engine.TensorLog(engine.TensorClamp(engine.TensorAddScaled(p, q, a, oneMinusA), MixtureFloor, 1.0));
         int k = _topK > 0 && _topK < cols ? _topK : 0;
         Tensor<T> forward;
         if (k > 0)
@@ -243,7 +249,7 @@ public class SpeculativeContrastiveDistillationStrategy<T> : DistillationStrateg
         if (_reverseWeight > 0.0)
         {
             // Skew reverse KL(q || (1 - a) p + a q) on accepted (student-generated) rows; bounded by -log(a).
-            var logReverseMixture = engine.TensorLog(engine.TensorAddScaled(p, q, oneMinusA, a));
+            var logReverseMixture = engine.TensorLog(engine.TensorClamp(engine.TensorAddScaled(p, q, oneMinusA, a), MixtureFloor, 1.0));
             var reverseRows = engine.ReduceSum(
                 engine.TensorMultiply(q, engine.TensorSubtract(logQ, logReverseMixture)), new[] { 1 }, keepDims: true);
             var reverseSum = engine.ReduceSum(engine.TensorMultiply(reverseRows, accepted), new[] { 0, 1 }, keepDims: false);

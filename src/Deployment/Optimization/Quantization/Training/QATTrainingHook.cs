@@ -167,7 +167,7 @@ public class QATTrainingHook<T>
         if (_config.QATMethod == QATMethod.QuEST && _quantizationEnabled
             && gradOutput.Length == originalWeights.Length && quantizedWeights.Length == originalWeights.Length)
         {
-            return QuestTrustGradient(gradOutput, quantizedWeights, originalWeights);
+            return QuestTrustGradient(gradOutput, originalWeights);
         }
 
         // STE: Pass gradient through unchanged
@@ -325,7 +325,8 @@ public class QATTrainingHook<T>
     private int QuestBlockSize(int length)
     {
         int group = TransformQuantizationHelper.NextPowerOfTwo(Math.Max(2, _config.GroupSize));
-        return Math.Max(2, Math.Min(group, TransformQuantizationHelper.NextPowerOfTwo(Math.Max(2, length))));
+        // Cap before rounding: rounding a length above 2^30 up to a power of two overflows int.
+        return Math.Max(2, length >= group ? group : Math.Min(group, TransformQuantizationHelper.NextPowerOfTwo(Math.Max(2, length))));
     }
 
     /// <summary>
@@ -392,20 +393,22 @@ public class QATTrainingHook<T>
     /// QuEST trust gradient estimator: in the Hadamard-rotated space, keep the gradient of an element only when its
     /// quantization error is at most <c>QATTrustClipFactor</c> * Delta / 2, then rotate the masked gradient back.
     /// </summary>
-    private Vector<T> QuestTrustGradient(Vector<T> gradOutput, Vector<T> quantizedWeights, Vector<T> originalWeights)
+    private Vector<T> QuestTrustGradient(Vector<T> gradOutput, Vector<T> originalWeights)
     {
         int n = originalWeights.Length;
         int block = QuestBlockSize(n);
         var rotatedOriginal = RotateBlocks(originalWeights, block);
-        var rotatedQuantized = RotateBlocks(quantizedWeights, block);
         var rotatedGrad = RotateBlocks(gradOutput, block);
-        double step = QuestStep(rotatedOriginal, n, out _);
+        double step = QuestStep(rotatedOriginal, n, out double qMax);
         double bound = _config.QATTrustClipFactor * step / 2.0;
         double tolerance = 1e-9 * Math.Max(bound, step);
 
         for (int i = 0; i < rotatedGrad.Length; i++)
         {
-            if (Math.Abs(rotatedQuantized[i] - rotatedOriginal[i]) > bound + tolerance)
+            // Recompute the forward codes from the padded rotated coefficients (as QuestFakeQuantize does): rotating
+            // the truncated fake-quantized output would not reproduce them when n is not a multiple of the block.
+            double forwardCode = MathHelper.Clamp(Math.Round(rotatedOriginal[i] / step), -qMax, qMax) * step;
+            if (Math.Abs(forwardCode - rotatedOriginal[i]) > bound + tolerance)
             {
                 rotatedGrad[i] = 0;
             }

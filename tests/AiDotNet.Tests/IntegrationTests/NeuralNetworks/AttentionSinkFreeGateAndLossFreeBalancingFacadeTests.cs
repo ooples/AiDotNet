@@ -39,7 +39,9 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
 
     public enum Kind { Attention, GroupedQuery, GatedDeltaProduct }
 
-    private static ILayer<float> CreateGatedLayer(Kind kind)
+    private static ILayer<float> CreateGatedLayer(Kind kind) => CreateLayer(kind, gate: true);
+
+    private static ILayer<float> CreateLayer(Kind kind, bool gate)
     {
         LayerBase<float> layer = kind switch
         {
@@ -47,18 +49,20 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
             Kind.GroupedQuery => new GroupedQueryAttentionLayer<float>(Seq, Dim, numHeads: 4, numKVHeads: 2),
             _ => new GatedDeltaProductLayer<float>(Seq, modelDimension: Dim, numHeads: 2, numHouseholders: 2),
         };
-        ((IAttentionSinkFreeGatedLayer)layer).UseAttentionSinkFreeSigmoidGate = true;
+        ((IAttentionSinkFreeGatedLayer)layer).UseAttentionSinkFreeSigmoidGate = gate;
         // Resolve the layer from one [Seq, Dim] sample so its declared input shape is per-sample (24 features),
         // matching the network architecture, rather than whatever batched tensor first reaches it.
         _ = layer.Forward(new Tensor<float>(new[] { Seq, Dim }));
         return layer;
     }
 
-    private static FeedForwardNeuralNetwork<float> CreateGatedNetwork(Kind kind)
+    private static FeedForwardNeuralNetwork<float> CreateGatedNetwork(Kind kind) => CreateNetwork(kind, gate: true);
+
+    private static FeedForwardNeuralNetwork<float> CreateNetwork(Kind kind, bool gate)
     {
         var layers = new List<ILayer<float>>
         {
-            CreateGatedLayer(kind),
+            CreateLayer(kind, gate),
             new FlattenLayer<float>(),
             new DenseLayer<float>(OutputDim, new IdentityActivation<float>() as IActivationFunction<float>),
         };
@@ -133,6 +137,28 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
     private static IAttentionSinkFreeGatedLayer GatedLayerOf(NeuralNetworkBase<float> model) =>
         model.Layers.OfType<IAttentionSinkFreeGatedLayer>().Single();
 
+    // The weights training must move to show the gate itself trains (not only the downstream Dense layer). Attention
+    // and GroupedQuery declare W_theta after every other parameter, so it is the tail of the layer's parameter vector
+    // (its length is the parameter-count difference to an ungated layer). GatedDeltaProduct does not guarantee that
+    // layout, so for it the gated layer's whole parameter vector is used.
+    private static float[] GateWeightsOf(NeuralNetworkBase<float> model, Kind kind)
+    {
+        var layer = (ILayer<float>)GatedLayerOf(model);
+        var all = layer.GetParameters().ToArray();
+        if (kind == Kind.GatedDeltaProduct) return all;
+        int gateCount = layer.ParameterCount - CreateLayer(kind, gate: false).ParameterCount;
+        Assert.True(gateCount > 0, $"{kind}: the gate adds no parameters.");
+        return all.Skip(all.Length - gateCount).ToArray();
+    }
+
+    private static void AssertChanged(float[] before, float[] after, string what)
+    {
+        Assert.Equal(before.Length, after.Length);
+        double delta = 0;
+        for (int i = 0; i < before.Length; i++) delta += Math.Abs(after[i] - before[i]);
+        Assert.True(delta > 0, $"{what} did not change during training.");
+    }
+
     [Theory(Timeout = 180000)]
     [InlineData(Kind.Attention)]
     [InlineData(Kind.GroupedQuery)]
@@ -143,6 +169,7 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
         using var model = CreateGatedNetwork(kind);
         double before = Mse(model.Predict(sx), sy);
         var parametersBefore = model.GetParameters().ToArray();
+        var gateBefore = GateWeightsOf(model, kind);
 
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
@@ -154,11 +181,14 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
         Assert.True(after < before, $"{kind}: training did not reduce the MSE ({before:G6} -> {after:G6}).");
         Assert.True(GatedLayerOf(model).UseAttentionSinkFreeSigmoidGate);
         Assert.NotEqual(parametersBefore, model.GetParameters().ToArray());
+        AssertChanged(gateBefore, GateWeightsOf(model, kind), $"{kind} gate weights");
 
-        // Serialize and restore into a fresh network of the same configuration: the gate and its trained weights
-        // come back from the payload.
+        // Serialize and restore: the gate flag and its trained weights come back from the payload. For Attention and
+        // GroupedQuery the destination starts with the gate OFF, so the flag must be restored from the payload rather
+        // than inherited from the destination. (GatedDeltaProduct keeps the destination flag - a documented existing
+        // limitation - so it restores into a gated destination.)
         var bytes = model.Serialize();
-        using var restored = CreateGatedNetwork(kind);
+        using var restored = CreateNetwork(kind, gate: kind == Kind.GatedDeltaProduct);
         restored.Deserialize(bytes);
         Assert.True(GatedLayerOf(restored).UseAttentionSinkFreeSigmoidGate);
         Assert.Equal(model.GetParameterCount(), restored.GetParameterCount());
@@ -176,6 +206,7 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
         var (xs, ys, sx, sy) = SequenceData(seed: 5);
         using var model = CreateGatedNetwork(kind);
         double before = Mse(model.Predict(sx), sy);
+        var gateBefore = GateWeightsOf(model, kind);
         model.StreamingTraining = StreamingTrainingMode.ForceOn;
 
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
@@ -192,6 +223,7 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
         Assert.True(GatedLayerOf(model).UseAttentionSinkFreeSigmoidGate);
         double after = Mse(model.Predict(sx), sy);
         Assert.True(after < before, $"{kind}: streaming training did not reduce the MSE ({before:G6} -> {after:G6}).");
+        AssertChanged(gateBefore, GateWeightsOf(model, kind), $"{kind} gate weights (streaming)");
     }
 
     // ── Auxiliary-loss-free load balancing on MixtureOfExpertsNeuralNetwork ─────────────────────────────

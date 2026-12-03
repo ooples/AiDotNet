@@ -262,6 +262,18 @@ public partial class EngramConditionalMemoryLayer<T> : LayerBase<T>, IShapeContr
         return ForwardCore(inputs[0], inputs[1]);
     }
 
+    // Token ids must lie on the same positional axes as the hidden states: [B, T] for [B, T, D] and [T] (or [1, T])
+    // for [T, D], each optionally with a trailing singleton (packed input). Matching only the element count would let
+    // [3, 2] ids stand in for a [2, 3] batch and silently move the sequence boundaries.
+    private static bool TokenIdAxesMatch(int[] idShape, int batch, int seqLen, int hiddenRank)
+    {
+        bool Matches(int length) => hiddenRank == 3
+            ? length == 2 && idShape[0] == batch && idShape[1] == seqLen
+            : (length == 1 && idShape[0] == seqLen) || (length == 2 && idShape[0] == 1 && idShape[1] == seqLen);
+        int full = idShape.Length;
+        return Matches(full) || (full > 1 && idShape[full - 1] == 1 && Matches(full - 1));
+    }
+
     private Tensor<T> ForwardCore(Tensor<T> hidden, Tensor<T> tokenIds)
     {
         int rank = hidden.Shape.Length;
@@ -276,7 +288,7 @@ public partial class EngramConditionalMemoryLayer<T> : LayerBase<T>, IShapeContr
         int batch = rank == 3 ? hidden.Shape[0] : 1;
         int seqLen = hidden.Shape[rank - 2];
         int tokens = batch * seqLen;
-        if (tokenIds.Length != tokens)
+        if (tokenIds.Length != tokens || !TokenIdAxesMatch(tokenIds.Shape.ToArray(), batch, seqLen, rank))
             throw new ArgumentException(
                 $"Expected {tokens} token ids (one per position of [{string.Join(",", hidden.Shape.ToArray())}]), " +
                 $"got a tensor of shape [{string.Join(",", tokenIds.Shape.ToArray())}].",

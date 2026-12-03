@@ -1415,9 +1415,16 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         // Step 3: Multiply original weights by mask using tape-tracked Engine operation
         var maskedWeights = Engine.TensorMultiply(weights, mask); // [batchSize, numExperts]
 
-        // Step 4: Renormalize using tape-tracked operations (epsilon scalar for numerical stability)
+        // Step 4: Renormalize with tape-tracked operations. The selected weights are first divided by their row
+        // maximum (a stable masked softmax in probability space), so the row sum is at least 1 and no fixed epsilon
+        // can dominate it. A fixed 1e-10 epsilon on the raw sum would shrink a lone selected expert whose unbiased
+        // probability is tiny (the routing bias overrode a strong router preference) to almost zero weight.
+        var maxPerRow = Engine.ReduceMax(maskedWeights, new[] { 1 }, keepDims: true); // [batchSize, 1]
+        var tiny = NumOps.FromDouble(1e-30); // above float's smallest normal; only matters if a row underflowed to 0
+        maskedWeights = Engine.TensorDivide(maskedWeights,
+            Engine.TensorBroadcastTo(Engine.TensorAddScalar(maxPerRow, tiny), maskedWeights._shape));
         var sumPerRow = Engine.ReduceSum(maskedWeights, new[] { 1 }, keepDims: true); // [batchSize, 1]
-        var safeSumPerRow = Engine.TensorAddScalar(sumPerRow, NumOps.FromDouble(1e-10));
+        var safeSumPerRow = Engine.TensorAddScalar(sumPerRow, tiny);
         var sparseWeights = Engine.TensorDivide(maskedWeights,
             Engine.TensorBroadcastTo(safeSumPerRow, maskedWeights._shape)); // [batchSize, numExperts]
 

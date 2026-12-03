@@ -108,8 +108,7 @@ public class OSTQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutp
     /// <inheritdoc/>
     public void Calibrate(IFullModel<T, TInput, TOutput> model, IEnumerable<TInput> calibrationData)
     {
-        _core.Calibrate(model, calibrationData, _config.EffectiveBitWidth);
-        IsCalibrated = true;
+        IsCalibrated = _core.Calibrate(model, calibrationData, _config.EffectiveBitWidth);
     }
 
     /// <inheritdoc/>

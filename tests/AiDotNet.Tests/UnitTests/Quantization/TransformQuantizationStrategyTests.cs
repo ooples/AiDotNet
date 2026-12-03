@@ -383,13 +383,16 @@ public class TransformQuantizationStrategyTests
         var weights = new Vector<double>(w);
         var quantized = hook.ApplyFakeQuantization(weights, "layer");
 
-        var grad = new Vector<double>(Enumerable.Repeat(1.0, n).ToArray());
+        // A generic gradient (nonzero at every rotated index, in particular the two outliers), so returning the
+        // gradient unmasked fails the outlier assertions below.
+        var grad = new Vector<double>(Gaussian(n, 99));
         var masked = hook.StraightThroughEstimator(grad, quantized, weights);
 
         var rotatedMasked = masked.ToArray();
         TransformQuantizationHelper.OrthonormalHadamardBlocks(rotatedMasked, n);
         var rotatedGrad = grad.ToArray();
         TransformQuantizationHelper.OrthonormalHadamardBlocks(rotatedGrad, n);
+        Assert.True(Math.Abs(rotatedGrad[5]) > 1e-3 && Math.Abs(rotatedGrad[40]) > 1e-3);
 
         Assert.Equal(0.0, rotatedMasked[5], 10);
         Assert.Equal(0.0, rotatedMasked[40], 10);
@@ -401,6 +404,26 @@ public class TransformQuantizationStrategyTests
             kept++;
         }
         Assert.Equal(n - 2, kept);
+    }
+
+    [Fact]
+    public void QuEST_TrustEstimator_UsesForwardCodesWhenLengthIsNotABlockMultiple()
+    {
+        // Length 3 pads to one block of 4. Rotated padded weights are [1.5, 0.5, 0.5, -0.5]; at 2 bits with trust 0.5
+        // only the first coefficient lies within the trust bound, so the rotated gradient [1.5, 0.5, 0.5, -0.5] keeps
+        // only 1.5 and maps back to 0.75 per element. Rotating the truncated forward output instead would misplace
+        // the mask (0.25 per element).
+        var config = QatConfig(QATMethod.QuEST, trust: 0.5);
+        config.TargetBitWidth = 2;
+        config.GroupSize = 4;
+        var hook = new QATTrainingHook<double>(config);
+        var weights = new Vector<double>(new[] { 1.0, 1.0, 1.0 });
+        var quantized = hook.ApplyFakeQuantization(weights, "layer");
+
+        var masked = hook.StraightThroughEstimator(new Vector<double>(new[] { 1.0, 1.0, 1.0 }), quantized, weights);
+
+        Assert.Equal(3, masked.Length);
+        for (int i = 0; i < 3; i++) Assert.Equal(0.75, masked[i], 10);
     }
 
     [Fact]

@@ -401,14 +401,20 @@ internal static class TransformQuantizationHelper
             var reconstructed = MatMul(candidate, rowCount, n, transform.InverseFlat, n);
             for (int r = 0; r < rowCount; r++)
             {
+                // Errors are compared in units of the row's largest magnitude, so rows near the double range
+                // (e.g. 1e155) do not overflow d*d to +Inf for every clip and leave the row unrecorded.
+                double rowMax = 0;
+                for (int j = 0; j < n; j++) rowMax = Math.Max(rowMax, Math.Abs(rows[r * n + j]));
+                double unit = rowMax > 0 && !double.IsInfinity(rowMax) ? rowMax : 1.0;
                 double err = 0;
                 for (int j = 0; j < n; j++)
                 {
-                    double d = reconstructed[r * n + j] - rows[r * n + j];
+                    double d = (reconstructed[r * n + j] - rows[r * n + j]) / unit;
                     err += d * d;
                 }
 
-                if (err < bestError[r])
+                // The first clip is always recorded, so a row is never left as the untouched zero row.
+                if (err < bestError[r] || double.IsPositiveInfinity(bestError[r]))
                 {
                     bestError[r] = err;
                     bestScale[r] = rowScales[r];
@@ -566,14 +572,19 @@ internal static class TransformQuantizationHelper
     /// </summary>
     internal static double OutputLoss(double[] teacher, double[] student, int topK)
     {
-        if (topK > 0 && teacher.Length >= 2 && student.Length == teacher.Length)
+        // A student that drops (or adds) predictions is not comparable: NaN marks the candidate for rejection
+        // instead of scoring only the shared prefix (an empty output would otherwise score a perfect 0).
+        if (teacher.Length == 0 || student.Length != teacher.Length)
+        {
+            return double.NaN;
+        }
+
+        if (topK > 0 && teacher.Length >= 2)
         {
             return KlTop(teacher, student, topK);
         }
 
-        int n = Math.Min(teacher.Length, student.Length);
-        if (n == 0) return 0;
-        return SquaredError(teacher, student) / n;
+        return SquaredError(teacher, student) / teacher.Length;
     }
 }
 

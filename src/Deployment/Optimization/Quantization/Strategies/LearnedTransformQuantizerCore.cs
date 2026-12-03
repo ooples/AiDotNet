@@ -76,7 +76,9 @@ internal sealed class LearnedTransformQuantizerCore<T, TInput, TOutput>
         return parameterizable.WithParameters(quantized);
     }
 
-    internal void Calibrate(IFullModel<T, TInput, TOutput> model, IEnumerable<TInput> calibrationData, int bits)
+    /// <returns><see langword="true"/> when the transform was chosen by output-space loss on calibration samples;
+    /// <see langword="false"/> when no sample could be scored and the weight-error choice was kept instead.</returns>
+    internal bool Calibrate(IFullModel<T, TInput, TOutput> model, IEnumerable<TInput> calibrationData, int bits)
     {
         if (model == null) throw new ArgumentNullException(nameof(model));
         if (calibrationData == null) throw new ArgumentNullException(nameof(calibrationData));
@@ -106,6 +108,11 @@ internal sealed class LearnedTransformQuantizerCore<T, TInput, TOutput>
             }
         }
 
+        if (usable.Count == 0)
+        {
+            return FallBackToWeightError(parameters, bits, "no calibration sample could be scored");
+        }
+
         BlockTransform? best = null;
         double bestLoss = double.PositiveInfinity;
         double bestWeightError = double.PositiveInfinity;
@@ -115,15 +122,20 @@ internal sealed class LearnedTransformQuantizerCore<T, TInput, TOutput>
             var reconstructed = TransformQuantizationHelper.TransformQuantize(rows, rowCount, n, candidate, bits, ClipGrid, out _);
             double weightError = TransformQuantizationHelper.SquaredError(reconstructed, rows);
             double loss = 0;
-            if (usable.Count > 0)
+            var student = parameterizable.WithParameters(TransformQuantizationHelper.FromPadded<T>(reconstructed, parameters.Length));
+            for (int i = 0; i < usable.Count; i++)
             {
-                var student = parameterizable.WithParameters(TransformQuantizationHelper.FromPadded<T>(reconstructed, parameters.Length));
-                for (int i = 0; i < usable.Count; i++)
-                {
-                    var output = TransformQuantizationHelper.FlattenOutput<T, TOutput>(student.Predict(usable[i]));
-                    loss += TransformQuantizationHelper.OutputLoss(teacher[i], output, topK);
-                }
-                loss /= usable.Count;
+                var output = TransformQuantizationHelper.FlattenOutput<T, TOutput>(student.Predict(usable[i]));
+                loss += TransformQuantizationHelper.OutputLoss(teacher[i], output, topK);
+            }
+            loss /= usable.Count;
+
+            // A NaN/Inf loss (nonfinite logits, or an output whose length differs from the teacher's) cannot be
+            // ranked: NaN would make every later comparison false and let the candidate win by default.
+            if (double.IsNaN(loss) || double.IsInfinity(loss))
+            {
+                Warnings.Add("A transform candidate produced a nonfinite or mismatched calibration loss and was skipped.");
+                continue;
             }
 
             bool better = loss < bestLoss - 1e-12 * Math.Max(1.0, Math.Abs(bestLoss))
@@ -136,8 +148,23 @@ internal sealed class LearnedTransformQuantizerCore<T, TInput, TOutput>
             }
         }
 
+        if (best is null)
+        {
+            return FallBackToWeightError(parameters, bits, "every transform candidate produced a nonfinite calibration loss");
+        }
+
         Remember(best, parameters.Length, bits);
         ScaleFactors["calibration_loss"] = bestLoss;
+        return true;
+    }
+
+    // Keeps the weight-only choice but never reports a calibration loss that no output comparison produced.
+    private bool FallBackToWeightError(Vector<T> parameters, int bits, string reason)
+    {
+        Warnings.Add($"Output calibration skipped ({reason}); the transform was selected by weight reconstruction error.");
+        ScaleFactors.Remove("calibration_loss");
+        SelectByWeightError(parameters, bits);
+        return false;
     }
 
     private void SelectByWeightError(Vector<T> parameters, int bits)

@@ -104,8 +104,7 @@ public class FlatQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     /// <inheritdoc/>
     public void Calibrate(IFullModel<T, TInput, TOutput> model, IEnumerable<TInput> calibrationData)
     {
-        _core.Calibrate(model, calibrationData, _config.EffectiveBitWidth);
-        IsCalibrated = true;
+        IsCalibrated = _core.Calibrate(model, calibrationData, _config.EffectiveBitWidth);
     }
 
     /// <inheritdoc/>

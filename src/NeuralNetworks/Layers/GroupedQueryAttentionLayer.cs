@@ -418,12 +418,12 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
                 && (!_useProjectionBias
                     || (WeightsAlreadyAllocated(_queryBias, _numHeads * _headDimension)
                         && WeightsAlreadyAllocated(_keyBias, _numKVHeads * _headDimension)
-                        && WeightsAlreadyAllocated(_valueBias, _numKVHeads * _headDimension)))
-                && (!_useSinkFreeGate
-                    || WeightsAlreadyAllocated(
-                        _sinkFreeGateWeights, _embeddingDimension, _numHeads * _headDimension));
+                        && WeightsAlreadyAllocated(_valueBias, _numKVHeads * _headDimension)));
             if (reboundWeightsAreMaterialized)
             {
+                // The gate is optional: a gate enabled while deferred (or restored projections without a gate tensor)
+                // gets only its own fresh W_theta. The restored Q/K/V/O must never be replaced and re-initialized.
+                AllocateSinkFreeGateWeights();
                 _weightsDeferred = false;
                 return;
             }

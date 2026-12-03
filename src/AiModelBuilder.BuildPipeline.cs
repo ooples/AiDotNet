@@ -815,9 +815,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         finally
         {
-            nnStudent?.EndDistillationTrainingSession();
-            if (lossAdapterSlot is not null) lossAdapterSlot.AuxiliaryObjective = null;
-            multiTokenObjective?.Finish(validatedKd.DiscardAuxiliaryHeadsOnExport);
+            // Detaching the auxiliary heads must happen even when ending the session throws; otherwise the returned
+            // student keeps the extra trainable heads (changing its parameter count and serialization).
+            try
+            {
+                nnStudent?.EndDistillationTrainingSession();
+            }
+            finally
+            {
+                if (lossAdapterSlot is not null) lossAdapterSlot.AuxiliaryObjective = null;
+                multiTokenObjective?.Finish(validatedKd.DiscardAuxiliaryHeadsOnExport);
+            }
         }
     }
 
