@@ -157,6 +157,7 @@ public class AttentionSinkFreeSigmoidGateTests
     }
 
     [Theory]
+    [InlineData(Kind.Attention, false)]
     [InlineData(Kind.Attention, true)]
     [InlineData(Kind.GroupedQuery, true)]
     [InlineData(Kind.GatedDeltaProduct, true)]
@@ -182,13 +183,10 @@ public class AttentionSinkFreeSigmoidGateTests
             grads.TryGetValue(x, out inputGrad);
         }
 
-        // AttentionLayer's own forward does not carry an input gradient on the tape through its Q/K/V path (with
-        // the gate off the input receives none at all), so for it only the gate weights are checked here; the gate's
-        // input path is the shared helper also checked through GroupedQueryAttention and GatedDeltaProduct.
-        bool checkInput = kind != Kind.Attention;
+        // The input gradient covers the Q/K/V path (and, with the gate on, the gate's input path too).
         Assert.NotNull(gateGrad);
-        if (checkInput) Assert.NotNull(inputGrad);
-        if (gateGrad is null) return;
+        Assert.NotNull(inputGrad);
+        if (gateGrad is null || inputGrad is null) return;
 
         double Objective()
         {
@@ -228,7 +226,7 @@ public class AttentionSinkFreeSigmoidGateTests
         }
 
         if (gateOn) Check(gate, gateGrad, "gate weights");
-        if (checkInput && inputGrad is not null) Check(x, inputGrad, "input");
+        Check(x, inputGrad, "input");
     }
 
     [Fact]

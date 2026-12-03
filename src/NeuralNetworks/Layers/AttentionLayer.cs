@@ -570,8 +570,9 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         Tensor<T> attentionOutput;
 
         // Check if we can use the optimized Engine.ScaledDotProductAttention
-        // (only when using default Softmax activation)
-        if (VectorActivation is SoftmaxActivation<T>)
+        // (only when using default Softmax activation). The IActivationFunction constructor stores its
+        // softmax default as the scalar activation, so both slots are checked.
+        if (VectorActivation is SoftmaxActivation<T> || (VectorActivation is null && ScalarActivation is SoftmaxActivation<T>))
         {
             // 2-5. Use Engine.ScaledDotProductAttention for optimized computation
             // Reshape to 4D by adding head dimension: [B, S, A] -> [B, 1, S, A]
@@ -621,17 +622,10 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         else
         {
             // Fallback to manual computation for custom activations
-            // 2. Compute Attention Scores: Q @ K.T (per-batch, Engine.BatchMatMul has issues)
+            // 2. Compute Attention Scores: Q @ K.T, batched on the engine so the tape records it (a per-batch
+            // copy into a rented buffer detached Q, K and V - and through them the input - from the gradient).
             var KT = Engine.TensorPermute(K, new[] { 0, 2, 1 });
-            var attentionScores = TensorAllocator.Rent<T>([batchSize, seqLen, seqLen]);
-            for (int b = 0; b < batchSize; b++)
-            {
-                var qB = Q.GetSliceAlongDimension(b, 0);
-                var ktB = KT.GetSliceAlongDimension(b, 0);
-                var scoresB = Engine.TensorMatMul(qB, ktB);
-                for (int i = 0; i < scoresB.Length; i++)
-                    attentionScores.SetFlat(b * seqLen * seqLen + i, scoresB.GetFlat(i));
-            }
+            var attentionScores = Engine.BatchMatMul(Q, KT);
 
             // 3. Scale
             T scaleValue = NumericalStabilityHelper.SafeDiv(NumOps.One, NumOps.Sqrt(NumOps.FromDouble(_attentionSize)));
@@ -642,16 +636,8 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
             var attnWeights = ApplyActivation(attentionScores);
             SaveForBackward(ref _lastAttentionWeights, attnWeights);
 
-            // 5. Output: Weights @ V (per-batch)
-            attentionOutput = TensorAllocator.Rent<T>([batchSize, seqLen, _attentionSize]);
-            for (int b = 0; b < batchSize; b++)
-            {
-                var wB = attnWeights.GetSliceAlongDimension(b, 0);
-                var vB = V.GetSliceAlongDimension(b, 0);
-                var outB = Engine.TensorMatMul(wB, vB);
-                for (int i = 0; i < outB.Length; i++)
-                    attentionOutput.SetFlat(b * seqLen * _attentionSize + i, outB.GetFlat(i));
-            }
+            // 5. Output: Weights @ V
+            attentionOutput = Engine.BatchMatMul(attnWeights, V);
         }
 
         attentionOutput = ApplySinkFreeGate(attentionOutput, inputFlat, batchSize, seqLen);

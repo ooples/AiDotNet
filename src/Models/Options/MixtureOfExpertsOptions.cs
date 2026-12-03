@@ -278,10 +278,13 @@ public class MixtureOfExpertsOptions<T> : ModelHyperparameterOptions
     /// to be chosen and an underloaded one more likely.
     /// </para>
     /// <para>
-    /// When this is on, the auxiliary load-balancing loss is switched off even if <see cref="UseLoadBalancing"/> is
-    /// true: the point of the method is that balancing no longer competes with the task loss for gradient. (The
-    /// paper additionally keeps an extremely small sequence-wise balance loss; that complementary term is not
-    /// applied here.)
+    /// When this is on, the Switch-style auxiliary load-balancing loss (<see cref="UseLoadBalancing"/>,
+    /// <see cref="LoadBalancingWeight"/>) is replaced by the paper's complementary sequence-wise balance loss
+    /// (Eqs. 17-20), <c>α · Σ_i f_i · P_i</c> per sequence, with the paper's extremely small α = 0.0001 (Section 4.2),
+    /// so balancing barely competes with the task loss for gradient while no single sequence collapses onto a few
+    /// experts. It is added to the training objective on both the in-memory and streaming training paths. For a
+    /// [batch, sequence, features] input each sequence is balanced separately; a [batch, features] input is treated
+    /// as one sequence. α can be changed per layer through <c>MixtureOfExpertsLayer.AuxiliaryLossWeight</c>.
     /// </para>
     /// <para>
     /// The bias is not trained by the optimizer, but it does change which experts run at inference, so it is saved

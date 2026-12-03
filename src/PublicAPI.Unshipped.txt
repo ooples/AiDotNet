@@ -27268,3 +27268,4 @@ override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.UpdateSolution(Ai
 static AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.CreateForFunction(AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>!
 virtual AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 virtual AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.Enums.OptimizerType.Muon = 53 -> AiDotNet.Enums.OptimizerType

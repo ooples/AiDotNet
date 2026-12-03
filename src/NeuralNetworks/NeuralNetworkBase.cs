@@ -5861,10 +5861,27 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             selectedParameters,
             Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
 
-        return Training.TapeTrainingStep<T>
+        var layerOwned = Training.TapeTrainingStep<T>
             .CollectParameters(Layers, _layerStructureVersion)
             .Where(selectedSet.Contains)
-            .ToArray();
+            .ToList();
+
+        // Attached auxiliary training heads (multi-token prediction modules) are optimizer-owned layers like those in
+        // Layers: their tensors go to the configured optimizer's step (so it keeps state such as Adam moments for them)
+        // and into gradient clipping, not to the plain-SGD extras update.
+        if (_auxiliaryTrainingHeads is { Count: > 0 } heads)
+        {
+            var seen = new HashSet<Tensor<T>>(layerOwned, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+            var headParameters = new List<Tensor<T>>();
+            foreach (var head in heads)
+                Training.TapeTrainingStep<T>.CollectLayerParameters(head, headParameters, seen, materializedOnly: true);
+            foreach (var parameter in headParameters)
+            {
+                if (selectedSet.Contains(parameter)) layerOwned.Add(parameter);
+            }
+        }
+
+        return layerOwned;
     }
 
     /// <summary>Runs reverse-mode autodiff and atomically publishes parameter gradients.</summary>
@@ -17607,7 +17624,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // re-tests the threshold from scratch.
         bool optimizerRequiresFlatBuffer =
             resolvedOptimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { RequiresFlatParameterBuffer: true };
+        // Attached auxiliary heads are stepped by the optimizer but are not views of the flat buffer (it covers Layers
+        // only), so the step runs without the buffer while they are attached.
         if (!optimizerRequiresFlatBuffer
+            || _auxiliaryTrainingHeads is { Count: > 0 }
             || _distributedCoordinator is not null
             || IsWeightStreamingActive
             || (_skipParameterBuffer && _skipParameterBufferVersion == _layerStructureVersion))
@@ -24623,7 +24643,17 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             stream.Position = 0;
             using var reader = new System.IO.BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
             destination.Deserialize(reader);
-            return stream.Position == stream.Length;
+            if (stream.Position != stream.Length) return false;
+
+            // Layer persistence restores shapes, buffers and parameter values; constructor values were
+            // compared above. Configuration a layer takes AFTER construction (a flag that switches an
+            // existing gate's activation, a causal mask, a positional-encoding mode) is neither: it lives
+            // only in the layer's metadata, so an in-place restore silently kept the destination's
+            // setting while adopting the source's weights. Compare the full metadata now that the
+            // runtime-resolved state has been copied across, and refuse the reuse on any difference;
+            // every caller then keeps (or rebuilds) a layer constructed from the source's metadata,
+            // which the fresh deserialization and clone paths already configure completely.
+            return HasEquivalentLayerMetadata(source, destination);
         }
         catch (Exception ex) when (ex is ArgumentException
                                    or InvalidDataException
@@ -24640,6 +24670,57 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
             return false;
         }
+    }
+
+    /// <summary>
+    /// Whether two layers report identical persisted metadata, which covers post-construction
+    /// configuration that neither the construction manifest nor the parameter payload carries.
+    /// </summary>
+    private static bool HasEquivalentLayerMetadata(LayerBase<T> source, LayerBase<T> destination)
+    {
+        Dictionary<string, string> sourceMetadata;
+        Dictionary<string, string> destinationMetadata;
+        try
+        {
+            sourceMetadata = source.GetMetadata();
+            destinationMetadata = destination.GetMetadata();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            // A layer that cannot describe itself offers no metadata to disagree on.
+            return true;
+        }
+
+        if (sourceMetadata.Count != destinationMetadata.Count) return LogMetadataMismatch(source, sourceMetadata, destinationMetadata);
+        foreach (var pair in sourceMetadata)
+        {
+            if (!destinationMetadata.TryGetValue(pair.Key, out var value)
+                || !string.Equals(pair.Value, value, StringComparison.Ordinal))
+            {
+                return LogMetadataMismatch(source, sourceMetadata, destinationMetadata);
+            }
+        }
+
+        return true;
+    }
+
+    private static bool LogMetadataMismatch(
+        LayerBase<T> source,
+        Dictionary<string, string> sourceMetadata,
+        Dictionary<string, string> destinationMetadata)
+    {
+        if (IsCloneRejectionTracingEnabled())
+        {
+            static string Describe(Dictionary<string, string> metadata)
+                => string.Join(", ", metadata.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                    .Select(pair => pair.Key + "=" + pair.Value));
+
+            throw new InvalidOperationException(
+                $"Cannot restore {source.GetType().Name} in place because its post-construction configuration differs. " +
+                $"Source: [{Describe(sourceMetadata)}]. Destination: [{Describe(destinationMetadata)}].");
+        }
+
+        return false;
     }
 
     private static bool IsCloneRejectionTracingEnabled()

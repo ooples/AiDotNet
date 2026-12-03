@@ -227,8 +227,12 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
         return x;
     }
 
-    private static async Task<(NeuralNetwork<float> Student, Tensor<float> Prediction, int OwnParameters)> DistillWithMtp(
+    private static Task<(NeuralNetwork<float> Student, Tensor<float> Prediction, int OwnParameters)> DistillWithMtp(
         int lookahead, bool discard, bool streaming)
+        => DistillWithMtp(lookahead, discard, streaming, _ => { });
+
+    private static async Task<(NeuralNetwork<float> Student, Tensor<float> Prediction, int OwnParameters)> DistillWithMtp(
+        int lookahead, bool discard, bool streaming, Action<AdamWOptimizer<float, Tensor<float>, Tensor<float>>> inspectOptimizer)
     {
         var x = Tokens();
         var y = new Tensor<float>(new[] { Sequences, Sequence, Vocab });
@@ -244,9 +248,10 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
         kd.MultiTokenLossWeight = 0.3;
         kd.DiscardAuxiliaryHeadsOnExport = discard;
 
+        var optimizer = Optimizer(student);
         var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(student)
-            .ConfigureOptimizer(Optimizer(student))
+            .ConfigureOptimizer(optimizer)
             .ConfigureCompilation(CompilationOptions.Eager)
             .ConfigureKnowledgeDistillation(kd);
         if (streaming)
@@ -272,6 +277,7 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
 
         Assert.NotEmpty(losses);
         Assert.All(losses, l => Assert.True(float.IsFinite(l), $"loss {l}"));
+        inspectOptimizer(optimizer);
         return (student, student.Predict(x), ownParameters);
     }
 
@@ -319,6 +325,41 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
             // The heads never take part in the main model's inference.
             student.DetachAuxiliaryTrainingHeads();
             Assert.Equal(prediction.ToArray(), student.Predict(Tokens()).ToArray());
+        }
+        finally { AiDotNetEngine.Current = previous; }
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Kept_multi_token_heads_are_stepped_by_the_configured_optimizer(bool streaming)
+    {
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            System.Collections.Concurrent.ConcurrentDictionary<Tensor<float>, Tensor<float>>? firstMoments = null;
+            var (student, _, _) = await DistillWithMtp(lookahead: 2, discard: false, streaming, optimizer =>
+                firstMoments = typeof(AdamWOptimizer<float, Tensor<float>, Tensor<float>>)
+                    .GetField("_tapeM", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    ?.GetValue(optimizer) as System.Collections.Concurrent.ConcurrentDictionary<Tensor<float>, Tensor<float>>);
+
+            Assert.NotNull(firstMoments);
+            var heads = student.AttachedAuxiliaryTrainingHeads.OfType<MultiTokenPredictionHeadLayer<float>>().ToList();
+            Assert.Equal(2, heads.Count);
+            var headTensors = heads
+                .SelectMany(h => h.GetSubLayers())
+                .OfType<LayerBase<float>>()
+                .SelectMany(sub => sub.GetTrainableParameters())
+                .Where(t => t.Length > 0)
+                .ToList();
+            Assert.NotEmpty(headTensors);
+
+            // AdamW keeps a first moment for every head tensor, so the heads took AdamW steps rather than plain SGD.
+            foreach (var tensor in headTensors)
+            {
+                Assert.True(firstMoments is not null && firstMoments.ContainsKey(tensor), "a kept head tensor has no AdamW state");
+            }
         }
         finally { AiDotNetEngine.Current = previous; }
     }

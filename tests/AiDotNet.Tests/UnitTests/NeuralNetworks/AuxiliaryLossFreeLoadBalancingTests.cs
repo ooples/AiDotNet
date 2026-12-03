@@ -8,6 +8,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -199,7 +200,7 @@ public class AuxiliaryLossFreeLoadBalancingTests
     }
 
     [Fact]
-    public void Configure_AddsTheBiasToTheParameterVector_AndTurnsOffTheAuxiliaryLoss()
+    public void Configure_AddsTheBiasToTheParameterVector_AndSwitchesToTheSequenceWiseLoss()
     {
         const int numExperts = 4;
         var experts = Enumerable.Range(0, numExperts)
@@ -216,7 +217,8 @@ public class AuxiliaryLossFreeLoadBalancingTests
         layer.ConfigureAuxiliaryLossFreeLoadBalancing(0.002);
 
         Assert.True(layer.UsesAuxiliaryLossFreeLoadBalancing);
-        Assert.False(layer.UseAuxiliaryLoss);
+        Assert.True(layer.UseAuxiliaryLoss);
+        Assert.Equal(AuxiliaryLossFreeLoadBalancer.DefaultSequenceBalanceWeight, layer.AuxiliaryLossWeight, 12);
         Assert.Equal(before + numExperts, layer.ParameterCount);
         Assert.Equal(layer.ParameterCount, layer.GetParameters().Length);
         Assert.Equal(0.002, double.Parse(layer.GetMetadata()["RouterBiasUpdateRate"], CultureInfo.InvariantCulture));
@@ -246,6 +248,104 @@ public class AuxiliaryLossFreeLoadBalancingTests
         if (cloneBias is null) return;
         Assert.Equal(trained, Enumerable.Range(0, numExperts).Select(cloneBias.GetFlat).ToArray());
         Assert.Equal(layer.ParameterCount, clone.ParameterCount);
+    }
+
+    private static Tensor<double> HandAffinities() => new(new double[]
+    {
+        0.5, 0.3, 0.2,
+        0.1, 0.6, 0.3,
+        0.2, 0.2, 0.6,
+        0.7, 0.2, 0.1,
+    }, new[] { 4, 3 });
+
+    private static Tensor<double> HandMask() => new(new double[]
+    {
+        1, 0, 0,
+        0, 1, 0,
+        0, 0, 1,
+        1, 0, 0,
+    }, new[] { 4, 3 });
+
+    [Fact]
+    public void SequenceBalanceLoss_MatchesTheHandComputation()
+    {
+        // Two sequences of T = 2 tokens, N_r = 3 experts, K_r = 1, so f_i = 3 / (1 * 2) * count_i.
+        // Sequence 0: f = 1.5 * [1, 1, 0], P = [0.3, 0.45, 0.25]  ->  1.5 * 0.75 = 1.125
+        // Sequence 1: f = 1.5 * [1, 0, 1], P = [0.45, 0.2, 0.35]  ->  1.5 * 0.80 = 1.2
+        var loss = AuxiliaryLossFreeLoadBalancer.SequenceBalanceLoss(Engine, HandAffinities(), HandMask(), numSequences: 2, topK: 1);
+        Assert.Equal(new[] { 1 }, loss.Shape.ToArray());
+        Assert.Equal((1.125 + 1.2) / 2, loss.GetFlat(0), 12);
+
+        // One sequence of four tokens: f = 3/4 * [2, 1, 1], P = [0.375, 0.325, 0.3].
+        var whole = AuxiliaryLossFreeLoadBalancer.SequenceBalanceLoss(Engine, HandAffinities(), HandMask(), numSequences: 1, topK: 1);
+        Assert.Equal(0.75 * (2 * 0.375 + 0.325 + 0.3), whole.GetFlat(0), 12);
+    }
+
+    [Fact]
+    public void SequenceBalanceLoss_GradientReachesTheAffinitiesOnly()
+    {
+        var affinities = HandAffinities();
+        var mask = HandMask();
+        Tensor<double>? gradient;
+        using (var tape = new GradientTape<double>())
+        {
+            var loss = AuxiliaryLossFreeLoadBalancer.SequenceBalanceLoss(Engine, affinities, mask, numSequences: 2, topK: 1);
+            var grads = tape.ComputeGradients(loss, new[] { affinities });
+            grads.TryGetValue(affinities, out gradient);
+        }
+
+        Assert.NotNull(gradient);
+        if (gradient is null) return;
+        // dL/ds'_{t,i} = f_i / (T * S) for the token's own sequence.
+        var expected = new[]
+        {
+            0.375, 0.375, 0.0,
+            0.375, 0.375, 0.0,
+            0.375, 0.0, 0.375,
+            0.375, 0.0, 0.375,
+        };
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], gradient.GetFlat(i), 12);
+    }
+
+    [Fact]
+    public void Layer_SequenceBalanceLoss_IsWeighted_ReachesTheRouter_AndIsTakenOnce()
+    {
+        const int numExperts = 4;
+        var (layer, router, _) = CreateMoe(numExperts, topK: 2, seed: 37);
+        layer.ConfigureAuxiliaryLossFreeLoadBalancing(0.001);
+        layer.SetTrainingMode(true);
+        var x = RandomTensor(new[] { 2, 5, InputSize }, 41); // two sequences of five tokens
+        _ = layer.Forward(x);
+        var routerWeights = router.GetTrainableParameters();
+        Assert.NotEmpty(routerWeights);
+
+        Tensor<double>? term;
+        double gradientMass = 0;
+        using (var tape = new GradientTape<double>())
+        {
+            _ = layer.Forward(x);
+            term = layer.TakeSequenceBalanceLoss();
+            Assert.NotNull(term);
+            if (term is null) return;
+            var grads = tape.ComputeGradients(term, routerWeights.ToArray());
+            foreach (var weight in routerWeights)
+            {
+                if (!grads.TryGetValue(weight, out var g) || g is null) continue;
+                for (int i = 0; i < g.Length; i++) gradientMass += Math.Abs(g.GetFlat(i));
+            }
+        }
+
+        Assert.Null(layer.TakeSequenceBalanceLoss());
+        double unweighted = layer.ComputeAuxiliaryLoss();
+        Assert.True(unweighted > 0 && !double.IsNaN(unweighted));
+        Assert.Equal(AuxiliaryLossFreeLoadBalancer.DefaultSequenceBalanceWeight * unweighted, term.GetFlat(0), 12);
+
+        Assert.True(gradientMass > 0, "The sequence-wise balance loss sent no gradient to the router.");
+
+        // Inference produces no term.
+        layer.SetTrainingMode(false);
+        _ = layer.Forward(x);
+        Assert.Null(layer.TakeSequenceBalanceLoss());
     }
 
     [Theory]

@@ -15,8 +15,8 @@ public abstract partial class NeuralNetworkBase<T>
     /// <summary>
     /// The training-only auxiliary heads (for example multi-token prediction modules) attached by knowledge
     /// distillation. They are model-owned trainable layers outside <see cref="Layers"/>: their parameters receive
-    /// gradients and updates on every tape step and are part of the parameter vector while attached, but they never take
-    /// part in <c>Predict</c>.
+    /// gradients on every tape step, are stepped by the configured optimizer (with its state, such as Adam moments)
+    /// and are part of the parameter vector while attached, but they never take part in <c>Predict</c>.
     /// </summary>
     internal IReadOnlyList<LayerBase<T>?> AttachedAuxiliaryTrainingHeads
         => (IReadOnlyList<LayerBase<T>?>?)_auxiliaryTrainingHeads ?? Array.Empty<LayerBase<T>?>();

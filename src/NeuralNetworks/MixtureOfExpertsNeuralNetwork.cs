@@ -281,6 +281,24 @@ public partial class MixtureOfExpertsNeuralNetwork<T> : VectorModelLayoutBase<T>
         }
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Under <see cref="MixtureOfExpertsOptions{T}.UseAuxiliaryLossFreeLoadBalancing"/> each mixture-of-experts layer
+    /// produces DeepSeek-V3's complementary sequence-wise balance loss during the training forward; their sum is
+    /// added to the training objective here, on every tape-loss path (in-memory and streaming).
+    /// </remarks>
+    protected override Tensor<T>? ConsumeAuxiliaryTapeLoss()
+    {
+        Tensor<T>? total = null;
+        foreach (var layer in Layers)
+        {
+            if (layer is not MixtureOfExpertsLayer<T> moe || moe.TakeSequenceBalanceLoss() is not { } term) continue;
+            total = total is null ? term : Engine.TensorAdd(total, term);
+        }
+
+        return total;
+    }
+
     /// <summary>
     /// Accepts one sample shaped like the architecture's input, or a batch of them with a leading batch axis
     /// (the MoE layer routes each row of a [batch, features] input independently).

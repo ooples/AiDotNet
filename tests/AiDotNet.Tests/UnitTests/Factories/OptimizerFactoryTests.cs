@@ -225,4 +225,12 @@ public class OptimizerFactoryTests
     {
         public DerivedAdamOptimizer() : base(null) { }
     }
+
+    [Fact]
+    public void Muon_IsCreatedByTheFactoryAndRoundTripsItsType()
+    {
+        var optimizer = OptimizerFactory<float, Tensor<float>, Tensor<float>>.CreateOptimizer(OptimizerType.Muon);
+        Assert.IsType<MuonOptimizer<float, Tensor<float>, Tensor<float>>>(optimizer);
+        Assert.Equal(OptimizerType.Muon, OptimizerFactory<float, Tensor<float>, Tensor<float>>.GetOptimizerType(optimizer));
+    }
 }

@@ -299,12 +299,13 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
     }
 
     [Fact]
-    public void MoeNetwork_Options_ConfigureTheRoutingBiasAndReplaceTheAuxiliaryLoss()
+    public void MoeNetwork_Options_ConfigureTheRoutingBiasAndTheSequenceWiseLoss()
     {
         using var model = CreateMoe(MoeOptions());
         var moe = MoeLayerOf(model);
         Assert.True(moe.UsesAuxiliaryLossFreeLoadBalancing);
-        Assert.False(moe.UseAuxiliaryLoss);
+        Assert.True(moe.UseAuxiliaryLoss); // the sequence-wise balance loss replaces the Switch-style one
+        Assert.Equal(1e-4f, moe.AuxiliaryLossWeight, 6);
         Assert.Equal(0.01, moe.RouterBiasUpdateRate);
         Assert.All(BiasOf(moe), v => Assert.Equal(0f, v));
 

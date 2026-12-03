@@ -427,10 +427,36 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
     internal double RouterBiasUpdateRate => _routerBiasUpdateRate;
 
     /// <summary>
+    /// The unweighted sequence-wise balance loss of the latest training forward under auxiliary-loss-free
+    /// balancing (tape-connected), kept for <see cref="ComputeAuxiliaryLoss"/> and the diagnostics.
+    /// </summary>
+    [Scratch]
+    [KeepsActivation("Read after the forward by ComputeAuxiliaryLoss and the diagnostics.")]
+    private Tensor<T>? _lastSequenceBalanceLoss;
+
+    /// <summary>The weighted sequence-wise balance term not yet handed to the training objective.</summary>
+    [Scratch]
+    [KeepsActivation("Handed to the training objective after the forward by the network's auxiliary tape loss.")]
+    private Tensor<T>? _pendingSequenceBalanceLoss;
+
+    /// <summary>
+    /// Returns the weighted sequence-wise balance loss (α · L_Bal, a tape-connected [1] tensor) produced by the
+    /// latest training forward, and clears it so it is added to exactly one objective; null when there is none.
+    /// </summary>
+    internal Tensor<T>? TakeSequenceBalanceLoss()
+    {
+        var term = _pendingSequenceBalanceLoss;
+        _pendingSequenceBalanceLoss = null;
+        return term;
+    }
+
+    /// <summary>
     /// Switches this layer to auxiliary-loss-free load balancing (DeepSeek-V3, arXiv:2412.19437, Section 2.1.2):
     /// a zero-initialized per-expert routing bias used only for top-K selection and moved by
-    /// <c>updateRate · sign(meanLoad − load_i)</c> after each training-mode forward. The auxiliary
-    /// load-balancing loss is turned off, since balancing no longer goes through the loss.
+    /// <c>updateRate · sign(meanLoad − load_i)</c> after each training-mode forward. The Switch-style auxiliary
+    /// load-balancing loss is replaced by the paper's complementary sequence-wise balance loss with
+    /// <see cref="AuxiliaryLossWeight"/> set to α = <see cref="AuxiliaryLossFreeLoadBalancer.DefaultSequenceBalanceWeight"/>
+    /// (it can be changed afterwards through <see cref="AuxiliaryLossWeight"/>).
     /// </summary>
     /// <param name="updateRate">The bias update speed γ; finite and non-negative.</param>
     /// <remarks>
@@ -442,8 +468,11 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
             throw new ArgumentOutOfRangeException(nameof(updateRate), updateRate,
                 "The routing-bias update rate must be finite and non-negative.");
 
+        bool firstConfiguration = _routerBias is null;
         _routerBiasUpdateRate = updateRate;
-        _useAuxiliaryLoss = false;
+        _useAuxiliaryLoss = true;
+        if (firstConfiguration)
+            _auxiliaryLossWeight = NumOps.FromDouble(AuxiliaryLossFreeLoadBalancer.DefaultSequenceBalanceWeight);
         if (_routerBias is not null && _routerBias.Length == _experts.Count) return;
 
         var bias = new Tensor<T>(new[] { _experts.Count });
@@ -790,7 +819,25 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         // Step 3: Apply Top-K selection if enabled
         if (_topK > 0)
         {
+            var affinities = routingWeights;
             (routingWeights, _lastTopKIndices) = ApplyTopKCore(routingWeights, _topK, useDevicePredicatedRouting);
+
+            // DeepSeek-V3's complementary sequence-wise balance loss, from the normalized (pre-top-K) affinities
+            // and this step's selection; it reaches the objective through TakeSequenceBalanceLoss.
+            if (_routerBias is not null && _lastTopKMask is not null && IsTrainingMode && _useAuxiliaryLoss)
+            {
+                int sequences = 1;
+                if (_originalInputShape is { Length: >= 3 } shape && shape[shape.Length - 2] > 0
+                    && batchSize % shape[shape.Length - 2] == 0)
+                {
+                    sequences = batchSize / shape[shape.Length - 2];
+                }
+
+                var balance = AuxiliaryLossFreeLoadBalancer.SequenceBalanceLoss(
+                    Engine, affinities, _lastTopKMask, sequences, _topK);
+                _lastSequenceBalanceLoss = balance;
+                _pendingSequenceBalanceLoss = Engine.TensorMultiplyScalar(balance, _auxiliaryLossWeight);
+            }
 
             // Auxiliary-loss-free balancing: move the routing bias against this step's load. A forward that is not
             // a training step (a compiled step's sizing or replay probe) must not advance it.
@@ -966,6 +1013,8 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         _lastTopKIndices = null;
         _lastTopKMask = null;
         _originalInputShape = null;
+        _lastSequenceBalanceLoss = null;
+        _pendingSequenceBalanceLoss = null;
 
         // Reset router state
         _router.ResetState();
@@ -1086,6 +1135,13 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         if (!_useAuxiliaryLoss)
         {
             return NumOps.Zero;
+        }
+
+        // Under auxiliary-loss-free balancing the auxiliary loss is DeepSeek-V3's sequence-wise balance loss
+        // (unweighted, like the Switch-style value below), computed by the last training forward.
+        if (_routerBias is not null)
+        {
+            return _lastSequenceBalanceLoss is { Length: 1 } last ? last.GetFlat(0) : NumOps.Zero;
         }
 
         if (_lastRoutingWeights == null || _lastInput == null)

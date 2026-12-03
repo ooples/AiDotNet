@@ -4750,6 +4750,15 @@ public static class DeserializationHelper
             RestoreEmbeddingConfiguration(embedding, additionalParams);
         }
 
+        // Auxiliary-loss-free balancing is switched on after construction and carries its own update rate. The
+        // generated factory path rebuilt the layer without it, so the routing-bias slot came back (through the
+        // parameter layout) at the default rate rather than the saved one.
+        if (layer is MixtureOfExpertsLayer<T> mixture
+            && TryGetDouble(additionalParams, "RouterBiasUpdateRate") is double routerBiasRate)
+        {
+            mixture.ConfigureAuxiliaryLossFreeLoadBalancing(routerBiasRate);
+        }
+
         if (layer is MultiHeadAttentionLayer<T> attention)
         {
             RestoreMultiHeadAttentionConfiguration(attention, additionalParams);

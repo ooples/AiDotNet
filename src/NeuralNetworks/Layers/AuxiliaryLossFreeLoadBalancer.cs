@@ -27,6 +27,64 @@ internal static class AuxiliaryLossFreeLoadBalancer
     internal const double DefaultUpdateRate = 0.001;
 
     /// <summary>
+    /// The default coefficient α of the complementary sequence-wise balance loss. DeepSeek-V3 (Section 2.1.2) only
+    /// states that α is "an extremely small value"; its reported setting is 0.0001 (Section 4.2), used here.
+    /// </summary>
+    internal const double DefaultSequenceBalanceWeight = 0.0001;
+
+    /// <summary>
+    /// The complementary sequence-wise balance loss of DeepSeek-V3 (Section 2.1.2, Eqs. 17-20), without its
+    /// coefficient α, averaged over the sequences of the batch:
+    /// <code>
+    ///   per sequence:  Σ_i f_i · P_i,   f_i = N_r / (K_r · T) · Σ_t 1(expert i ∈ top-K of token t),
+    ///                                   P_i = (1/T) · Σ_t s'_{i,t}
+    /// </code>
+    /// where s'_{i,t} are the normalized routing affinities (each token's row sums to 1). The top-K indicator is
+    /// a constant; the gradient flows to the router through P.
+    /// </summary>
+    /// <param name="engine">The engine.</param>
+    /// <param name="affinities">Normalized affinities s', [numSequences · T, N_r], tape-connected.</param>
+    /// <param name="selectionMask">1 where a token was routed to an expert, else 0, [numSequences · T, N_r].</param>
+    /// <param name="numSequences">How many equal-length sequences the rows are, consecutive and in order.</param>
+    /// <param name="topK">K_r, the experts selected per token.</param>
+    /// <returns>A tape-connected [1] tensor.</returns>
+    internal static Tensor<T> SequenceBalanceLoss<T>(
+        IEngine engine, Tensor<T> affinities, Tensor<T> selectionMask, int numSequences, int topK)
+    {
+        if (engine is null) throw new ArgumentNullException(nameof(engine));
+        if (affinities is null) throw new ArgumentNullException(nameof(affinities));
+        if (selectionMask is null) throw new ArgumentNullException(nameof(selectionMask));
+        if (affinities.Rank != 2 || selectionMask.Rank != 2
+            || affinities.Shape[0] != selectionMask.Shape[0] || affinities.Shape[1] != selectionMask.Shape[1])
+        {
+            throw new ArgumentException("Affinities and selection mask must both be [tokens, experts] of the same shape.");
+        }
+
+        int rows = affinities.Shape[0];
+        int experts = affinities.Shape[1];
+        if (numSequences <= 0 || rows % numSequences != 0)
+            throw new ArgumentOutOfRangeException(nameof(numSequences), numSequences, $"{rows} tokens do not split into that many sequences.");
+        if (topK <= 0 || topK > experts)
+            throw new ArgumentOutOfRangeException(nameof(topK), topK, "TopK must be between 1 and the number of experts.");
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int tokens = rows / numSequences;
+        Tensor<T> frequency;
+        using (new NoGradScope<T>())
+        {
+            var counts = engine.ReduceSum(
+                engine.Reshape(selectionMask, new[] { numSequences, tokens, experts }), new[] { 1 }, keepDims: false);
+            frequency = engine.TensorMultiplyScalar(counts, numOps.FromDouble((double)experts / ((double)topK * tokens)));
+        }
+
+        var probability = engine.TensorMultiplyScalar(
+            engine.ReduceSum(engine.Reshape(affinities, new[] { numSequences, tokens, experts }), new[] { 1 }, keepDims: false),
+            numOps.FromDouble(1.0 / tokens));
+        var total = engine.ReduceSum(engine.TensorMultiply(frequency, probability), new[] { 0, 1 }, keepDims: true);
+        return engine.Reshape(engine.TensorMultiplyScalar(total, numOps.FromDouble(1.0 / numSequences)), new[] { 1 });
+    }
+
+    /// <summary>
     /// Returns the scores used only to choose experts: <c>affinity + bias</c>, broadcast over the batch.
     /// </summary>
     /// <param name="engine">The engine.</param>
