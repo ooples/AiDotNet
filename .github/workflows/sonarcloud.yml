@@ -392,22 +392,35 @@ jobs:
         # safe to expose. No-ops when the secrets/vars are unset (embed is Condition="Exists(...)"), so a
         # build without them simply ships no embedded key/CRL (offline aidn2 verification unavailable).
         shell: bash
+        # THROUGH env, NOT INLINE. Expanding the expression inside the double-quoted printf argument let the JSON's
+        # own quotes end the shell string, so the file became {keys:[{kty:OKP,...}]} and every license
+        # test that parsed the embedded manifest failed with "Unexpected character ... O".
+        env:
+          LICENSE_PUBLIC_KEY_JSON: ${{ vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON_TEST || vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON || secrets.AIDOTNET_LICENSE_PUBLIC_KEY_JSON }}
+          LICENSE_REVOCATION_JSON: ${{ vars.AIDOTNET_LICENSE_REVOCATION_JSON || secrets.AIDOTNET_LICENSE_REVOCATION_JSON }}
         run: |
           mkdir -p src/BuildKey
           # Prefer the TEST-only key set (prod + ci-2026a) so this CI build embeds the CI public key and can
           # verify the offline aidn2 CI token in AIDOTNET_LICENSE_KEY on the real verification path. The CI key
           # is intentionally NOT in AIDOTNET_LICENSE_PUBLIC_KEY_JSON (used by release-please.yml), so published
           # NuGets trust ONLY the production key. Falls back to the prod var / committed file.
-          if [ -n "${{ vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON_TEST || vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON || secrets.AIDOTNET_LICENSE_PUBLIC_KEY_JSON }}" ]; then
-            printf '%s' "${{ vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON_TEST || vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON || secrets.AIDOTNET_LICENSE_PUBLIC_KEY_JSON }}" > src/BuildKey/LicensePublicKey.json
+          if [ -n "$LICENSE_PUBLIC_KEY_JSON" ]; then
+            printf '%s' "$LICENSE_PUBLIC_KEY_JSON" > src/BuildKey/LicensePublicKey.json
             echo "Injected LicensePublicKey.json ($(wc -c < src/BuildKey/LicensePublicKey.json) bytes)"
           else
             echo "AIDOTNET_LICENSE_PUBLIC_KEY_JSON not set â€” skipping (offline aidn2 verification unavailable in this build)."
           fi
-          if [ -n "${{ vars.AIDOTNET_LICENSE_REVOCATION_JSON || secrets.AIDOTNET_LICENSE_REVOCATION_JSON }}" ]; then
-            printf '%s' "${{ vars.AIDOTNET_LICENSE_REVOCATION_JSON || secrets.AIDOTNET_LICENSE_REVOCATION_JSON }}" > src/BuildKey/LicenseRevocation.json
+          if [ -n "$LICENSE_REVOCATION_JSON" ]; then
+            printf '%s' "$LICENSE_REVOCATION_JSON" > src/BuildKey/LicenseRevocation.json
             echo "Injected LicenseRevocation.json ($(wc -c < src/BuildKey/LicenseRevocation.json) bytes)"
           fi
+          # Refuse a value that is not JSON rather than embed a manifest no build can parse.
+          for f in src/BuildKey/LicensePublicKey.json src/BuildKey/LicenseRevocation.json; do
+            if [ -f "$f" ] && ! python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$f"; then
+              echo "::error::$f is not valid JSON"
+              exit 1
+            fi
+          done
 
       - name: Build source generator first
         run: dotnet build src/AiDotNet.Generators/AiDotNet.Generators.csproj -c Release --no-restore
