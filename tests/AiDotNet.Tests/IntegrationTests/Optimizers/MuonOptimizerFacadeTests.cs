@@ -135,6 +135,29 @@ public class MuonOptimizerFacadeTests
         Assert.True(after < before, $"Muon did not reduce the training MSE: before {before:G6}, after {after:G6}.");
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task BuildAsync_WithWarmupStableDecaySchedule_ReachesTheOptimizer()
+    {
+        var (_, _, sx, sy) = CreateDataset(seed: 17);
+        using var model = CreateMlp(seed: 4);
+        var muon = CreateMuon(epochs: 12);
+        var schedule = new AiDotNet.LearningRateSchedulers.WarmupStableDecayScheduler(
+            baseLearningRate: 0.02, warmupSteps: 2, decayStartStep: 6, decaySteps: 10);
+
+        var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(muon)
+            .ConfigureLearningRateScheduler(schedule)
+            .BuildAsync(sx, sy);
+
+        Assert.Same(schedule, muon.LearningRateScheduler);
+        var pred = result.Predict(sx);
+        for (int i = 0; i < pred.Length; i++) Assert.True(IsFinite(pred.GetFlat(i)));
+        // Past the decay start the schedule lowers the rate the optimizer steps with.
+        Assert.True(muon.GetCurrentLearningRate() < 0.02,
+            $"Expected the decayed rate below the base 0.02, got {muon.GetCurrentLearningRate()}.");
+    }
+
     [Fact]
     public void StreamingResolver_RunsMuonsOwnStepRatherThanAnEightBitSubstitute()
     {

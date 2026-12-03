@@ -1481,6 +1481,11 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CheckpointedAuxiliaryLossTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FrozenSubLayerTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.GroupedQueryAttentionStepTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelLoading.SafetensorsFloatDecodeTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AttentionSinkFreeSigmoidGateTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AuxiliaryLossFreeLoadBalancingTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MultiTokenPredictionHeadLayerTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ParameterReadBeforeTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TrainableParameterCountTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.DistributedTraining.DistributedTapeCoordinatorAgreementTests.|
@@ -1530,6 +1535,11 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.IntegrationTests.ComputerVision.ConcertoPretrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.BatchNormalizationInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.FullyConnectedLayerInvariantTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.EngramConditionalMemoryLayerInvariantTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.EngramConditionalMemoryLayerPackedInvariantTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.RecurrentDepthBlockLayerInvariantTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.ValueResidualLayerInvariantTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.ValueResidualLayerPackedInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.TextToSpeech.BarkModelTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.HuggingFaceIntegrityTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedLoadingTests.|
