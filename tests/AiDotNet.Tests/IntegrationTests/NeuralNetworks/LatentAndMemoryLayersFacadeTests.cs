@@ -92,7 +92,7 @@ public class LatentAndMemoryLayersFacadeTests
         Func<List<ILayer<float>>> layers, int features, Tensor<float> x, Tensor<float> y, bool streaming, double lr, int steps)
     {
         var optimizer = Adam(lr, steps);
-        var model = Network(layers(), features, y.Length / y.Shape[0], optimizer);
+        var model = Network(layers(), features, y.Shape[y.Shape.Length - 1], optimizer);
         double before = Mse(model, x, y);
 
         var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()

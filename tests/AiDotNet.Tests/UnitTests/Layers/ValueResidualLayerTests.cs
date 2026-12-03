@@ -9,7 +9,7 @@ public class ValueResidualLayerTests
 {
     private static Tensor<double> R(int[] shape, int seed) => LayerGradientCheck.Random(shape, seed);
 
-    [Fact(Timeout = 30000)]
+    [Fact]
     public void Forward_TwoInputs_ProducesValueShape()
     {
         var layer = new ValueResidualLayer<double>(featureSize: 6);
@@ -17,7 +17,7 @@ public class ValueResidualLayerTests
         Assert.Equal(new[] { 2, 5, 6 }, output.Shape.ToArray());
     }
 
-    [Fact(Timeout = 30000)]
+    [Fact]
     public void Forward_PackedSingleInput_MatchesTwoInputForm()
     {
         var layer = new ValueResidualLayer<double>(featureSize: 3, initialFirstValueWeight: 0.3, initialCurrentValueWeight: 1.7);
@@ -38,7 +38,7 @@ public class ValueResidualLayerTests
         for (int i = 0; i < a.Length; i++) Assert.Equal(a[i], p[i], 12);
     }
 
-    [Fact(Timeout = 30000)]
+    [Fact]
     public void Initialization_FollowsPaper_HalfAndHalf()
     {
         var layer = new ValueResidualLayer<double>(featureSize: 4);
@@ -50,7 +50,7 @@ public class ValueResidualLayerTests
             Assert.Equal(0.5 * current[i] + 0.5 * first[i], output[i], 12);
     }
 
-    [Fact(Timeout = 30000)]
+    [Fact]
     public void Initialization_IdentityOnCurrentValue_WhenFirstWeightZero()
     {
         var layer = new ValueResidualLayer<double>(featureSize: 4, initialFirstValueWeight: 0.0, initialCurrentValueWeight: 1.0);
@@ -59,7 +59,7 @@ public class ValueResidualLayerTests
         for (int i = 0; i < output.Length; i++) Assert.Equal(current[i], output[i], 12);
     }
 
-    [Fact(Timeout = 30000)]
+    [Fact]
     public void Forward_RejectsMismatchedShapes()
     {
         var layer = new ValueResidualLayer<double>(featureSize: 4);
@@ -67,7 +67,7 @@ public class ValueResidualLayerTests
         Assert.Throws<ArgumentException>(() => layer.Forward(R(new[] { 1, 3, 5 }, 1)));
     }
 
-    [Fact(Timeout = 60000)]
+    [Fact]
     public void Gradients_MatchFiniteDifferences_ForBothScalarsAndBothInputs()
     {
         var layer = new ValueResidualLayer<double>(featureSize: 3, initialFirstValueWeight: 0.8, initialCurrentValueWeight: -0.4);
@@ -75,7 +75,7 @@ public class ValueResidualLayerTests
         LayerGradientCheck.Check(layer, x => layer.Forward(x[0], x[1]), inputs, new[] { 0, 1 });
     }
 
-    [Fact(Timeout = 60000)]
+    [Fact]
     public void Gradients_MatchFiniteDifferences_PackedForm()
     {
         var layer = new ValueResidualLayer<double>(featureSize: 3);

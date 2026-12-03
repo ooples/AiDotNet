@@ -89,7 +89,7 @@ public partial class ValueResidualLayer<T> : LayerBase<T>, IShapeContract
         [LayerState] int featureSize,
         [LayerState] double initialFirstValueWeight = 0.5,
         [LayerState] double initialCurrentValueWeight = 0.5)
-        : base(new[] { 2 * featureSize }, new[] { featureSize })
+        : base(new[] { -1, 2 * featureSize }, new[] { -1, featureSize })
     {
         if (featureSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(featureSize), featureSize, "featureSize must be positive.");

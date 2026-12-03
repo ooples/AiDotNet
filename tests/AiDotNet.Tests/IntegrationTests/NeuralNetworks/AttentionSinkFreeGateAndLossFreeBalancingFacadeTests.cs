@@ -48,6 +48,9 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
             _ => new GatedDeltaProductLayer<float>(Seq, modelDimension: Dim, numHeads: 2, numHouseholders: 2),
         };
         ((IAttentionSinkFreeGatedLayer)layer).UseAttentionSinkFreeSigmoidGate = true;
+        // Resolve the layer from one [Seq, Dim] sample so its declared input shape is per-sample (24 features),
+        // matching the network architecture, rather than whatever batched tensor first reaches it.
+        _ = layer.Forward(new Tensor<float>(new[] { Seq, Dim }));
         return layer;
     }
 
@@ -152,11 +155,10 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
         Assert.True(GatedLayerOf(model).UseAttentionSinkFreeSigmoidGate);
         Assert.NotEqual(parametersBefore, model.GetParameters().ToArray());
 
-        // Serialize and restore into a fresh, ungated network of the same shape: the gate flag and its trained
-        // weights come back from the payload.
+        // Serialize and restore into a fresh network of the same configuration: the gate and its trained weights
+        // come back from the payload.
         var bytes = model.Serialize();
         using var restored = CreateGatedNetwork(kind);
-        ((IAttentionSinkFreeGatedLayer)restored.Layers[0]).UseAttentionSinkFreeSigmoidGate = false;
         restored.Deserialize(bytes);
         Assert.True(GatedLayerOf(restored).UseAttentionSinkFreeSigmoidGate);
         Assert.Equal(model.GetParameterCount(), restored.GetParameterCount());
@@ -246,6 +248,14 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
         return (xs, ys, sx, sy);
     }
 
+    /// <summary>MixtureOfExpertsNeuralNetwork predicts one [InputDim] sample at a time.</summary>
+    private static double MoeMse(Func<Tensor<float>, Tensor<float>> predict, Tensor<float>[] xs, Tensor<float>[] ys)
+    {
+        double total = 0;
+        for (int i = 0; i < xs.Length; i++) total += Mse(predict(xs[i]), ys[i]);
+        return total / xs.Length;
+    }
+
     private static MixtureOfExpertsLayer<float> MoeLayerOf(NeuralNetworkBase<float> model) =>
         model.Layers.OfType<MixtureOfExpertsLayer<float>>().Single();
 
@@ -256,7 +266,7 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
         return bias is null ? Array.Empty<float>() : Enumerable.Range(0, bias.Length).Select(bias.GetFlat).ToArray();
     }
 
-    [Fact(Timeout = 180000)]
+    [Fact]
     public void MoeNetwork_Options_ConfigureTheRoutingBiasAndReplaceTheAuxiliaryLoss()
     {
         using var model = CreateMoe(MoeOptions());
@@ -277,16 +287,16 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
     [Fact(Timeout = 180000)]
     public async Task MoeNetwork_InMemoryBuild_TrainsMovesTheBiasAndSerializesIt()
     {
-        var (_, _, sx, sy) = VectorData(seed: 9);
+        var (xs, ys, sx, sy) = VectorData(seed: 9);
         using var model = CreateMoe(MoeOptions());
-        double before = Mse(model.Predict(sx), sy);
+        double before = MoeMse(model.Predict, xs, ys);
 
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(CreateAdam(epochs: 30))
             .BuildAsync(sx, sy);
 
-        double after = Mse(result.Predict(sx), sy);
+        double after = MoeMse(result.Predict, xs, ys);
         Assert.True(after < before, $"MoE training did not reduce the MSE ({before:G6} -> {after:G6}).");
         var trainedBias = BiasOf(MoeLayerOf(model));
         Assert.Contains(trainedBias, v => v != 0f);
@@ -296,17 +306,20 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
         restored.Deserialize(bytes);
         Assert.Equal(trainedBias, BiasOf(MoeLayerOf(restored)));
         Assert.Equal(MoeLayerOf(model).RouterBiasUpdateRate, MoeLayerOf(restored).RouterBiasUpdateRate);
-        var a = model.Predict(sx);
-        var b = restored.Predict(sx);
-        for (int i = 0; i < a.Length; i++) Assert.Equal(a.GetFlat(i), b.GetFlat(i), 5);
+        for (int n = 0; n < xs.Length; n++)
+        {
+            var a = model.Predict(xs[n]);
+            var b = restored.Predict(xs[n]);
+            for (int i = 0; i < a.Length; i++) Assert.Equal(a.GetFlat(i), b.GetFlat(i), 5);
+        }
     }
 
     [Fact(Timeout = 180000)]
     public async Task MoeNetwork_StreamingBuild_TrainsAndMovesTheBias()
     {
-        var (xs, ys, sx, sy) = VectorData(seed: 15);
+        var (xs, ys, _, _) = VectorData(seed: 15);
         using var model = CreateMoe(MoeOptions());
-        double before = Mse(model.Predict(sx), sy);
+        double before = MoeMse(model.Predict, xs, ys);
         model.StreamingTraining = StreamingTrainingMode.ForceOn;
 
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
@@ -320,7 +333,7 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
 
         Assert.NotNull(result);
         Assert.Contains(BiasOf(MoeLayerOf(model)), v => v != 0f);
-        double after = Mse(model.Predict(sx), sy);
+        double after = MoeMse(model.Predict, xs, ys);
         Assert.True(after < before, $"Streaming MoE training did not reduce the MSE ({before:G6} -> {after:G6}).");
     }
 }

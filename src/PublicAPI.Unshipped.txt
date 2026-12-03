@@ -27077,3 +27077,194 @@ override AiDotNet.DistributedTraining.DDPModel<T, TInput, TOutput>.GatherFullPar
 *REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Deployment.Configuration.QuantizationConfig.PVTuningScaleStepInterval.get -> int
+AiDotNet.Deployment.Configuration.QuantizationConfig.PVTuningScaleStepInterval.set -> void
+AiDotNet.Deployment.Configuration.QuantizationConfig.QATTopKLogitCount.get -> int
+AiDotNet.Deployment.Configuration.QuantizationConfig.QATTopKLogitCount.set -> void
+AiDotNet.Deployment.Configuration.QuantizationConfig.QATTrustClipFactor.get -> double
+AiDotNet.Deployment.Configuration.QuantizationConfig.QATTrustClipFactor.set -> void
+AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>
+AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.BitWidth.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.Calibrate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, System.Collections.Generic.IEnumerable<TInput>! calibrationData) -> void
+AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.CalibrationWarnings.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.FlatQuantQuantizer(AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration? config = null, int numIterations = 30, int blockSize = 64) -> void
+AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.GetScaleFactor(string! layerName) -> double
+AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.GetZeroPoint(string! layerName) -> int
+AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.IsCalibrated.get -> bool
+AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.Mode.get -> AiDotNet.Enums.QuantizationMode
+AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.Quantize(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration! config) -> AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!
+AiDotNet.Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>
+AiDotNet.Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>.BitWidth.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>.Calibrate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, System.Collections.Generic.IEnumerable<TInput>! calibrationData) -> void
+AiDotNet.Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>.CalibrationWarnings.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>.GetScaleFactor(string! layerName) -> double
+AiDotNet.Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>.GetZeroPoint(string! layerName) -> int
+AiDotNet.Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>.IsCalibrated.get -> bool
+AiDotNet.Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>.Mode.get -> AiDotNet.Enums.QuantizationMode
+AiDotNet.Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>.OSTQuantQuantizer(AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration? config = null, int numIterations = 30, int blockSize = 64) -> void
+AiDotNet.Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>.Quantize(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration! config) -> AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!
+AiDotNet.Enums.QATMethod.PVTuning = 5 -> AiDotNet.Enums.QATMethod
+AiDotNet.Enums.QATMethod.QuEST = 6 -> AiDotNet.Enums.QATMethod
+AiDotNet.Enums.QuantizationStrategy.FlatQuant = 8 -> AiDotNet.Enums.QuantizationStrategy
+AiDotNet.Enums.QuantizationStrategy.OSTQuant = 7 -> AiDotNet.Enums.QuantizationStrategy
+AiDotNet.Enums.QuantizationStrategy.QTIPTrellis = 9 -> AiDotNet.Enums.QuantizationStrategy
+AiDotNet.KnowledgeDistillation.Strategies.SpeculativeContrastiveDistillationStrategy<T>
+AiDotNet.KnowledgeDistillation.Strategies.SpeculativeContrastiveDistillationStrategy<T>.AcceptanceTopK.get -> int
+AiDotNet.KnowledgeDistillation.Strategies.SpeculativeContrastiveDistillationStrategy<T>.ReverseWeight.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.SpeculativeContrastiveDistillationStrategy<T>.Skew.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.SpeculativeContrastiveDistillationStrategy<T>.SpeculativeContrastiveDistillationStrategy(double temperature = 1, double alpha = 0, int acceptanceTopK = 25, double skew = 0.1, double reverseWeight = 0.5, int topK = 0) -> void
+AiDotNet.KnowledgeDistillation.Strategies.SpeculativeContrastiveDistillationStrategy<T>.TopK.get -> int
+AiDotNet.KnowledgeDistillation.Strategies.TaidAdaptiveDistillationStrategy<T>
+AiDotNet.KnowledgeDistillation.Strategies.TaidAdaptiveDistillationStrategy<T>.CurrentInterpolation.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.TaidAdaptiveDistillationStrategy<T>.InitialInterpolation.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.TaidAdaptiveDistillationStrategy<T>.MaxInterpolation.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.TaidAdaptiveDistillationStrategy<T>.TaidAdaptiveDistillationStrategy(double temperature = 1, double alpha = 0, double initialInterpolation = 0.4, double maxInterpolation = 1, double interpolationStepRate = 0.0005, double progressMomentum = 0.99, int totalSteps = 0, int topK = 0) -> void
+AiDotNet.KnowledgeDistillation.Strategies.TaidAdaptiveDistillationStrategy<T>.TopK.get -> int
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.DiscardAuxiliaryHeadsOnExport.get -> bool
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.DiscardAuxiliaryHeadsOnExport.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.MultiTokenLookaheadSteps.get -> int
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.MultiTokenLookaheadSteps.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.MultiTokenLossWeight.get -> double
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.MultiTokenLossWeight.set -> void
+AiDotNet.Models.Options.MixtureOfExpertsOptions<T>.RouterBiasUpdateRate.get -> double
+AiDotNet.Models.Options.MixtureOfExpertsOptions<T>.RouterBiasUpdateRate.set -> void
+AiDotNet.Models.Options.MixtureOfExpertsOptions<T>.UseAuxiliaryLossFreeLoadBalancing.get -> bool
+AiDotNet.Models.Options.MixtureOfExpertsOptions<T>.UseAuxiliaryLossFreeLoadBalancing.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.AuxiliaryBeta1.get -> double
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.AuxiliaryBeta1.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.AuxiliaryBeta2.get -> double
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.AuxiliaryBeta2.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.BatchSize.get -> int
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.BatchSize.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Epsilon.get -> double
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Epsilon.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.MaxOrthogonalizedVocabDim.get -> int
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.MaxOrthogonalizedVocabDim.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Momentum.get -> double
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Momentum.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.MuonOptimizerOptions() -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.MuonOptimizerOptions(AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>! other) -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.NewtonSchulzA.get -> double
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.NewtonSchulzA.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.NewtonSchulzB.get -> double
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.NewtonSchulzB.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.NewtonSchulzC.get -> double
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.NewtonSchulzC.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.NewtonSchulzSteps.get -> int
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.NewtonSchulzSteps.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.RmsScaleFactor.get -> double
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.RmsScaleFactor.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.UseNesterov.get -> bool
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.UseNesterov.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Validate() -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.WeightDecay.get -> double
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.WeightDecay.set -> void
+AiDotNet.NeuralNetworks.Layers.AttentionLayer<T>.UseAttentionSinkFreeSigmoidGate.get -> bool
+AiDotNet.NeuralNetworks.Layers.AttentionLayer<T>.UseAttentionSinkFreeSigmoidGate.set -> void
+AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>
+AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.EngramConditionalMemoryLayer(int modelDimension, int tableSize = 4093, int embeddingDimensionPerHead = 16, int headsPerOrder = 2, int maxNgramOrder = 3, int convolutionKernelSize = 4, double rmsEpsilon = 1E-06) -> void
+AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.UseAttentionSinkFreeSigmoidGate.get -> bool
+AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.UseAttentionSinkFreeSigmoidGate.set -> void
+AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>
+AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.MultiTokenPredictionHeadLayer(int modelDimension, int numHeads = 1, int feedForwardDimension = 0, double epsilon = 1E-06) -> void
+AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>
+AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.RecurrentDepthBlockLayer(int modelDimension, int headCount, int feedForwardDimension, int meanIterations = 4, int coreLayerCount = 2, int backpropIterations = 4, double initialStateStandardDeviation = 0.6324555320336759, bool sampleIterationsDuringTraining = true, bool causal = true) -> void
+AiDotNet.NeuralNetworks.Layers.SSM.GatedDeltaProductLayer<T>.UseAttentionSinkFreeSigmoidGate.get -> bool
+AiDotNet.NeuralNetworks.Layers.SSM.GatedDeltaProductLayer<T>.UseAttentionSinkFreeSigmoidGate.set -> void
+AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>
+AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.ValueResidualLayer(int featureSize, double initialFirstValueWeight = 0.5, double initialCurrentValueWeight = 0.5) -> void
+AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>
+AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.MuonOptimizer(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>? model = null, AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>? options = null) -> void
+override AiDotNet.KnowledgeDistillation.Strategies.SpeculativeContrastiveDistillationStrategy<T>.ComputeGradient(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? trueLabelsBatch = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.KnowledgeDistillation.Strategies.SpeculativeContrastiveDistillationStrategy<T>.ComputeLoss(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? trueLabelsBatch = null) -> T
+override AiDotNet.KnowledgeDistillation.Strategies.SpeculativeContrastiveDistillationStrategy<T>.ComputeLossTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.KnowledgeDistillation.Strategies.SpeculativeContrastiveDistillationStrategy<T>.SupportsCompiledTrainingPlan.get -> bool
+override AiDotNet.KnowledgeDistillation.Strategies.SpeculativeContrastiveDistillationStrategy<T>.SupportsTensorExecution.get -> bool
+override AiDotNet.KnowledgeDistillation.Strategies.TaidAdaptiveDistillationStrategy<T>.ComputeGradient(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? trueLabelsBatch = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.KnowledgeDistillation.Strategies.TaidAdaptiveDistillationStrategy<T>.ComputeLoss(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? trueLabelsBatch = null) -> T
+override AiDotNet.KnowledgeDistillation.Strategies.TaidAdaptiveDistillationStrategy<T>.ComputeLossTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.KnowledgeDistillation.Strategies.TaidAdaptiveDistillationStrategy<T>.SupportsCompiledTrainingPlan.get -> bool
+override AiDotNet.KnowledgeDistillation.Strategies.TaidAdaptiveDistillationStrategy<T>.SupportsTensorExecution.get -> bool
+override AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.InitialLearningRate.get -> double
+override AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.InitialLearningRate.set -> void
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.RequiresMultipleInputs.get -> bool
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.ZeroGrad() -> void
+override AiDotNet.NeuralNetworks.Layers.MixtureOfExpertsLayer<T>.CanRestoreBufferField(string! name) -> bool
+override AiDotNet.NeuralNetworks.Layers.MixtureOfExpertsLayer<T>.GetRegisteredBuffers() -> System.Collections.Generic.IReadOnlyList<(string! Name, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Tensor)>!
+override AiDotNet.NeuralNetworks.Layers.MixtureOfExpertsLayer<T>.TryRestoreBufferField(string! name, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tensor) -> bool
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.ClearGradients() -> void
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.UpdateParameters(T learningRate) -> void
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.MultiTokenPredictionHeadLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.OnFirstForward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.OutputShapeRelation.get -> AiDotNet.NeuralNetworks.Layers.ShapeRelationKind
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.RecurrentDepthBlockLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.RequiresMultipleInputs.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.ZeroGrad() -> void
+override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.GenerateGradientCacheKey(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y) -> string!
+override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.GetOptions() -> AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>!
+override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.Optimize(AiDotNet.Models.Inputs.OptimizationInputData<T, TInput, TOutput>! inputData) -> AiDotNet.Models.Results.OptimizationResult<T, TInput, TOutput>!
+override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.Reset() -> void
+override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.ReverseUpdate(AiDotNet.Tensors.LinearAlgebra.Vector<T>! updatedParameters, AiDotNet.Tensors.LinearAlgebra.Vector<T>! appliedGradients) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.StepCore(AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<T>! context) -> void
+override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.SupportsModelOwnStep.get -> bool
+override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.UpdateOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.UpdateParameters(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! parameters, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! gradient) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.UpdateParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradient) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.UpdateSolution(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! currentSolution, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradient) -> AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!
+static AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.CreateForFunction(AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>!
+virtual AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+virtual AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!

@@ -309,6 +309,7 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         return metadata;
     }
 
+
     /// <summary>
     /// Initializes a new instance of the AttentionLayer class with scalar activation.
     /// </summary>

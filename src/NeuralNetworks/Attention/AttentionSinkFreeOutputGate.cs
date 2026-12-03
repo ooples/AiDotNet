@@ -31,6 +31,7 @@ internal static class AttentionSinkFreeOutputGate
     /// <summary>The layer-metadata key under which a layer records that its gate is enabled.</summary>
     internal const string MetadataKey = "UseAttentionSinkFreeSigmoidGate";
 
+
     /// <summary>
     /// Returns <c>attentionOutput ⊙ sigmoid(gateInput · gateWeights [+ gateBias])</c>.
     /// </summary>

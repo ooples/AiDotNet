@@ -282,6 +282,23 @@ public partial class MixtureOfExpertsNeuralNetwork<T> : VectorModelLayoutBase<T>
     }
 
     /// <summary>
+    /// Accepts one sample shaped like the architecture's input, or a batch of them with a leading batch axis
+    /// (the MoE layer routes each row of a [batch, features] input independently).
+    /// </summary>
+    private void ValidateSampleOrBatchShape(Tensor<T> input, string operation)
+    {
+        var sampleShape = Architecture.GetInputShape();
+        if (input.Rank == sampleShape.Length + 1 && input.Shape[0] > 0)
+        {
+            var trailing = new int[sampleShape.Length];
+            for (int d = 0; d < trailing.Length; d++) trailing[d] = input.Shape[d + 1];
+            if (trailing.SequenceEqual(sampleShape)) return;
+        }
+
+        TensorValidator.ValidateShape(input, sampleShape, nameof(MixtureOfExpertsNeuralNetwork<T>), operation);
+    }
+
+    /// <summary>
     /// Puts every mixture-of-experts layer of this network on auxiliary-loss-free load balancing when
     /// <see cref="MixtureOfExpertsOptions{T}.UseAuxiliaryLossFreeLoadBalancing"/> is set (DeepSeek-V3,
     /// arXiv:2412.19437, Section 2.1.2), with the configured <see cref="MixtureOfExpertsOptions{T}.RouterBiasUpdateRate"/>.
@@ -327,8 +344,7 @@ public partial class MixtureOfExpertsNeuralNetwork<T> : VectorModelLayoutBase<T>
         IsTrainingMode = false;
 
         // Validate input shape
-        TensorValidator.ValidateShape(input, Architecture.GetInputShape(),
-            nameof(MixtureOfExpertsNeuralNetwork<T>), "prediction");
+        ValidateSampleOrBatchShape(input, "prediction");
 
         // Perform forward pass
         var predictions = Accelerate(input, () => Forward(input));
@@ -362,8 +378,7 @@ public partial class MixtureOfExpertsNeuralNetwork<T> : VectorModelLayoutBase<T>
     /// </remarks>
     public Tensor<T> Forward(Tensor<T> input)
     {
-        TensorValidator.ValidateShape(input, Architecture.GetInputShape(),
-            nameof(MixtureOfExpertsNeuralNetwork<T>), "forward pass");
+        ValidateSampleOrBatchShape(input, "forward pass");
 
         // CPU path: each layer processes input and may download results
         Tensor<T> output = input;

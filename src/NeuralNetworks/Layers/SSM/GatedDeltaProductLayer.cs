@@ -226,6 +226,7 @@ public partial class GatedDeltaProductLayer<T> : LayerBase<T>, IShapeContract, I
     /// </example>
     public bool UseAttentionSinkFreeSigmoidGate { get; set; }
 
+
     /// <summary>
     /// Creates a new Gated DeltaProduct layer.
     /// </summary>

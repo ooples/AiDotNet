@@ -572,6 +572,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         }
     }
 
+
     /// <summary>Allocates and initializes W_θ when the gate is on and it is not already the right shape.</summary>
     private void AllocateSinkFreeGateWeights()
     {

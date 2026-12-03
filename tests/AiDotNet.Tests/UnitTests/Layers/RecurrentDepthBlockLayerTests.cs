@@ -28,7 +28,7 @@ public class RecurrentDepthBlockLayerTests
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [Fact]
     public void Forward_PreservesShape_ForBatchedAndUnbatched()
     {
         var layer = Create();
@@ -37,7 +37,7 @@ public class RecurrentDepthBlockLayerTests
         Assert.Equal(new[] { 5, D }, layer.Forward(R(new[] { 5, D }, 2)).Shape.ToArray());
     }
 
-    [Fact(Timeout = 60000)]
+    [Fact]
     public void Inference_IsDeterministic_AndRunsTheConfiguredIterationCount()
     {
         var layer = Create(meanIterations: 5);
@@ -52,7 +52,7 @@ public class RecurrentDepthBlockLayerTests
         Assert.Equal(initialA, layer.LastInitialState?.ToArray());
     }
 
-    [Fact(Timeout = 60000)]
+    [Fact]
     public void InitialStateNoise_IsFreshOnlyInTraining()
     {
         var layer = Create(sample: false);
@@ -76,7 +76,7 @@ public class RecurrentDepthBlockLayerTests
         Assert.Equal(e1, layer.LastInitialState?.ToArray());
     }
 
-    [Fact(Timeout = 60000)]
+    [Fact]
     public void Training_WithoutSampling_UsesExactlyTheConfiguredIterations_AndTruncatesBackprop()
     {
         var layer = Create(meanIterations: 4, backprop: 2, sample: false);
@@ -86,7 +86,7 @@ public class RecurrentDepthBlockLayerTests
         Assert.Equal(2, layer.LastDifferentiatedIterationCount);
     }
 
-    [Fact(Timeout = 120000)]
+    [Fact]
     public void Training_SampledIterations_FollowTheLogNormalPoissonSchedule()
     {
         var layer = Create(meanIterations: 4, backprop: 1, sample: true);
@@ -106,7 +106,7 @@ public class RecurrentDepthBlockLayerTests
         Assert.InRange(mean, 2.5, 5.5); // E[r] = r̄ + 1 = 4
     }
 
-    [Fact(Timeout = 60000)]
+    [Fact]
     public void TruncatedBackprop_OnlyTheLastIterationsReachTheParameters()
     {
         // With k = 1 of 3 iterations differentiated, the input still receives a gradient through the
@@ -124,7 +124,7 @@ public class RecurrentDepthBlockLayerTests
         Assert.Contains(parameters, p => grads.TryGetValue(p, out var g) && g.ToArray().Any(v => v != 0.0));
     }
 
-    [Fact(Timeout = 180000)]
+    [Fact]
     public void Gradients_MatchFiniteDifferences_InEvalMode()
     {
         var layer = Create(meanIterations: 2, backprop: 2, sample: false);

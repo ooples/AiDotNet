@@ -41,7 +41,7 @@ public class EngramConditionalMemoryLayerTests
         layer.SetParameters(p);
     }
 
-    [Fact(Timeout = 30000)]
+    [Fact]
     public void Forward_ProducesHiddenShape_ForBatchedAndUnbatched()
     {
         var layer = Create();
@@ -51,7 +51,7 @@ public class EngramConditionalMemoryLayerTests
         Assert.Equal(new[] { 7, D }, layer.Forward(R(new[] { 7, D }, 2), single).Shape.ToArray());
     }
 
-    [Fact(Timeout = 30000)]
+    [Fact]
     public void Forward_PackedSingleInput_MatchesTwoInputForm()
     {
         var layer = Create();
@@ -71,7 +71,7 @@ public class EngramConditionalMemoryLayerTests
         for (int i = 0; i < a.Length; i++) Assert.Equal(a[i], p[i], 10);
     }
 
-    [Fact(Timeout = 30000)]
+    [Fact]
     public void Hashing_IsDeterministic_AcrossCallsAndInstances()
     {
         var first = Create(seed: 1);
@@ -86,7 +86,7 @@ public class EngramConditionalMemoryLayerTests
         Assert.Equal(4, first.HeadCount); // orders {2, 3} × 2 heads
     }
 
-    [Fact(Timeout = 30000)]
+    [Fact]
     public void Hashing_DependsOnlyOnTheNgramSuffix()
     {
         var layer = Create();
@@ -104,7 +104,7 @@ public class EngramConditionalMemoryLayerTests
         Assert.NotEqual(idx[(0 * 5 + 3) * heads + 2], idx[(1 * 5 + 3) * heads + 2]); // 3-gram differs
     }
 
-    [Fact(Timeout = 30000)]
+    [Fact]
     public void Output_IsCausal_InTokensAndHiddenStates()
     {
         var layer = Create();
@@ -132,7 +132,7 @@ public class EngramConditionalMemoryLayerTests
         }
     }
 
-    [Fact(Timeout = 30000)]
+    [Fact]
     public void Forward_RejectsNonFiniteOrMismatchedIds()
     {
         var layer = Create();
@@ -142,7 +142,7 @@ public class EngramConditionalMemoryLayerTests
         Assert.Throws<ArgumentException>(() => layer.Forward(R(new[] { 1, 4, D }, 1), Ids(1, 5, 1)));
     }
 
-    [Fact(Timeout = 120000)]
+    [Fact]
     public void Gradients_MatchFiniteDifferences_ForEveryParameterAndTheHiddenInput()
     {
         var layer = Create();

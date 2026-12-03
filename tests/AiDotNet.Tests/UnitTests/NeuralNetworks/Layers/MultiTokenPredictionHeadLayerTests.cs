@@ -82,7 +82,11 @@ public sealed class MultiTokenPredictionHeadLayerTests
             return engine.TensorSum(engine.TensorMultiply(output, weights));
         }
 
-        var parameters = layer.GetTrainableParameters().ToList();
+        // The module's parameters live in its registered sub-layers (RMSNorm scales, M_k, attention, feed-forward).
+        var parameters = layer.GetSubLayers()
+            .OfType<LayerBase<double>>()
+            .SelectMany(sub => sub.GetTrainableParameters())
+            .ToList();
         System.Collections.Generic.IReadOnlyDictionary<Tensor<double>, Tensor<double>> grads;
         using (var tape = new GradientTape<double>())
         {

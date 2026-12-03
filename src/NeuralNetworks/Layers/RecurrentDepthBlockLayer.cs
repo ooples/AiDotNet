@@ -96,8 +96,6 @@ public partial class RecurrentDepthBlockLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     public override bool SupportsTraining => true;
 
-    /// <inheritdoc />
-    protected override bool IsShapePreserving => true;
 
     /// <inheritdoc />
     /// <remarks>
@@ -199,6 +197,18 @@ public partial class RecurrentDepthBlockLayer<T> : LayerBase<T>, IShapeContract
     };
 
     /// <inheritdoc />
+    protected internal override ShapeRelationKind OutputShapeRelation => ShapeRelationKind.FeatureOnly;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The sequence axis stays dynamic: no parameter is sized by it, so the declared shape stays
+    /// <c>[-1, modelDimension]</c> whatever length arrived first (the same contract as
+    /// <see cref="PreLNTransformerBlock{T}"/>).
+    /// </remarks>
+    protected override void OnFirstForward(Tensor<T> input) =>
+        ResolveShapes(new[] { -1, _modelDimension }, new[] { -1, _modelDimension });
+
+    /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
@@ -209,6 +219,7 @@ public partial class RecurrentDepthBlockLayer<T> : LayerBase<T>, IShapeContract
                 $"[{string.Join(",", input.Shape.ToArray())}].",
                 nameof(input));
 
+        EnsureInitializedFromInput(input);
         var embedded = rank == 3 ? input : Engine.Reshape(input, new[] { 1, input.Shape[0], _modelDimension });
 
         bool training = IsTrainingMode;
