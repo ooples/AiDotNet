@@ -670,6 +670,10 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         }
 
         contig.AsSpan().CopyTo(destination.AsWritableSpan());
+        // A write through the raw span does not advance the tensor's version, and a GPU engine keys its device copy of a
+        // host tensor on that version: without the bump, every compiled replay after the first kept reading the first
+        // step's values (the teacher's top-K class ids in particular) from the stale device copy.
+        destination.IncrementVersion();
     }
 
     private static void CopyIntTensorData(IEngine engine, Tensor<int> source, Tensor<int> destination)
@@ -683,6 +687,10 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         }
 
         contig.AsSpan().CopyTo(destination.AsWritableSpan());
+        // A write through the raw span does not advance the tensor's version, and a GPU engine keys its device copy of a
+        // host tensor on that version: without the bump, every compiled replay after the first kept reading the first
+        // step's values (the teacher's top-K class ids in particular) from the stale device copy.
+        destination.IncrementVersion();
     }
 
     private Matrix<T> ToBatchMatrix(Tensor<T> tensor)
