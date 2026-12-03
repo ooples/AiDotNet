@@ -27360,3 +27360,4 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.QATTrust
 *REMOVED*AiDotNet.Configuration.YamlModelConfig.Quantizer.set -> void
 static AiDotNet.DistributedTraining.ShardedOptimizerBase<T, TInput, TOutput>.CarryForwardNonTrainableState(AiDotNet.Tensors.LinearAlgebra.Vector<T>! savedParameters, AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! stepped) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Configuration.YamlModelConfig.Quantization.get -> AiDotNet.Configuration.YamlTypeSection?
+override AiDotNet.NeuralNetworks.MixtureOfExpertsNeuralNetwork<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
