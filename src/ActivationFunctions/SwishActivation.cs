@@ -104,20 +104,7 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
     /// of the neural network based on the error of the predictions.
     /// </para>
     /// </remarks>
-    public override T Derivative(T x)
-    {
-        T sigX = Sigmoid(x);
-        return NumOps.Add(
-            sigX,
-            NumOps.Multiply(
-                x,
-                NumOps.Multiply(
-                    sigX,
-                    NumOps.Subtract(NumOps.One, sigX)
-                )
-            )
-        );
-    }
+    public override T Derivative(T x) => SigmoidGatedDerivative(x);
 
     /// <summary>
     /// Calculates the derivative of the Swish activation function for each element of an input vector.
@@ -144,11 +131,7 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
             return new Tensor<T>(input._shape);
         }
 
-        var engine = Engine;
-        var sigmoid = engine.Sigmoid(input);
-        var oneMinusSigmoid = engine.TensorAddScalar(engine.TensorNegate(sigmoid), NumOps.One);
-        return engine.TensorAdd(
-            sigmoid, engine.TensorMultiply(input, engine.TensorMultiply(sigmoid, oneMinusSigmoid)));
+        return SigmoidGatedDerivative(input);
     }
 
     /// <summary>
