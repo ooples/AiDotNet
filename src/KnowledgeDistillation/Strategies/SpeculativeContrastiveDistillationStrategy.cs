@@ -216,7 +216,7 @@ public class SpeculativeContrastiveDistillationStrategy<T> : DistillationStrateg
         // Floor the mixture before the log: for a class where both p and q underflow to 0 (padded or masked slots in
         // float), log(0) = -inf and 0 * -inf = NaN would poison the whole batch. 1e-30 is above float's smallest
         // normal and below any class with real mass.
-        var logForwardMixture = engine.TensorLog(engine.TensorClamp(engine.TensorAddScaled(p, q, a, oneMinusA), MixtureFloor, 1.0));
+        var logForwardMixture = engine.TensorLog(engine.TensorClamp(engine.TensorAddScaled(p, q, a, oneMinusA), NumOps.FromDouble(MixtureFloor), NumOps.One));
         int k = _topK > 0 && _topK < cols ? _topK : 0;
         Tensor<T> forward;
         if (k > 0)
@@ -249,7 +249,7 @@ public class SpeculativeContrastiveDistillationStrategy<T> : DistillationStrateg
         if (_reverseWeight > 0.0)
         {
             // Skew reverse KL(q || (1 - a) p + a q) on accepted (student-generated) rows; bounded by -log(a).
-            var logReverseMixture = engine.TensorLog(engine.TensorClamp(engine.TensorAddScaled(p, q, oneMinusA, a), MixtureFloor, 1.0));
+            var logReverseMixture = engine.TensorLog(engine.TensorClamp(engine.TensorAddScaled(p, q, oneMinusA, a), NumOps.FromDouble(MixtureFloor), NumOps.One));
             var reverseRows = engine.ReduceSum(
                 engine.TensorMultiply(q, engine.TensorSubtract(logQ, logReverseMixture)), new[] { 1 }, keepDims: true);
             var reverseSum = engine.ReduceSum(engine.TensorMultiply(reverseRows, accepted), new[] { 0, 1 }, keepDims: false);

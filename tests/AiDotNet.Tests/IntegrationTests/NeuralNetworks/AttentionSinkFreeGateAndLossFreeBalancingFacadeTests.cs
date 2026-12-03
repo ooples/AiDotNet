@@ -146,7 +146,7 @@ public class AttentionSinkFreeGateAndLossFreeBalancingFacadeTests
         var layer = (ILayer<float>)GatedLayerOf(model);
         var all = layer.GetParameters().ToArray();
         if (kind == Kind.GatedDeltaProduct) return all;
-        int gateCount = layer.ParameterCount - CreateLayer(kind, gate: false).ParameterCount;
+        int gateCount = checked((int)(layer.ParameterCount - CreateLayer(kind, gate: false).ParameterCount));
         Assert.True(gateCount > 0, $"{kind}: the gate adds no parameters.");
         return all.Skip(all.Length - gateCount).ToArray();
     }
