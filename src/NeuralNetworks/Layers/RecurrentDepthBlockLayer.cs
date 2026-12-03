@@ -240,7 +240,9 @@ public partial class RecurrentDepthBlockLayer<T> : LayerBase<T>, IShapeContract
         LastIterationCount = iterations;
         LastDifferentiatedIterationCount = differentiated;
 
-        var state = CreateInitialState(embedded.Shape.ToArray(), rng);
+        // Inference shares one per-position initial-state stream across samples, so a prediction does not depend on
+        // the sample's position in the batch or on how PredictInBatches chunks the input.
+        var state = training ? CreateInitialState(embedded.Shape.ToArray(), rng) : CreateInferenceInitialState(embedded);
         LastInitialState = state;
 
         int detached = iterations - differentiated;
@@ -277,7 +279,34 @@ public partial class RecurrentDepthBlockLayer<T> : LayerBase<T>, IShapeContract
         double sigma = _initialStateStandardDeviation;
         if (sigma == 0.0) return state;
         var values = new double[state.Length];
-        for (int i = 0; i < values.Length; i++)
+        FillTruncatedNormal(values, 0, values.Length, sigma, rng);
+        new Tensor<double>(values, shape).Cast<T>().AsSpan().CopyTo(state.AsWritableSpan());
+        return state;
+    }
+
+    // Inference initial state [B, T, d]: one deterministic stream drawn position by position (position t's d values,
+    // then t + 1's) from the layer's inference seed and shared by every sample. A sample's state therefore does not
+    // depend on its position in the batch, on the batch size or on how PredictInBatches chunks the input, a shorter
+    // sequence sees a prefix of a longer one's state, and the forward stays smooth in the input values.
+    private Tensor<T> CreateInferenceInitialState(Tensor<T> embedded)
+    {
+        var shape = embedded.Shape.ToArray();
+        var state = new Tensor<T>(shape);
+        double sigma = _initialStateStandardDeviation;
+        if (sigma == 0.0) return state;
+        int batch = Math.Max(1, shape[0]);
+        int perSample = embedded.Length / batch;
+        var values = new double[embedded.Length];
+        FillTruncatedNormal(values, 0, perSample, sigma, RandomHelper.CreateSeededRandom(RandomSeed ?? InferenceStateSeed));
+        for (int b = 1; b < batch; b++) Array.Copy(values, 0, values, b * perSample, perSample);
+        new Tensor<double>(values, shape).Cast<T>().AsSpan().CopyTo(state.AsWritableSpan());
+        return state;
+    }
+
+    // Truncated (|z| <= 3) standard normal draws scaled by sigma into values[offset .. offset + count).
+    private static void FillTruncatedNormal(double[] values, int offset, int count, double sigma, Random rng)
+    {
+        for (int i = offset; i < offset + count; i++)
         {
             double z;
             do
@@ -289,9 +318,6 @@ public partial class RecurrentDepthBlockLayer<T> : LayerBase<T>, IShapeContract
             while (Math.Abs(z) > 3.0);
             values[i] = z * sigma;
         }
-
-        new Tensor<double>(values, shape).Cast<T>().AsSpan().CopyTo(state.AsWritableSpan());
-        return state;
     }
 
     // r = Poisson(exp(τ)) + 1, τ ~ N(log(r̄) − σ²/2, σ), r̄ = meanIterations − 1; capped at 4·meanIterations.

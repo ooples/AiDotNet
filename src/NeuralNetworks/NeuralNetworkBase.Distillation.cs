@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Collections.Generic;
 using AiDotNet.Interfaces;
@@ -34,6 +35,19 @@ public abstract partial class NeuralNetworkBase<T>
 
         _auxiliaryTrainingHeads = list.Count > 0 ? list : null;
         InvalidateParameterCountCache();
+    }
+
+    /// <summary>Replaces the attached auxiliary heads with restored ones (deserialization of a retained-head model).</summary>
+    private void ReplaceAuxiliaryTrainingHeads(IReadOnlyList<ILayer<T>> heads)
+    {
+        var restored = new List<LayerBase<T>>(heads.Count);
+        foreach (var head in heads)
+        {
+            restored.Add(head as LayerBase<T>
+                ?? throw new InvalidDataException($"Auxiliary head '{head?.GetType().Name}' is not a LayerBase<{typeof(T).Name}>."));
+        }
+        DetachAuxiliaryTrainingHeads();
+        if (restored.Count > 0) AttachAuxiliaryTrainingHeads(restored);
     }
 
     /// <summary>

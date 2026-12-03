@@ -22,7 +22,7 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 /// <para><b>Reference:</b> Tseng et al., "QTIP: Quantization with Trellises and Incoherence Processing"
 /// (NeurIPS 2024, arXiv:2406.11235)</para>
 /// </remarks>
-internal sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
+public sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
     private const int DefaultGroupSize = 256;
     private const int StateBitsOverK = 6;
@@ -34,21 +34,33 @@ internal sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, T
     private double[] _codeTable = Array.Empty<double>();
     private int _tableStateBits = -1;
 
-    internal QTIPTrellisQuantizer(QuantizationConfiguration? config = null, int groupSize = DefaultGroupSize)
+    /// <summary>
+    /// Creates a QTIP trellis quantizer. Both arguments are optional: the defaults are the paper's 2 bits per weight
+    /// with 256-weight Hadamard groups.
+    /// </summary>
+    /// <param name="config">Optional configuration; <see cref="QuantizationConfiguration.EffectiveBitWidth"/> is
+    /// clamped to the 1-4 bits per weight the trellis encodes.</param>
+    /// <param name="groupSize">Weights per Hadamard group (rounded up to a power of two).</param>
+    public QTIPTrellisQuantizer(QuantizationConfiguration? config = null, int groupSize = DefaultGroupSize)
     {
         _config = config ?? new QuantizationConfiguration
         {
             Mode = QuantizationMode.Int8,
-            Strategy = QuantizationStrategy.QTIPTrellis,
             TargetBitWidth = 2,
             UseSymmetricQuantization = true
         };
+        _config.Strategy = QuantizationStrategy.QTIPTrellis;
         _groupSize = Math.Max(2, TransformQuantizationHelper.NextPowerOfTwo(groupSize));
     }
 
+    /// <inheritdoc />
     public QuantizationMode Mode => _config.Mode;
 
+    /// <inheritdoc />
     public int BitWidth => BitsPerWeight(_config.EffectiveBitWidth);
+
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
 
     internal bool IsCalibrated { get; private set; }
 
@@ -58,6 +70,7 @@ internal sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, T
     /// <summary>Trellis state width L for k bits per weight.</summary>
     internal static int StateBits(int k) => k + StateBitsOverK;
 
+    /// <inheritdoc />
     public IFullModel<T, TInput, TOutput> Quantize(IFullModel<T, TInput, TOutput> model, QuantizationConfiguration config)
     {
         if (model == null) throw new ArgumentNullException(nameof(model));
@@ -67,6 +80,7 @@ internal sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, T
         return parameterizable.WithParameters(quantized);
     }
 
+    /// <inheritdoc />
     public void Calibrate(IFullModel<T, TInput, TOutput> model, IEnumerable<TInput> calibrationData)
     {
         if (model == null) throw new ArgumentNullException(nameof(model));
@@ -80,12 +94,14 @@ internal sealed class QTIPTrellisQuantizer<T, TInput, TOutput> : IQuantizer<T, T
         IsCalibrated = true;
     }
 
+    /// <inheritdoc />
     public double GetScaleFactor(string layerName)
     {
         if (_scaleFactors.TryGetValue(layerName, out var s)) return s;
         return _scaleFactors.TryGetValue("global", out var g) ? g : 1.0;
     }
 
+    /// <inheritdoc />
     public int GetZeroPoint(string layerName) => 0;
 
     /// <summary>

@@ -115,6 +115,13 @@ public partial class EngramConditionalMemoryLayer<T> : LayerBase<T>, IShapeContr
     internal override string? CompiledTrainingGraphBreakReason =>
         "EngramConditionalMemoryLayer computes its hashed table indices from the token ids on the host.";
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The same host-computed indices would make a compiled inference replay return the traced batch's lookups for
+    /// different token ids of the same shape, so predictions stay on the eager forward.
+    /// </remarks>
+    internal override string? CompiledInferenceGraphBreakReason => CompiledTrainingGraphBreakReason;
+
     /// <summary>Number of hash heads, |orders| × headsPerOrder.</summary>
     internal int HeadCount => _headTableSizes.Length;
 

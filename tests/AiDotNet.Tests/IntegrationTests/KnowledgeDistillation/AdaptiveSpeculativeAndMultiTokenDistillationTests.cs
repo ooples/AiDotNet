@@ -6,6 +6,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.KnowledgeDistillation;
 using AiDotNet.KnowledgeDistillation.Strategies;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
@@ -322,6 +323,22 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
             foreach (var head in heads)
                 Assert.True(ExactOnes(head) < untrainedOnes / 2, "the multi-token head did not train");
 
+            // Retained heads are part of the exported model: they survive serialization into a freshly constructed
+            // student (which has no heads attached) and DeepCopy, with their trained values.
+            var bytes = student.Serialize();
+            var fresh = TokenModel();
+            _ = fresh.Predict(Tokens());
+            fresh.Deserialize(bytes);
+            var restored = fresh.AttachedAuxiliaryTrainingHeads.OfType<MultiTokenPredictionHeadLayer<float>>().ToList();
+            Assert.Equal(heads.Count, restored.Count);
+            for (int i = 0; i < heads.Count; i++)
+                Assert.Equal(heads[i].GetParameters().ToArray(), restored[i].GetParameters().ToArray());
+            Assert.Equal(student.GetParameters().ToArray(), fresh.GetParameters().ToArray());
+            Assert.Equal(prediction.ToArray(), fresh.Predict(Tokens()).ToArray());
+            var copy = (NeuralNetworkBase<float>)student.DeepCopy();
+            Assert.Equal(heads.Count, copy.AttachedAuxiliaryTrainingHeads.Count);
+            Assert.Equal(student.GetParameters().ToArray(), copy.GetParameters().ToArray());
+
             // The heads never take part in the main model's inference.
             student.DetachAuxiliaryTrainingHeads();
             Assert.Equal(prediction.ToArray(), student.Predict(Tokens()).ToArray());
@@ -359,6 +376,36 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
             foreach (var tensor in headTensors)
             {
                 Assert.True(firstMoments is not null && firstMoments.ContainsKey(tensor), "a kept head tensor has no AdamW state");
+            }
+        }
+        finally { AiDotNetEngine.Current = previous; }
+    }
+
+    [Fact]
+    public void Multi_token_loss_reuses_the_students_own_forward_instead_of_recomputing_the_trunk()
+    {
+        // Recomputing the trunk would run stateful layers (batch-norm running statistics, routing biases) twice per
+        // step; the objective must read h^0 and the embedding output from the step's own forward.
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            var student = TokenModel();
+            var x = Tokens();
+            _ = student.Predict(x);
+            var objective = MultiTokenPredictionObjective<float>.Attach(student, depth: 2, weight: 0.3);
+            try
+            {
+                objective.BeginStep(x);
+                var prediction = student.Predict(x);
+                var loss = objective.ComputeTapeLoss(prediction);
+                Assert.NotNull(loss);
+                Assert.Equal(1, objective.TrunkReuseCount);
+                Assert.Equal(0, objective.TrunkRecomputeCount);
+            }
+            finally
+            {
+                objective.Finish(discard: true);
             }
         }
         finally { AiDotNetEngine.Current = previous; }

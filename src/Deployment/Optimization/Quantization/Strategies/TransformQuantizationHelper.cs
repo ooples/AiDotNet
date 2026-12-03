@@ -381,50 +381,94 @@ internal static class TransformQuantizationHelper
     internal static double[] TransformQuantize(
         double[] rows, int rowCount, int n, BlockTransform transform, int bits, double[] clipGrid, out double meanScale)
     {
+        var output = new double[rows.Length];
+        TransformQuantizeCore(rows, rowCount, n, transform, bits, clipGrid, output, out meanScale);
+        return output;
+    }
+
+    /// <summary>
+    /// The total squared reconstruction error <see cref="TransformQuantize"/> would produce, computed without
+    /// materializing the reconstruction: candidate scoring keeps only one row batch of scratch at a time.
+    /// </summary>
+    internal static double TransformQuantizeError(
+        double[] rows, int rowCount, int n, BlockTransform transform, int bits, double[] clipGrid) =>
+        TransformQuantizeCore(rows, rowCount, n, transform, bits, clipGrid, output: null, out _);
+
+    // Elements per scratch batch (8 MB of doubles): bounds the working set of transform scoring independently of the
+    // model size, while each row's clip search stays exact (it depends only on that row).
+    private const int ScoringBatchElements = 1 << 20;
+
+    private static double TransformQuantizeCore(
+        double[] rows, int rowCount, int n, BlockTransform transform, int bits, double[] clipGrid,
+        double[]? output, out double meanScale)
+    {
         double qMax = SymmetricQMax(bits);
-        var transformed = MatMul(rows, rowCount, n, transform.ForwardFlat, n);
-        var best = new double[rows.Length];
-        var bestError = new double[rowCount];
-        for (int r = 0; r < rowCount; r++) bestError[r] = double.PositiveInfinity;
-        var bestScale = new double[rowCount];
-
-        var candidate = new double[transformed.Length];
-        var rowScales = new double[rowCount];
-        foreach (double clip in clipGrid)
+        int batchRows = Math.Max(1, Math.Min(Math.Max(1, rowCount), ScoringBatchElements / Math.Max(1, n)));
+        double totalError = 0;
+        double scaleSum = 0;
+        for (int first = 0; first < rowCount; first += batchRows)
         {
-            Array.Copy(transformed, candidate, transformed.Length);
-            for (int r = 0; r < rowCount; r++)
-            {
-                rowScales[r] = QuantizeRowInPlace(candidate, r * n, n, qMax, clip);
-            }
+            int count = Math.Min(batchRows, rowCount - first);
+            int length = count * n;
+            var source = new double[length];
+            Array.Copy(rows, first * n, source, 0, length);
+            var transformed = MatMul(source, count, n, transform.ForwardFlat, n);
 
-            var reconstructed = MatMul(candidate, rowCount, n, transform.InverseFlat, n);
-            for (int r = 0; r < rowCount; r++)
+            var best = new double[length];
+            var bestError = new double[count];
+            var bestScale = new double[count];
+            var units = new double[count];
+            for (int r = 0; r < count; r++)
             {
+                bestError[r] = double.PositiveInfinity;
                 // Errors are compared in units of the row's largest magnitude, so rows near the double range
                 // (e.g. 1e155) do not overflow d*d to +Inf for every clip and leave the row unrecorded.
                 double rowMax = 0;
-                for (int j = 0; j < n; j++) rowMax = Math.Max(rowMax, Math.Abs(rows[r * n + j]));
-                double unit = rowMax > 0 && !double.IsInfinity(rowMax) ? rowMax : 1.0;
-                double err = 0;
-                for (int j = 0; j < n; j++)
+                for (int j = 0; j < n; j++) rowMax = Math.Max(rowMax, Math.Abs(source[r * n + j]));
+                units[r] = rowMax > 0 && !double.IsInfinity(rowMax) ? rowMax : 1.0;
+            }
+
+            var candidate = new double[length];
+            var rowScales = new double[count];
+            foreach (double clip in clipGrid)
+            {
+                Array.Copy(transformed, candidate, length);
+                for (int r = 0; r < count; r++)
                 {
-                    double d = (reconstructed[r * n + j] - rows[r * n + j]) / unit;
-                    err += d * d;
+                    rowScales[r] = QuantizeRowInPlace(candidate, r * n, n, qMax, clip);
                 }
 
-                // The first clip is always recorded, so a row is never left as the untouched zero row.
-                if (err < bestError[r] || double.IsPositiveInfinity(bestError[r]))
+                var reconstructed = MatMul(candidate, count, n, transform.InverseFlat, n);
+                for (int r = 0; r < count; r++)
                 {
-                    bestError[r] = err;
-                    bestScale[r] = rowScales[r];
-                    Array.Copy(reconstructed, r * n, best, r * n, n);
+                    double err = 0;
+                    for (int j = 0; j < n; j++)
+                    {
+                        double d = (reconstructed[r * n + j] - source[r * n + j]) / units[r];
+                        err += d * d;
+                    }
+
+                    // The first clip is always recorded, so a row is never left as the untouched zero row.
+                    if (err < bestError[r] || double.IsPositiveInfinity(bestError[r]))
+                    {
+                        bestError[r] = err;
+                        bestScale[r] = rowScales[r];
+                        Array.Copy(reconstructed, r * n, best, r * n, n);
+                    }
                 }
             }
+
+            for (int i = 0; i < length; i++)
+            {
+                double d = best[i] - source[i];
+                totalError += d * d;
+            }
+            for (int r = 0; r < count; r++) scaleSum += bestScale[r];
+            if (output is not null) Array.Copy(best, 0, output, first * n, length);
         }
 
-        meanScale = rowCount > 0 ? bestScale.Average() : 1.0;
-        return best;
+        meanScale = rowCount > 0 ? scaleSum / rowCount : 1.0;
+        return totalError;
     }
 
     /// <summary>

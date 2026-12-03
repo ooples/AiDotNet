@@ -25,7 +25,7 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 /// <item><description>When calibration data is available, the identity, the initialization and snapshots along the
 /// optimization trajectory are compared by the KL-Top loss: the KL divergence between the full-precision model's and
 /// the quantized model's softmax over the full-precision model's top-k logits
-/// (k = <c>QuantizationConfig.QATTopKLogitCount</c>). Single-output models fall back to mean squared error.</description></item>
+/// (k = <c>QuantizationConfiguration.QATTopKLogitCount</c>). Single-output models fall back to mean squared error.</description></item>
 /// </list>
 ///
 /// <para><b>Reference:</b> Hu et al., "OSTQuant: Refining Large Language Model Quantization with Orthogonal and
@@ -55,6 +55,9 @@ public class OSTQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutp
 
     /// <inheritdoc/>
     public int BitWidth => _config.EffectiveBitWidth;
+
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
 
     /// <summary>
     /// Initializes a new instance of the OSTQuantQuantizer.

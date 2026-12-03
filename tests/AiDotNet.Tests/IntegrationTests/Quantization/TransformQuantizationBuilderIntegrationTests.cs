@@ -1,5 +1,6 @@
 using AiDotNet.Data.Loaders;
-using AiDotNet.Deployment.Configuration;
+using AiDotNet.Deployment.Optimization.Quantization;
+using AiDotNet.Deployment.Optimization.Quantization.Strategies;
 using AiDotNet.Enums;
 using AiDotNet.Models.Results;
 using AiDotNet.Regression;
@@ -32,13 +33,13 @@ public class TransformQuantizationBuilderIntegrationTests
     }
 
     private static async Task<(AiModelResult<double, Matrix<double>, Vector<double>> Result, Matrix<double> X)> BuildQuantizedAsync(
-        QuantizationConfig config)
+        IQuantizer<double, Matrix<double>, Vector<double>> quantizer)
     {
         var (x, y) = LinearData(64);
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
             .ConfigureModel(new RidgeRegression<double>())
-            .ConfigureQuantization(config)
+            .ConfigureQuantization(quantizer)
             .BuildAsync();
         return (result, x);
     }
@@ -49,15 +50,21 @@ public class TransformQuantizationBuilderIntegrationTests
     [InlineData(QuantizationStrategy.QTIPTrellis)]
     public async Task BuildAsync_WithNewStrategy_AppliesQuantization_AndPredictsFiniteValues(QuantizationStrategy strategy)
     {
-        var config = new QuantizationConfig
+        var config = new QuantizationConfiguration
         {
             Mode = QuantizationMode.Int8,
             Strategy = strategy,
             TargetBitWidth = 4,
             QATTopKLogitCount = 4
         };
+        IQuantizer<double, Matrix<double>, Vector<double>> quantizer = strategy switch
+        {
+            QuantizationStrategy.OSTQuant => new OSTQuantQuantizer<double, Matrix<double>, Vector<double>>(config),
+            QuantizationStrategy.FlatQuant => new FlatQuantQuantizer<double, Matrix<double>, Vector<double>>(config),
+            _ => new QTIPTrellisQuantizer<double, Matrix<double>, Vector<double>>(config),
+        };
 
-        var (result, x) = await BuildQuantizedAsync(config);
+        var (result, x) = await BuildQuantizedAsync(quantizer);
 
         Assert.NotNull(result.QuantizationInfo);
         Assert.True(result.QuantizationInfo?.IsQuantized);
@@ -76,11 +83,16 @@ public class TransformQuantizationBuilderIntegrationTests
     [InlineData(QATMethod.QuEST)]
     public async Task BuildAsync_WithNewQatMethod_RecordsQat_AndPredictsFiniteValues(QATMethod method)
     {
-        var config = QuantizationConfig.ForQAT(targetBitWidth: 8, method: method);
-        config.QATTrustClipFactor = 1.0;
-        config.PVTuningScaleStepInterval = 2;
+        var config = new QuantizationConfiguration
+        {
+            TargetBitWidth = 8,
+            UseQuantizationAwareTraining = true,
+            QATMethod = method,
+            QATTrustClipFactor = 1.0,
+            PVTuningScaleStepInterval = 2,
+        };
 
-        var (result, x) = await BuildQuantizedAsync(config);
+        var (result, x) = await BuildQuantizedAsync(new Int8Quantizer<double, Matrix<double>, Vector<double>>(config));
 
         Assert.NotNull(result.QuantizationInfo);
         Assert.True(result.QuantizationInfo?.UsedQAT);

@@ -39,6 +39,8 @@ internal sealed class MultiTokenPredictionObjective<T>
     private readonly MultiTokenPredictionHeadLayer<T>[] _heads;
     private readonly double _weight;
     private Tensor<T>? _currentTokens;
+    private Tensor<T>? _tappedEmbedding;
+    private Tensor<T>? _tappedTrunk;
 
     private MultiTokenPredictionObjective(
         NeuralNetworkBase<T> student, ILayer<T> embedding, ILayer<T> outputHead, MultiTokenPredictionHeadLayer<T>[] heads, double weight)
@@ -48,7 +50,18 @@ internal sealed class MultiTokenPredictionObjective<T>
         _outputHead = outputHead;
         _heads = heads;
         _weight = weight;
+
+        // Read h^0 (the output head's input) and the embedding output from the student's own training forward, so the
+        // trunk runs once per step: recomputing it would update stateful layers (batch-norm running statistics, routing
+        // biases) a second time. A checkpointed segment's first forward is off the tape, so it is not captured there.
+        if (embedding is LayerBase<T> embeddingLayer)
+            embeddingLayer.ForwardTap = (_, output) => _tappedEmbedding = Capturable() ? output : null;
+        if (outputHead is LayerBase<T> headLayer)
+            headLayer.ForwardTap = (input, _) => _tappedTrunk = Capturable() ? input : null;
     }
+
+    private bool Capturable() =>
+        _currentTokens is not null && !AiDotNet.Training.Memory.GradientCheckpointingContext.IsSegmentForward;
 
     /// <summary>The attached modules, depth 1 first.</summary>
     internal IReadOnlyList<MultiTokenPredictionHeadLayer<T>> Heads => _heads;
@@ -86,7 +99,18 @@ internal sealed class MultiTokenPredictionObjective<T>
     }
 
     /// <summary>Sets the token-id input of the next training step.</summary>
-    internal void BeginStep(Tensor<T> tokenIds) => _currentTokens = tokenIds ?? throw new ArgumentNullException(nameof(tokenIds));
+    internal void BeginStep(Tensor<T> tokenIds)
+    {
+        _currentTokens = tokenIds ?? throw new ArgumentNullException(nameof(tokenIds));
+        _tappedEmbedding = null;
+        _tappedTrunk = null;
+    }
+
+    /// <summary>Steps whose MTP loss reused the student's own forward activations (no trunk recompute).</summary>
+    internal int TrunkReuseCount { get; private set; }
+
+    /// <summary>Steps that recomputed the trunk (a gradient-checkpointed forward, whose activations are off the tape).</summary>
+    internal int TrunkRecomputeCount { get; private set; }
 
     /// <summary>
     /// The weighted MTP loss <c>weight * (1 / D) * sum_k CE_k</c> for the current step as a tape-connected scalar, or
@@ -117,12 +141,30 @@ internal sealed class MultiTokenPredictionObjective<T>
 
         var ids = engine.Reshape(tokens, new[] { batch, sequence });
 
-        // h^0: the trunk's final hidden state, recomputed on this step's tape; the embedding output is kept for Emb(t_{i+k}).
-        var embedded = _embedding.Forward(ids);
-        var hidden = embedded;
-        var layers = _student.Layers;
-        for (int i = 1; i < layers.Count - 1; i++)
-            hidden = layers[i].Forward(hidden);
+        // h^0: the trunk's final hidden state and the embedding output (for Emb(t_{i+k})), taken from this step's own
+        // forward when it ran on the tape; otherwise recomputed on this step's tape.
+        Tensor<T> embedded;
+        Tensor<T> hidden;
+        if (_tappedEmbedding is { } tappedEmbedding && _tappedTrunk is { } tappedTrunk
+            && tappedEmbedding.Rank >= 2 && tappedTrunk.Rank >= 2
+            && tappedEmbedding.Length == batch * sequence * tappedEmbedding.Shape[tappedEmbedding.Rank - 1]
+            && tappedTrunk.Length == batch * sequence * tappedTrunk.Shape[tappedTrunk.Rank - 1])
+        {
+            embedded = engine.Reshape(tappedEmbedding, new[] { batch, sequence, tappedEmbedding.Shape[tappedEmbedding.Rank - 1] });
+            hidden = engine.Reshape(tappedTrunk, new[] { batch, sequence, tappedTrunk.Shape[tappedTrunk.Rank - 1] });
+            TrunkReuseCount++;
+        }
+        else
+        {
+            embedded = _embedding.Forward(ids);
+            hidden = embedded;
+            var layers = _student.Layers;
+            for (int i = 1; i < layers.Count - 1; i++)
+                hidden = layers[i].Forward(hidden);
+            TrunkRecomputeCount++;
+        }
+        _tappedEmbedding = null;
+        _tappedTrunk = null;
 
         Tensor<T>? total = null;
         var previous = hidden;
@@ -158,6 +200,10 @@ internal sealed class MultiTokenPredictionObjective<T>
     internal void Finish(bool discard)
     {
         _currentTokens = null;
+        _tappedEmbedding = null;
+        _tappedTrunk = null;
+        if (_embedding is LayerBase<T> embeddingLayer) embeddingLayer.ForwardTap = null;
+        if (_outputHead is LayerBase<T> headLayer) headLayer.ForwardTap = null;
         if (discard) _student.DetachAuxiliaryTrainingHeads();
     }
 }

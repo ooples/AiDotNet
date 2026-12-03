@@ -199,6 +199,32 @@ public class LatentAndMemoryLayersFacadeTests
         Assert.True(after < before, $"Loss did not go down: {before:R} -> {after:R} (streaming={streaming}).");
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task EngramConditionalMemoryLayer_CompiledInference_UsesEachInputsOwnTokenIds()
+    {
+        await Task.Yield();
+        // The hashed indices come from the token-id values on the host: a traced plan replayed for different token
+        // ids of the same shape would return the traced batch's lookups. Compiled prediction must stay eager.
+        var (x, _) = EngramData();
+        var network = Network(
+            new List<ILayer<float>>
+            {
+                new EngramConditionalMemoryLayer<float>(8, tableSize: 31, embeddingDimensionPerHead: 4),
+                new DenseLayer<float>(outputSize: 1),
+            },
+            9, 1, Adam(0.01, 1));
+        var first = Row(x, 0).Reshape(new[] { 1, SeqLen, 9 });
+        var second = first.Clone();
+        for (int t = 0; t < SeqLen; t++) second[0, t, 8] = (first[0, t, 8] + 1) % 4;
+
+        Assert.False(network.CompileForward(first));
+        var eagerFirst = network.Predict(first).ToArray();
+        var eagerSecond = network.Predict(second).ToArray();
+        Assert.NotEqual(eagerFirst, eagerSecond);
+        Assert.Equal(eagerFirst, network.PredictCompiled(first).ToArray());
+        Assert.Equal(eagerSecond, network.PredictCompiled(second).ToArray());
+    }
+
     // ---------------------------------------------------------------------------------------------
     // RecurrentDepthBlockLayer: predict the causal running mean of the first feature.
     // ---------------------------------------------------------------------------------------------

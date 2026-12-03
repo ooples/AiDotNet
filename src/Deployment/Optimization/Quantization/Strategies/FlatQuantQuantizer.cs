@@ -59,6 +59,9 @@ public class FlatQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     /// <inheritdoc/>
     public int BitWidth => _config.EffectiveBitWidth;
 
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
+
     /// <summary>
     /// Initializes a new instance of the FlatQuantQuantizer.
     /// </summary>

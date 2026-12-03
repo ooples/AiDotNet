@@ -222,7 +222,7 @@ public class MuonOptimizerFacadeTests
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(model)
             .ConfigureOptimizer(CreateMuon(epochs: 5))
-            .ConfigureCreditRule(CreditRule.FeedbackAlignment, seed: 42)
+            .ConfigureCreditRule(AiDotNet.NeuralNetworks.CreditAssignment.CreditRules.FeedbackAlignment<float>(seed: 42))
             .ConfigureLossFunction(new MeanSquaredErrorLoss<float>())
             .ConfigureDataLoader(new InMemoryDataLoader<float, Tensor<float>, Tensor<float>>(sx, sy))
             .BuildAsync();

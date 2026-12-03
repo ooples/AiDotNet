@@ -12234,6 +12234,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (wasTraining) SetTrainingMode(false);
         try
         {
+            if (InferenceGraphBreakReason() is not null) return PredictEager(input);
             RefreshCompiledBindings();
             return _compileHost.Predict(input, _layerStructureVersion, () => PredictEager(input));
         }
@@ -12299,6 +12300,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (sampleInput is null)
             throw new ArgumentNullException(nameof(sampleInput));
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
+            return false;
+        // A layer that derives indices from the input's values on the host cannot be replayed from a trace.
+        if (InferenceGraphBreakReason() is not null)
             return false;
 
         // Trace in inference mode, as PredictCompiled replays it: the plan cached here is the one PredictCompiled
@@ -12531,6 +12535,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // compiled replay records as one opaque step, so higher derivatives through it would vanish.
         if (!InferenceAccelerationEngaged || AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>())
             return eagerForward();
+
+        // A layer that derives indices from the input's values on the host cannot be replayed from a trace.
+        if (InferenceGraphBreakReason() is not null) return eagerForward();
 
         RefreshCompiledBindings();
         return _inferenceGate.Run(
@@ -19267,23 +19274,45 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (_cachedGraphBreakStructureVersion == sv && _cachedGraphBreakSurfaceEpoch == pe)
             return _cachedLayerGraphBreakReason;
 
-        string? found = null;
+        var found = FirstLayerReason(static owner => owner.CompiledTrainingGraphBreakReason);
+        _cachedLayerGraphBreakReason = found;
+        _cachedGraphBreakStructureVersion = sv;
+        _cachedGraphBreakSurfaceEpoch = pe;
+        return found;
+    }
+
+    /// <summary>
+    /// Why this network's predictions cannot use a compiled (traced and replayed) inference plan: the first
+    /// <see cref="LayerBase{T}.CompiledInferenceGraphBreakReason"/> of any layer at any depth, or null.
+    /// </summary>
+    private protected string? InferenceGraphBreakReason()
+    {
+        int sv = _layerStructureVersion;
+        if (_cachedInferenceBreakStructureVersion == sv) return _cachedInferenceBreakReason;
+        var found = FirstLayerReason(static owner => owner.CompiledInferenceGraphBreakReason);
+        _cachedInferenceBreakReason = found;
+        _cachedInferenceBreakStructureVersion = sv;
+        return found;
+    }
+
+    private string? _cachedInferenceBreakReason;
+    private int _cachedInferenceBreakStructureVersion = -1;
+
+    // Depth-first walk over every layer (and sub-layer) returning the first non-null reason.
+    private string? FirstLayerReason(Func<LayerBase<T>, string?> reasonOf)
+    {
         var pending = new Stack<ILayer<T>>(Layers);
         var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
         while (pending.Count > 0)
         {
             var layer = pending.Pop();
             if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.CompiledTrainingGraphBreakReason is { } reason) { found = reason; break; }
+            if (reasonOf(owner) is { } reason) return reason;
             var subLayers = owner.GetSubLayers();
             if (subLayers is not null)
                 foreach (var child in subLayers) pending.Push(child);
         }
-
-        _cachedLayerGraphBreakReason = found;
-        _cachedGraphBreakStructureVersion = sv;
-        _cachedGraphBreakSurfaceEpoch = pe;
-        return found;
+        return null;
     }
 
     /// <summary>Whether any layer, at any depth, declares its own learning rate.</summary>
@@ -22863,6 +22892,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var extraLayers = GetExtraTrainableLayers().ToList();
         ReconcileCanonicalNestedNetworkLayerViews();
         var groups = GetGeneratedAdditionalLayerGroups().ToList();
+        // Training-only auxiliary heads kept for export (multi-token prediction modules) are a replaceable group: a
+        // freshly constructed student has none attached, so loading rebuilds them from the saved geometry and
+        // re-attaches them instead of failing the non-replaceable "$runtime" count check.
+        groups.Add(new GeneratedAdditionalLayerGroup(
+            "$auxiliaryTrainingHeads",
+            () => AttachedAuxiliaryTrainingHeads,
+            ReplaceAuxiliaryTrainingHeads));
         var claimed = new List<object>();
         for (int i = 0; i < groups.Count; i++)
         {

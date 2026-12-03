@@ -37,6 +37,7 @@ internal sealed class LearnedTransformQuantizerCore<T, TInput, TOutput>
     private BlockTransform? _selected;
     private int _selectedForLength = -1;
     private int _selectedForBits = -1;
+    private ulong _selectedForWeights;
 
     internal LearnedTransformQuantizerCore(int blockSize, TransformLearner learner, Func<int> topK)
     {
@@ -59,7 +60,11 @@ internal sealed class LearnedTransformQuantizerCore<T, TInput, TOutput>
     /// <summary>Quantizes (fake-quantizes) a flat parameter vector with the selected / learned transform.</summary>
     internal Vector<T> QuantizeParameters(Vector<T> parameters, int bits)
     {
-        if (_selected is null || _selectedForLength != parameters.Length || _selectedForBits != bits)
+        // The cached transform (and its calibration loss) belongs to the exact weights that were scored: weights that
+        // changed since (same count, e.g. after more training) or a different bit width are re-selected, and the stale
+        // calibration loss is dropped by SelectByWeightError.
+        if (_selected is null || _selectedForLength != parameters.Length || _selectedForBits != bits
+            || _selectedForWeights != Fingerprint(parameters))
         {
             SelectByWeightError(parameters, bits);
         }
@@ -153,7 +158,7 @@ internal sealed class LearnedTransformQuantizerCore<T, TInput, TOutput>
             return FallBackToWeightError(parameters, bits, "every transform candidate produced a nonfinite calibration loss");
         }
 
-        Remember(best, parameters.Length, bits);
+        Remember(best, parameters, bits);
         ScaleFactors["calibration_loss"] = bestLoss;
         return true;
     }
@@ -169,13 +174,14 @@ internal sealed class LearnedTransformQuantizerCore<T, TInput, TOutput>
 
     private void SelectByWeightError(Vector<T> parameters, int bits)
     {
+        ScaleFactors.Remove("calibration_loss");
         var candidates = LearnCandidates(parameters, bits, out var rows, out int rowCount, out int n);
         BlockTransform? best = null;
         double bestError = double.PositiveInfinity;
         foreach (var candidate in candidates)
         {
-            var reconstructed = TransformQuantizationHelper.TransformQuantize(rows, rowCount, n, candidate, bits, ClipGrid, out _);
-            double error = TransformQuantizationHelper.SquaredError(reconstructed, rows);
+            // Scored row batch by row batch: no model-sized reconstruction is kept per candidate.
+            double error = TransformQuantizationHelper.TransformQuantizeError(rows, rowCount, n, candidate, bits, ClipGrid);
             if (best is null || error < bestError)
             {
                 best = candidate;
@@ -183,7 +189,7 @@ internal sealed class LearnedTransformQuantizerCore<T, TInput, TOutput>
             }
         }
 
-        Remember(best, parameters.Length, bits);
+        Remember(best, parameters, bits);
     }
 
     private IReadOnlyList<BlockTransform> LearnCandidates(
@@ -206,11 +212,25 @@ internal sealed class LearnedTransformQuantizerCore<T, TInput, TOutput>
         return candidates;
     }
 
-    private void Remember(BlockTransform? transform, int length, int bits)
+    private void Remember(BlockTransform? transform, Vector<T> parameters, int bits)
     {
         _selected = transform;
-        _selectedForLength = length;
+        _selectedForLength = parameters.Length;
         _selectedForBits = bits;
+        _selectedForWeights = Fingerprint(parameters);
+    }
+
+    // FNV-1a-style mix of every weight's value hash (bit-based for float/double), in order: identifies the weight vector
+    // a selection was made for.
+    private static ulong Fingerprint(Vector<T> parameters)
+    {
+        ulong hash = 14695981039346656037UL;
+        foreach (var value in parameters.AsSpan())
+        {
+            hash ^= unchecked((uint)(value?.GetHashCode() ?? 0));
+            hash *= 1099511628211UL;
+        }
+        return hash ^ (ulong)parameters.Length;
     }
 
     private Vector<T> Apply(Vector<T> parameters, BlockTransform transform, int bits)

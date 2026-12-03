@@ -53,6 +53,9 @@ public class GPTQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// <inheritdoc/>
     public int BitWidth => _config.EffectiveBitWidth;
 
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
+
     /// <summary>
     /// Gets whether the quantizer has been calibrated.
     /// </summary>

@@ -1,3 +1,4 @@
+using System;
 using AiDotNet.Deployment.Configuration;
 using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.Deployment.Optimization.Quantization.Strategies;
@@ -214,6 +215,51 @@ public class TransformQuantizationStrategyTests
     {
         var config = new QuantizationConfiguration { Strategy = QuantizationStrategy.SpinQuant };
         Assert.Throws<ArgumentException>(() => new OSTQuantQuantizer<double, Matrix<double>, Vector<double>>(config));
+    }
+
+    [Fact]
+    public void LearnedTransform_IsReselected_WhenWeightsOfTheSameLengthChange()
+    {
+        var config = new QuantizationConfiguration { Strategy = QuantizationStrategy.FlatQuant, TargetBitWidth = 4 };
+        var quantizer = new FlatQuantQuantizer<double, Matrix<double>, Vector<double>>(config, numIterations: 5, blockSize: BlockSize);
+        var first = new Vector<double>(OutlierHeavyWeights(16, BlockSize, 21));
+        var second = new Vector<double>(OutlierHeavyWeights(16, BlockSize, 22));
+
+        quantizer.QuantizeParameters(first, 4);
+        var selectedForFirst = quantizer.SelectedTransform;
+        quantizer.QuantizeParameters(first, 4);
+        Assert.Same(selectedForFirst, quantizer.SelectedTransform);
+
+        // Same count, different values (e.g. after more training): the cached choice belongs to the old weights.
+        quantizer.QuantizeParameters(second, 4);
+        Assert.NotSame(selectedForFirst, quantizer.SelectedTransform);
+    }
+
+    [Fact]
+    public void TransformQuantize_RowBatching_MatchesPerRowResults_AndErrorMatchesReconstruction()
+    {
+        // Enough rows to span several scratch batches: every row's result depends only on that row.
+        const int n = 4;
+        int rowCount = (1 << 20) / n * 2 + 3;
+        var rng = new Random(31);
+        var rows = new double[rowCount * n];
+        for (int i = 0; i < rows.Length; i++) rows[i] = rng.NextDouble() * 2 - 1;
+        var transform = BlockTransform.Identity(n);
+        var grid = new[] { 1.0, 0.9, 0.8 };
+
+        var all = TransformQuantizationHelper.TransformQuantize(rows, rowCount, n, transform, 4, grid, out _);
+        foreach (int r in new[] { 0, (1 << 20) / n - 1, (1 << 20) / n, rowCount - 1 })
+        {
+            var single = new double[n];
+            Array.Copy(rows, r * n, single, 0, n);
+            var alone = TransformQuantizationHelper.TransformQuantize(single, 1, n, transform, 4, grid, out _);
+            for (int j = 0; j < n; j++) Assert.Equal(alone[j], all[r * n + j], 15);
+        }
+
+        double expected = 0;
+        for (int i = 0; i < rows.Length; i++) expected += (all[i] - rows[i]) * (all[i] - rows[i]);
+        double error = TransformQuantizationHelper.TransformQuantizeError(rows, rowCount, n, transform, 4, grid);
+        Assert.Equal(expected, error, 6);
     }
 
     // ---------- FlatQuant ----------
@@ -516,9 +562,9 @@ public class TransformQuantizationStrategyTests
     // ---------- config ----------
 
     [Fact]
-    public void QuantizationConfig_NewProperties_HaveDefaults_ValidateAndCopy()
+    public void QuantizationConfiguration_NewProperties_HaveDefaults_AndValidate()
     {
-        var config = new QuantizationConfig();
+        var config = new QuantizationConfiguration();
         Assert.Equal(1.0, config.QATTrustClipFactor);
         Assert.Equal(100, config.QATTopKLogitCount);
         Assert.Equal(1, config.PVTuningScaleStepInterval);
@@ -533,14 +579,8 @@ public class TransformQuantizationStrategyTests
         config.QATTrustClipFactor = 1.5;
         config.QATTopKLogitCount = 7;
         config.PVTuningScaleStepInterval = 4;
-        config.Strategy = QuantizationStrategy.FlatQuant;
-        config.QATMethod = QATMethod.QuEST;
-
-        var internalConfig = config.ToQuantizationConfiguration();
-        Assert.Equal(1.5, internalConfig.QATTrustClipFactor);
-        Assert.Equal(7, internalConfig.QATTopKLogitCount);
-        Assert.Equal(4, internalConfig.PVTuningScaleStepInterval);
-        Assert.Equal(QuantizationStrategy.FlatQuant, internalConfig.Strategy);
-        Assert.Equal(QATMethod.QuEST, internalConfig.QATMethod);
+        Assert.Equal(1.5, config.QATTrustClipFactor);
+        Assert.Equal(7, config.QATTopKLogitCount);
+        Assert.Equal(4, config.PVTuningScaleStepInterval);
     }
 }

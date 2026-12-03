@@ -53,6 +53,33 @@ public class RecurrentDepthBlockLayerTests
     }
 
     [Fact]
+    public void Inference_SamplePrediction_DoesNotDependOnBatchPosition()
+    {
+        // PredictInBatches may run a sample alone, first, or last in a chunk: its prediction must not change.
+        var layer = Create(meanIterations: 3);
+        layer.SetTrainingMode(false);
+        var batch = R(new[] { 3, 4, D }, 7);
+        var together = layer.Forward(batch).ToArray();
+        int per = 4 * D;
+        var reversed = new Tensor<double>(new[] { 3, 4, D });
+        var src = batch.ToArray();
+        var dst = reversed.AsWritableSpan();
+        for (int b = 0; b < 3; b++) src.AsSpan(b * per, per).CopyTo(dst.Slice((2 - b) * per, per));
+        var swapped = layer.Forward(reversed).ToArray();
+        for (int b = 0; b < 3; b++)
+        {
+            var single = new Tensor<double>(new[] { 1, 4, D });
+            src.AsSpan(b * per, per).CopyTo(single.AsWritableSpan());
+            var alone = layer.Forward(single).ToArray();
+            for (int i = 0; i < per; i++)
+            {
+                Assert.Equal(together[b * per + i], alone[i], 12);
+                Assert.Equal(together[b * per + i], swapped[(2 - b) * per + i], 12);
+            }
+        }
+    }
+
+    [Fact]
     public void InitialStateNoise_IsFreshOnlyInTraining()
     {
         var layer = Create(sample: false);

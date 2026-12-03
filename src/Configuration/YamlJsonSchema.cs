@@ -100,7 +100,6 @@ public static class YamlJsonSchema
         // Hand-written POCO config sections in YamlModelConfig.cs.
         var pocoSections = new (string yamlKey, string description, Type configType)[]
         {
-            ("quantization", "Model quantization configuration for lower precision inference.", typeof(Deployment.Configuration.QuantizationConfig)),
             ("compression", "Model compression configuration for reducing model size.", typeof(Deployment.Configuration.CompressionConfig)),
             ("caching", "Model caching configuration for storing loaded models.", typeof(Deployment.Configuration.CacheConfig)),
             ("versioning", "Model versioning configuration for managing model versions.", typeof(Deployment.Configuration.VersioningConfig)),

@@ -21755,7 +21755,6 @@ static AiDotNet.ReinforcementLearning.Policies.PolicyBase<T>.RandomFromSeed(int?
 *REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.Qwen3VL<T>.PrepareInputForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.QwenVL<T>.PrepareInputForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.VisionLanguage.Encoders.ViT<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.Enums.CreditRule.TiedReadoutLocalError = 11 -> AiDotNet.Enums.CreditRule
 AiDotNet.Interfaces.ILocalObjectiveCreditRule<T>
 AiDotNet.Interfaces.ILocalObjectiveCreditRule<T>.ApplyAuxiliaryGradients(System.Collections.Generic.IReadOnlyDictionary<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! gradients) -> void
 AiDotNet.Interfaces.ILocalObjectiveCreditRule<T>.AuxiliaryParameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
@@ -26773,7 +26772,6 @@ AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelBatch.
 AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.Strategy.get -> AiDotNet.Interfaces.IDistillationStrategy<T>!
 AiDotNet.Interfaces.LarsGpuConfig.Epsilon.get -> float
 AiDotNet.Interfaces.LarsGpuConfig.Epsilon.init -> void
-
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureCompilation(AiDotNet.Models.Options.CompilationOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Configuration.YamlModelConfig.Compilation.get -> AiDotNet.Models.Options.CompilationOptions?
 AiDotNet.Configuration.YamlModelConfig.Compilation.set -> void
@@ -27077,12 +27075,6 @@ override AiDotNet.DistributedTraining.DDPModel<T, TInput, TOutput>.GatherFullPar
 *REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
-AiDotNet.Deployment.Configuration.QuantizationConfig.PVTuningScaleStepInterval.get -> int
-AiDotNet.Deployment.Configuration.QuantizationConfig.PVTuningScaleStepInterval.set -> void
-AiDotNet.Deployment.Configuration.QuantizationConfig.QATTopKLogitCount.get -> int
-AiDotNet.Deployment.Configuration.QuantizationConfig.QATTopKLogitCount.set -> void
-AiDotNet.Deployment.Configuration.QuantizationConfig.QATTrustClipFactor.get -> double
-AiDotNet.Deployment.Configuration.QuantizationConfig.QATTrustClipFactor.set -> void
 AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>
 AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.BitWidth.get -> int
 AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.Calibrate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, System.Collections.Generic.IEnumerable<TInput>! calibrationData) -> void
@@ -27269,3 +27261,102 @@ static AiDotNet.Optimizers.MuonOptimizer<T, TInput, TOutput>.CreateForFunction(A
 virtual AiDotNet.NeuralNetworks.Layers.EngramConditionalMemoryLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 virtual AiDotNet.NeuralNetworks.Layers.ValueResidualLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 AiDotNet.Enums.OptimizerType.Muon = 53 -> AiDotNet.Enums.OptimizerType
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureQuantization(AiDotNet.Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>? quantizer) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Deployment.Configuration.DeploymentConfiguration.Quantization.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration?
+AiDotNet.Deployment.Optimization.Quantization.Float16Quantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Float16Quantizer<T, TInput, TOutput>.Float16Quantizer(AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration? config = null) -> void
+AiDotNet.Deployment.Optimization.Quantization.Formats.FP8Quantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Formats.MXFP4Quantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Formats.NF4Quantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Int4Quantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Int4Quantizer<T, TInput, TOutput>.Int4Quantizer(AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration? config = null) -> void
+AiDotNet.Deployment.Optimization.Quantization.Int8Quantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Int8Quantizer<T, TInput, TOutput>.Int8Quantizer(AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration? config = null) -> void
+AiDotNet.Deployment.Optimization.Quantization.Strategies.AWQQuantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Strategies.GPTQQuantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Strategies.OSTQuantQuantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Strategies.QTIPTrellisQuantizer<T, TInput, TOutput>
+AiDotNet.Deployment.Optimization.Quantization.Strategies.QTIPTrellisQuantizer<T, TInput, TOutput>.BitWidth.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Strategies.QTIPTrellisQuantizer<T, TInput, TOutput>.Calibrate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, System.Collections.Generic.IEnumerable<TInput>! calibrationData) -> void
+AiDotNet.Deployment.Optimization.Quantization.Strategies.QTIPTrellisQuantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Strategies.QTIPTrellisQuantizer<T, TInput, TOutput>.GetScaleFactor(string! layerName) -> double
+AiDotNet.Deployment.Optimization.Quantization.Strategies.QTIPTrellisQuantizer<T, TInput, TOutput>.GetZeroPoint(string! layerName) -> int
+AiDotNet.Deployment.Optimization.Quantization.Strategies.QTIPTrellisQuantizer<T, TInput, TOutput>.Mode.get -> AiDotNet.Enums.QuantizationMode
+AiDotNet.Deployment.Optimization.Quantization.Strategies.QTIPTrellisQuantizer<T, TInput, TOutput>.QTIPTrellisQuantizer(AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration? config = null, int groupSize = 256) -> void
+AiDotNet.Deployment.Optimization.Quantization.Strategies.QTIPTrellisQuantizer<T, TInput, TOutput>.Quantize(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration! config) -> AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!
+AiDotNet.Deployment.Optimization.Quantization.Strategies.QuIPSharpQuantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Strategies.SmoothQuantQuantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Deployment.Optimization.Quantization.Strategies.SpinQuantQuantizer<T, TInput, TOutput>.Configuration.get -> AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureQuantization(AiDotNet.Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>? quantizer) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+static AiDotNet.Deployment.Configuration.DeploymentConfiguration.Create(AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration? quantization, AiDotNet.Deployment.Configuration.CacheConfig? caching, AiDotNet.Deployment.Configuration.VersioningConfig? versioning, AiDotNet.Deployment.Configuration.ABTestingConfig? abTesting, AiDotNet.Deployment.Configuration.TelemetryConfig? telemetry, AiDotNet.Deployment.Configuration.ExportConfig? export, AiDotNet.Engines.GpuAccelerationConfig? gpuAcceleration, AiDotNet.Deployment.Configuration.CompressionConfig? compression = null, AiDotNet.Deployment.Configuration.ProfilingConfig? profiling = null) -> AiDotNet.Deployment.Configuration.DeploymentConfiguration!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureQuantization(AiDotNet.Deployment.Configuration.QuantizationConfig? config = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.Quantization.get -> AiDotNet.Deployment.Configuration.QuantizationConfig?
+*REMOVED*AiDotNet.Deployment.Configuration.DeploymentConfiguration.Quantization.get -> AiDotNet.Deployment.Configuration.QuantizationConfig?
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.CalibrationMethod.get -> AiDotNet.Enums.CalibrationMethod
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.CalibrationMethod.set -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.CalibrationSamples.get -> int
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.CalibrationSamples.set -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.Granularity.get -> AiDotNet.Enums.QuantizationGranularity
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.Granularity.set -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.GroupSize.get -> int
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.GroupSize.set -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.Mode.get -> AiDotNet.Enums.QuantizationMode
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.Mode.set -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.QATMethod.get -> AiDotNet.Enums.QATMethod
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.QATMethod.set -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.QATWarmupEpochs.get -> int
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.QATWarmupEpochs.set -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.QuantizationConfig() -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.QuantizeActivations.get -> bool
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.QuantizeActivations.set -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.Strategy.get -> AiDotNet.Enums.QuantizationStrategy
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.Strategy.set -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.TargetBitWidth.get -> int?
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.TargetBitWidth.set -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.UseQuantizationAwareTraining.get -> bool
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.UseQuantizationAwareTraining.set -> void
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.UseSymmetricQuantization.get -> bool
+*REMOVED*AiDotNet.Deployment.Configuration.QuantizationConfig.UseSymmetricQuantization.set -> void
+*REMOVED*AiDotNet.Deployment.Optimization.Quantization.Float16Quantizer<T, TInput, TOutput>.Float16Quantizer() -> void
+*REMOVED*AiDotNet.Deployment.Optimization.Quantization.Int4Quantizer<T, TInput, TOutput>.Int4Quantizer() -> void
+*REMOVED*AiDotNet.Deployment.Optimization.Quantization.Int8Quantizer<T, TInput, TOutput>.Int8Quantizer() -> void
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureQuantization(AiDotNet.Deployment.Configuration.QuantizationConfig? config = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*static AiDotNet.Deployment.Configuration.DeploymentConfiguration.Create(AiDotNet.Deployment.Configuration.QuantizationConfig? quantization, AiDotNet.Deployment.Configuration.CacheConfig? caching, AiDotNet.Deployment.Configuration.VersioningConfig? versioning, AiDotNet.Deployment.Configuration.ABTestingConfig? abTesting, AiDotNet.Deployment.Configuration.TelemetryConfig? telemetry, AiDotNet.Deployment.Configuration.ExportConfig? export, AiDotNet.Engines.GpuAccelerationConfig? gpuAcceleration, AiDotNet.Deployment.Configuration.CompressionConfig? compression = null, AiDotNet.Deployment.Configuration.ProfilingConfig? profiling = null) -> AiDotNet.Deployment.Configuration.DeploymentConfiguration!
+*REMOVED*static AiDotNet.Deployment.Configuration.QuantizationConfig.ForAWQ(int groupSize = 128) -> AiDotNet.Deployment.Configuration.QuantizationConfig!
+*REMOVED*static AiDotNet.Deployment.Configuration.QuantizationConfig.ForGPTQ(int groupSize = 128) -> AiDotNet.Deployment.Configuration.QuantizationConfig!
+*REMOVED*static AiDotNet.Deployment.Configuration.QuantizationConfig.ForInt4() -> AiDotNet.Deployment.Configuration.QuantizationConfig!
+*REMOVED*static AiDotNet.Deployment.Configuration.QuantizationConfig.ForQAT(int targetBitWidth = 8, AiDotNet.Enums.QATMethod method = AiDotNet.Enums.QATMethod.EfficientQAT) -> AiDotNet.Deployment.Configuration.QuantizationConfig!
+*REMOVED*static AiDotNet.Deployment.Configuration.QuantizationConfig.ForSmoothQuant() -> AiDotNet.Deployment.Configuration.QuantizationConfig!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureCreditRule(AiDotNet.Interfaces.ICreditRule<T>? rule) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureCreditRule(AiDotNet.Interfaces.ICreditRule<T>? rule) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureCreditRule(AiDotNet.Enums.CreditRule rule, int? seed = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureCreditRule(AiDotNet.Interfaces.ICreditRule<T>? rule, int? seed = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Enums.CreditRule.Backprop = 0 -> AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Enums.CreditRule.DFANormalized = 7 -> AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Enums.CreditRule.DRTP = 6 -> AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Enums.CreditRule.DifferenceTargetPropagation = 9 -> AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Enums.CreditRule.DirectDifferenceTargetPropagation = 10 -> AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Enums.CreditRule.DirectFeedbackAlignment = 2 -> AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Enums.CreditRule.DirectKolenPollack = 5 -> AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Enums.CreditRule.FeedbackAlignment = 1 -> AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Enums.CreditRule.KolenPollack = 4 -> AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Enums.CreditRule.LocalErrorSignal = 8 -> AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Enums.CreditRule.SignSymmetric = 3 -> AiDotNet.Enums.CreditRule
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureCreditRule(AiDotNet.Enums.CreditRule rule, int? seed = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureCreditRule(AiDotNet.Interfaces.ICreditRule<T>? rule, int? seed = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.NeuralNetworks.CreditAssignment.CreditRuleFactory<T>
+*REMOVED*static AiDotNet.NeuralNetworks.CreditAssignment.CreditRuleFactory<T>.Create(AiDotNet.Enums.CreditRule rule, int? seed = null) -> AiDotNet.Interfaces.ICreditRule<T>?
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.PVTuningScaleStepInterval.get -> int
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.PVTuningScaleStepInterval.set -> void
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.QATTopKLogitCount.get -> int
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.QATTopKLogitCount.set -> void
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.QATTrustClipFactor.get -> double
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.QATTrustClipFactor.set -> void
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.Quantizer.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.Quantizer.set -> void
+static AiDotNet.DistributedTraining.ShardedOptimizerBase<T, TInput, TOutput>.CarryForwardNonTrainableState(AiDotNet.Tensors.LinearAlgebra.Vector<T>! savedParameters, AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! stepped) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Configuration.YamlModelConfig.Quantization.get -> AiDotNet.Configuration.YamlTypeSection?

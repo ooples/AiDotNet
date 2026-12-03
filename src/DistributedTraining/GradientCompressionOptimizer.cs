@@ -142,12 +142,14 @@ public class GradientCompressionOptimizer<T, TInput, TOutput> : ShardedOptimizer
             var paramModel = InterfaceGuard.Parameterizable(model);
             var gradModel = InterfaceGuard.GradientComputable(model);
 
+            // Backward only — full gradient without advancing optimizer state through a local loop. Computed BEFORE the
+            // parameter snapshot (as ShardedOptimizerBase does): the training forward advances persistent buffers in the
+            // parameter vector (e.g. an MoE auxiliary-loss-free routing bias), and a pre-forward snapshot would rebuild
+            // the returned model with the stale buffer and drop that update.
+            var localGradients = gradModel.ComputeGradients(inputData.XTrain, inputData.YTrain);
             var originalParams = paramModel.GetParameters();
             if (originalParams == null || originalParams.Length == 0)
                 return new OptimizationResult<T, TInput, TOutput> { BestSolution = model };
-
-            // Backward only — full gradient without advancing optimizer state through a local loop.
-            var localGradients = gradModel.ComputeGradients(inputData.XTrain, inputData.YTrain);
             if (localGradients == null || localGradients.Length == 0)
                 return new OptimizationResult<T, TInput, TOutput> { BestSolution = model };
 

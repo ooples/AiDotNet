@@ -55,6 +55,9 @@ public class QuIPSharpQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOut
     /// <inheritdoc/>
     public int BitWidth => 2; // QuIP# is specifically designed for 2-bit
 
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
+
     /// <summary>
     /// Gets whether the quantizer has been calibrated.
     /// </summary>
