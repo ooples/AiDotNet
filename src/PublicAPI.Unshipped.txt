@@ -27134,13 +27134,5 @@ AiDotNet.Enums.AutoRegressiveTrend.None = 1 -> AiDotNet.Enums.AutoRegressiveTren
 AiDotNet.Enums.AutoRegressiveTrend.ConstantAndLinear = 3 -> AiDotNet.Enums.AutoRegressiveTrend
 AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectSeasonality.get -> bool
 AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectSeasonality.set -> void
-AiDotNet.Models.Options.ARIMAOptions<T>.IsDAssigned.get -> bool
-AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectDifferencing.set -> void
 AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectSeasonality.set -> void
-AiDotNet.Models.Options.SARIMAOptions<T>.IsDAssigned.get -> bool
 AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectSeasonality.get -> bool
-AiDotNet.Models.Options.ARIMAOptions<T>.IsSeasonalDAssigned.get -> bool
-AiDotNet.Models.Options.SARIMAOptions<T>.IsSeasonalDAssigned.get -> bool
-AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectDifferencing.set -> void
-AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectDifferencing.get -> bool
-AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectDifferencing.get -> bool

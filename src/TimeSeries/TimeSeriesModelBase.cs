@@ -797,7 +797,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         }
 
         // Check for sufficient data to handle seasonality
-        if (Options.SeasonalPeriod > 0 && x.Rows < 2 * Options.SeasonalPeriod)
+        if (Options.SeasonalPeriod > 0 && x.Rows < 2L * Options.SeasonalPeriod)
         {
             throw new ArgumentException(
                 $"For seasonal models, the number of samples ({x.Rows}) should be at least twice the seasonal period ({Options.SeasonalPeriod}).");

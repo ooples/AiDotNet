@@ -56,14 +56,10 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
         P = other.P;
-        // Through the fields, so a copy of options that left the differencing to the model still leaves it.
-        _d = other._d;
-        IsDAssigned = other.IsDAssigned;
+        D = other.D;
         Q = other.Q;
         SeasonalP = other.SeasonalP;
-        _seasonalD = other._seasonalD;
-        IsSeasonalDAssigned = other.IsSeasonalDAssigned;
-        AutoDetectDifferencing = other.AutoDetectDifferencing;
+        SeasonalD = other.SeasonalD;
         AutoDetectSeasonality = other.AutoDetectSeasonality;
         SeasonalQ = other.SeasonalQ;
         MaxIterations = other.MaxIterations;
@@ -111,62 +107,20 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     public int P { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the differencing order (d) of the non-seasonal component.
+    /// Gets or sets the differencing order, or -1 to let the model choose it from the data.
     /// </summary>
-    /// <value>A non-negative integer, defaulting to 0.</value>
+    /// <value>The order, 0 or more, or -1 (the default) for a data-driven choice.</value>
     /// <remarks>
     /// <para>
-    /// The differencing order (d) specifies how many times the time series is differenced to achieve stationarity. 
-    /// Differencing involves computing the differences between consecutive observations and is used to remove trends 
-    /// from the data. A value of 0 means no differencing is applied, which is appropriate for already stationary 
-    /// series. A value of 1 applies first-order differencing, which can remove linear trends. A value of 2 applies 
-    /// second-order differencing, which can remove quadratic trends. Higher values are rarely needed in practice. 
-    /// The default value of 0 assumes that the time series is already stationary or that any non-stationarity will 
-    /// be addressed by other components of the model. Statistical tests like the Augmented Dickey-Fuller test can 
-    /// help determine the appropriate differencing order.
+    /// With -1, the series is differenced while the KPSS test rejects level stationarity at 5%, at most twice (the rule of R's <c>forecast::ndiffs</c>), after any seasonal difference has been taken. Any value of 0 or more is used exactly as given; 0 means no differencing of this kind.
+    /// This setting covers only the regular order: <see cref="SeasonalD"/> is
+    /// settled separately, so pin both to fix the differencing completely. The order the fit used is reported
+    /// in the model metadata.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting controls how the model handles trends in your data.
-    /// 
-    /// Differencing means taking the difference between consecutive values:
-    /// - It helps remove trends and make the data more stable (stationary)
-    /// - Each level of differencing removes a more complex trend
-    /// 
-    /// The default value of 0 means:
-    /// - No differencing is applied
-    /// - The model assumes your data doesn't have strong trends or that other components will handle them
-    /// 
-    /// Different values mean:
-    /// - D=0: No trend removal (use when data has no trend or when you want to preserve the trend)
-    /// - D=1: Removes linear trends (like steady growth or decline)
-    /// - D=2: Removes quadratic trends (like accelerating growth or decline)
-    /// 
-    /// When to adjust this value:
-    /// - Increase to 1 when your data shows clear upward or downward trends
-    /// - Increase to 2 when trends are changing (accelerating or decelerating)
-    /// - Keep at 0 when data fluctuates around a constant level
-    /// 
-    /// For example, with steadily increasing monthly sales data, setting D=1 would help the model
-    /// focus on the patterns in the growth rather than the absolute values.
-    /// </para>
+    /// <para><b>For Beginners:</b> Differencing subtracts from each value the one before it, which removes a trend. Leave this at -1 and the model works out whether
+    /// it is needed. Set 0 to switch it off, or 1 when you already know the series needs it.</para>
     /// </remarks>
-    public int D
-    {
-        get => _d;
-        set
-        {
-            _d = value;
-            IsDAssigned = true;
-        }
-    }
-
-    private int _d = 0;
-
-    /// <summary>
-    /// Whether <see cref="D"/> was assigned. Until it is, and while <see cref="AutoDetectDifferencing"/> is on,
-    /// the model chooses the order from the data and 0 is only the value reported here.
-    /// </summary>
-    [Newtonsoft.Json.JsonProperty]
-    public bool IsDAssigned { get; private set; }
+    public int D { get; set; } = -1;
 
     /// <summary>
     /// Gets or sets the moving average order (q) of the non-seasonal component.
@@ -248,60 +202,20 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     public int SeasonalP { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the seasonal differencing order (D) of the model.
+    /// Gets or sets the seasonal differencing order, or -1 to let the model choose it from the data.
     /// </summary>
-    /// <value>A non-negative integer, defaulting to 0.</value>
+    /// <value>The order, 0 or more, or -1 (the default) for a data-driven choice.</value>
     /// <remarks>
     /// <para>
-    /// The seasonal differencing order (D) specifies how many times the time series is seasonally differenced to 
-    /// achieve seasonal stationarity. Seasonal differencing involves computing the differences between observations 
-    /// separated by the seasonal period and is used to remove seasonal trends from the data. A value of 0 means no 
-    /// seasonal differencing is applied, which is appropriate for series without seasonal trends. A value of 1 
-    /// applies first-order seasonal differencing, which can remove seasonal patterns that change linearly over time. 
-    /// Higher values are rarely needed in practice. The default value of 0 assumes that any seasonal patterns in the 
-    /// time series are stable over time or will be addressed by other components of the model. Statistical tests and 
-    /// visual inspection of seasonal plots can help determine the appropriate seasonal differencing order.
+    /// With -1, one seasonal difference is taken when the seasonal pattern is strong (seasonal strength above 0.64, the rule of R's <c>forecast::nsdiffs</c>). Any value of 0 or more is used exactly as given; 0 means no differencing of this kind.
+    /// This setting covers only the seasonal order: <see cref="D"/> is
+    /// settled separately, so pin both to fix the differencing completely. The order the fit used is reported
+    /// in the model metadata.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting controls how the model handles changing seasonal patterns.
-    /// 
-    /// Seasonal differencing compares values across seasons:
-    /// - It helps remove changing seasonal patterns
-    /// - It's like comparing "this January vs. last January" instead of "January vs. December"
-    /// 
-    /// The default value of 0 means:
-    /// - No seasonal differencing is applied
-    /// - The model assumes seasonal patterns are stable over time
-    /// 
-    /// Different values mean:
-    /// - SeasonalD=0: No seasonal trend removal (seasons have consistent patterns)
-    /// - SeasonalD=1: Removes changing seasonal patterns (when seasonal effects grow or shrink over time)
-    /// 
-    /// When to adjust this value:
-    /// - Increase to 1 when seasonal patterns are getting stronger or weaker over time
-    /// - Keep at 0 when seasonal patterns are consistent year after year
-    /// 
-    /// For example, if holiday sales spikes are getting larger each year, setting SeasonalD=1 would
-    /// help the model account for this growing seasonal effect.
-    /// </para>
+    /// <para><b>For Beginners:</b> Differencing subtracts from each value the value one full season earlier (the same month last year), which removes a repeating yearly pattern. Leave this at -1 and the model works out whether
+    /// it is needed. Set 0 to switch it off, or 1 when you already know the series needs it.</para>
     /// </remarks>
-    public int SeasonalD
-    {
-        get => _seasonalD;
-        set
-        {
-            _seasonalD = value;
-            IsSeasonalDAssigned = true;
-        }
-    }
-
-    private int _seasonalD = 0;
-
-    /// <summary>
-    /// Whether <see cref="SeasonalD"/> was assigned. Until it is, and while <see cref="AutoDetectDifferencing"/> is on,
-    /// the model chooses the order from the data and 0 is only the value reported here.
-    /// </summary>
-    [Newtonsoft.Json.JsonProperty]
-    public bool IsSeasonalDAssigned { get; private set; }
+    public int SeasonalD { get; set; } = -1;
 
     /// <summary>
     /// Gets or sets the seasonal moving average order (Q) of the model.
@@ -418,22 +332,6 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     public double Tolerance { get; set; } = 1e-5;
 
     /// <summary>
-    /// Gets or sets whether the differencing orders are chosen from the data when <see cref="D"/> and
-    /// <see cref="SeasonalD"/> have not been assigned.
-    /// </summary>
-    /// <value><c>true</c> (the default) to choose them; <c>false</c> to use the values of <see cref="D"/> and
-    /// <see cref="SeasonalD"/> as they stand.</value>
-    /// <remarks>
-    /// <para>The regular order is the number of differences the KPSS test needs to find the series level-stationary
-    /// (at most 2), the rule of R's <c>forecast::ndiffs</c>. One seasonal difference is taken when the seasonal
-    /// pattern is strong (seasonal strength above 0.64), the rule of <c>forecast::nsdiffs</c>. Assigning
-    /// <see cref="D"/> fixes the differencing: nothing about it is chosen for you.</para>
-    /// <para><b>For Beginners:</b> Differencing is how these models handle a trend or a repeating yearly pattern.
-    /// Left on, the model works out how much is needed; you only set D yourself when you already know.</para>
-    /// </remarks>
-    public bool AutoDetectDifferencing { get; set; } = true;
-
-    /// <summary>
     /// Gets or sets whether a seasonal period is looked for when <c>SeasonalPeriod</c> is 0.
     /// </summary>
     /// <value><c>true</c> (the default) to detect the period from the data; <c>false</c> to treat a period of 0 as
@@ -441,7 +339,10 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// <remarks>
     /// <para>The period is the lag at which the autocorrelation of the differenced series peaks, when that peak is
     /// strong and the series holds at least three full cycles.</para>
-    /// <para><b>For Beginners:</b> Monthly data with a yearly cycle has period 12. Left on, the model finds it.</para>
+    /// <para>SARIMA defaults to period 12. Set <c>SeasonalPeriod</c> to 0 to let the model detect a period.</para>
+    /// <para><b>For Beginners:</b> Monthly data with a yearly cycle has period 12, which is what SARIMA assumes
+    /// unless told otherwise. If your data is not monthly, set <c>SeasonalPeriod</c> to your cycle length, or to 0
+    /// and leave this on so the model finds it.</para>
     /// </remarks>
     public bool AutoDetectSeasonality { get; set; } = true;
 }

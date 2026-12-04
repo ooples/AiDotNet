@@ -151,6 +151,11 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
     private Vector<T> Guarded(double[] values) =>
         values.Length == 0 ? Vector<T>.Empty() : GuardPredictions(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(values)));
 
+    // The first index anomaly scoring covers: past the configured lag order, and past the points where the
+    // differencing and the autoregressive lags do not yet have their history.
+    private int FirstScorableIndex() =>
+        Math.Max(_arimaOptions.LagOrder, ArimaEstimation.FirstModelledIndex(CurrentFit(), DifferencingPolynomial()));
+
     // The one-step prediction of every value of a series from the values before it.
     private Vector<T> OneStepPredictions(Vector<T> series) => ArimaEstimation.ToVector<T>(
         ArimaEstimation.FittedSeries(CurrentFit(), DifferencingPolynomial(), ArimaEstimation.ToDoubles(series)));
@@ -179,6 +184,11 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
         _anomalyThreshold = NumOps.Zero;
         _residualStdDev = NumOps.Zero;
         _residualMean = NumOps.Zero;
+
+        // Until a fit settles them these are the configured orders, which is also what a checkpoint written before
+        // the fitted orders were stored was trained with: no seasonal terms, and D as configured (1 when it was
+        // left at that version's default).
+        _fitD = _arimaOptions.D >= 0 ? _arimaOptions.D : 1;
     }
 
     /// <summary>
@@ -201,7 +211,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (_trainingSeries.Length == 0)
+        if (!IsTrained || _trainingSeries.Length == 0)
         {
             throw new InvalidOperationException("Model has not been trained. Call Train() before Predict().");
         }
@@ -319,13 +329,21 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
 
         // Step 1: settle the seasonal period and the differencing, from the options or from the data
         double[] series = ArimaEstimation.ToDoubles(y);
-        bool choose = _arimaOptions.AutoDetectDifferencing;
         (_fitPeriod, _fitD, _fitSeasonalD) = ArimaEstimation.ResolveOrders(
             series, _arimaOptions.SeasonalPeriod, _arimaOptions.AutoDetectSeasonality,
-            _arimaOptions.D, choose && !_arimaOptions.IsDAssigned,
-            _arimaOptions.SeasonalD, choose && !_arimaOptions.IsSeasonalDAssigned);
+            _arimaOptions.D, _arimaOptions.D < 0,
+            _arimaOptions.SeasonalD, _arimaOptions.SeasonalD < 0);
 
-        // Step 2: difference the series to make it stationary
+        // Step 2: difference the series to make it stationary. A series shorter than the differencing reaches
+        // back cannot be forecast from, so it is refused here rather than at the first prediction.
+        int degree = DifferencingPolynomial().Length - 1;
+        if (series.Length < degree)
+        {
+            throw new ArgumentException(
+                $"Time series is too short (length: {series.Length}) for the model's differencing, which needs at least {degree} values.",
+                nameof(y));
+        }
+
         double[] differenced = ArimaEstimation.ApplyDifferencing(series, DifferencingPolynomial());
 
         // Step 3: fit every coefficient together by the Hannan-Rissanen regression. The constant is the level of
@@ -424,12 +442,25 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
 
+        // The input holds the most recent values of the (differenced) series, newest first: input[0] is one step
+        // back, input[k - 1] is k steps back. No innovations are passed, so the moving-average terms contribute
+        // nothing here.
         // Add AR component using input as recent observations (reverse order)
         int count = Math.Min(_arCoefficients.Length, input.Length);
         if (count > 0)
         {
             prediction = NumOps.Add(prediction,
                 Engine.DotProduct(_arCoefficients.GetSubVector(0, count), input.GetSubVector(0, count)));
+        }
+
+        // Seasonal AR component: the value j seasons back is input[j * period - 1], while the input reaches it.
+        int seasonalCount = _fitPeriod >= 2 ? Math.Min(_seasonalArCoefficients.Length, input.Length / _fitPeriod) : 0;
+        if (seasonalCount > 0)
+        {
+            int period = _fitPeriod;
+            var seasonalLags = TimeSeriesEngineOps<T>.Gather(input, Enumerable.Range(0, seasonalCount).Select(j => (j + 1) * period - 1));
+            var seasonalCoefficients = ArimaEstimation.ToVector<T>(_seasonalArCoefficients.Take(seasonalCount).ToArray());
+            prediction = NumOps.Add(prediction, Engine.DotProduct(seasonalCoefficients, seasonalLags));
         }
 
         return prediction;
@@ -493,7 +524,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
             {
                 // ARIMA-specific parameters
                 { "P", _arimaOptions.P },
-                { "D", _trainingSeries.Length > 0 ? _fitD : _arimaOptions.D },
+                { "D", IsTrained ? _fitD : _arimaOptions.D },
                 { "SeasonalD", _fitSeasonalD },
                 { "SeasonalPeriod", _fitPeriod },
                 { "Q", _arimaOptions.Q },
@@ -616,10 +647,17 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
         // First lagOrder points can't have scores computed (not enough history); they stay zero.
         // For the rest, the input is the previous lagOrder values in reverse order (most recent first,
         // as expected by PredictSingle) and the score is |actual - prediction|.
-        int count = timeSeries.Length - lagOrder;
-        var predictions = OneStepPredictions(timeSeries).GetSubVector(lagOrder, count);
-        var scores = Engine.Abs(Engine.Subtract(timeSeries.GetSubVector(lagOrder, count), predictions));
-        return Vector<T>.Concatenate(new Vector<T>(lagOrder), scores);
+        // Scoring starts where the model itself predicts; before that there is no model prediction to be wrong.
+        int first = Math.Min(FirstScorableIndex(), timeSeries.Length);
+        int count = timeSeries.Length - first;
+        if (count == 0)
+        {
+            return new Vector<T>(timeSeries.Length);
+        }
+
+        var predictions = OneStepPredictions(timeSeries).GetSubVector(first, count);
+        var scores = Engine.Abs(Engine.Subtract(timeSeries.GetSubVector(first, count), predictions));
+        return Vector<T>.Concatenate(new Vector<T>(first), scores);
     }
 
     /// <summary>
@@ -650,19 +688,19 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Anomaly detection was not enabled during training.");
         }
 
-        int lagOrder = _arimaOptions.LagOrder;
-        int count = timeSeries.Length - lagOrder;
+        int first = FirstScorableIndex();
+        int count = timeSeries.Length - first;
         if (count <= 0)
         {
             return new List<(int Index, T Actual, T Predicted, T Score)>();
         }
 
-        // Input rows in reverse order (most recent first, as expected by PredictSingle).
-        var predictions = OneStepPredictions(timeSeries).GetSubVector(lagOrder, count);
-        var actuals = timeSeries.GetSubVector(lagOrder, count);
+        // Scored from the first point the model itself predicts; indices stay those of the series passed in.
+        var predictions = OneStepPredictions(timeSeries).GetSubVector(first, count);
+        var actuals = timeSeries.GetSubVector(first, count);
         var scores = Engine.Abs(Engine.Subtract(actuals, predictions));
         var flagged = TimeSeriesEngineOps<T>.GreaterThan(scores, _anomalyThreshold);
-        return TimeSeriesEngineOps<T>.SelectFlagged(actuals, predictions, scores, flagged, lagOrder);
+        return TimeSeriesEngineOps<T>.SelectFlagged(actuals, predictions, scores, flagged, first);
     }
 
     /// <summary>

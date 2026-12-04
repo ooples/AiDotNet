@@ -174,6 +174,12 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
         _P = _sarimaOptions.SeasonalP;
         _Q = _sarimaOptions.SeasonalQ;
         _D = _sarimaOptions.SeasonalD;
+
+        // Until a fit settles them these are the configured orders, which is also what a checkpoint written before
+        // the fitted orders were stored was trained with (differencing left alone meant none in that version).
+        _fitPeriod = _m >= 2 ? _m : 0;
+        _fitD = Math.Max(0, _d);
+        _fitSeasonalD = _fitPeriod >= 2 ? Math.Max(0, _D) : 0;
     }
 
     /// <summary>
@@ -274,7 +280,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
     public int GetSeasonalPeriod()
     {
         // The period the fit used (detected when none was configured); the configured one before training.
-        return _trainingSeries.Length > 0 ? _fitPeriod : _m;
+        return IsTrained ? _fitPeriod : _m;
     }
 
 
@@ -411,7 +417,12 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
         }
 
         // Check if we have enough data for the seasonal component
-        int minRequiredLength = Math.Max(_d + _m * _D, _p + _P * _m) + _m * Math.Max(_P, _Q);
+        // The differencing orders are read here, with the rest of the training-time options, so a value assigned
+        // after construction is the one used.
+        int configuredD = _sarimaOptions.D;
+        int configuredSeasonalD = _sarimaOptions.SeasonalD;
+        long minRequiredLength = Math.Max(Math.Max(0L, configuredD) + (long)_m * Math.Max(0, configuredSeasonalD), _p + (long)_P * _m)
+            + (long)_m * Math.Max(_P, _Q);
         if (y.Length < minRequiredLength)
         {
             throw new ArgumentException(
@@ -425,13 +436,21 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
 
         // Step 1: settle the seasonal period and the differencing, from the options or from the data
         double[] series = ArimaEstimation.ToDoubles(y);
-        bool choose = _sarimaOptions.AutoDetectDifferencing;
         (_fitPeriod, _fitD, _fitSeasonalD) = ArimaEstimation.ResolveOrders(
             series, _m, _sarimaOptions.AutoDetectSeasonality,
-            _d, choose && !_sarimaOptions.IsDAssigned,
-            _D, choose && !_sarimaOptions.IsSeasonalDAssigned);
+            configuredD, configuredD < 0,
+            configuredSeasonalD, configuredSeasonalD < 0);
 
-        // Step 2: apply seasonal and non-seasonal differencing
+        // Step 2: apply seasonal and non-seasonal differencing. A series shorter than the differencing reaches
+        // back cannot be forecast from, so it is refused here rather than at the first prediction.
+        int degree = DifferencingPolynomial().Length - 1;
+        if (series.Length < degree)
+        {
+            throw new ArgumentException(
+                $"Time series is too short (length: {series.Length}) for the model's differencing, which needs at least {degree} values.",
+                nameof(y));
+        }
+
         double[] differenced = ArimaEstimation.ApplyDifferencing(series, DifferencingPolynomial());
 
         // Step 3: fit the regular and seasonal coefficients together by the Hannan-Rissanen regression. The
@@ -483,7 +502,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
             throw new ArgumentNullException(nameof(input), "Input vector cannot be null");
         }
 
-        int minRequiredInputLength = Math.Max(_p, _P * _m);
+        int minRequiredInputLength = Math.Max(_p, _P * _fitPeriod);
         if (input.Length < minRequiredInputLength)
         {
             throw new ArgumentException(
@@ -498,10 +517,10 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
             TimeSeriesEngineOps<T>.DotPrefix(_arCoefficients, input, Math.Min(_p, input.Length)));
 
         // Seasonal AR: Φ_j · input[(j + 1)·m - 1] while that lag is inside the input
-        int seasonalCount = _m > 0 ? Math.Min(_P, input.Length / _m) : 0;
+        int seasonalCount = _fitPeriod > 0 ? Math.Min(_P, input.Length / _fitPeriod) : 0;
         if (seasonalCount > 0)
         {
-            var seasonalLags = TimeSeriesEngineOps<T>.Gather(input, Enumerable.Range(0, seasonalCount).Select(j => (j + 1) * _m - 1));
+            var seasonalLags = TimeSeriesEngineOps<T>.Gather(input, Enumerable.Range(0, seasonalCount).Select(j => (j + 1) * _fitPeriod - 1));
             prediction = NumOps.Add(prediction, Engine.DotProduct(_sarCoefficients.GetSubVector(0, seasonalCount), seasonalLags));
         }
 
@@ -516,10 +535,10 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
                 TimeSeriesEngineOps<T>.DotPrefix(_maCoefficients, errors, Math.Min(_q, errorLength)));
 
             // Seasonal MA: Θ_j · e[j·m] while j·m is inside the residuals
-            int seasonalErrorCount = _m > 0 ? Math.Min(_Q, (errorLength + _m - 1) / _m) : 0;
+            int seasonalErrorCount = _fitPeriod > 0 ? Math.Min(_Q, (errorLength + _fitPeriod - 1) / _fitPeriod) : 0;
             if (seasonalErrorCount > 0)
             {
-                var seasonalErrors = TimeSeriesEngineOps<T>.Gather(errors, Enumerable.Range(0, seasonalErrorCount).Select(j => j * _m));
+                var seasonalErrors = TimeSeriesEngineOps<T>.Gather(errors, Enumerable.Range(0, seasonalErrorCount).Select(j => j * _fitPeriod));
                 prediction = NumOps.Add(prediction,
                     Engine.DotProduct(_smaCoefficients.GetSubVector(0, seasonalErrorCount), seasonalErrors));
             }
@@ -552,7 +571,8 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
             throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
         }
 
-        int minRequiredLength = Math.Max(_p, _P * _m) + _d + _D * _m;
+        // The lags and the differencing the fit used, so the requirement here is the one training applied.
+        long minRequiredLength = Math.Max(_p, (long)_P * _fitPeriod) + _fitD + (long)_fitSeasonalD * _fitPeriod;
         if (history.Length < minRequiredLength)
         {
             throw new ArgumentException(
@@ -590,12 +610,12 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
             {
                 // SARIMA parameters
                 { "P", _p },
-                { "D", _trainingSeries.Length > 0 ? _fitD : _d },
+                { "D", IsTrained ? _fitD : _d },
                 { "Q", _q },
                 { "SeasonalP", _P },
-                { "SeasonalD", _trainingSeries.Length > 0 ? _fitSeasonalD : _D },
+                { "SeasonalD", IsTrained ? _fitSeasonalD : _D },
                 { "SeasonalQ", _Q },
-                { "SeasonalPeriod", _trainingSeries.Length > 0 ? _fitPeriod : _m },
+                { "SeasonalPeriod", IsTrained ? _fitPeriod : _m },
             
                 // Model coefficients
                 { "ARCoefficientsCount", _arCoefficients?.Length ?? 0 },

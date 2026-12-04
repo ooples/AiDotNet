@@ -112,10 +112,27 @@ internal static class ArimaEstimation
         int n = y.Length;
         double mean = Mean(y);
         var e = new double[n];
-        double sumSquares = 0.0;
+        double largest = 0.0, magnitude = 0.0;
         for (int t = 0; t < n; t++)
         {
             e[t] = y[t] - mean;
+            largest = Math.Max(largest, Math.Abs(e[t]));
+            magnitude = Math.Max(magnitude, Math.Abs(y[t]));
+        }
+
+        // A constant series is stationary; there is nothing to test. "Constant" is judged against the series' own
+        // magnitude, so the answer does not depend on the units the series is measured in.
+        if (!(largest > 1e-12 * magnitude))
+        {
+            return 0.0;
+        }
+
+        // The statistic is a ratio and does not change with scale; dividing by the largest deviation keeps every
+        // sum well inside double range whatever the units.
+        double sumSquares = 0.0;
+        for (int t = 0; t < n; t++)
+        {
+            e[t] /= largest;
             sumSquares += e[t] * e[t];
         }
 
@@ -128,8 +145,7 @@ internal static class ArimaEstimation
             longRun += 2.0 * (1.0 - s / (lags + 1.0)) * covariance / n;
         }
 
-        // A constant series is stationary; there is nothing to test.
-        if (!(longRun > 1e-12 * (1.0 + mean * mean)))
+        if (!(longRun > 0.0))
         {
             return 0.0;
         }
@@ -227,7 +243,7 @@ internal static class ArimaEstimation
         }
 
         double first = column[1] - column[0];
-        if (!(first > 0.0) || double.IsInfinity(first))
+        if (!(first > 0.0) || double.IsInfinity(first) || double.IsInfinity(column[0]))
         {
             return false;
         }
@@ -235,7 +251,8 @@ internal static class ArimaEstimation
         double tolerance = 1e-6 * first;
         for (int i = 2; i < column.Length; i++)
         {
-            if (Math.Abs(column[i] - column[i - 1] - first) > tolerance)
+            // Written so a NaN or infinite value fails the test rather than slipping past it.
+            if (!(Math.Abs(column[i] - column[i - 1] - first) <= tolerance))
             {
                 return false;
             }
@@ -263,8 +280,11 @@ internal static class ArimaEstimation
 
         for (int i = 0; i < rows; i++)
         {
-            double position = Math.Round((column[i] - start) / step);
-            if (double.IsNaN(position) || position < 0.0 || position > int.MaxValue / 2)
+            // The boundary is tested before rounding: half a step before the start is before the start, not
+            // the start. Only floating-point noise around a step is forgiven.
+            double offset = (column[i] - start) / step;
+            double position = Math.Round(offset);
+            if (double.IsNaN(offset) || offset < -1e-6 || position > int.MaxValue / 2)
             {
                 throw new ArgumentException(
                     $"Row {i} has time index {column[i]}, which is not a time at or after the start of training ({start}).");
@@ -274,6 +294,25 @@ internal static class ArimaEstimation
         }
 
         return positions;
+    }
+
+    /// <summary>
+    /// The furthest a row's time index may reach past the end of training. A forecast is computed step by step
+    /// from the end of training, so a time far in the future costs that many steps for one value.
+    /// </summary>
+    internal const int MaxForecastHorizon = 1_000_000;
+
+    /// <summary>Rejects a forecast horizon past <see cref="MaxForecastHorizon"/> before anything is allocated for it.</summary>
+    /// <exception cref="ArgumentException">The horizon is longer than the limit.</exception>
+    internal static int EnsureHorizon(long horizon)
+    {
+        if (horizon > MaxForecastHorizon)
+        {
+            throw new ArgumentException(
+                $"A row asks for a time {horizon} steps past the end of training; the limit is {MaxForecastHorizon} steps.");
+        }
+
+        return (int)Math.Max(0, horizon);
     }
 
     /// <summary><c>y[t] - y[t - lag]</c>, shorter than the input by <paramref name="lag"/>.</summary>
@@ -433,22 +472,30 @@ internal static class ArimaEstimation
     /// The one-step innovations of a fit over a series: <c>e[t] = w[t] - c - Σ φ_l w[t - l] - Σ θ_l e[t - l]</c>,
     /// zero until every autoregressive lag is available.
     /// </summary>
-    internal static double[] InnovationsOf(ArmaFit fit, double[] w)
+    internal static double[] InnovationsOf(ArmaFit fit, double[] w) => Recursion(fit, w, out _);
+
+    /// <summary>
+    /// Runs the fitted recursion over a series, returning the innovations and, in <paramref name="predicted"/>,
+    /// the one-step prediction of each value (zero until every autoregressive lag is available).
+    /// </summary>
+    internal static double[] Recursion(ArmaFit fit, double[] w, out double[] predicted)
     {
         int n = w.Length;
         var e = new double[n];
+        predicted = new double[n];
         int maxAr = fit.ArLags.Length == 0 ? 0 : fit.ArLags.Max();
         for (int t = maxAr; t < n; t++)
         {
-            double predicted = fit.Constant;
-            for (int i = 0; i < fit.ArLags.Length; i++) predicted += fit.Ar[i] * w[t - fit.ArLags[i]];
+            double value = fit.Constant;
+            for (int i = 0; i < fit.ArLags.Length; i++) value += fit.Ar[i] * w[t - fit.ArLags[i]];
             for (int i = 0; i < fit.MaLags.Length; i++)
             {
                 int index = t - fit.MaLags[i];
-                if (index >= 0) predicted += fit.Ma[i] * e[index];
+                if (index >= 0) value += fit.Ma[i] * e[index];
             }
 
-            e[t] = w[t] - predicted;
+            predicted[t] = value;
+            e[t] = w[t] - value;
         }
 
         return e;
@@ -589,7 +636,9 @@ internal static class ArimaEstimation
         int n = series.Length;
         int furthest = positions.Length == 0 ? -1 : positions.Max();
         double[] fitted = positions.Any(position => position < n) ? FittedSeries(fit, polynomial, series) : Array.Empty<double>();
-        double[] forecast = furthest >= n ? ForecastSeries(fit, polynomial, series, furthest - n + 1) : Array.Empty<double>();
+        double[] forecast = furthest >= n
+            ? ForecastSeries(fit, polynomial, series, EnsureHorizon((long)furthest - n + 1))
+            : Array.Empty<double>();
         var values = new double[positions.Length];
         for (int i = 0; i < positions.Length; i++)
         {
@@ -606,10 +655,13 @@ internal static class ArimaEstimation
     /// <exception cref="ArgumentException">The history is not longer than the differencing reaches back.</exception>
     internal static double[] ForecastSeries(ArmaFit fit, double[] polynomial, double[] history, int steps)
     {
-        if (history.Length < polynomial.Length)
+        // Integration reaches back as far as the polynomial's degree, and that much history is enough: with
+        // exactly that much the differenced series is empty and the recursion starts from its constant.
+        int degree = polynomial.Length - 1;
+        if (history.Length < degree)
         {
             throw new ArgumentException(
-                $"History length ({history.Length}) must be at least {polynomial.Length} to support the model's differencing.",
+                $"History length ({history.Length}) must be at least {degree} to support the model's differencing.",
                 nameof(history));
         }
 
@@ -629,18 +681,50 @@ internal static class ArimaEstimation
         int degree = polynomial.Length - 1;
         var fitted = new double[n];
         double[] w = ApplyDifferencing(y, polynomial);
-        double[] innovations = InnovationsOf(fit, w);
-        int maxAr = fit.ArLags.Length == 0 ? 0 : fit.ArLags.Max();
+        Recursion(fit, w, out double[] predicted);
+        int warmup = FirstModelledIndex(fit, polynomial);
         for (int t = 0; t < n; t++)
         {
-            int index = t - degree;
-            // Differencing has a unit leading coefficient, so the one-step error of the series is the innovation.
-            fitted[t] = index >= maxAr && index < innovations.Length
-                ? y[t] - innovations[index]
-                : y[Math.Max(0, t - 1)];
+            if (t >= warmup && t - degree < predicted.Length)
+            {
+                // The prediction of the differenced value, integrated with the observations before t.
+                double value = predicted[t - degree];
+                for (int k = 1; k <= degree; k++)
+                {
+                    if (polynomial[k] != 0.0) value -= polynomial[k] * y[t - k];
+                }
+
+                fitted[t] = value;
+            }
+            else if (t > 0)
+            {
+                fitted[t] = y[t - 1];
+            }
+            else
+            {
+                // Nothing precedes the first value. An undifferenced model predicts its long-run level; a
+                // differenced one has no level, and the prediction is zero (what statsmodels reports as the first
+                // fitted value of a differenced ARIMA).
+                fitted[t] = degree == 0 ? LongRunLevel(fit) : 0.0;
+            }
         }
 
         return fitted;
+    }
+
+    /// <summary>
+    /// The first position of a series at which the model itself predicts: the differencing and every
+    /// autoregressive lag have the history they need. Before it, <see cref="FittedSeries"/> stands in a value.
+    /// </summary>
+    internal static int FirstModelledIndex(ArmaFit fit, double[] polynomial) =>
+        polynomial.Length - 1 + (fit.ArLags.Length == 0 ? 0 : fit.ArLags.Max());
+
+    // The level the recursion settles at: c / (1 - Σ φ).
+    private static double LongRunLevel(ArmaFit fit)
+    {
+        double remainder = 1.0;
+        for (int i = 0; i < fit.Ar.Length; i++) remainder -= fit.Ar[i];
+        return Math.Abs(remainder) > 1e-8 ? fit.Constant / remainder : fit.Constant;
     }
 
     /// <summary>
@@ -833,14 +917,23 @@ internal static class ArimaEstimation
     /// </summary>
     private static void Stabilize(ArmaFit fit)
     {
-        for (int attempt = 0; attempt < 200 && !Decays(fit.ArLags, fit.Ar, negate: false); attempt++)
+        Shrink(fit.ArLags, fit.Ar, negate: false);
+        Shrink(fit.MaLags, fit.Ma, negate: true);
+    }
+
+    // Coefficients that already decay are left exactly as fitted. Otherwise they are scaled down until they do;
+    // the scale reaches 1e-12 within the loop, and coefficients that still do not decay there are dropped, which
+    // leaves the constant (the level or drift) as the model.
+    private static void Shrink(int[] lags, double[] coefficients, bool negate)
+    {
+        for (int attempt = 0; attempt < 280 && !Decays(lags, coefficients, negate); attempt++)
         {
-            for (int i = 0; i < fit.Ar.Length; i++) fit.Ar[i] *= 0.98;
+            for (int i = 0; i < coefficients.Length; i++) coefficients[i] *= 0.9;
         }
 
-        for (int attempt = 0; attempt < 200 && !Decays(fit.MaLags, fit.Ma, negate: true); attempt++)
+        if (!Decays(lags, coefficients, negate))
         {
-            for (int i = 0; i < fit.Ma.Length; i++) fit.Ma[i] *= 0.98;
+            Array.Clear(coefficients, 0, coefficients.Length);
         }
     }
 

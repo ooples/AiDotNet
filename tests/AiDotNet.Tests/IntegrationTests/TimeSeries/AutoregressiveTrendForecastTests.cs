@@ -249,4 +249,128 @@ public class AutoregressiveTrendForecastTests
         Assert.Equal(TrainLength + 3, predictions.Length);
         for (int i = 0; i < 3; i++) Assert.Equal(forecast[i], predictions[TrainLength + i], 9);
     }
+
+    private static (Matrix<double> X, Vector<double> Y) Indexed(double[] values, double start = 0.0, double step = 1.0)
+    {
+        var x = new Matrix<double>(values.Length, 1);
+        var y = new Vector<double>(values.Length);
+        for (int i = 0; i < values.Length; i++)
+        {
+            x[i, 0] = start + step * i;
+            y[i] = values[i];
+        }
+
+        return (x, y);
+    }
+
+    private static double[] Ramp(int length, double scale)
+    {
+        var values = new double[length];
+        for (int i = 0; i < length; i++) values[i] = scale * i;
+        return values;
+    }
+
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1e-8)]
+    [InlineData(1e8)]
+    public void Arima_ChosenDifferencing_DoesNotDependOnTheUnits(double scale)
+    {
+        var (x, y) = Indexed(Ramp(100, scale));
+        var model = new ARIMAModel<double>();
+        model.Train(x, y);
+
+        // A ramp is not level-stationary in any unit of measurement.
+        Assert.Equal(1, model.GetModelMetadata().AdditionalInfo["D"]);
+    }
+
+    [Fact]
+    public void Predict_TrainingIndexWithANonFiniteValue_FallsBackToRowOrder()
+    {
+        var (x, y) = Indexed(Airline.Take(TrainLength).ToArray());
+        x[2, 0] = double.NaN;
+        var model = new ARIMAModel<double>();
+        model.Train(x, y);
+
+        // The column is not a usable time index, so the rows are taken in order and the training matrix itself
+        // can be predicted (GARCH does exactly this with its mean model).
+        var predictions = model.Predict(x);
+        Assert.Equal(TrainLength, predictions.Length);
+        Assert.All(predictions.ToArray(), value => Assert.False(double.IsNaN(value)));
+    }
+
+    [Fact]
+    public void Predict_TimeHalfAStepBeforeTraining_ThrowsRatherThanRoundingToTheStart()
+    {
+        var (x, y) = Indexed(Airline.Take(TrainLength).ToArray(), start: 10.0, step: 2.0);
+        var model = new ARIMAModel<double>();
+        model.Train(x, y);
+        var row = new Matrix<double>(1, 1);
+        row[0, 0] = 9.5;
+
+        Assert.Throws<ArgumentException>(() => model.Predict(row));
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void Predict_TimeFarPastTraining_IsRefusedBeforeAnyWork(string name, double maxMape)
+    {
+        Assert.True(maxMape > 0.0);
+        var model = Trained(name);
+        var row = new Matrix<double>(1, 1);
+        row[0, 0] = 500_000_000;
+
+        Assert.Throws<ArgumentException>(() => model.Predict(row));
+    }
+
+    [Fact]
+    public void Arima_AnomalyScores_OnTheTrainingTrend_AreZero()
+    {
+        var (x, y) = Indexed(Ramp(60, 10.0));
+        var model = new ARIMAModel<double>(new ARIMAOptions<double>
+        {
+            P = 1, D = 1, Q = 0, SeasonalD = 0, LagOrder = 1,
+            AutoDetectSeasonality = false, EnableAnomalyDetection = true,
+        });
+        model.Train(x, y);
+
+        // Every step of the series is the same 10; a point the model has no prediction for is not an anomaly.
+        var scores = model.ComputeAnomalyScores(y);
+        Assert.Equal(y.Length, scores.Length);
+        Assert.All(scores.ToArray(), score => Assert.True(Math.Abs(score) < 1e-6, $"score {score}"));
+        Assert.Empty(model.DetectAnomaliesDetailed(y));
+    }
+
+    [Fact]
+    public void Arima_ExplosiveSeries_ForecastStaysBounded()
+    {
+        var (x, y) = Indexed(new double[] { 1, 100, 10000 });
+        var model = new ARIMAModel<double>(new ARIMAOptions<double>
+        {
+            P = 1, D = 0, Q = 0, SeasonalD = 0, LagOrder = 1, FitIntercept = false, AutoDetectSeasonality = false,
+        });
+        model.Train(x, y);
+
+        // Least squares puts the AR coefficient near 100. A fit that cannot be made stationary must not be
+        // returned as it is: the forecast may not grow past the data it started from.
+        var forecast = model.Forecast(y, 20);
+        Assert.All(forecast.ToArray(), value => Assert.InRange(Math.Abs(value), 0.0, 10000.0));
+    }
+
+    [Fact]
+    public void Sarima_HistoryExactlyAsLongAsTheDifferencing_Forecasts()
+    {
+        var (x, y) = Indexed(Airline.Take(TrainLength).ToArray());
+        var model = new SARIMAModel<double>(new SARIMAOptions<double>
+        {
+            P = 0, D = 1, Q = 0, SeasonalP = 0, SeasonalD = 1, SeasonalQ = 0, SeasonalPeriod = 12,
+        });
+        model.Train(x, y);
+
+        var history = new Vector<double>(13);
+        for (int i = 0; i < 13; i++) history[i] = Airline[i];
+
+        var forecast = model.Forecast(history, 1);
+        Assert.False(double.IsNaN(forecast[0]));
+    }
 }

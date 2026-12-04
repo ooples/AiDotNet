@@ -35,39 +35,20 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     public int P { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the order of differencing (Integration).
+    /// Gets or sets the differencing order, or -1 to let the model choose it from the data.
     /// </summary>
-    /// <value>The differencing order, defaulting to 1.</value>
+    /// <value>The order, 0 or more, or -1 (the default) for a data-driven choice.</value>
     /// <remarks>
     /// <para>
-    /// The differencing order (D) specifies how many times the data is differenced to achieve stationarity.
-    /// Differencing helps remove trends and seasonal patterns from the data.
+    /// With -1, the series is differenced while the KPSS test rejects level stationarity at 5%, at most twice (the rule of R's <c>forecast::ndiffs</c>), after any seasonal difference has been taken. Any value of 0 or more is used exactly as given; 0 means no differencing of this kind.
+    /// This setting covers only the regular order: <see cref="SeasonalD"/> is
+    /// settled separately, so pin both to fix the differencing completely. The order the fit used is reported
+    /// in the model metadata.
     /// </para>
-    /// <para><b>For Beginners:</b> This determines how many times the model subtracts consecutive values to remove trends.
-    /// With the default value of 1, the model works with the changes between consecutive values rather than the raw values themselves.
-    /// For example, instead of using temperatures like [70°F, 72°F, 75°F], it would use the differences [2°F, 3°F].
-    /// This helps the model focus on how values are changing rather than their absolute values, which is useful when data has
-    /// an upward or downward trend. Think of it like focusing on how much warmer or cooler it gets each day rather than the
-    /// actual temperature.</para>
+    /// <para><b>For Beginners:</b> Differencing subtracts from each value the one before it, which removes a trend. Leave this at -1 and the model works out whether
+    /// it is needed. Set 0 to switch it off, or 1 when you already know the series needs it.</para>
     /// </remarks>
-    public int D
-    {
-        get => _d;
-        set
-        {
-            _d = value;
-            IsDAssigned = true;
-        }
-    }
-
-    private int _d = 1;
-
-    /// <summary>
-    /// Whether <see cref="D"/> was assigned. Until it is, and while <see cref="AutoDetectDifferencing"/> is on,
-    /// the model chooses the order from the data and 1 is only the value reported here.
-    /// </summary>
-    [Newtonsoft.Json.JsonProperty]
-    public bool IsDAssigned { get; private set; }
+    public int D { get; set; } = -1;
 
     /// <summary>
     /// Gets or sets the order of the Moving Average (MA) component.
@@ -104,37 +85,20 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     public int SeasonalP { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the seasonal differencing order for seasonal ARIMA models.
+    /// Gets or sets the seasonal differencing order, or -1 to let the model choose it from the data.
     /// </summary>
-    /// <value>The seasonal differencing order, defaulting to 1.</value>
+    /// <value>The order, 0 or more, or -1 (the default) for a data-driven choice.</value>
     /// <remarks>
     /// <para>
-    /// The seasonal differencing order specifies how many times the data is differenced at the seasonal level
-    /// to remove seasonal trends.
+    /// With -1, one seasonal difference is taken when the seasonal pattern is strong (seasonal strength above 0.64, the rule of R's <c>forecast::nsdiffs</c>). Any value of 0 or more is used exactly as given; 0 means no differencing of this kind.
+    /// This setting covers only the seasonal order: <see cref="D"/> is
+    /// settled separately, so pin both to fix the differencing completely. The order the fit used is reported
+    /// in the model metadata.
     /// </para>
-    /// <para><b>For Beginners:</b> This is like the regular D value, but for seasonal differences.
-    /// With the default value of 1, the model compares each value to the same period in the previous season.
-    /// For example, it might look at the difference between this December's sales and last December's sales.
-    /// This helps remove predictable seasonal patterns, allowing the model to focus on other factors affecting the data.</para>
+    /// <para><b>For Beginners:</b> Differencing subtracts from each value the value one full season earlier (the same month last year), which removes a repeating yearly pattern. Leave this at -1 and the model works out whether
+    /// it is needed. Set 0 to switch it off, or 1 when you already know the series needs it.</para>
     /// </remarks>
-    public int SeasonalD
-    {
-        get => _seasonalD;
-        set
-        {
-            _seasonalD = value;
-            IsSeasonalDAssigned = true;
-        }
-    }
-
-    private int _seasonalD = 1;
-
-    /// <summary>
-    /// Whether <see cref="SeasonalD"/> was assigned. Until it is, and while <see cref="AutoDetectDifferencing"/> is on,
-    /// the model chooses the order from the data and 1 is only the value reported here.
-    /// </summary>
-    [Newtonsoft.Json.JsonProperty]
-    public bool IsSeasonalDAssigned { get; private set; }
+    public int SeasonalD { get; set; } = -1;
 
     /// <summary>
     /// Gets or sets the seasonal Moving Average order for seasonal ARIMA models.
@@ -216,6 +180,11 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// Think of it like setting a thermostat - the intercept is like the base temperature setting, and the other
     /// parameters make adjustments from there. Having an intercept usually improves predictions, especially when
     /// your data doesn't naturally center around zero.</para>
+    /// <para>
+    /// The constant is the level of an undifferenced series and the drift of a once-differenced one. It is fitted
+    /// only while the regular and seasonal differencing orders sum to at most one: past that it would be a
+    /// quadratic trend, which is not fitted (the rule <c>forecast::auto.arima</c> applies).
+    /// </para>
     /// </remarks>
     public bool FitIntercept { get; set; } = true;
 
@@ -258,22 +227,6 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public double AnomalyThresholdSigma { get; set; } = 3.0;
-
-    /// <summary>
-    /// Gets or sets whether the differencing orders are chosen from the data when <see cref="D"/> and
-    /// <see cref="SeasonalD"/> have not been assigned.
-    /// </summary>
-    /// <value><c>true</c> (the default) to choose them; <c>false</c> to use the values of <see cref="D"/> and
-    /// <see cref="SeasonalD"/> as they stand.</value>
-    /// <remarks>
-    /// <para>The regular order is the number of differences the KPSS test needs to find the series level-stationary
-    /// (at most 2), the rule of R's <c>forecast::ndiffs</c>. One seasonal difference is taken when the seasonal
-    /// pattern is strong (seasonal strength above 0.64), the rule of <c>forecast::nsdiffs</c>. Assigning
-    /// <see cref="D"/> fixes the differencing: nothing about it is chosen for you.</para>
-    /// <para><b>For Beginners:</b> Differencing is how these models handle a trend or a repeating yearly pattern.
-    /// Left on, the model works out how much is needed; you only set D yourself when you already know.</para>
-    /// </remarks>
-    public bool AutoDetectDifferencing { get; set; } = true;
 
     /// <summary>
     /// Gets or sets whether a seasonal period is looked for when <c>SeasonalPeriod</c> is 0.

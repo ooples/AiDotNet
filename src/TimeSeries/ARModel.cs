@@ -239,7 +239,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
 
         // One forecast path covers every row past the end of training.
         int furthest = positions.Length == 0 ? -1 : positions.Max();
-        T[]? forecast = furthest >= n ? Forecast(series, furthest - n + 1).ToArray() : null;
+        T[]? forecast = furthest >= n ? Forecast(series, ArimaEstimation.EnsureHorizon((long)furthest - n + 1)).ToArray() : null;
 
         var predictions = new List<T>(positions.Length);
         foreach (int position in positions)
@@ -693,7 +693,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
             : options.AutoDetectSeasonality ? ArimaEstimation.DetectSeasonalPeriod(series) : 0;
 
         // A seasonal level per phase needs at least two full cycles to be more than a copy of the data.
-        bool seasonalPossible = period >= 2 && n >= 2 * period + _arOrder + 2;
+        bool seasonalPossible = period >= 2 && n >= 2L * period + _arOrder + 2;
         var trends = options.Trend switch
         {
             AutoRegressiveTrend.Constant => new[] { false },
