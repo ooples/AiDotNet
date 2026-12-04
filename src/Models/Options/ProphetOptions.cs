@@ -530,6 +530,26 @@ public class ProphetOptions<T, TInput, TOutput> : TimeSeriesRegressionOptions<T>
     public bool DailySeasonality { get; set; } = false;
 
     /// <summary>
+    /// Gets or sets whether the repeating cycle the data shows is fitted when <see cref="SeasonalPeriods"/> is
+    /// empty.
+    /// </summary>
+    /// <value><c>true</c> (the default) to detect the cycle from the data and fit it alongside the calendar
+    /// seasonalities; <c>false</c> to fit only the calendar seasonalities that are switched on.</value>
+    /// <remarks>
+    /// <para>
+    /// The yearly, weekly and daily seasonalities assume the time column counts days. A series whose time column
+    /// is an index (months numbered 0, 1, 2, ...) has its yearly cycle at 12 steps, which none of them is; without
+    /// this the model fits such a series with no yearly pattern at all. The cycle is taken as the lag at which
+    /// the autocorrelation of the differenced series peaks, and only when that peak is strong and the series
+    /// holds at least three full cycles.
+    /// </para>
+    /// <para><b>For Beginners:</b> Left on, the model finds a repeating pattern in your data by itself, whatever
+    /// units your time column is in. Turn it off, or list the periods you want in <see cref="SeasonalPeriods"/>,
+    /// to decide the seasonal patterns yourself.</para>
+    /// </remarks>
+    public bool AutoDetectSeasonality { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets a value indicating whether the model should attempt to optimize its parameters during training.
     /// </summary>
     /// <remarks>

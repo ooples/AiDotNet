@@ -27139,3 +27139,6 @@ AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectSeasonality.get -> bool
 AiDotNet.Models.Options.ModelSaveOptions.ModelSaveOptions(AiDotNet.Models.Options.ModelSaveOptions! other) -> void
 AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.set -> void
 AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.get -> int?
+override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.AutoDetectSeasonality.get -> bool
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.AutoDetectSeasonality.set -> void
