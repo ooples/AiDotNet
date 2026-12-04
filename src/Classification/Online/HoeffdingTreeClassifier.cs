@@ -266,8 +266,113 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
             PartialFit(x, y);
         }
 
-        // Force splits on all leaves using greedy criterion
-        ForceLeafSplits(_root);
+        // Grow every leaf greedily from the rows that reach it. A child of a split used to be left with class
+        // counts estimated from its parent's bins and no feature statistics of its own, so it could never be split
+        // again: a batch fit stopped at the first split it made and told at most two classes apart.
+        if (_root is not null && x.Rows > 0 && NumFeatures > 0)
+        {
+            var labelValues = y.ToArray();
+            var classIndices = new int[labelValues.Length];
+            for (int i = 0; i < labelValues.Length; i++)
+            {
+                classIndices[i] = GetOrCreateClassIndex(labelValues[i]);
+            }
+
+            double[] values = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
+            var rows = new int[x.Rows];
+            for (int i = 0; i < rows.Length; i++) rows[i] = i;
+            GrowFromRows(_root, x, values, classIndices, rows);
+        }
+    }
+
+    // Rebuilds a leaf's statistics from exactly the rows that reach it, splits it on the best candidate, and does
+    // the same for each child with its share of the rows.
+    private void GrowFromRows(HoeffdingNode node, Matrix<T> x, double[] values, int[] classIndices, int[] rows)
+    {
+        if (rows.Length == 0)
+        {
+            return;
+        }
+
+        if (node.IsLeaf)
+        {
+            var ranges = node.FeatureStatistics;
+            node.ClassCounts.Clear();
+            node.TotalCount = 0;
+            InitializeFeatureStats(node, NumFeatures);
+            if (ranges is not null && node.FeatureStatistics is not null)
+            {
+                foreach (var entry in ranges)
+                {
+                    if (node.FeatureStatistics.TryGetValue(entry.Key, out var stats))
+                    {
+                        stats.Min = entry.Value.Min;
+                        stats.Max = entry.Value.Max;
+                        stats.RangeFrozen = entry.Value.RangeFrozen;
+                    }
+                }
+            }
+
+            foreach (int row in rows)
+            {
+                UpdateLeafStats(node, x.GetRow(row), classIndices[row]);
+            }
+
+            var rebuilt = node.FeatureStatistics;
+            ForceBestSplit(node);
+            if (node.IsLeaf)
+            {
+                return;
+            }
+
+            // The gain was estimated from bins; the rows are routed by the threshold itself. A split that sends
+            // every row one way separates nothing, so the node stays a leaf.
+            var (leftRows, rightRows) = PartitionRows(node, values, x.Columns, rows);
+            if (leftRows.Length == 0 || rightRows.Length == 0)
+            {
+                node.IsLeaf = true;
+                node.Left = null;
+                node.Right = null;
+                node.FeatureStatistics = rebuilt;
+                return;
+            }
+
+            GrowChild(node.Left, x, values, classIndices, leftRows);
+            GrowChild(node.Right, x, values, classIndices, rightRows);
+            return;
+        }
+
+        var (left, right) = PartitionRows(node, values, x.Columns, rows);
+        GrowChild(node.Left, x, values, classIndices, left);
+        GrowChild(node.Right, x, values, classIndices, right);
+    }
+
+    private void GrowChild(HoeffdingNode? child, Matrix<T> x, double[] values, int[] classIndices, int[] rows)
+    {
+        if (child is not null)
+        {
+            GrowFromRows(child, x, values, classIndices, rows);
+        }
+    }
+
+    // The rows a split sends left (value at or below the threshold, as prediction routes them) and right.
+    private static (int[] Left, int[] Right) PartitionRows(HoeffdingNode node, double[] values, int columns, int[] rows)
+    {
+        var left = new List<int>(rows.Length);
+        var right = new List<int>(rows.Length);
+        foreach (int row in rows)
+        {
+            if (values[row * columns + node.SplitFeature] <= node.SplitThreshold)
+            {
+                left.Add(row);
+            }
+            else
+            {
+                right.Add(row);
+            }
+        }
+
+        return (left.ToArray(), right.ToArray());
     }
 
     /// <summary>
