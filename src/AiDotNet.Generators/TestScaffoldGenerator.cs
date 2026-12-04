@@ -14628,7 +14628,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("[Xunit.Trait(\"Category\", \"HeavyTimeout\")]");
         sb.AppendLine($"public class {testClassName} : {baseClassName}");
         sb.AppendLine("{");
-        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestTrace.Record(typeof({testClassName}));");
+        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
 
         // GraFPrint is a fingerprint EMBEDDING model whose constructor branch pins outputSize: 4 /
         // EmbeddingDim = 4, so Predict returns a 4-value embedding. Without a pin here the scaffold
@@ -16437,7 +16437,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // (reference nn.init.zeros_), so its untrained denoiser predicts a constant whatever the condition.
                     if (model.ClassName is "E2TTS" or "F5TTS" or "ProDiff")
                         sb.AppendLine("    protected override int InputSensitivityWarmUpSteps => 2;");
-                    int memorizationSteps = model.ClassName is "E2TTS" or "F5TTS" ? E2TtsMemorizationIterations
+                    int memorizationSteps = model.ClassName is "E2TTS" or "F5TTS" ? E2TtsMemorizationIterations
                         : naturalSpeechWarmup || model.ClassName == "NonAttentiveTacotron" ? PastWarmupTtsIterations
 
                         // VoiceFlow trains at its reference 5e-5 and fell 5.4866 -> 5.4382 (0.88 %) in one step.
@@ -20686,7 +20686,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine("[Collection(global::AiDotNet.Tests.Fixtures.LayerSerializationCollection.Name)]");
         sb.AppendLine($"public class {testClassName} : LayerTestBase<{numericType}>");
         sb.AppendLine("{");
-        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestTrace.Record(typeof({testClassName}));");
+        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
         sb.AppendLine($"    protected override ILayer<{numericType}> CreateLayer()");
         sb.AppendLine($"        => {constructorExpr};");
 
@@ -20818,7 +20818,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine("[Collection(global::AiDotNet.Tests.Fixtures.LayerSerializationCollection.Name)]");
         sb.AppendLine($"public class {testClassName} : DualInputLayerTestBase<float>");
         sb.AppendLine("{");
-        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestTrace.Record(typeof({testClassName}));");
+        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
         sb.AppendLine($"    protected override ILayer<float> CreateLayer()");
         sb.AppendLine($"        => {constructorExpr};");
 
@@ -20888,7 +20888,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine("[Collection(global::AiDotNet.Tests.Fixtures.LayerSerializationCollection.Name)]");
         sb.AppendLine($"public class {testClassName} : MultiInputLayerTestBase<float>");
         sb.AppendLine("{");
-        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestTrace.Record(typeof({testClassName}));");
+        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
         sb.AppendLine($"    protected override ILayer<float> CreateLayer()");
         sb.AppendLine($"        => {constructorExpr};");
 
@@ -20979,7 +20979,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine("[Collection(global::AiDotNet.Tests.Fixtures.LayerSerializationCollection.Name)]");
         sb.AppendLine($"public class {testClassName} : GraphLayerTestBase<float>");
         sb.AppendLine("{");
-        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestTrace.Record(typeof({testClassName}));");
+        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
         sb.AppendLine($"    protected override ILayer<float> CreateLayer()");
         sb.AppendLine($"        => {constructorExpr};");
         sb.AppendLine();
@@ -21346,7 +21346,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine();
         sb.AppendLine($"public class {testClassName} : ActivationFunctionTestBase<float>");
         sb.AppendLine("{");
-        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestTrace.Record(typeof({testClassName}));");
+        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
         sb.AppendLine($"    protected override IActivationFunction<float> CreateActivation()");
         sb.AppendLine($"        => {constructorExpr};");
 
@@ -21395,7 +21395,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine();
         sb.AppendLine($"public class {testClassName} : LossFunctionTestBase<float>");
         sb.AppendLine("{");
-        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestTrace.Record(typeof({testClassName}));");
+        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
         sb.AppendLine($"    protected override ILossFunction<float> CreateLoss()");
         sb.AppendLine($"        => {constructorExpr};");
 
@@ -21517,7 +21517,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine();
         sb.AppendLine($"public class {testClassName} : TripletLossTestBase<float>");
         sb.AppendLine("{");
-        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestTrace.Record(typeof({testClassName}));");
+        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
         sb.AppendLine($"    protected override TripletLoss<float> CreateLoss()");
         sb.AppendLine($"        => {constructorExpr};");
         sb.AppendLine("}");
@@ -21547,7 +21547,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine();
         sb.AppendLine($"public class {testClassName} : ContrastiveLossTestBase<float>");
         sb.AppendLine("{");
-        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestTrace.Record(typeof({testClassName}));");
+        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
         sb.AppendLine($"    protected override NoiseContrastiveEstimationLoss<float> CreateLoss()");
         sb.AppendLine($"        => {constructorExpr};");
         sb.AppendLine("}");
@@ -21577,7 +21577,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine();
         sb.AppendLine($"public class {testClassName} : SparseCategoricalLossTestBase<float>");
         sb.AppendLine("{");
-        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestTrace.Record(typeof({testClassName}));");
+        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
         sb.AppendLine($"    protected override ILossFunction<float> CreateLoss()");
         sb.AppendLine($"        => {constructorExpr};");
         sb.AppendLine("}");
@@ -23806,7 +23806,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("[Xunit.Trait(\"Category\", \"HeavyTimeout\")]");
         sb.AppendLine($"public class {testClassName} : {baseClass}");
         sb.AppendLine("{");
-        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestTrace.Record(typeof({testClassName}));");
+        sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
         sb.AppendLine($"    protected override {factoryReturnType} {factoryMethod}()");
         sb.AppendLine($"        => {constructorExpr};");
 
