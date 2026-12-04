@@ -40,7 +40,7 @@ public class CompiledGradientAccumulationTests
         protected override bool SupportsFusedCompiledTraining => false;
     }
 
-    private static FeedForwardNeuralNetwork<TNum> Model<TNum>(bool compile)
+    private static FeedForwardNeuralNetwork<TNum> Model<TNum>(bool compile, bool dropout = false)
     {
         var optimizer = new AdamOptimizer<TNum, Tensor<TNum>, Tensor<TNum>>(null, new AdamOptimizerOptions<TNum, Tensor<TNum>, Tensor<TNum>>
         {
@@ -58,6 +58,7 @@ public class CompiledGradientAccumulationTests
             new DenseLayer<TNum>(8, activationFunction: new ReLUActivation<TNum>()),
             new DenseLayer<TNum>(1, activationFunction: new IdentityActivation<TNum>()),
         };
+        if (dropout) layers.Insert(2, new DropoutLayer<TNum>(0.3));
         var arch = new NeuralNetworkArchitecture<TNum>(
             inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
             inputSize: 4, outputSize: 1, layers: layers);
@@ -92,28 +93,29 @@ public class CompiledGradientAccumulationTests
         return group;
     }
 
-    private static (Vector<TNum> Weights, long Compiled, string? Route, string? Miss) Train<TNum>(bool compile, int[][] schedule)
+    private static (Vector<TNum> Weights, long Compiled, string? Route, string? Miss) Train<TNum>(bool compile, int[][] schedule,
+        bool dropout = false)
     {
-        var (weights, compiled, route, miss, _) = TrainWith<TNum>(compile, schedule, mixedPrecision: null);
+        var (weights, compiled, route, miss, _) = TrainWith<TNum>(compile, schedule, mixedPrecision: null, dropout);
         return (weights, compiled, route, miss);
     }
 
     // The eager arm opts out of compiled training on the model, not through the thread's TensorCodecOptions.
     private static (Vector<TNum> Weights, long Compiled, string? Route, string? Miss, double? LossScale) TrainWith<TNum>(
-        bool compile, int[][] schedule, AiDotNet.MixedPrecision.MixedPrecisionConfig? mixedPrecision)
+        bool compile, int[][] schedule, AiDotNet.MixedPrecision.MixedPrecisionConfig? mixedPrecision, bool dropout = false)
     {
-        var model = Model<TNum>(compile);
+        var model = Model<TNum>(compile, dropout);
         if (mixedPrecision is not null) model.EnableMixedPrecision(mixedPrecision);
         for (int s = 0; s < schedule.Length; s++) model.TrainWithTapeAccumulated(Group<TNum>(s, schedule[s]));
         return (model.GetParameters(), model.CompiledAccumulationMicroBatches, model.LastTrainingRoute,
             model.LastCompiledAccumulationMiss, model.ActiveMixedPrecisionContext?.LossScaler.Scale);
     }
 
-    private void AssertParity<TNum>(int[][] schedule, int expectedCompiledMicroBatches)
+    private void AssertParity<TNum>(int[][] schedule, int expectedCompiledMicroBatches, bool dropout = false)
     {
         var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<TNum>();
-        var (eager, eagerCount, _, _) = Train<TNum>(compile: false, schedule);
-        var (compiled, compiledCount, route, miss) = Train<TNum>(compile: true, schedule);
+        var (eager, eagerCount, _, _) = Train<TNum>(compile: false, schedule, dropout);
+        var (compiled, compiledCount, route, miss) = Train<TNum>(compile: true, schedule, dropout);
         double maxRel = 0;
         for (int i = 0; i < eager.Length; i++)
         {
@@ -138,6 +140,12 @@ public class CompiledGradientAccumulationTests
     [Fact]
     public void CompiledAccumulation_MicroBatchCountChangesFromTwoToFour_MatchesEager()
         => AssertParity<float>(new[] { new[] { 3, 3 }, new[] { 3, 3 }, new[] { 3, 3, 3, 3 }, new[] { 3, 3, 3, 3 } }, 12);
+
+    // Each micro-batch draws its own dropout mask, as the eager tape does: the plan's traced mask is refilled from the
+    // layer's advancing counter before every later replay instead of being reused for every micro-batch.
+    [Fact]
+    public void CompiledAccumulation_WithDropout_DrawsAMaskPerMicroBatchLikeEager()
+        => AssertParity<float>(Repeat(new[] { 3, 3, 3, 3 }, 5), 20, dropout: true);
 
     [Fact]
     public void CompiledAccumulation_Double_MatchesEager()
@@ -210,16 +218,10 @@ public class CompiledGradientAccumulationTests
         if (Environment.GetEnvironmentVariable("AIDOTNET_REQUIRE_GPU_TESTS") == "1")
             Assert.True(gpu.IsGpuAvailable, "The required GPU backend failed to initialize.");
         if (!gpu.IsGpuAvailable) return false;
-        var previous = AiDotNetEngine.Current;
-        AiDotNetEngine.Current = gpu;
-        try
-        {
+        // Scoped to this test's execution context: a process-wide swap would put every test running in parallel
+        // on the GPU engine for its duration (a dropout mask redrawn there differs from the host engine's).
+        using (AiDotNetEngine.UseInCurrentContext(gpu))
             body();
-        }
-        finally
-        {
-            AiDotNetEngine.Current = previous;
-        }
         return true;
     }
 

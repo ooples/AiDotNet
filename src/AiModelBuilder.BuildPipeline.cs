@@ -608,7 +608,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var validatedKd = kd ?? throw new InvalidOperationException("kd is null where it is required.");
-        var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = ResolveTeacherForward(validatedKd);
+        validatedKd.ValidateTeacherSources();
+        var sparseTeacherForward = validatedKd.SparseTeacherForward;
+        var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = sparseTeacherForward is null
+            ? ResolveTeacherForward(validatedKd)
+            : (new Func<Tensor<T>, Tensor<T>>(NoFullWidthTeacher), (Action<Tensor<T>, Action<Tensor<T>>>?)null, false);
         var numOps = MathHelper.GetNumericOperations<T>();
         var engine = AiDotNetEngine.Current;
 
@@ -644,6 +648,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var fullStudent = student as IFullModel<T, TInput, TOutput>;
         bool allowSparsePreExtraction = validatedKd.FreezeTeacher && nnStudent is not null && tensorGradOptimizer is not null;
         bool teacherWarmedUp = false;
+        if (sparseTeacherForward is not null && (nnStudent is null || tensorGradOptimizer is null))
+            throw new NotSupportedException(
+                "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
         var multiTokenObjective = AttachMultiTokenPrediction(validatedKd, student, tensorGradOptimizer is not null);
         bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
         long optimizerSteps = 0L;
@@ -684,7 +691,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     int count = Math.Min(batchSize, rows - start);
                     Tensor<T> inputBatch = SliceLeadingBatch(engine, studentInputs, start, count);
-                    if (validatedKd.TeacherForward is null && start >= layerMajorStart + layerMajorRows)
+                    if (validatedKd.TeacherForward is null && sparseTeacherForward is null
+                        && start >= layerMajorStart + layerMajorRows)
                     {
                         if (layerMajor is { } spent)
                         {
@@ -704,6 +712,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) =
                         layerMajor is { } lm
                         ? SliceLayerMajorTargets(lm, start - layerMajorStart, count)
+                        : sparseTeacherForward is not null
+                        ? ExecuteSparseTeacherForward(sparseTeacherForward, AdapterForClasses, inputBatch, StudentOutputClasses(nnStudent))
                         : ExecuteTeacherForDistillationBatch(
                             teacherForward,
                             scopedTeacherForward,
@@ -722,6 +732,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         lossAdapter.CurrentTrueLabelBatch = targetRows == rows
                             ? SliceLeadingBatch(engine, studentTargets, start, count)
                             : null;
+                        var lossTeacherTarget = AsConstantSparseTeacherTargets(effectiveTeacherOutput, lossAdapter);
 
                         if (nnStudent is not null && tensorGradOptimizer is not null)
                         {
@@ -733,7 +744,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                             T stepLoss = nnStudent.TrainDistillationBatch(
                                 inputBatch,
-                                effectiveTeacherOutput,
+                                lossTeacherTarget,
                                 lossAdapter,
                                 tensorGradOptimizer);
                             if (reportEpochLoss)
@@ -755,13 +766,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 {
                                     epochLossSum = AddLossScalars(
                                         epochLossSum,
-                                        lossAdapter.CalculateBatchLoss(predTensor, effectiveTeacherOutput));
+                                        lossAdapter.CalculateBatchLoss(predTensor, lossTeacherTarget));
                                     batchCount++;
                                 }
                             }
 
                             var gradients = student.ComputeGradients(
-                                (TInput)(object)inputBatch, (TOutput)(object)effectiveTeacherOutput, lossAdapter);
+                                (TInput)(object)inputBatch, (TOutput)(object)lossTeacherTarget, lossAdapter);
                             if (typedGradOptimizer is not null && fullStudent is not null)
                             {
                                 typedGradOptimizer.ApplyGradients(gradients, fullStudent);
@@ -3113,7 +3124,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // still closes opened sessions cleanly in finally without firing orphan OnTrainEnd callbacks.
             string? streamingMonitorSessionId = null;
             KnowledgeDistillation.DistillationTrainingMetrics<T>? streamingDistillationMetrics = null;
-            Func<TInput[], TOutput[], T>? distillationStep = null;
+            Func<TInput[], TOutput[], long, (T Loss, int Updates)>? distillationStep = null;
+            StreamingDistillationAccumulator? distillationAccumulator = null;
             Action? endStreamingDistillationSession = null;
 
             // Per-epoch callback + abort-tracking state for the streaming loop.
@@ -3125,6 +3137,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // GradientAccumulationSteps micro-batches). The sample cursor (epoch, samples-in-epoch) plus
             // the seeded shuffle make a resumed run consume the exact untrained samples even across world-size changes.
             long globalStep = 0;
+            long lastValidatedStep = -1;
             long lastCheckpointStep = 0;
             int startEpoch = 0;
             int resumeSkipBatches = 0;
@@ -3320,7 +3333,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 distillationStep = CreateStreamingDistillationStep(
                     streamingDistillationMetrics,
-                    out endStreamingDistillationSession);
+                    out endStreamingDistillationSession,
+                    out distillationAccumulator);
 
                 InvokeTrainingCallbacksBegin(monitorEpochs);
                 callbacksBegun = true;
@@ -3377,6 +3391,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         // Optimizer updates this step applied: one, except when a batch that cannot be stacked is trained
                         // one sample at a time (each sample its own update); the reporter then works in update units.
                         int stepUpdates = 1;
+                        // Global steps this loader batch advances: one, except a distillation batch split into sub-batches,
+                        // each its own optimizer step, which advances one per sub-batch (budget, cadences and reports count
+                        // optimizer steps).
+                        int globalStepAdvance = 1;
 
                         // Resume: skip the batches of the resumed epoch that the checkpointed run already trained on.
                         if (epoch == startEpoch && batchInEpoch <= resumeSkipBatches)
@@ -3399,9 +3417,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             monitorSamplesSeen += inputs.Length;
                         }
 
-                        // Re-assert thread-local compilation & derived-weight caching settings on whichever
-                        // ThreadPool thread resumed after awaiting the streaming batch iterator.
-                        ApplyCompilationSettings(setAsProcessDefault: false);
+                        // Apply this build's thread-local compilation & derived-weight caching settings on whichever
+                        // ThreadPool thread resumed after awaiting the streaming batch iterator, for this batch only:
+                        // the scope puts the thread back when the batch ends and before the batch awaits, so the pooled
+                        // thread is not left with them for whatever runs on it next.
+                        using var batchCompilation = new SuspendableCompilationScope(PushCompilationSettings);
 
                         TOutput[] processedOutputs = outputs;
                         TInput[] processedInputs = inputs;
@@ -3490,13 +3510,42 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             stepHasLoss = true;
                             epochBatches++;
                         }
-                        else if (distillationStep is not null)
+                        else if (distillationStep is not null
+                            && distillationAccumulator is not null
+                            && (gradientAccumulationSteps > 1 || distCoordinator is not null))
                         {
-                            T distillationLoss = distillationStep(processedInputs, processedOutputs);
+                            // Accumulated (or data-parallel) distillation: this loader batch's sub-batches join the
+                            // micro-batches of the next optimizer step, which runs once every GradientAccumulationSteps
+                            // batches over their token-weighted mean gradient (and the ranks' group update).
+                            distillationAccumulator.Append(processedInputs, processedOutputs);
+                            accumulatedMicroBatches++;
+                            if (accumulatedMicroBatches < gradientAccumulationSteps)
+                            {
+                                continue;
+                            }
+
+                            T distillationLoss = distillationAccumulator.Step();
+                            accumulatedMicroBatches = 0;
                             epochLoss = AddLossScalars(epochLoss, distillationLoss);
                             stepLoss = distillationLoss;
                             stepHasLoss = true;
                             epochBatches++;
+                        }
+                        else if (distillationStep is not null)
+                        {
+                            long stepsLeft = streamingOptions?.MaxSteps is long distillationBudget
+                                ? distillationBudget - globalStep
+                                : long.MaxValue;
+                            var (distillationLoss, distillationUpdates) = distillationStep(processedInputs, processedOutputs, stepsLeft);
+                            epochLoss = AddLossScalars(epochLoss, distillationLoss);
+                            stepLoss = distillationLoss;
+                            stepHasLoss = distillationUpdates > 0;
+                            epochBatches++;
+                            if (distillationUpdates > 1)
+                            {
+                                stepUpdates = distillationUpdates;
+                                globalStepAdvance = distillationUpdates;
+                            }
                         }
                         else if (((processedInputs.Length > 0 && processedInputs[0] is Tensor<T>
                             && processedOutputs.Length > 0 && processedOutputs[0] is Tensor<T>)
@@ -3647,7 +3696,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             epochBatches++;
                         }
 
-                        globalStep++;
+                        long stepBefore = globalStep;
+                        globalStep += globalStepAdvance;
                         cursorEpoch = epoch;
                         cursorBatchInEpoch = batchInEpoch;
                         cursorSamplesInEpoch = samplesInEpoch;
@@ -3665,11 +3715,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             ? numOps.Divide(epochLoss, numOps.FromDouble(epochBatches))
                             : numOps.Zero;
 
+                        // A step that advanced several global steps validates when it passed a multiple of the interval.
                         if (streamingOptions?.ValidationLoader is not null && streamingOptions.ValidateEveryNSteps > 0
-                            && globalStep % streamingOptions.ValidateEveryNSteps == 0)
+                            && globalStep / streamingOptions.ValidateEveryNSteps != stepBefore / streamingOptions.ValidateEveryNSteps)
                         {
+                            lastValidatedStep = globalStep;
+                            batchCompilation.Suspend();
                             lastValidationLoss = await EvaluateStreamingValidationAsync(
                                 streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
+                            batchCompilation.Resume();
                             hasValidationLoss = true;
                         }
 
@@ -3704,16 +3758,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // Flush any partial gradient-accumulation buffer collected at the tail of the epoch.
                     if (!stepBudgetReached
                         && accumulatedMicroBatches > 0
-                        && microBatchBuffer is not null
+                        && (microBatchBuffer is not null || distillationAccumulator is not null)
                         && _model is NeuralNetworks.NeuralNetworkBase<T> flushNn)
                     {
-                        // The batch loop's last await can resume on a different ThreadPool thread, so re-assert
-                        // this build's thread-local compilation settings before the tail step reads them.
-                        ApplyCompilationSettings(setAsProcessDefault: false);
+                        // The batch loop's last await can resume on a different ThreadPool thread, so apply this
+                        // build's thread-local compilation settings for the part of the tail step that runs here, and
+                        // put the thread back before awaiting it.
                         long stepBeforeFlush = globalStep;
-                        (epochLoss, epochBatches, globalStep, lastValidationLoss, hasValidationLoss, lastCheckpointStep, stepBudgetReached) =
-                            await FlushRemainingAccumulatedMicroBatchesAsync(
+                        var flushCompilation = PushCompilationSettings();
+                        var flushTask = FlushRemainingAccumulatedMicroBatchesAsync(
                                 flushNn,
+                                distillationAccumulator,
                                 microBatchBuffer,
                                 _optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>,
                                 epoch,
@@ -3734,6 +3789,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 gradientAccumulationSteps,
                                 activeFitSeed,
                                 activeFitBatchSize).ConfigureAwait(false);
+                        flushCompilation.Dispose();
+                        (epochLoss, epochBatches, globalStep, lastValidationLoss, hasValidationLoss, lastCheckpointStep, stepBudgetReached) =
+                            await flushTask;
                         if (globalStep > stepBeforeFlush)
                         {
                             stepReporter?.OnStep(
@@ -3851,7 +3909,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 // Final held-out evaluation, unless the last step was just evaluated.
                 if (streamingOptions?.ValidationLoader is not null
-                    && (streamingOptions.ValidateEveryNSteps == 0 || globalStep % streamingOptions.ValidateEveryNSteps != 0))
+                    && (streamingOptions.ValidateEveryNSteps == 0
+                    || (globalStep % streamingOptions.ValidateEveryNSteps != 0 && lastValidatedStep != globalStep)))
                 {
                     lastValidationLoss = await EvaluateStreamingValidationAsync(
                         streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
@@ -3884,6 +3943,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             finally
             {
+                // Micro-batches buffered past the last step (a step budget reached mid-accumulation) are dropped.
+                distillationAccumulator?.Discard();
                 endStreamingDistillationSession?.Invoke();
                 restoreGradNormFlag?.Invoke();
 

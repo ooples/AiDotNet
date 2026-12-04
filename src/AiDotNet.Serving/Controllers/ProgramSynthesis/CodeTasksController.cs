@@ -4,6 +4,7 @@ using AiDotNet.ProgramSynthesis.Results;
 using AiDotNet.Serving.Configuration;
 using AiDotNet.Serving.ProgramSynthesis;
 using AiDotNet.Serving.Security;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using AiDotNet.Validation;
@@ -11,6 +12,7 @@ using AiDotNet.Validation;
 namespace AiDotNet.Serving.Controllers.ProgramSynthesis;
 
 [ApiController]
+[Authorize(Policy = ServingAuthorizationPolicies.Inference)]
 [Route("api/program-synthesis/tasks")]
 [Produces("application/json")]
 public sealed class CodeTasksController : ControllerBase

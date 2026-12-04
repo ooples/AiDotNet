@@ -43,6 +43,9 @@ internal static class DerivedTensorCacheSettings
     internal static void SetThreadOverride(bool? enabled)
         => t_threadOverride = enabled.HasValue ? (enabled.Value ? 1 : -1) : 0;
 
+    /// <summary>The calling thread's override (<c>null</c> when it follows <see cref="DefaultEnabled"/>).</summary>
+    internal static bool? ThreadOverride => t_threadOverride == 0 ? null : t_threadOverride > 0;
+
     internal static bool IsEnabled
         => t_threadOverride != 0 ? t_threadOverride > 0 : DefaultEnabled;
 

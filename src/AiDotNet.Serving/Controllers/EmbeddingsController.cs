@@ -4,6 +4,7 @@ using AiDotNet.Serving.Configuration;
 using AiDotNet.Serving.Models;
 using AiDotNet.Serving.Services;
 using AiDotNet.Tensors.LinearAlgebra;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using AiDotNet.Validation;
 
@@ -15,6 +16,7 @@ namespace AiDotNet.Serving.Controllers;
 /// for multimodal models like CLIP.
 /// </summary>
 [ApiController]
+[Authorize(Policy = ServingAuthorizationPolicies.Inference)]
 [Route("api/[controller]")]
 [Produces("application/json")]
 public class EmbeddingsController : ControllerBase

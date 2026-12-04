@@ -233,7 +233,8 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
         => DistillWithMtp(lookahead, discard, streaming, _ => { });
 
     private static async Task<(NeuralNetwork<float> Student, Tensor<float> Prediction, int OwnParameters)> DistillWithMtp(
-        int lookahead, bool discard, bool streaming, Action<AdamWOptimizer<float, Tensor<float>, Tensor<float>>> inspectOptimizer)
+        int lookahead, bool discard, bool streaming, Action<AdamWOptimizer<float, Tensor<float>, Tensor<float>>> inspectOptimizer,
+        int gradientAccumulationSteps = 1)
     {
         var x = Tokens();
         var y = new Tensor<float>(new[] { Sequences, Sequence, Vocab });
@@ -269,7 +270,10 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
                 sampleReader: (idx, ct) => Task.FromResult((inputs[idx], targets[idx])),
                 batchSize: 4,
                 prefetchCount: 1,
-                numWorkers: 1)).BuildAsync();
+                numWorkers: 1), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+                {
+                    GradientAccumulationSteps = gradientAccumulationSteps,
+                }).BuildAsync();
         }
         else
         {
@@ -342,6 +346,27 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
             // The heads never take part in the main model's inference.
             student.DetachAuxiliaryTrainingHeads();
             Assert.Equal(prediction.ToArray(), student.Predict(Tokens()).ToArray());
+        }
+        finally { AiDotNetEngine.Current = previous; }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Multi_token_heads_train_when_streaming_steps_accumulate_micro_batches()
+    {
+        await Task.Yield();
+        var previous = AiDotNetEngine.Current;
+        AiDotNetEngine.Current = new CpuEngine();
+        try
+        {
+            // Two loader batches per optimizer step: each micro-batch's forward must bind the multi-token objective to
+            // that micro-batch's tokens, or the heads get no gradient.
+            var (student, _, _) = await DistillWithMtp(lookahead: 2, discard: false, streaming: true, _ => { },
+                gradientAccumulationSteps: 2);
+            var heads = student.AttachedAuxiliaryTrainingHeads.OfType<MultiTokenPredictionHeadLayer<float>>().ToList();
+            Assert.Equal(2, heads.Count);
+            int untrainedOnes = ExactOnes(new MultiTokenPredictionHeadLayer<float>(Dim));
+            foreach (var head in heads)
+                Assert.True(ExactOnes(head) < untrainedOnes / 2, "the multi-token head did not train under accumulation");
         }
         finally { AiDotNetEngine.Current = previous; }
     }

@@ -1018,7 +1018,8 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             var mA = ((Tensor<float>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
             var vA = ((Tensor<float>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
             var gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
-            if (pA is null || mA is null || vA is null || gA is null) return false;
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(mA, mO, length) || !CoversHostRange(vA, vO, length)
+                || !CoversHostRange(gA, gO, length)) return false;
             AiDotNet.Tensors.Engines.Compilation.FusedOptimizer.AdamWStepHost(pA, pO, gA, gO, mA, mO, vA, vO, length,
                 (float)lr, (float)_options.Beta1, (float)_options.Beta2, (float)_options.Epsilon,
                 (float)effectiveWeightDecay, (float)bc1, (float)bc2);
@@ -1029,7 +1030,8 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             var mA = ((Tensor<double>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
             var vA = ((Tensor<double>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
             var gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
-            if (pA is null || mA is null || vA is null || gA is null) return false;
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(mA, mO, length) || !CoversHostRange(vA, vO, length)
+                || !CoversHostRange(gA, gO, length)) return false;
             AiDotNet.Tensors.Engines.Compilation.FusedOptimizer.AdamWStepHost(pA, pO, gA, gO, mA, mO, vA, vO, length,
                 lr, _options.Beta1, _options.Beta2, _options.Epsilon, effectiveWeightDecay, bc1, bc2);
         }

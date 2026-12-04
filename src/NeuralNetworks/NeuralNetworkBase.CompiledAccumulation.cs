@@ -97,7 +97,14 @@ public abstract partial class NeuralNetworkBase<T>
             foreach (var (input, target) in microBatches)
             {
                 loss.ValidateIndexTargetOutsidePlan(target);
-                var plan = GetOrCompileAccumulationPlan(input, target, loss, parameters, planFamily, scaled: mpCtx is not null);
+                var plan = GetOrCompileAccumulationPlan(input, target, loss, parameters, planFamily, scaled: mpCtx is not null,
+                    out bool tracedNow);
+                // The trace captured each stochastic layer's draw (a dropout mask) by reference. The micro-batch the
+                // plan was traced on uses that draw; every later replay refills it from the layer's advancing counter,
+                // as the eager tape draws once per micro-batch. A static replay would reuse the traced mask for every
+                // micro-batch of every step, and a run resumed from a checkpoint (whose plan is traced at a later
+                // counter) would train on different masks than the uninterrupted run.
+                if (!tracedNow) Training.CompiledStepRandom<T>.RedrawFor(plan.Plan);
                 if (plan.ScaleSlot is { } scaleSlot) scaleSlot.AsWritableSpan()[0] = lossScaleT;
                 input.AsSpan().CopyTo(plan.InputSlot.AsWritableSpan());
                 target.AsSpan().CopyTo(plan.TargetSlot.AsWritableSpan());
@@ -199,13 +206,16 @@ public abstract partial class NeuralNetworkBase<T>
         if (AuxiliaryInput is not null) return "auxiliary-input training requires the eager tape";
         if (_mixedPrecisionContext is not null && typeof(T) != typeof(float)) return "mixed precision trains float models only";
         if (_creditRule is { IsExactBackprop: false }) return "non-backprop credit rule";
+        if (_accumulationMicroBatchBinder is not null) return "per-micro-batch distillation targets run on the eager tape";
         if (selectedParameters.Count == 0) return "no trainable parameters";
         return null;
     }
 
     private AccumulationPlan GetOrCompileAccumulationPlan(
-        Tensor<T> input, Tensor<T> target, LossFunctions.LossFunctionBase<T> loss, Tensor<T>[] parameters, string planFamily, bool scaled)
+        Tensor<T> input, Tensor<T> target, LossFunctions.LossFunctionBase<T> loss, Tensor<T>[] parameters, string planFamily, bool scaled,
+        out bool tracedNow)
     {
+        tracedNow = false;
         // The precision family is part of the key: a plan traced under one matmul autocast replays in that precision.
         string key = planFamily + "|" + string.Join(",", input._shape) + "|" + string.Join(",", target._shape);
         if (_accumulationPlans.TryGetValue(key, out var cached)) return cached;
@@ -223,6 +233,7 @@ public abstract partial class NeuralNetworkBase<T>
         }
         ICompiledTrainingPlan<T> plan;
         int[] alignedShape;
+        using var stepRandom = Training.CompiledStepRandom<T>.BeginRecording();
         using (TensorArena.Suspend())
         using (var scope = GraphMode.Enable())
         {
@@ -231,6 +242,8 @@ public abstract partial class NeuralNetworkBase<T>
             var root = scaleSlot is null ? lossTensor : Engine.TensorMultiply(lossTensor, Engine.Reshape(scaleSlot, lossTensor._shape));
             plan = scope.CompileTraining(parameters, root);
         }
+        Training.CompiledStepRandom<T>.Attach(plan, stepRandom);
+        tracedNow = true;
         // Gradients only: a zero-rate SGD keeps the weights fixed across the micro-batches, and the configured
         // optimizer applies the accumulated update once, after the last one (as DpSgdFusedStep does per example).
         plan.ConfigureOptimizer(OptimizerType.SGD, learningRate: 0.0, beta1: 0.9, beta2: 0.999, eps: 1e-8, weightDecay: 0);

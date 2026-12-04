@@ -53,13 +53,21 @@ namespace AiDotNet.VisionLanguage.Encoders;
     Year = 2022,
     Authors = "Li et al."
 )]
-[PaperOptimizer(OptimizerKind.Sgd, LearningRate = 0.2, ReferenceBatchSize = 10240,
+// The native model is a ViT image encoder (PatchEmbedding + transformer blocks), so it takes the paper's ViT-B/32
+// recipe, not the ResNet-50 one (FP16 SGD, 0.01 -> 0.2 over one epoch, cosine, weight decay 1e-4).
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-3, WeightDecay = 0.05, ReferenceBatchSize = 10240,
                 WarmupFraction = 0.03125, MinLearningRate = 0,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,
-                Source = "Li et al. 2021, Sec. 4.1: FP16 SGD at a batch size of 10,240, starting from a "
-                        + "learning rate of 0.01 and increasing linearly to 0.2 over the first of 32 "
-                        + "epochs, then following a cosine schedule. The warmup is declared as the "
-                        + "fraction 1/32 because the paper gives it in epochs rather than steps.")]
+                Source = "Li et al. 2021, Appendix (implementation details): V-B32 trains with a hybrid FP16 "
+                        + "AdamW-SGD optimizer at a batch size of 10,240; the ViT image encoder uses AdamW with "
+                        + "the learning rate warming up from 1e-4 to 1e-3 in one of 32 epochs, weight decay "
+                        + "0.05, then cosine decay. The warmup is declared as the fraction 1/32 because the "
+                        + "paper gives it in epochs rather than steps.")]
+[PaperOptimizer(OptimizerKind.Sgd, LearningRate = 0.02, WeightDecay = 1e-4, ReferenceBatchSize = 10240,
+                Component = "text encoder", WarmupFraction = 0.03125, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing,
+                Source = "Li et al. 2021, Appendix (implementation details): the V-B32 text encoder uses SGD "
+                        + "with the learning rate warming up from 1e-3 to 0.02 in one epoch, weight decay 1e-4.")]
 public partial class DeCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionLanguageModel<T>
 {
     private readonly DeCLIPOptions _options;

@@ -175,6 +175,104 @@ public abstract partial class NeuralNetworkBase<T>
     }
 
     /// <summary>
+    /// Called with each micro-batch's index before its forward and loss inside an accumulated step, so a loss whose
+    /// targets live outside the (input, target) pair - a distillation adapter's sparse teacher ids and true labels - is
+    /// rebound to that micro-batch. Null outside <see cref="TrainDistillationAccumulated"/>.
+    /// </summary>
+    private Action<int>? _accumulationMicroBatchBinder;
+
+    /// <summary>One micro-batch of an accumulated distillation step.</summary>
+    internal readonly struct DistillationMicroBatch
+    {
+        internal DistillationMicroBatch(Tensor<T> input, Tensor<T> teacherTarget, Tensor<T>? trueLabels, Tensor<int>? topIndices, int outputClasses)
+        {
+            Input = input;
+            TeacherTarget = teacherTarget;
+            TrueLabels = trueLabels;
+            TopIndices = topIndices;
+            OutputClasses = outputClasses;
+        }
+
+        /// <summary>The student input.</summary>
+        internal Tensor<T> Input { get; }
+
+        /// <summary>The teacher target the adapter scores against (logits, or top-K probabilities with <see cref="TopIndices"/>).</summary>
+        internal Tensor<T> TeacherTarget { get; }
+
+        /// <summary>The hard labels for the adapter's hard-loss term, or null.</summary>
+        internal Tensor<T>? TrueLabels { get; }
+
+        /// <summary>Pre-extracted top-K class ids of <see cref="TeacherTarget"/>, or null for a full-width target.</summary>
+        internal Tensor<int>? TopIndices { get; }
+
+        /// <summary>The class count the top-K ids index (with <see cref="TopIndices"/>).</summary>
+        internal int OutputClasses { get; }
+    }
+
+    /// <summary>
+    /// One optimizer step of teacher-student distillation over several micro-batches: each micro-batch's loss is the
+    /// adapter bound to that micro-batch's teacher targets and labels, the gradients are token-weighted into one mean
+    /// (as <see cref="TrainWithTapeAccumulated"/> does for a plain loss), and the step - including a distributed group
+    /// update when a coordinator is set - runs once. Returns the step's mean loss. Runs on the eager tape.
+    /// </summary>
+    internal T TrainDistillationAccumulated(
+        IReadOnlyList<DistillationMicroBatch> microBatches,
+        DistillationLossAdapter<T> adapter,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
+    {
+        if (microBatches is null) throw new ArgumentNullException(nameof(microBatches));
+        if (adapter is null) throw new ArgumentNullException(nameof(adapter));
+        using var ownCompilation = PushOwnCompilationSettings();
+
+        var bound = new List<DistillationMicroBatch>(microBatches.Count);
+        var pairs = new List<(Tensor<T> Input, Tensor<T> Target)>(microBatches.Count);
+        foreach (var mb in microBatches)
+        {
+            if (mb.Input is null || mb.TeacherTarget is null || mb.Input.Length == 0 || mb.TeacherTarget.Length == 0) continue;
+            bound.Add(mb);
+            pairs.Add((mb.Input, mb.TeacherTarget));
+        }
+
+        if (!ReferenceEquals(_activeDistillationObjectiveIdentity, adapter))
+        {
+            _currentDistillationCompiledSteps = 0;
+            _currentDistillationEagerSteps = 0;
+            if (FusedSession.IsCommitted || _activeDistillationObjectiveIdentity is not null)
+                FusedSession.Reset(stickyDisable: false);
+            _activeDistillationObjectiveIdentity = adapter;
+        }
+
+        var previousLoss = LossFunction;
+        var previousBinder = _accumulationMicroBatchBinder;
+        try
+        {
+            LossFunction = adapter;
+            _accumulationMicroBatchBinder = index =>
+            {
+                var mb = bound[index];
+                adapter.CurrentTrueLabel = null;
+                adapter.CurrentTrueLabelIndices = null;
+                adapter.CurrentTrueLabelBatch = mb.TrueLabels;
+                if (mb.TopIndices is { } ids)
+                    adapter.SetPreExtractedSparseTeacherTargets(ids, mb.OutputClasses);
+                else
+                    adapter.ClearPreExtractedSparseTeacherTargets();
+                adapter.AuxiliaryObjective?.BeginStep(mb.Input);
+            };
+            TrainWithTapeAccumulated(pairs, optimizer: optimizer);
+            RecordDistillationStepExecutionRoute(usedCompiledPlan: false);
+            return GetLastLoss();
+        }
+        finally
+        {
+            _accumulationMicroBatchBinder = previousBinder;
+            LossFunction = previousLoss;
+            adapter.ClearPreExtractedSparseTeacherTargets();
+            adapter.CurrentTrueLabelBatch = null;
+        }
+    }
+
+    /// <summary>
     /// Releases any compiled training plan bound to a temporary <see cref="DistillationLossAdapter{T}"/> once a distillation
     /// training run finishes, ensuring subsequent standard <see cref="Train"/> calls trace against the model's primary loss function.
     /// </summary>

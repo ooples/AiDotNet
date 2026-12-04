@@ -897,10 +897,57 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         _requestedCompilationOptions.Validate();
         RecomputeEffectiveCompilationSettings();
+        var jit = _explicitJitCompilationConfig is not null ? _jitCompilationConfig : null;
         AiDotNet.Configuration.CompilationRuntimeSettings.Apply(
             _compilationOptions,
-            _explicitJitCompilationConfig is not null ? _jitCompilationConfig : null,
+            jit,
             setAsProcessDefault: setAsProcessDefault);
+        // The model keeps this build's settings and runs its own predict and train calls under them on any thread,
+        // so it does not depend on whatever a thread was last left with.
+        if (_model is NeuralNetworks.NeuralNetworkBase<T> network)
+        {
+            network.UseOwnCompilationSettings(_compilationOptions, jit);
+        }
+    }
+
+    /// <summary>
+    /// Applies this build's compilation settings to the calling thread until the returned scope is disposed, which
+    /// puts back what the thread had. Dispose it on the same thread, before any await.
+    /// </summary>
+    private AiDotNet.Configuration.CompilationRuntimeSettings.ThreadScope PushCompilationSettings()
+    {
+        var scope = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
+        ApplyCompilationSettings(setAsProcessDefault: false);
+        return scope;
+    }
+
+    /// <summary>
+    /// A <see cref="PushCompilationSettings"/> scope that an async loop body can lift before it awaits
+    /// (<see cref="Suspend"/>) and re-apply on the thread it resumes on (<see cref="Resume"/>); disposing it lifts it.
+    /// </summary>
+    private sealed class SuspendableCompilationScope : IDisposable
+    {
+        private readonly Func<AiDotNet.Configuration.CompilationRuntimeSettings.ThreadScope> _push;
+        private AiDotNet.Configuration.CompilationRuntimeSettings.ThreadScope? _active;
+
+        internal SuspendableCompilationScope(Func<AiDotNet.Configuration.CompilationRuntimeSettings.ThreadScope> push)
+        {
+            _push = push;
+            _active = push();
+        }
+
+        internal void Suspend()
+        {
+            _active?.Dispose();
+            _active = null;
+        }
+
+        internal void Resume()
+        {
+            _active ??= _push();
+        }
+
+        public void Dispose() => Suspend();
     }
 
     /// <summary>
@@ -1414,7 +1461,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// validates any configured RAG components, and then runs the training path that matches the configuration.
     /// See <see cref="BuildAsync()"/> for the available paths and examples.
     /// </remarks>
-    public async Task<AiModelResult<T, TInput, TOutput>> BuildAsync(CancellationToken cancellationToken)
+    public Task<AiModelResult<T, TInput, TOutput>> BuildAsync(CancellationToken cancellationToken)
+    {
+        // The build applies its compilation settings to the threads it runs on. The calling thread gets back what it
+        // had once the build hands back its task (the part of the build that runs on it has finished by then), so a
+        // later, unrelated model on this thread is not left with this build's settings. The built model keeps them.
+        var callingThread = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
+        try
+        {
+            return BuildCoreAsync(cancellationToken);
+        }
+        finally
+        {
+            callingThread.Dispose();
+        }
+    }
+
+    private async Task<AiModelResult<T, TInput, TOutput>> BuildCoreAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_dataLoader is not IStreamingDataLoader<T, TInput, TOutput>)

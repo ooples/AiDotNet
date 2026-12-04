@@ -37,6 +37,9 @@ internal sealed class StreamingStepMonitorReporter<T>
     private long _windowLossCount;
     // Optimizer updates since the last report: step_ms is per update, and a step trained one sample at a time is several.
     private long _windowUpdates;
+    // The global step of the previous OnStep: a step that advanced several global steps (a distillation batch whose
+    // sub-batches are each an optimizer step) reports when it passed a multiple of the interval.
+    private long _lastGlobalStep;
 
     private long _lastResourceTimestamp;
     private TimeSpan _lastProcessorTime;
@@ -63,6 +66,7 @@ internal sealed class StreamingStepMonitorReporter<T>
         Func<System.Collections.Generic.Dictionary<string, T>>? extraIntervalMetricsSource = null)
     {
         TotalSteps = totalSteps;
+        _lastGlobalStep = startStep;
         _monitor = monitor ?? throw new ArgumentNullException(nameof(monitor));
         _sessionId = sessionId ?? throw new ArgumentNullException(nameof(sessionId));
         if (everyNSteps <= 0) throw new ArgumentOutOfRangeException(nameof(everyNSteps));
@@ -124,7 +128,9 @@ internal sealed class StreamingStepMonitorReporter<T>
             _windowLossCount += optimizerUpdates;
         }
 
-        if (globalStep % _everyNSteps != 0)
+        long previousStep = _lastGlobalStep;
+        _lastGlobalStep = globalStep;
+        if (globalStep / _everyNSteps == previousStep / _everyNSteps)
             return;
 
         long now = Stopwatch.GetTimestamp();

@@ -181,6 +181,8 @@ public partial class ClipNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IMulti
     {
         if (input == null)
             throw new ArgumentNullException(nameof(input));
+        // This override does not reach the base predict funnel, so it applies the model's own compilation settings.
+        using var ownCompilation = PushOwnCompilationSettings();
 
         // The ONNX image encoder takes float pixels, so convert the tensor once in bulk.
         var embedding = EncodeImagePixels(input.Contiguous().Cast<float>().ToVector().ToArray());

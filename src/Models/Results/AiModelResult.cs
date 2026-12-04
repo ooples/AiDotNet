@@ -2688,11 +2688,12 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         }
 
         // Bridge builder-configured unified compilation + derived-weight caching + precision-tier +
-        // Direct-PTX + JIT flags into this thread's runtime context on every Predict call.
-        AiDotNet.Configuration.CompilationRuntimeSettings.Apply(
+        // Direct-PTX + JIT flags into this thread's runtime context for this Predict call; the thread gets back what
+        // it had when the call returns.
+        using var predictCompilation = AiDotNet.Configuration.CompilationRuntimeSettings.Push(
             CompilationOptions,
             JitCompilationConfig,
-            setAsProcessDefault: false);
+            configureBackendRuntime: true);
 
         // Re-assert the builder's determinism policy on this thread.
         AiDotNet.Tensors.Engines.AiDotNetEngine.SetDeterministicMode(!AllowNondeterminism);

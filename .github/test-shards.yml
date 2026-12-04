@@ -1473,10 +1473,13 @@ shard:
   - name: Unassigned - 01
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
-    # 133 classes, about 344 s of test time measured locally (before ModelInputMeetsFirstLayerTests moved to the survey shard).
+    # 135 classes, about 344 s of test time measured locally (before ModelInputMeetsFirstLayerTests moved to the survey shard;
+    # SafetensorsFloatDecodeTests and MoEPackedExpertsTests, 10 tests from #2732, added since).
     filter: >-
       Category!=GPU&Category!=Stress&Category!=Sweep&(
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.MoELoadStagingTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelLoading.SafetensorsFloatDecodeTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedBf16StreamingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CheckpointedAuxiliaryLossTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FrozenSubLayerTrainingTests.|
@@ -1531,6 +1534,8 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Generators.PaperTestDetectionTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.TestScaffoldCoverageReportTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.LicenseServerEndpointTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.LicensingEndpointFallbackTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.SelfHostedLicenseKeyTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.OnlineLicenseServicesTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.TrialStateManagerTests.|
       FullyQualifiedName~AiDotNet.Tests.IntegrationTests.ComputerVision.ConcertoPretrainingTests.|

@@ -558,8 +558,10 @@ public sealed partial class StreamingTrainingConfigurationTests
             "The built model does not carry the stage's change.");
     }
 
-    [Fact(Timeout = 90000)]
-    public async Task NeuralNetwork_TwoRanks_MatchOneProcessThatAccumulatesTheSameShards()
+    [Theory(Timeout = 90000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NeuralNetwork_TwoRanks_MatchOneProcessThatAccumulatesTheSameShards(bool eagerAccumulation)
     {
         var (inputs, targets) = CreateDataset(sampleCount: 24, seed: 461);
         const long steps = 6;
@@ -567,11 +569,11 @@ public sealed partial class StreamingTrainingConfigurationTests
 
         // One process, two micro-batches of 4 per update: the same two shards, in the same order, that two ranks
         // of 4 samples each reduce. Adam's gradient clipping is enabled in both runs.
-        // The reference accumulates on the eager tape, as the ranks' distributed accumulation does: single-process
-        // accumulation otherwise replays a compiled plan per micro-batch, and distributed accumulation has no compiled
-        // variant yet (a follow-up), so bitwise equality is defined between the two eager paths.
+        // Both sides accumulate the same way: on the compiled plan (each micro-batch replays it, and the ranks reduce
+        // the compiled micro-batch gradients through the coordinator), or on the eager tape. Bitwise equality holds
+        // within one path; the compiled and eager paths may round differently.
         var referenceOptimizer = CreateAdam();
-        var reference = CreateMlp(referenceOptimizer, eagerAccumulation: true);
+        var reference = CreateMlp(referenceOptimizer, eagerAccumulation: eagerAccumulation);
         reference.SetParameters(Initial(reference.GetParameters().Length));
         var referenceOptions = StepOptions(steps);
         referenceOptions.GradientAccumulationSteps = 2;
@@ -594,7 +596,7 @@ public sealed partial class StreamingTrainingConfigurationTests
             await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(async () =>
             {
                 var optimizer = CreateAdam();
-                var model = CreateMlp(optimizer);
+                var model = CreateMlp(optimizer, eagerAccumulation: eagerAccumulation);
                 model.SetParameters(Initial(model.GetParameters().Length));
                 models[rank] = model;
                 await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
@@ -661,7 +663,9 @@ public sealed partial class StreamingTrainingConfigurationTests
 
             foreach (string message in refusals)
             {
-                Assert.Contains(nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureKnowledgeDistillation), message, StringComparison.Ordinal);
+                // A neural-network student distils through the accumulated tape step, which joins the ranks' gradient
+                // exchange, so distillation is not among the refused trainers; the training pipeline still is.
+                Assert.DoesNotContain(nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureKnowledgeDistillation), message, StringComparison.Ordinal);
                 Assert.Contains(nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureTrainingPipeline), message, StringComparison.Ordinal);
                 Assert.Contains("2 ranks", message, StringComparison.Ordinal);
             }

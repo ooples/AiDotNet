@@ -17,8 +17,10 @@ public sealed class ClosureObjectiveRecordedShapeTests
             new Vector<float>(Enumerable.Range(0, count).Select(i => start + i * .1f)));
         var data = Data(2, .2f);
         float scale = 1;
-        Tensor<float> Objective() => engine.ReduceSum(engine.TensorMax(
-            engine.TensorMultiplyScalar(engine.TensorMultiply(parameter, data), scale), .25f), null);
+        // LogCumSumExp is an op whose probe takes its output shape from the trace (CompiledOpShapeCache); TensorMax
+        // against a scalar became an ordinary graph node with its own shape rule and no longer reads the cache.
+        Tensor<float> Objective() => engine.ReduceSum(engine.TensorLogCumSumExp(
+            engine.TensorMultiplyScalar(engine.TensorMultiply(parameter, data), scale), 0), null);
         var state = new ClosureObjectiveState<float>();
         ClosureObjectiveState<float>.Entry AddPlan()
         {

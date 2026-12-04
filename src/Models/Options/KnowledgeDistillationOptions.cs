@@ -93,6 +93,31 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public Func<TInput, TOutput>? TeacherForward { get; set; }
 
     /// <summary>
+    /// Gets or sets a teacher that supplies sparse top-K targets directly, instead of full-width logits.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Advanced Users:</b> Use this when the teacher's targets already exist in sparse form, for example a
+    /// cache of a large teacher's top-K probabilities written offline. Training then uses them as they are: no
+    /// full-width <c>[rows, classes]</c> output is built and nothing is extracted again.</para>
+    /// <para>The function receives one training batch of <c>rows</c> samples (at most <see cref="BatchSize"/>) and
+    /// returns two <c>[rows, K]</c> tensors: the teacher's probabilities at <see cref="Temperature"/>
+    /// (<c>softmax(logits / Temperature)</c> over all classes, so a row may sum to less than 1) and their class ids
+    /// in <c>[0, classes)</c>. The mass not covered (<c>1 - sum</c> of a row) is the tail bucket of the sparse top-K
+    /// strategy. <c>K</c> must be between 1 and the student's class count. The trainer does not dispose the returned
+    /// tensors.</para>
+    /// <para>Requires a neural-network student with a gradient-based optimizer and the sparse top-K tail-bucket
+    /// strategy (chosen automatically when the student has at least <see cref="SparseTopKMinimumClasses"/> classes).
+    /// It cannot be combined with any other teacher (<see cref="TeacherForward"/>, <see cref="TeacherModel"/>,
+    /// <see cref="Teacher"/>, or <see cref="Teachers"/>).</para>
+    /// <para>Example:
+    /// <code>
+    /// SparseTeacherForward = batch => (cache.Probabilities(batch), cache.ClassIds(batch))
+    /// </code>
+    /// </para>
+    /// </remarks>
+    public Func<TInput, (Tensor<T> TopProbabilities, Tensor<int> TopIndices)>? SparseTeacherForward { get; set; }
+
+    /// <summary>
     /// Gets or sets ensemble weights (if using multiple teachers).
     /// </summary>
     /// <remarks>
@@ -431,6 +456,19 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public bool DiscardAuxiliaryHeadsOnExport { get; set; } = true;
 
     /// <summary>
+    /// Throws when <see cref="SparseTeacherForward"/> is combined with another teacher source; the training paths check
+    /// this even when <see cref="Validate"/> is not called.
+    /// </summary>
+    internal void ValidateTeacherSources()
+    {
+        if (SparseTeacherForward is null) return;
+        if (TeacherForward is not null || TeacherModel is not null || Teacher is not null || Teachers is not null)
+            throw new ArgumentException(
+                "SparseTeacherForward cannot be combined with TeacherForward, TeacherModel, Teacher, or Teachers; set only one teacher.",
+                nameof(SparseTeacherForward));
+    }
+
+    /// <summary>
     /// Validates the options and throws if any are invalid.
     /// </summary>
     public void Validate()
@@ -463,6 +501,7 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
             throw new ArgumentOutOfRangeException(nameof(MultiTokenLookaheadSteps), MultiTokenLookaheadSteps, "MultiTokenLookaheadSteps cannot be negative.");
         if (double.IsNaN(MultiTokenLossWeight) || double.IsInfinity(MultiTokenLossWeight) || MultiTokenLossWeight < 0)
             throw new ArgumentOutOfRangeException(nameof(MultiTokenLossWeight), MultiTokenLossWeight, "MultiTokenLossWeight must be finite and non-negative.");
+        ValidateTeacherSources();
 
         // Validate validation data consistency
         if (ValidationInputs != null || ValidationLabels != null)
