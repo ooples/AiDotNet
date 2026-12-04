@@ -424,7 +424,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendDegree",
             "AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendJump",
             "AiDotNet.Models.Options.SVMOptions<T>.CacheSize",
-            "AiDotNet.Models.Options.SVMOptions<T>.OneVsRest",
             "AiDotNet.Models.Options.SVMOptions<T>.Probability",
             "AiDotNet.Models.Options.SVMOptions<T>.Shrinking",
             "AiDotNet.Models.Options.ScoreGradOptions<T>.DropoutRate",

@@ -235,6 +235,14 @@ public sealed class SequentialMinimalOptimizationSolver<T>
 
         var result = new Vector<T>(alphas);
 
+        if (_options.RestrictPairsToSameLabel)
+        {
+            // A nu problem has a margin of its own for each class. The decision function is the solution
+            // rescaled so that margin is 1, as LIBSVM's solve_nu_svc returns it.
+            var (bias, scale) = ComputeNuBiasAndScale(alphas, labels, gradient, upperBounds, n);
+            return (Engine.Multiply(result, NumOps.FromDouble(1.0 / scale)), NumOps.FromDouble(bias / scale), iterations);
+        }
+
         return (result, ComputeBias(alphas, labels, gradient, upperBounds, n), iterations);
     }
 
@@ -372,6 +380,57 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         Engine.TensorAdd(new Tensor<T>(new[] { n }, new Vector<T>(gradient)), change).AsSpan().CopyTo(gradient);
 
         return true;
+    }
+
+    /// <summary>
+    /// The bias and the margin of a nu-parameterized solution (LIBSVM's Solver_NU::calculate_rho).
+    /// </summary>
+    /// <remarks>
+    /// Each class has its own threshold on the gradient: the mean over its free multipliers, or the midpoint of
+    /// the bounds its multipliers at 0 and at the upper bound allow when none is free. With r1 for the positive
+    /// class and r2 for the negative one, the bias is (r2 - r1) / 2 and the margin (r1 + r2) / 2. Pooling the two
+    /// classes into one mean, as the single-constraint bias does, is only right when both have the same number
+    /// of free multipliers.
+    /// </remarks>
+    private static (double Bias, double Scale) ComputeNuBiasAndScale(
+        T[] alphas, Vector<T> labels, T[] gradient, Vector<T> upperBounds, int n)
+    {
+        if (n == 0) return (0.0, 1.0);
+
+        double[] alpha = new Tensor<T>(new[] { n }, new Vector<T>(alphas)).Cast<double>().ToArray();
+        double[] g = new Tensor<T>(new[] { n }, new Vector<T>(gradient)).Cast<double>().ToArray();
+        double[] y = SolverTensorOps<T>.AsTensor(labels).Contiguous().Cast<double>().ToArray();
+        double[] upper = SolverTensorOps<T>.AsTensor(upperBounds).Contiguous().Cast<double>().ToArray();
+
+        double Threshold(bool positive)
+        {
+            int free = 0;
+            double sum = 0.0;
+            double upperLimit = double.PositiveInfinity, lowerLimit = double.NegativeInfinity;
+            for (int i = 0; i < n; i++)
+            {
+                if (y[i] > 0.0 != positive) continue;
+                if (alpha[i] >= upper[i]) lowerLimit = Math.Max(lowerLimit, g[i]);
+                else if (alpha[i] <= 0.0) upperLimit = Math.Min(upperLimit, g[i]);
+                else
+                {
+                    free++;
+                    sum += g[i];
+                }
+            }
+
+            if (free > 0) return sum / free;
+            if (!double.IsInfinity(upperLimit) && !double.IsInfinity(lowerLimit)) return (upperLimit + lowerLimit) / 2.0;
+            if (!double.IsInfinity(upperLimit)) return upperLimit;
+            return double.IsInfinity(lowerLimit) ? 0.0 : lowerLimit;
+        }
+
+        double r1 = Threshold(positive: true);
+        double r2 = Threshold(positive: false);
+        double scale = (r1 + r2) / 2.0;
+        // A degenerate solution (no margin) is left unscaled rather than divided by zero.
+        if (!(Math.Abs(scale) > 1e-300) || double.IsNaN(scale) || double.IsInfinity(scale)) scale = 1.0;
+        return ((r2 - r1) / 2.0, scale);
     }
 
     /// <summary>
