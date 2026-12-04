@@ -4804,12 +4804,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool fitsInTrain = !gradientTrainingRequired
             && _model is IDirectFitModel { FitsInTrain: true };
         bool regularizationIgnoredForDirectFit = false;
+        // Type names without the generic arity suffix ("RidgeRegression", not "RidgeRegression`1").
+        static string DisplayName(object instance)
+        {
+            string name = instance.GetType().Name;
+            int arity = name.IndexOf('`');
+            return arity < 0 ? name : name.Substring(0, arity);
+        }
+
         if (fitsInTrain && (_optimizer is null || _optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>))
         {
             if (_optimizer is not null)
             {
                 System.Diagnostics.Trace.TraceWarning(
-                    $"[AiDotNet] Warning: {_optimizer.GetType().Name} was configured for {_model.GetType().Name}, which fits " +
+                    $"[AiDotNet] Warning: {DisplayName(_optimizer)} was configured for {DisplayName(_model)}, which fits " +
                     "completely in its own Train (closed form, tree induction or a kernel solver). A gradient optimizer " +
                     "would replace that fit, so it is ignored and the model is trained with its own method. Remove the " +
                     "ConfigureOptimizer call for this model to silence this warning.");
@@ -4820,7 +4828,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // The builder's regularization is applied in the gradient step, which this model does not take.
                 regularizationIgnoredForDirectFit = true;
                 System.Diagnostics.Trace.TraceWarning(
-                    $"[AiDotNet] Warning: ConfigureRegularization has no effect on {_model.GetType().Name}, which fits " +
+                    $"[AiDotNet] Warning: ConfigureRegularization has no effect on {DisplayName(_model)}, which fits " +
                     "completely in its own Train: the builder applies regularization in a gradient step this model does " +
                     "not take. Pass the regularization to the model itself (its constructor or options) instead.");
             }
