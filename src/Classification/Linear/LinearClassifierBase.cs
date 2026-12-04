@@ -52,9 +52,12 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     protected override void RegisterComponents()
     {
         RegisterParameterComponent(new VariableLengthParameterSource<T>(
-            () => PackParameters().Length,
-            PackParameters,
-            UnpackParameters));
+            // One component, whichever layout the fit has: a manifest holds at most one resizable variable-length
+            // component. Through the methods, not the fields: a field named in this registration is taken to be
+            // persisted by the parameter registry and is left out of the model's saved state.
+            () => PackAllParameters().Length,
+            PackAllParameters,
+            UnpackAllParameters));
     }
     /// <summary>
     /// Gets the linear classifier specific options.
@@ -141,6 +144,11 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     /// <inheritdoc/>
     public override Vector<T> Predict(Matrix<T> input)
     {
+        if (_classWeights is not null)
+        {
+            return PredictClasses(input);
+        }
+
         if (ClassLabels is null || Weights is null)
         {
             throw new InvalidOperationException("Model has not been trained.");
@@ -162,15 +170,13 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     /// <inheritdoc/>
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
-        // Linear classifiers use sigmoid for binary classification
-        // For multi-class (NumClasses > 2), use OneVsRestClassifier wrapper
-        if (NumClasses > 2)
+        // A fit on more than two classes has a decision value per class; their softmax is the probability.
+        if (_classWeights is not null)
         {
-            throw new NotSupportedException(
-                $"PredictProbabilities only supports binary classification (NumClasses=2). " +
-                $"Current NumClasses={NumClasses}. Use OneVsRestClassifier for multi-class problems.");
+            return PredictClassProbabilities(input);
         }
 
+        // A binary fit: the sigmoid of the one decision value.
         if (input.Rows == 0)
         {
             return new Matrix<T>(0, NumClasses);
@@ -315,6 +321,11 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     // The gradient a subclass with its own parameter layout (a weight row per class) supplies in that layout.
     private protected virtual Vector<T> ComputeGradientsCore(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction)
     {
+        if (_classWeights is not null)
+        {
+            return ComputeClassGradients(input, target);
+        }
+
         // Compute gradients for linear classifier
         if (Weights is null || input.Rows == 0)
         {
@@ -339,11 +350,225 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
 
     private protected virtual void ApplyGradientsCore(Vector<T> gradients, T learningRate)
     {
+        if (_classWeights is not null)
+        {
+            ApplyClassGradients(gradients, learningRate);
+            return;
+        }
+
         if (Weights is null || Weights.Length == 0) return;
 
         // Only the first min(NumFeatures, gradients.Length) weights are updated
         var update = Engine.Multiply(FitToLength(FitToLength(gradients, Math.Min(NumFeatures, gradients.Length)), Weights.Length), learningRate);
         Weights = Engine.Subtract(Weights, update);
+    }
+
+    // One row of weights and one intercept per class, for more than two classes. Null for a binary fit, which
+    // keeps the single weight vector of the base class.
+    private protected Matrix<T>? _classWeights;
+    private protected Vector<T>? _classIntercepts;
+
+    // A binary fit is the base's weight vector and intercept; a fit on more than two classes is the per-class
+    // weight rows followed by the per-class intercepts. Never both.
+    private protected Vector<T> PackAllParameters() =>
+        _classWeights is null || _classIntercepts is null ? PackParameters() : PackClassParameters();
+
+    private protected void UnpackAllParameters(Vector<T> parameters)
+    {
+        if (NumClasses > 2)
+        {
+            int expected = NumClasses * (NumFeatures + 1);
+            if (parameters.Length != expected)
+            {
+                throw new ArgumentException(
+                    $"Expected {expected} parameters for {NumClasses} classes and {NumFeatures} features " +
+                    $"(a weight row and an intercept per class), got {parameters.Length}.");
+            }
+
+            UnpackClassParameters(parameters);
+            Weights = null;
+            Intercept = NumOps.Zero;
+            return;
+        }
+
+        _classWeights = null;
+        _classIntercepts = null;
+        UnpackParameters(parameters);
+    }
+
+    // For a fit on more than two classes the gradient is that of the mean squared error against the +1/-1 class
+    // targets, laid out as the per-class parameters are: the weight rows, then the intercepts.
+    private Vector<T> ComputeClassGradients(Matrix<T> input, Vector<T> target)
+    {
+        if (_classWeights is null || _classIntercepts is null)
+        {
+            throw new InvalidOperationException("The model has no per-class weights.");
+        }
+
+        int classes = _classWeights.Rows;
+        int features = _classWeights.Columns;
+        if (input.Rows == 0)
+        {
+            return new Vector<T>(classes * (features + 1));
+        }
+
+        var engine = Engine;
+        var targets = engine.TensorSubtractScalar(engine.TensorMultiplyScalar(ClassMembership(target), NumOps.FromDouble(2)), NumOps.One);
+        var errors = engine.TensorSubtract(Tensor<T>.FromMatrix(ClassDecisionFunction(input)), targets);
+        T scale = NumOps.FromDouble(1.0 / input.Rows);
+
+        // [classes, features] = errors' X / n, and the mean error per class for the intercepts.
+        var weightGradient = engine.TensorMultiplyScalar(
+            engine.TensorMatMul(errors.Transpose([1, 0]), Tensor<T>.FromMatrix(input)), scale);
+        var interceptGradient = engine.ReduceMean(errors, new[] { 0 }, false);
+        return Vector<T>.Concatenate(weightGradient.Reshape(classes * features).ToVector(), interceptGradient.Reshape(classes).ToVector());
+    }
+
+    // For a fit on more than two classes the step is applied to the per-class weights and intercepts.
+    private void ApplyClassGradients(Vector<T> gradients, T learningRate)
+    {
+        var current = PackClassParameters();
+        if (gradients is null || gradients.Length != current.Length)
+        {
+            throw new ArgumentException(
+                $"Expected {current.Length} gradients (a weight row and an intercept per class), got {gradients?.Length ?? 0}.",
+                nameof(gradients));
+        }
+
+        UnpackClassParameters(Engine.Subtract(current, Engine.Multiply(gradients, learningRate)));
+    }
+
+    private protected Vector<T> PackClassParameters()
+    {
+        if (_classWeights is null || _classIntercepts is null)
+        {
+            return new Vector<T>(0);
+        }
+
+        var weights = Tensor<T>.FromMatrix(_classWeights).Reshape(_classWeights.Rows * _classWeights.Columns).ToVector();
+        return Vector<T>.Concatenate(weights, _classIntercepts);
+    }
+
+    private protected void UnpackClassParameters(Vector<T> parameters)
+    {
+        if (parameters.Length == 0)
+        {
+            _classWeights = null;
+            _classIntercepts = null;
+            return;
+        }
+
+        int classes = NumClasses;
+        if (classes < 1 || parameters.Length % classes != 0)
+        {
+            throw new ArgumentException(
+                $"Expected a multiple of {classes} class parameters (weights and an intercept per class), got {parameters.Length}.");
+        }
+
+        int features = parameters.Length / classes - 1;
+        _classWeights = new Tensor<T>(new[] { classes, features }, parameters.GetSubVector(0, classes * features)).ToMatrix();
+        _classIntercepts = parameters.GetSubVector(classes * features, classes).Clone();
+    }
+
+    /// <summary>
+    /// The decision value of every class for every row: <c>X · W' + b</c>, shaped <c>[rows, classes]</c>. For a
+    /// binary fit there is one decision value per row; use <see cref="LinearClassifierBase{T}.DecisionFunctionBatch"/>.
+    /// </summary>
+    /// <param name="input">The feature matrix.</param>
+    /// <exception cref="InvalidOperationException">The model was not fitted on more than two classes.</exception>
+    public Matrix<T> ClassDecisionFunction(Matrix<T> input)
+    {
+        if (_classWeights is null || _classIntercepts is null)
+        {
+            throw new InvalidOperationException(
+                "Per-class decision values exist for a model fitted on more than two classes. A binary fit has one decision value per row (DecisionFunctionBatch).");
+        }
+
+        if (input.Rows == 0)
+        {
+            return new Matrix<T>(0, _classWeights.Rows);
+        }
+
+        var engine = Engine;
+        var scores = engine.TensorMatMul(Tensor<T>.FromMatrix(input), Tensor<T>.FromMatrix(_classWeights).Transpose([1, 0]));
+        return engine.TensorAdd(scores, _classIntercepts.AsTensor().Reshape(1, _classIntercepts.Length)).ToMatrix();
+    }
+
+    private Vector<T> PredictClasses(Matrix<T> input)
+    {
+        if (ClassLabels is null)
+        {
+            throw new InvalidOperationException("Model has not been trained.");
+        }
+
+        if (input.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        // The class with the largest decision value; the first one on a tie.
+        var winners = ArgMaxRows(ClassDecisionFunction(input));
+        return Engine.TensorGather(ClassLabels.AsTensor(), winners.Reshape(winners.Length), 0).AsVector();
+    }
+
+    // Ridge classification fits decision values, not probabilities. For two classes these are the sigmoid of the
+    // decision value, as before; for more, the softmax of the per-class decision values. Both order the classes as
+    // <see cref="Predict"/> does, and neither is calibrated.
+    private Matrix<T> PredictClassProbabilities(Matrix<T> input)
+    {
+        if (input.Rows == 0)
+        {
+            return new Matrix<T>(0, NumClasses);
+        }
+
+        return Engine.Softmax(Tensor<T>.FromMatrix(ClassDecisionFunction(input)), 1).ToMatrix();
+    }
+
+    /// <summary>
+    /// Fits more than two classes one against the rest: <paramref name="fitBinary"/> is given the +1/-1 targets of
+    /// each class in turn and must leave that machine in <see cref="Weights"/> and <see cref="Intercept"/>. The
+    /// machines are kept as one weight row and one intercept per class.
+    /// </summary>
+    private protected void FitOneVsRest(Vector<T> y, Action<Vector<T>> fitBinary)
+    {
+        if (ClassLabels is null)
+        {
+            throw new InvalidOperationException("Class labels have not been initialized.");
+        }
+
+        int classes = NumClasses;
+        int features = NumFeatures;
+        T[] labels = ClassLabels.ToArray();
+        T[] table = FilledVector(classes * features, NumOps.Zero).ToArray();
+        var intercepts = new T[classes];
+        T two = NumOps.FromDouble(2);
+        T one = NumOps.One;
+        var targets = y.AsTensor();
+        for (int c = 0; c < classes; c++)
+        {
+            var signed = y.Length == 0
+                ? new Vector<T>(0)
+                : Engine.TensorSubtractScalar(Engine.TensorMultiplyScalar(Engine.TensorEquals(targets, labels[c]), two), one).ToVector();
+            fitBinary(signed);
+            if (Weights is not null)
+            {
+                Array.Copy(FitToLength(Weights, features).ToArray(), 0, table, c * features, features);
+            }
+
+            intercepts[c] = Intercept;
+        }
+
+        _classWeights = new Tensor<T>(new[] { classes, features }, new Vector<T>(table)).ToMatrix();
+        _classIntercepts = new Vector<T>(intercepts);
+        Weights = null;
+        Intercept = NumOps.Zero;
+    }
+
+    /// <summary>Forgets the per-class machines of an earlier fit on more than two classes.</summary>
+    private protected void ClearClassMachines()
+    {
+        _classWeights = null;
+        _classIntercepts = null;
     }
 
     /// <summary>

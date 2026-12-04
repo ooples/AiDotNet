@@ -27118,11 +27118,6 @@ AiDotNet.Regression.MultilayerPerceptronRegression<T>.ConvertToOnnx(AiDotNet.Onn
 AiDotNet.Regression.RandomForestRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
 AiDotNet.Regression.GradientBoostingRegression<T>.OnnxInputFeatureCount.get -> int
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CanExportToTFLite() -> bool
-override AiDotNet.Classification.Linear.RidgeClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
-AiDotNet.Classification.Linear.RidgeClassifier<T>.ClassDecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
-override AiDotNet.Classification.Linear.RidgeClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-override AiDotNet.Classification.Linear.RidgeClassifier<T>.RegisterComponents() -> void
-override AiDotNet.Classification.Linear.RidgeClassifier<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Enums.AutoRegressiveTrend
 AiDotNet.Enums.AutoRegressiveTrend.Auto = 0 -> AiDotNet.Enums.AutoRegressiveTrend
 AiDotNet.Models.Options.ARModelOptions<T>.Trend.set -> void
@@ -27142,3 +27137,4 @@ AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.get -> int?
 override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.AutoDetectSeasonality.get -> bool
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.AutoDetectSeasonality.set -> void
+AiDotNet.Classification.Linear.LinearClassifierBase<T>.ClassDecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
