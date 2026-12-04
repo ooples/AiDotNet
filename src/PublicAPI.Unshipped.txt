@@ -27083,3 +27083,9 @@ virtual AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.FitsInTrain.get -
 virtual AiDotNet.Regression.DecisionTreeRegressionBase<T>.FitsInTrain.get -> bool
 AiDotNet.Interfaces.IDirectFitModel.FitsInTrain.get -> bool
 virtual AiDotNet.Classification.ClassifierBase<T>.FitsInTrain.get -> bool
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.Serialize(AiDotNet.Models.Options.ModelSaveOptions? options) -> byte[]!
+AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData.set -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.SaveModel(string! filePath, AiDotNet.Models.Options.ModelSaveOptions? options) -> void
+AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData.get -> bool
+AiDotNet.Models.Options.ModelSaveOptions.ModelSaveOptions() -> void
+AiDotNet.Models.Options.ModelSaveOptions

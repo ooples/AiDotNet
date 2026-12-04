@@ -4072,7 +4072,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <remarks>
     /// Derived/query property — returns 0 for non-parameterizable models instead of
     /// throwing, mirroring <see cref="SanitizeParameters"/>'s <c>TryParameterizable</c>
-    /// pattern. This prevents <see cref="Serialize"/> (which JSON-serializes this facade)
+    /// pattern. This prevents <see cref="Serialize()"/> (which JSON-serializes this facade)
     /// from failing on models without a parameter vector; the model's own state is
     /// persisted separately via <c>SerializedModelData</c>. Marked <c>[JsonIgnore]</c>
     /// because it is derived from <c>Model</c>, not independent serializable state.
@@ -5950,7 +5950,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <returns>A byte array containing the serialized model.</returns>
     /// <remarks>
     /// <para>
-    /// This method serializes the entire AiModelResult object, including the model, optimization results, 
+    /// This method serializes the AiModelResult object: the model, what prediction needs of the optimization results
+    /// (not the training rows or the diagnostics computed from them; see <see cref="Serialize(ModelSaveOptions?)"/>),
     /// normalization information, and metadata. The model is serialized using its own Serialize() method, 
     /// ensuring that model-specific serialization logic is properly applied. The other components are 
     /// serialized using JSON. This approach ensures that each component of the AiModelResult is 
@@ -5969,9 +5970,33 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// - It allows for more efficient and robust storage of the complete prediction model package
     /// </para>
     /// </remarks>
-    public byte[] Serialize()
+    public byte[] Serialize() => Serialize(null);
+
+    /// <summary>
+    /// Serializes the model to a byte array, with a choice of what accompanies it.
+    /// </summary>
+    /// <param name="options">What the bytes contain beyond the model; <c>null</c> for the defaults.</param>
+    /// <returns>A byte array containing the serialized model.</returns>
+    /// <remarks>
+    /// <para>
+    /// By default the bytes hold only what prediction needs. The training, validation and test rows, the predictions,
+    /// error lists and statistics computed from them, the selected feature columns and the per-fold cross-validation
+    /// results are left out: a model trained on private data would otherwise carry every training row to whoever
+    /// receives the file, and the file would grow with the dataset instead of with the model.
+    /// <see cref="ModelSaveOptions.IncludeTrainingData"/> puts them back for debugging.
+    /// </para>
+    /// <para>
+    /// One exception is inherent to the model: a time-series model forecasts by continuing the series it was fitted
+    /// on, so that series is kept, as part of the model's state.
+    /// </para>
+    /// <para>This result itself is not changed: its training data and diagnostics stay available in memory.</para>
+    /// </remarks>
+    public byte[] Serialize(ModelSaveOptions? options)
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
+        bool includeTrainingData = options?.IncludeTrainingData ?? false;
+        var fullOptimizationResult = OptimizationResult;
+        var fullCrossValidationResult = CrossValidationResult;
         try
         {
             var modelToSerialize = Model ?? OptimizationResult?.BestSolution;
@@ -6001,6 +6026,25 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 ContractResolver = new AiModelResultContractResolver()
             };
 
+            // Prediction-only by default: the JSON is written from a view of this result that holds no data rows.
+            // The view is swapped in for the write only; the finally below puts the full results back.
+            if (!includeTrainingData)
+            {
+                if (fullOptimizationResult is not null)
+                {
+                    // A forecast continues the series the model was fitted on (see Predict's time-series path): the
+                    // target for a univariate model or a multivariate one collapsed to a single variable, the
+                    // feature matrix for a genuinely multivariate one.
+                    bool forecasts = modelToSerialize is AiDotNet.TimeSeries.TimeSeriesModelBase<T>;
+                    bool multivariate = modelToSerialize is IMultivariateForecastModel<T> { VariableCount: > 1 };
+                    OptimizationResult = fullOptimizationResult.WithoutTrainingData(
+                        keepForecastFeatures: forecasts && multivariate,
+                        keepForecastTarget: forecasts && !multivariate);
+                }
+
+                CrossValidationResult = null;
+            }
+
             // Serialize the object to JSON bytes
             var jsonString = JsonConvert.SerializeObject(this, settings);
             var jsonBytes = Encoding.UTF8.GetBytes(jsonString);
@@ -6017,6 +6061,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         catch (Exception ex)
         {
             throw new InvalidOperationException($"Failed to serialize the model: {ex.Message}", ex);
+        }
+        finally
+        {
+            OptimizationResult = fullOptimizationResult;
+            CrossValidationResult = fullCrossValidationResult;
         }
     }
 
@@ -6222,14 +6271,27 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// If the file already exists, it will be overwritten.
     /// </para>
     /// </remarks>
-    public void SaveModel(string filePath)
+    public void SaveModel(string filePath) => SaveModel(filePath, null);
+
+    /// <summary>
+    /// Saves the model to a file, with a choice of what accompanies it.
+    /// </summary>
+    /// <param name="filePath">The path where the model will be saved. An existing file is overwritten.</param>
+    /// <param name="options">What the file contains beyond the model; <c>null</c> for the defaults.</param>
+    /// <remarks>
+    /// By default the file holds only what prediction needs and none of the rows the model was trained or evaluated
+    /// on; see <see cref="Serialize(ModelSaveOptions?)"/>. Pass
+    /// <see cref="ModelSaveOptions.IncludeTrainingData"/> to keep them, for a file that stays where the data is
+    /// allowed to be.
+    /// </remarks>
+    public void SaveModel(string filePath, ModelSaveOptions? options)
     {
         if (string.IsNullOrWhiteSpace(filePath))
             throw new ArgumentException("File path cannot be null or empty.", nameof(filePath));
         Helpers.ModelPersistenceGuard.EnforceBeforeSave();
         using (Helpers.ModelPersistenceGuard.InternalOperation())
         {
-            File.WriteAllBytes(filePath, Serialize());
+            File.WriteAllBytes(filePath, Serialize(options));
         }
     }
 

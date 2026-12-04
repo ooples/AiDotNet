@@ -472,6 +472,44 @@ public class OptimizationResult<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// A copy that holds only what prediction needs: no training, validation or test rows, no predictions, error
+    /// lists or statistics computed from them, and no selected feature columns.
+    /// </summary>
+    /// <param name="keepForecastFeatures">Keeps the training features: the series a multivariate forecast continues.</param>
+    /// <param name="keepForecastTarget">Keeps the training target: the series a univariate forecast continues.</param>
+    /// <remarks>
+    /// The best solution is shared with this instance, not copied. A time-series model forecasts by continuing the
+    /// series it was fitted on, so that series is part of what its predictions need and is kept on request; nothing
+    /// else of the data is.
+    /// </remarks>
+    internal OptimizationResult<T, TInput, TOutput> WithoutTrainingData(bool keepForecastFeatures, bool keepForecastTarget)
+    {
+        var trainingResult = new DatasetResult();
+        if (TrainingResult is not null)
+        {
+            if (keepForecastFeatures) trainingResult.X = TrainingResult.X;
+            if (keepForecastTarget) trainingResult.Y = TrainingResult.Y;
+        }
+
+        return new OptimizationResult<T, TInput, TOutput>
+        {
+            BestSolution = BestSolution,
+            BestIntercept = BestIntercept,
+            BestFitnessScore = BestFitnessScore,
+            Iterations = Iterations,
+            FitnessHistory = FitnessHistory ?? Vector<T>.Empty(),
+            SelectedFeatures = new List<Vector<T>>(),
+            SelectedFeatureIndices = SelectedFeatureIndices != null ? new List<int>(SelectedFeatureIndices) : new List<int>(),
+            TrainingResult = trainingResult,
+            ValidationResult = new DatasetResult(),
+            TestResult = new DatasetResult(),
+            FitDetectionResult = FitDetectionResult,
+            CoefficientLowerBounds = CoefficientLowerBounds ?? Vector<T>.Empty(),
+            CoefficientUpperBounds = CoefficientUpperBounds ?? Vector<T>.Empty()
+        };
+    }
+
+    /// <summary>
     /// Creates a deep copy of this OptimizationResult instance.
     /// </summary>
     /// <returns>A new OptimizationResult with copied values.</returns>
