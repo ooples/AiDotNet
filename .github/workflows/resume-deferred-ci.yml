@@ -24,7 +24,13 @@ concurrency:
 
 jobs:
   resume:
-    runs-on: ubuntu-latest
+    # Self-hosted: a deferred master push waits for this job, which waited about an hour on the
+    # hosted queue.
+    # CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool, e.g. '"ubuntu-latest"' while no
+    # aidotnet-control runner is online (control-runner-watchdog.yml maintains it); see cancel-on-pr-close.yml.
+    # A dispatch from any other branch runs that branch's Resume-DeferredCi.ps1 (checkout uses github.sha) with an
+    # actions: write token, so it stays on ubuntu-latest: only default-branch code runs on the self-hosted runners.
+    runs-on: ${{ fromJSON((github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       # workflow_run is privileged: never check out the triggering PR or consume its artifacts.
@@ -33,6 +39,7 @@ jobs:
           # Only an authorized manual dispatch may test proposed reconciler code.
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}
           persist-credentials: false
+      - uses: ./.github/actions/ensure-ci-tools
       - name: Reconcile explicitly deferred validation
         shell: pwsh
         env:

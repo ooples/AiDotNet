@@ -36,7 +36,11 @@ public class NeuralNetworkSweepAdversarialTests
         Normalization = TabRNormalization.Identity,
         NormalizeEmbeddings = false,
         DropoutRate = 0,
-        ContextDropoutRate = 0
+        ContextDropoutRate = 0,
+        // Fixed: at two channels a draw can leave the head's ReLU dead for every row (seeds 5, 6, 9 and 42 of the
+        // first few, about one unseeded run in three), so the model predicts exactly 0 whatever it retrieves and the
+        // retrieval tests compare equal losses. Seed 1 is live on every row.
+        Seed = 1
     };
 
     private static TabPFNOptions<double> SmallTabPFNOptions() => new TabPFNOptions<double>

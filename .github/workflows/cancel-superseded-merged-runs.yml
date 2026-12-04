@@ -37,13 +37,24 @@ concurrency:
 jobs:
   cancel:
     name: Cancel superseded merged-PR runs
-    runs-on: ubuntu-latest
+    # Self-hosted: on the hosted queue this sweep waited up to 2.5 hours behind the runs it cancels.
+    # CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool, e.g. '"ubuntu-latest"' while no
+    # aidotnet-control runner is online (control-runner-watchdog.yml maintains it); see cancel-on-pr-close.yml.
+    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') }}
     timeout-minutes: 5
     permissions:
       actions: write        # list the Build & SonarCloud runs and cancel them
       contents: read        # read master's tip
       pull-requests: read   # resolve a run's commit to its merged pull request
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.github/actions/ensure-ci-tools
+        with:
+          jq: 'true'
+
       - name: Cancel runs no master push can reuse
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -246,10 +246,14 @@ public class LicenseServerEndpointTests
     // ─── LicenseValidator integration with fake server ───
 
     [Fact(Timeout = 60000)]
-    public async Task LicenseValidator_DefaultServerUrl_IsConfigured()
+    public async Task LicenseValidator_DefaultHosts_AreConfigured()
     {
-        // Verify the default server URL points to the Supabase Edge Function
-        Assert.Contains("supabase.co/functions/v1/validate-license", LicenseValidator.DefaultServerUrl);
+        await Task.Yield();
+        // The built-in hosts keep Supabase's Edge Function path shape on both the primary and legacy host.
+        Assert.Equal("https://api.aidotnet.dev", LicensingEndpoints.PrimaryBaseUrl);
+        Assert.Contains("supabase.co", LicensingEndpoints.LegacyBaseUrl);
+        Assert.EndsWith("/functions/v1/validate-license",
+            LicensingEndpoints.FunctionUrl(LicensingEndpoints.LegacyBaseUrl, "validate-license"));
     }
 
     [Fact(Timeout = 60000)]

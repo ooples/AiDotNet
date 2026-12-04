@@ -27,7 +27,12 @@ jobs:
     # Only a cancelled run needs explaining. A failing run already has a red job to read, and a
     # green one needs nothing.
     if: ${{ github.event.workflow_run.conclusion == 'cancelled' }}
-    runs-on: ubuntu-latest
+    # A run that was not cancelled skips this job at once, without a runner. Each cancelled run needs
+    # one; on the hosted queue 22 of them sat waiting at once (the per-run group never serializes
+    # them), so use the self-hosted pool.
+    # CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool, e.g. '"ubuntu-latest"' while no
+    # aidotnet-control runner is online (control-runner-watchdog.yml maintains it); see cancel-on-pr-close.yml.
+    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') }}
     timeout-minutes: 5
     steps:
       # workflow_run is privileged: check out the default branch, never the triggering PR's code.
@@ -35,6 +40,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      - uses: ./.github/actions/ensure-ci-tools
 
       - name: Publish the cancellation report
         shell: pwsh

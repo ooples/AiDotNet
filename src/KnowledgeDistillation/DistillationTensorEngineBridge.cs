@@ -362,8 +362,18 @@ internal static class DistillationTensorEngineBridge<T>
         string opName,
         T scalarLoss,
         Tensor<T> studentInput,
-        Tensor<T> studentUnitGradient)
+        Tensor<T> studentUnitGradient,
+        Tensor<T>? teacherInput = null,
+        Tensor<T>? teacherUnitGradient = null)
     {
+        if (teacherInput is not null && teacherUnitGradient is not null && ReferenceEquals(teacherInput, studentInput))
+        {
+            // Self-distillation: one tensor plays both roles and receives both gradients.
+            using (new NoGradScope<T>())
+                studentUnitGradient = engine.TensorAdd(studentUnitGradient, teacherUnitGradient);
+            teacherInput = null;
+        }
+
         var loss = new Tensor<T>(Array.Empty<int>(), new Vector<T>(new[] { scalarLoss }));
         if ((studentInput.IsGpuResident || studentInput.HasPendingGpuData)
             && engine is DirectGpuTensorEngine)
@@ -373,20 +383,42 @@ internal static class DistillationTensorEngineBridge<T>
             {
                 studentUnitGradient.Gpu();
             }
+            if (teacherUnitGradient is not null && !teacherUnitGradient.IsGpuResident && !teacherUnitGradient.HasPendingGpuData)
+            {
+                teacherUnitGradient.Gpu();
+            }
         }
 
         if (!NoGradScope<T>.IsSuppressed && DifferentiableOps.IsRecording<T>())
         {
-            DifferentiableOps.RecordUnary(
-                opName,
-                loss,
-                studentInput,
-                (gradOutput, inputs, _, _, eng, grads) =>
-                {
-                    T upstream = gradOutput.Length > 0 ? gradOutput.GetFlat(0) : NumOps.One;
-                    var scaled = eng.TensorMultiplyScalar(studentUnitGradient, upstream);
-                    DifferentiableOps.AccumulateGrad(grads, inputs[0], scaled, eng);
-                });
+            if (teacherInput is not null && teacherUnitGradient is not null)
+            {
+                // A trainable teacher input (its probabilities on the tape) receives its own gradient beside the student's.
+                DifferentiableOps.RecordBinary(
+                    opName,
+                    loss,
+                    studentInput,
+                    teacherInput,
+                    (gradOutput, inputs, _, _, eng, grads) =>
+                    {
+                        T upstream = gradOutput.Length > 0 ? gradOutput.GetFlat(0) : NumOps.One;
+                        DifferentiableOps.AccumulateGrad(grads, inputs[0], eng.TensorMultiplyScalar(studentUnitGradient, upstream), eng);
+                        DifferentiableOps.AccumulateGrad(grads, inputs[1], eng.TensorMultiplyScalar(teacherUnitGradient, upstream), eng);
+                    });
+            }
+            else
+            {
+                DifferentiableOps.RecordUnary(
+                    opName,
+                    loss,
+                    studentInput,
+                    (gradOutput, inputs, _, _, eng, grads) =>
+                    {
+                        T upstream = gradOutput.Length > 0 ? gradOutput.GetFlat(0) : NumOps.One;
+                        var scaled = eng.TensorMultiplyScalar(studentUnitGradient, upstream);
+                        DifferentiableOps.AccumulateGrad(grads, inputs[0], scaled, eng);
+                    });
+            }
         }
 
         return loss;
@@ -474,13 +506,14 @@ internal static class DistillationTensorEngineBridge<T>
                     (gradOutput, inputs, _, _, eng, grads) =>
                     {
                         var sF = inputs[0].Cast<float>();
+                        var tF = inputs[1].Cast<float>();
                         System.Collections.Generic.IReadOnlyDictionary<Tensor<float>, Tensor<float>> wg;
                         using (var ft = new GradientTape<float>())
                         {
                             var wl = DistillationTensorEngineBridge<float>.DistillationKlCrossEntropyFallback(
                                 eng,
                                 sF,
-                                inputs[1].Cast<float>(),
+                                tF,
                                 trueTargets is null ? null : trueTargets.Cast<float>(),
                                 trueTargetIndices,
                                 rows,
@@ -488,13 +521,18 @@ internal static class DistillationTensorEngineBridge<T>
                                 temperature,
                                 effectiveAlpha,
                                 hasLabels);
-                            wg = ft.ComputeGradients(wl, new[] { sF });
+                            wg = ft.ComputeGradients(wl, new[] { sF, tF });
                         }
+                        T upstream = gradOutput.Length > 0 ? gradOutput.GetFlat(0) : NumOps.One;
                         if (wg.TryGetValue(sF, out var sg))
                         {
-                            T upstream = gradOutput.Length > 0 ? gradOutput.GetFlat(0) : NumOps.One;
                             var scaled = eng.TensorMultiplyScalar(sg.Cast<T>(), upstream);
                             DifferentiableOps.AccumulateGrad(grads, inputs[0], scaled, eng);
+                        }
+                        if (wg.TryGetValue(tF, out var qg))
+                        {
+                            var scaledQ = eng.TensorMultiplyScalar(qg.Cast<T>().Reshape(inputs[1].Shape.ToArray()), upstream);
+                            DifferentiableOps.AccumulateGrad(grads, inputs[1], scaledQ, eng);
                         }
                     });
             }
@@ -502,6 +540,7 @@ internal static class DistillationTensorEngineBridge<T>
             if (!NoGradScope<T>.IsSuppressed && DifferentiableOps.IsRecording<T>())
             {
                 var stuFloat = studentLogits.Cast<float>();
+                var teacherFloat = teacherLogits.Cast<float>();
                 Tensor<float> recordedWideLoss;
                 System.Collections.Generic.IReadOnlyDictionary<Tensor<float>, Tensor<float>> wideGrads;
                 using (var floatTape = new GradientTape<float>())
@@ -509,7 +548,7 @@ internal static class DistillationTensorEngineBridge<T>
                     recordedWideLoss = DistillationTensorEngineBridge<float>.DistillationKlCrossEntropyFallback(
                         engine,
                         stuFloat,
-                        teacherLogits.Cast<float>(),
+                        teacherFloat,
                         trueTargets is null ? null : trueTargets.Cast<float>(),
                         trueTargetIndices,
                         rows,
@@ -517,7 +556,7 @@ internal static class DistillationTensorEngineBridge<T>
                         temperature,
                         effectiveAlpha,
                         hasLabels);
-                    wideGrads = floatTape.ComputeGradients(recordedWideLoss, new[] { stuFloat });
+                    wideGrads = floatTape.ComputeGradients(recordedWideLoss, new[] { stuFloat, teacherFloat });
                 }
 
                 T scalarLoss = NumOps.FromDouble(recordedWideLoss.Length > 0 ? recordedWideLoss.GetFlat(0) : 0f);
@@ -528,7 +567,11 @@ internal static class DistillationTensorEngineBridge<T>
                         "DistillationKlCrossEntropyWide",
                         scalarLoss,
                         studentLogits,
-                        stuGradFloat.Cast<T>());
+                        stuGradFloat.Cast<T>(),
+                        teacherLogits,
+                        wideGrads.TryGetValue(teacherFloat, out var teacherGradFloat)
+                            ? teacherGradFloat.Cast<T>().Reshape(teacherLogits.Shape.ToArray())
+                            : null);
                 }
                 return new Tensor<T>(Array.Empty<int>(), new Vector<T>(new[] { scalarLoss }));
             }
@@ -556,22 +599,19 @@ internal static class DistillationTensorEngineBridge<T>
         Tensor<T>? softLoss = null;
         if (needSoft)
         {
-            Tensor<T> qTeacher;
-            Tensor<T> teacherNegEntScaled;
-            using (new NoGradScope<T>())
-            {
-                var scaledTeacher = temperature == 1.0
-                    ? teacher2D
-                    : engine.TensorMultiplyScalar(teacher2D, NumOps.FromDouble(1.0 / temperature));
-                var lsmTeacher = engine.TensorLogSoftmax(scaledTeacher, 1);
-                qTeacher = engine.TensorExp(lsmTeacher);
-                var zero2D = new Tensor<T>(new[] { rows, cols });
-                var safeLsmTeacher = engine.TensorWhere(engine.TensorGreaterThan(qTeacher, zero2D), lsmTeacher, zero2D);
-                var negEntSum = engine.ReduceSum(engine.TensorMultiply(qTeacher, safeLsmTeacher), new[] { 0, 1 }, keepDims: false);
-                teacherNegEntScaled = AsScalar(
-                    engine,
-                    engine.TensorMultiplyScalar(negEntSum, NumOps.FromDouble((temperature * temperature) / rows)));
-            }
+            // The teacher side stays on the tape, as in the fused engine op: a trainable teacher's logits receive
+            // dKL/dz_t. Constant teacher logits (a frozen teacher) have nothing upstream for those entries to reach.
+            var scaledTeacher = temperature == 1.0
+                ? teacher2D
+                : engine.TensorMultiplyScalar(teacher2D, NumOps.FromDouble(1.0 / temperature));
+            var lsmTeacher = engine.TensorLogSoftmax(scaledTeacher, 1);
+            var qTeacher = engine.TensorExp(lsmTeacher);
+            var zero2D = new Tensor<T>(new[] { rows, cols });
+            var safeLsmTeacher = engine.TensorWhere(engine.TensorGreaterThan(qTeacher, zero2D), lsmTeacher, zero2D);
+            var negEntSum = engine.ReduceSum(engine.TensorMultiply(qTeacher, safeLsmTeacher), new[] { 0, 1 }, keepDims: false);
+            var teacherNegEntScaled = AsScalar(
+                engine,
+                engine.TensorMultiplyScalar(negEntSum, NumOps.FromDouble((temperature * temperature) / rows)));
 
             var scaledStudent = temperature == 1.0
                 ? student2D
@@ -650,13 +690,14 @@ internal static class DistillationTensorEngineBridge<T>
                     (gradOutput, inputs, _, _, eng, grads) =>
                     {
                         var sF = inputs[0].Cast<float>();
+                        var qF = inputs[1].Cast<float>();
                         System.Collections.Generic.IReadOnlyDictionary<Tensor<float>, Tensor<float>> wg;
                         using (var ft = new GradientTape<float>())
                         {
                             var wl = DistillationTensorEngineBridge<float>.SparseTopKTailDistillationLossFallback(
                                 eng,
                                 sF,
-                                inputs[1].Cast<float>(),
+                                qF,
                                 teacherTopIndices,
                                 trueTargets is null ? null : trueTargets.Cast<float>(),
                                 trueTargetIndices,
@@ -667,13 +708,18 @@ internal static class DistillationTensorEngineBridge<T>
                                 temperature,
                                 effectiveAlpha,
                                 hasLabels);
-                            wg = ft.ComputeGradients(wl, new[] { sF });
+                            wg = ft.ComputeGradients(wl, new[] { sF, qF });
                         }
+                        T upstream = gradOutput.Length > 0 ? gradOutput.GetFlat(0) : NumOps.One;
                         if (wg.TryGetValue(sF, out var sg))
                         {
-                            T upstream = gradOutput.Length > 0 ? gradOutput.GetFlat(0) : NumOps.One;
                             var scaled = eng.TensorMultiplyScalar(sg.Cast<T>(), upstream);
                             DifferentiableOps.AccumulateGrad(grads, inputs[0], scaled, eng);
+                        }
+                        if (wg.TryGetValue(qF, out var tg))
+                        {
+                            var scaledT = eng.TensorMultiplyScalar(tg.Cast<T>().Reshape(inputs[1].Shape.ToArray()), upstream);
+                            DifferentiableOps.AccumulateGrad(grads, inputs[1], scaledT, eng);
                         }
                     });
             }
@@ -681,6 +727,7 @@ internal static class DistillationTensorEngineBridge<T>
             if (!NoGradScope<T>.IsSuppressed && DifferentiableOps.IsRecording<T>())
             {
                 var stuFloat = studentLogits.Cast<float>();
+                var probsFloat = teacherTopProbs.Cast<float>();
                 Tensor<float> recordedWideLoss;
                 System.Collections.Generic.IReadOnlyDictionary<Tensor<float>, Tensor<float>> wideGrads;
                 using (var floatTape = new GradientTape<float>())
@@ -688,7 +735,7 @@ internal static class DistillationTensorEngineBridge<T>
                     recordedWideLoss = DistillationTensorEngineBridge<float>.SparseTopKTailDistillationLossFallback(
                         engine,
                         stuFloat,
-                        teacherTopProbs.Cast<float>(),
+                        probsFloat,
                         teacherTopIndices,
                         trueTargets is null ? null : trueTargets.Cast<float>(),
                         trueTargetIndices,
@@ -699,7 +746,7 @@ internal static class DistillationTensorEngineBridge<T>
                         temperature,
                         effectiveAlpha,
                         hasLabels);
-                    wideGrads = floatTape.ComputeGradients(recordedWideLoss, new[] { stuFloat });
+                    wideGrads = floatTape.ComputeGradients(recordedWideLoss, new[] { stuFloat, probsFloat });
                 }
 
                 T scalarLoss = NumOps.FromDouble(recordedWideLoss.Length > 0 ? recordedWideLoss.GetFlat(0) : 0f);
@@ -710,7 +757,11 @@ internal static class DistillationTensorEngineBridge<T>
                         "SparseTopKTailDistillationLossWide",
                         scalarLoss,
                         studentLogits,
-                        stuGradFloat.Cast<T>());
+                        stuGradFloat.Cast<T>(),
+                        teacherTopProbs,
+                        wideGrads.TryGetValue(probsFloat, out var probsGradFloat)
+                            ? probsGradFloat.Cast<T>().Reshape(teacherTopProbs.Shape.ToArray())
+                            : null);
                 }
                 return new Tensor<T>(Array.Empty<int>(), new Vector<T>(new[] { scalarLoss }));
             }
@@ -766,17 +817,15 @@ internal static class DistillationTensorEngineBridge<T>
                 engine.TensorGather(engine.Reshape(lsm, new[] { rows * cols }), flatIdx, 0),
                 new[] { rows, k });
 
-            Tensor<T> teacherTopNegEntSum;
-            using (new NoGradScope<T>())
-            {
-                var zeroTop = new Tensor<T>(new[] { rows, k });
-                var oneTop = Tensor<T>.CreateDefault(new[] { rows, k }, NumOps.One);
-                var qTopSafe = engine.TensorWhere(engine.TensorGreaterThan(qTop2D, zeroTop), qTop2D, oneTop);
-                teacherTopNegEntSum = engine.ReduceSum(
-                    engine.TensorMultiply(qTop2D, engine.TensorLog(qTopSafe)),
-                    new[] { 0, 1 },
-                    keepDims: false);
-            }
+            // q log q stays on the tape so a trainable teacher receives its d/dq = log q + 1 (0 where q = 0: the
+            // where-safe log has a zero-gradient branch there). A constant q has no path back to anything trainable.
+            var zeroTop = new Tensor<T>(new[] { rows, k });
+            var oneTop = Tensor<T>.CreateDefault(new[] { rows, k }, NumOps.One);
+            var qTopSafe = engine.TensorWhere(engine.TensorGreaterThan(qTop2D, zeroTop), qTop2D, oneTop);
+            var teacherTopNegEntSum = engine.ReduceSum(
+                engine.TensorMultiply(qTop2D, engine.TensorLog(qTopSafe)),
+                new[] { 0, 1 },
+                keepDims: false);
 
             var topCrossSum = engine.ReduceSum(
                 engine.TensorMultiply(qTop2D, stuTopLog),
@@ -788,24 +837,24 @@ internal static class DistillationTensorEngineBridge<T>
 
             if (k < cols)
             {
-                Tensor<T> qTail;
-                Tensor<T> teacherTailNegEntSum;
+                // The teacher tail mass 1 - sum(q) and its q log q term differentiate w.r.t. q as well. The clamp at 0
+                // selects the constant branch when the tail is empty, so the tail contributes no gradient there.
+                var mTeacher = engine.ReduceSum(qTop2D, new[] { 1 }, keepDims: true);
+                var zeroRow = new Tensor<T>(new[] { rows, 1 });
+                var oneRow = Tensor<T>.CreateDefault(new[] { rows, 1 }, NumOps.One);
+                var rawTail = engine.TensorAddScalar(engine.TensorNegate(mTeacher), NumOps.One);
+                var tailPositive = engine.TensorGreaterThan(rawTail, zeroRow);
+                var qTail = engine.TensorWhere(tailPositive, rawTail, zeroRow);
+                var qTailSafe = engine.TensorWhere(tailPositive, qTail, oneRow);
+                var teacherTailNegEntSum = engine.ReduceSum(
+                    engine.TensorMultiply(qTail, engine.TensorLog(qTailSafe)),
+                    new[] { 0, 1 },
+                    keepDims: false);
+
                 Tensor<T> tailMask;
                 Tensor<T> maxTailLog;
                 using (new NoGradScope<T>())
                 {
-                    var mTeacher = engine.ReduceSum(qTop2D, new[] { 1 }, keepDims: true);
-                    var zeroRow = new Tensor<T>(new[] { rows, 1 });
-                    var oneRow = Tensor<T>.CreateDefault(new[] { rows, 1 }, NumOps.One);
-                    qTail = engine.TensorMax(
-                        engine.TensorAddScalar(engine.TensorNegate(mTeacher), NumOps.One),
-                        zeroRow);
-                    var qTailSafe = engine.TensorWhere(engine.TensorGreaterThan(qTail, zeroRow), qTail, oneRow);
-                    teacherTailNegEntSum = engine.ReduceSum(
-                        engine.TensorMultiply(qTail, engine.TensorLog(qTailSafe)),
-                        new[] { 0, 1 },
-                        keepDims: false);
-
                     var onesFull = Tensor<T>.CreateDefault(new[] { rows, cols }, NumOps.One);
                     var zerosK = new Tensor<T>(new[] { rows, k });
                     tailMask = engine.TensorScatter(onesFull, topIdx2D, zerosK, 1);
@@ -866,18 +915,54 @@ internal static class DistillationTensorEngineBridge<T>
         double temperature,
         int effectiveK)
     {
-        using var _ = new NoGradScope<T>();
+        // On a recording tape the probabilities differentiate w.r.t. the logits, as the engine op's do; callers that
+        // want constant targets (the sparse loss with a frozen teacher) extract them under their own no-grad scope.
+        bool recording = !NoGradScope<T>.IsSuppressed && DifferentiableOps.IsRecording<T>();
         if (NeedsFloatWidening)
         {
-            var (probsFloat, idxInt) = DistillationTensorEngineBridge<float>.TemperatureSoftmaxTopKFallback(
-                engine,
-                logits.Cast<float>(),
-                temperature,
-                effectiveK);
-            return (probsFloat.Cast<T>(), idxInt);
+            (Tensor<float> probsFloat, Tensor<int> idxInt) wide;
+            using (new NoGradScope<T>())
+            {
+                wide = DistillationTensorEngineBridge<float>.TemperatureSoftmaxTopKFallback(
+                    engine,
+                    logits.Cast<float>(),
+                    temperature,
+                    effectiveK);
+            }
+            var probsT = wide.probsFloat.Cast<T>();
+            if (recording)
+            {
+                DifferentiableOps.RecordUnary(
+                    "TemperatureSoftmaxTopKWide",
+                    probsT,
+                    logits,
+                    (gradOutput, inputs, _, _, eng, grads) =>
+                    {
+                        var lF = inputs[0].Cast<float>();
+                        var gF = gradOutput.Cast<float>();
+                        System.Collections.Generic.IReadOnlyDictionary<Tensor<float>, Tensor<float>> wg;
+                        using (var ft = new GradientTape<float>())
+                        {
+                            var (pF, _) = DistillationTensorEngineBridge<float>.TemperatureSoftmaxTopKFallback(
+                                eng, lF, temperature, effectiveK);
+                            var weighted = eng.ReduceSum(
+                                eng.TensorMultiply(pF, gF.Reshape(pF.Shape.ToArray())),
+                                System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Range(0, pF.Rank)),
+                                keepDims: false);
+                            wg = ft.ComputeGradients(weighted, new[] { lF });
+                        }
+                        if (wg.TryGetValue(lF, out var lg))
+                        {
+                            DifferentiableOps.AccumulateGrad(
+                                grads, inputs[0], lg.Cast<T>().Reshape(inputs[0].Shape.ToArray()), eng);
+                        }
+                    });
+            }
+            return (probsT, wide.idxInt);
         }
 
-        using var tempScope = !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive ? TensorScope.Begin() : null;
+        // The temporary-tensor scope would release intermediates the tape's backward still reads.
+        using var tempScope = !recording && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive ? TensorScope.Begin() : null;
         int axis = logits.Rank - 1;
         var scaled = temperature == 1.0
             ? logits

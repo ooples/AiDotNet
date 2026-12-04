@@ -1,0 +1,105 @@
+name: Control runner watchdog
+
+# Keeps the CI control jobs (cancel-on-pr-close, cancel-superseded-merged-runs, cancellation-report,
+# resume-deferred-ci) on a runner that exists. They target the self-hosted aidotnet-control runners. GitHub
+# picks a job's runner when it queues the job, so while every aidotnet-control runner is offline those jobs
+# would wait for one indefinitely. Every 10 minutes this sets the repo variable CI_CONTROL_RUNS_ON to
+# '"ubuntu-latest"' when no aidotnet-control runner is online, and deletes it again when one is back.
+#
+# Only the watchdog's own value is ever replaced or deleted: a different CI_CONTROL_RUNS_ON set by hand is a
+# deliberate override and is left alone.
+#
+# Listing self-hosted runners and writing repo variables need more than GITHUB_TOKEN can be granted, so this uses
+# SELF_HOSTED_RUNNER_TOKEN (the token the self-hosted routing probes already use). It needs "Administration: read"
+# and "Variables: read and write" (fine-grained) or the repo scope (classic). A pull request that changes this file
+# runs it in check mode: it reads the runners and the variable and changes nothing, which proves the token's scopes
+# before merge.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/control-runner-watchdog.yml
+
+permissions: {}
+
+concurrency:
+  group: control-runner-watchdog
+  cancel-in-progress: true
+
+jobs:
+  watchdog:
+    name: Route control jobs to an online runner
+    # The fallback itself must not depend on the runners it watches. Fork PRs get no secrets, so they skip.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Route CI_CONTROL_RUNS_ON
+        env:
+          GH_TOKEN: ${{ secrets.SELF_HOSTED_RUNNER_TOKEN }}
+          REPO: ${{ github.repository }}
+          CHECK_ONLY: ${{ github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::SELF_HOSTED_RUNNER_TOKEN is not set; the control jobs cannot fall back to hosted runners."
+            exit 1
+          fi
+          fallback='"ubuntu-latest"'
+
+          # Every online runner's labels, one JSON array per line. Any API failure (a token without
+          # Administration: read) stops the job.
+          if ! online_labels=$(gh api "repos/$REPO/actions/runners?per_page=100" --paginate \
+            --jq '.runners[] | select(.status == "online") | [.labels[].name | ascii_downcase] | tojson'); then
+            echo "::error::SELF_HOSTED_RUNNER_TOKEN cannot list the repository's runners: it needs Administration: read (fine-grained) or the repo scope (classic)."
+            exit 1
+          fi
+          online=$(printf '%s\n' "$online_labels" | grep -c '"aidotnet-control"' || true)
+
+          # Read the variable from the repository's variable LIST: a failed list call (a token without Variables:
+          # read) stops the job, and only a successful list without the name means the variable is absent. A 404 on
+          # the single-variable endpoint could not tell those apart.
+          if ! listed=$(gh api "repos/$REPO/actions/variables?per_page=30" --paginate \
+            --jq '.variables[] | select(.name == "CI_CONTROL_RUNS_ON") | "present:" + .value'); then
+            echo "::error::SELF_HOSTED_RUNNER_TOKEN cannot list the repository's Actions variables: it needs Variables: read and write (fine-grained) or the repo scope (classic)."
+            exit 1
+          fi
+          if [ -n "$listed" ]; then present=true; current=${listed#present:}; else present=false; current=''; fi
+          echo "Online aidotnet-control runners: $online. CI_CONTROL_RUNS_ON: ${current:-<unset>}."
+
+          # The four control workflows read the variable with fromJSON at queue time: a value that is not JSON (an
+          # override typed without its inner quotes) fails every one of them.
+          if [ "$present" = true ] && ! printf '%s' "$current" | jq -e . >/dev/null 2>&1; then
+            echo "::error::CI_CONTROL_RUNS_ON is not valid JSON ($current); every control workflow fails to queue. Set it to '\"ubuntu-latest\"' or a JSON label array, or delete it."
+            exit 1
+          fi
+
+          # A label-array override that no online runner can take leaves the control jobs queued forever.
+          if [ "$present" = true ] && [ "$current" != "$fallback" ] \
+             && printf '%s' "$current" | jq -e 'type == "array" and (map(ascii_downcase) | index("self-hosted") != null)' >/dev/null; then
+            wanted=$(printf '%s' "$current" | jq -c 'map(ascii_downcase)')
+            servable=$(printf '%s\n' "$online_labels" | jq -s --argjson want "$wanted" \
+              '[.[] | select(. as $have | $want | all(. as $l | $have | index($l) != null))] | length')
+            if [ "$servable" -eq 0 ]; then
+              echo "::error::CI_CONTROL_RUNS_ON ($current) names self-hosted labels no online runner has; the control jobs will stay queued. Delete it or set it to '\"ubuntu-latest\"'."
+              exit 1
+            fi
+          fi
+
+          if [ "$CHECK_ONLY" = "true" ]; then
+            echo "Check mode (pull request): the token listed the runners and the repository variables; nothing changed."
+            exit 0
+          fi
+
+          if [ "$online" -gt 0 ]; then
+            if [ "$present" = true ] && [ "$current" = "$fallback" ]; then
+              gh api -X DELETE "repos/$REPO/actions/variables/CI_CONTROL_RUNS_ON" >/dev/null
+              echo "A control runner is online: removed the hosted fallback."
+            fi
+          elif [ "$present" = false ]; then
+            gh api -X POST "repos/$REPO/actions/variables" -f name=CI_CONTROL_RUNS_ON -f value="$fallback" >/dev/null
+            echo "::warning::No aidotnet-control runner is online: control jobs now run on ubuntu-latest."
+          fi
