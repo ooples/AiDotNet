@@ -1484,6 +1484,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.SafetensorsFloatDecodeTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AttentionSinkFreeSigmoidGateTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.PostConstructionConfigurationRoundTripTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AuxiliaryLossFreeLoadBalancingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MultiTokenPredictionHeadLayerTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ParameterReadBeforeTrainingTests.|

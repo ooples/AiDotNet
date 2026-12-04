@@ -259,7 +259,8 @@ public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         if (_activationStats.GlobalActivationMagnitudes != null &&
             _activationStats.GlobalActivationMagnitudes.Length > 0)
         {
-            _activationScales["global"] = _activationStats.GlobalActivationMagnitudes;
+            _activationScales["global"] = ActivationScaleFloor.Apply(
+                _activationStats.GlobalActivationMagnitudes, _config.ScaleFloorRatio);
             return;
         }
 
@@ -310,7 +311,7 @@ public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                 }
             }
 
-            _activationScales["global"] = avgActivations;
+            _activationScales["global"] = ActivationScaleFloor.Apply(avgActivations, _config.ScaleFloorRatio);
         }
     }
 

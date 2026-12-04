@@ -349,6 +349,35 @@ public class QuantizationConfiguration
     /// </remarks>
     public bool GPTQActOrder { get; set; } = true;
 
+    private double _scaleFloorRatio = 0.1;
+
+    /// <summary>
+    /// Gets or sets the floor for per-channel activation scales, as a fraction of the median scale over the channels
+    /// of the same tensor (default: 0.1; 0 disables the floor).
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> SmoothQuant and AWQ derive a scale for every input channel from calibration
+    /// statistics. A channel that never fires during calibration gets a scale near zero, and dividing by it later
+    /// blows up that channel's quantization error. Each per-channel activation scale is raised to at least
+    /// <c>ScaleFloorRatio</c> times the median scale of its tensor.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not finite or not in [0, 1).</exception>
+    public double ScaleFloorRatio
+    {
+        get => _scaleFloorRatio;
+        set => _scaleFloorRatio = ValidateScaleFloorRatio(value);
+    }
+
+    /// <summary>Validates a <see cref="ScaleFloorRatio"/> value (finite, in [0, 1)).</summary>
+    internal static double ValidateScaleFloorRatio(double value)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value) || value < 0 || value >= 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(value), value, "ScaleFloorRatio must be finite and in [0, 1).");
+        }
+        return value;
+    }
+
     /// <summary>
     /// Gets or sets the protection percentage for AWQ strategy.
     /// Percentage of weights to protect from aggressive quantization based on activation importance.

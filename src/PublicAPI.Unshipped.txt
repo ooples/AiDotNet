@@ -27361,3 +27361,5 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.QATTrust
 static AiDotNet.DistributedTraining.ShardedOptimizerBase<T, TInput, TOutput>.CarryForwardNonTrainableState(AiDotNet.Tensors.LinearAlgebra.Vector<T>! savedParameters, AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! stepped) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Configuration.YamlModelConfig.Quantization.get -> AiDotNet.Configuration.YamlTypeSection?
 override AiDotNet.NeuralNetworks.MixtureOfExpertsNeuralNetwork<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.ScaleFloorRatio.get -> double
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.ScaleFloorRatio.set -> void
