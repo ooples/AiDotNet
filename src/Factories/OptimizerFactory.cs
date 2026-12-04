@@ -67,6 +67,7 @@ public static class OptimizerFactory<T, TInput, TOutput>
         Register(OptimizerType.FTRL, typeof(FTRLOptimizer<T, TInput, TOutput>));
         Register(OptimizerType.ASGD, typeof(ASGDOptimizer<T, TInput, TOutput>));
         Register(OptimizerType.Rprop, typeof(RpropOptimizer<T, TInput, TOutput>));
+        Register(OptimizerType.Muon, typeof(MuonOptimizer<T, TInput, TOutput>));
 
         // Layer-wise adaptive (large-batch) methods.
         Register(OptimizerType.LAMB, typeof(LAMBOptimizer<T, TInput, TOutput>));

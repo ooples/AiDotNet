@@ -1209,6 +1209,117 @@ public class DistributedTrainingDeepMathIntegrationTests
     }
 
     /// <summary>
+    /// A model whose training forward advances one persistent buffer slot (the last parameter, like an MoE
+    /// auxiliary-loss-free routing bias or a batch-norm running statistic) and gives it no gradient.
+    /// </summary>
+    private sealed class BufferAdvancingModel : DistributedTrainingIntegrationTests.MockDistributedModel,
+        IFullModel<double, Vector<double>, Vector<double>>,
+        IGradientComputable<double, Vector<double>, Vector<double>>,
+        AiDotNet.Models.Parameters.IParameterChunkSource<double>
+    {
+        internal const double Advance = 0.75;
+        private readonly int _count;
+
+        public BufferAdvancingModel(int count) : base(count) => _count = count;
+
+        public new Vector<double> ComputeGradients(
+            Vector<double> input, Vector<double> expectedOutput, ILossFunction<double>? lossFunction = null)
+        {
+            var gradients = base.ComputeGradients(input, expectedOutput, lossFunction);
+            gradients[_count - 1] = 0.0;
+            var parameters = GetParameters();
+            parameters[_count - 1] += Advance;
+            SetParameters(parameters);
+            return gradients;
+        }
+
+        public new IFullModel<double, Vector<double>, Vector<double>> WithParameters(Vector<double> parameters)
+        {
+            var copy = new BufferAdvancingModel(_count);
+            copy.SetParameters(parameters);
+            return copy;
+        }
+
+        public new IFullModel<double, Vector<double>, Vector<double>> Clone() => WithParameters(GetParameters());
+
+        public new IFullModel<double, Vector<double>, Vector<double>> DeepCopy() => Clone();
+
+        public IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<double>> GetParameterStateChunks()
+        {
+            var values = GetParameters().ToArray();
+            var weights = new double[_count - 1];
+            Array.Copy(values, weights, _count - 1);
+            yield return new AiDotNet.Models.Parameters.ParameterChunk<double>(
+                "weights", AiDotNet.Models.Parameters.ParameterSlotRole.Trainable,
+                new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(weights, new[] { _count - 1 }));
+            yield return new AiDotNet.Models.Parameters.ParameterChunk<double>(
+                "routing_bias", AiDotNet.Models.Parameters.ParameterSlotRole.Buffer,
+                new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(new[] { values[_count - 1] }, new[] { 1 }));
+        }
+    }
+
+    /// <summary>
+    /// INVARIANT: a sharded optimizer that rebuilds the stepped model from a parameter snapshot keeps the
+    /// persistent buffers the step's own training forward advanced, instead of rolling them back.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task GradientCompressionStep_KeepsBuffersAdvancedByTheTrainingForward()
+    {
+        await Task.Yield();
+        var backend = new InMemoryCommunicationBackend<double>(0, 1, Guid.NewGuid().ToString());
+        backend.Initialize();
+        try
+        {
+            var config = new ShardingConfiguration<double>(backend) { AutoSyncGradients = true };
+            var model = new BufferAdvancingModel(ZeroN);
+            var adam = new AdamOptimizer<double, Vector<double>, Vector<double>>(model);
+            var optimizer = new GradientCompressionOptimizer<double, Vector<double>, Vector<double>>(
+                adam, config, compressionRatio: 1.0, useQuantization: false, useSparsification: false);
+            double initialBuffer = model.GetParameters()[ZeroN - 1];
+
+            var result = optimizer.Optimize(ZeroInput(model));
+
+            var solution = result.BestSolution ?? throw new InvalidOperationException("no solution");
+            var final = ((IParameterizable<double, Vector<double>, Vector<double>>)solution).GetParameters();
+            Assert.Equal(initialBuffer + BufferAdvancingModel.Advance, final[ZeroN - 1], 12);
+        }
+        finally
+        {
+            backend.Shutdown();
+        }
+    }
+
+    // Exposes the protected restart helper the hybrid optimizer applies before re-applying synchronized gradients.
+    private sealed class RestartProbe : HybridShardedOptimizer<double, Vector<double>, Vector<double>>
+    {
+        private RestartProbe(IOptimizer<double, Vector<double>, Vector<double>> wrapped, IShardingConfiguration<double> config)
+            : base(wrapped, config) { }
+
+        internal static Vector<double> Restart(Vector<double> saved, IFullModel<double, Vector<double>, Vector<double>> stepped)
+            => CarryForwardNonTrainableState(saved, stepped);
+    }
+
+    /// <summary>
+    /// INVARIANT: the hybrid optimizer's restart point is the pre-step snapshot for trainable weights (so the local
+    /// update is discarded) but the stepped model's value for buffers its training forward advanced.
+    /// </summary>
+    [Fact]
+    public void HybridRestart_KeepsSteppedBuffers_AndSnapshotWeights()
+    {
+        var model = new BufferAdvancingModel(ZeroN);
+        var saved = model.GetParameters();
+        _ = model.ComputeGradients(new Vector<double>(new double[ZeroN]), new Vector<double>(new double[ZeroN]));
+        var stepped = model.GetParameters();
+        for (int i = 0; i < ZeroN - 1; i++) stepped[i] += 1.0; // a local weight update to be discarded
+        model.SetParameters(stepped);
+
+        var restart = RestartProbe.Restart(saved, model);
+
+        for (int i = 0; i < ZeroN - 1; i++) Assert.Equal(saved[i], restart[i]);
+        Assert.Equal(saved[ZeroN - 1] + BufferAdvancingModel.Advance, restart[ZeroN - 1], 12);
+    }
+
+    /// <summary>
     /// AUDIT INVARIANT (pipeline parallel, honest scope): the pipeline optimizer performs ONLY the
     /// per-stage parameter update; the micro-batch schedule (GPipe/1F1B/ZB) lives in PipelineParallelModel.
     /// It must therefore REFUSE to advertise numMicroBatches > 1 rather than silently pretend to schedule

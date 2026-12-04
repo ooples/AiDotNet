@@ -327,24 +327,15 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     IAiModelBuilder<T, TInput, TOutput> ConfigureOptimizer(IOptimizer<T, TInput, TOutput> optimizationAlgorithm);
 
     /// <summary>
-    /// Selects the credit-assignment (learning) rule used during neural-network training. Default is
-    /// <see cref="CreditRule.Backprop"/> (standard back-propagation); alternatives (Feedback Alignment,
-    /// Direct Feedback Alignment, Sign-Symmetric) replace how the error is routed to each layer while keeping
-    /// the forward pass, optimizer, batching and scheduler unchanged.
+    /// Selects the credit-assignment (learning) rule used during neural-network training. The default (not calling
+    /// this, or passing null) is standard back-propagation. Built-in rules (Feedback Alignment, Direct Feedback
+    /// Alignment, Sign-Symmetric, Kolen-Pollack, DRTP, ...) are classes whose options - including the RNG seed for
+    /// their feedback matrices - are optional constructor arguments with published defaults; any custom
+    /// <see cref="ICreditRule{T}"/> plugs in the same way.
     /// </summary>
-    /// <param name="rule">The built-in credit rule to use.</param>
-    /// <param name="seed">Optional RNG seed for reproducible fixed feedback matrices.</param>
+    /// <param name="rule">The credit rule, or null for back-propagation.</param>
     /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureCreditRule(CreditRule rule, int? seed = null);
-
-    /// <summary>
-    /// Selects a custom <see cref="ICreditRule{T}"/> as the credit-assignment (learning) rule used during
-    /// neural-network training. Extensibility hook for research rules implemented outside this library.
-    /// </summary>
-    /// <param name="rule">The custom credit rule, or null to restore the default back-propagation path.</param>
-    /// <param name="seed">Optional RNG seed for reproducible fixed feedback matrices.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureCreditRule(ICreditRule<T>? rule, int? seed = null);
+    IAiModelBuilder<T, TInput, TOutput> ConfigureCreditRule(ICreditRule<T>? rule);
 
     /// <summary>
     /// Configures a license key for encrypted model loading and saving with optional online validation.
@@ -1038,18 +1029,28 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     ///
     /// The trade-off is a small accuracy loss (usually 1-5%). For most applications, this is acceptable.
     ///
+    /// Pass any <see cref="Deployment.Optimization.Quantization.IQuantizer{T, TInput, TOutput}"/>. Every built-in
+    /// quantizer's options are optional and default to industry-standard settings, so beginners pass a bare instance
+    /// and advanced users pass a <see cref="Deployment.Optimization.Quantization.QuantizationConfiguration"/> (bit width,
+    /// granularity, calibration samples, quantization-aware training, ...) or their own implementation.
+    ///
     /// Example:
     /// <code>
-    /// // Use Float16 quantization (recommended for most cases)
+    /// // Float16 with defaults
     /// var result = await builder
     ///     .ConfigureModel(model)
-    ///     .ConfigureQuantization(new QuantizationConfig { Mode = QuantizationMode.Float16 })
-    ///     .BuildAsync();
+    ///     .ConfigureQuantization(new Float16Quantizer&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;())
+    ///     .BuildAsync(x, y);
+    ///
+    /// // 4-bit GPTQ with group size 64
+    /// builder.ConfigureQuantization(new GPTQQuantizer&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;(
+    ///     new QuantizationConfiguration { TargetBitWidth = 4, GroupSize = 64 }));
     /// </code>
     /// </remarks>
-    /// <param name="config">The quantization configuration (optional, uses no quantization if null).</param>
+    /// <param name="quantizer">The quantizer to apply after training, or null for no quantization.</param>
     /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureQuantization(QuantizationConfig? config = null);
+    IAiModelBuilder<T, TInput, TOutput> ConfigureQuantization(
+        Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>? quantizer);
 
     /// <summary>
     /// Configures model compression for reducing model size during serialization.

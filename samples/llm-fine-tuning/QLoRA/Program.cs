@@ -8,7 +8,7 @@
 
 using AiDotNet;
 using AiDotNet.Data.Loaders;
-using AiDotNet.Deployment.Configuration;   // QuantizationConfig
+using AiDotNet.Deployment.Optimization.Quantization;   // Int4Quantizer
 using AiDotNet.Enums;
 using AiDotNet.LoRA;
 using AiDotNet.NeuralNetworks;
@@ -34,7 +34,7 @@ var model = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
     inputFeatures: inputSize, numClasses: outputSize, complexity: NetworkComplexity.Simple));
 
 // ── 2. QLoRA = quantization config + LoRA config ───────────────────────────
-var quantConfig = QuantizationConfig.ForInt4();   // true 4-bit base weights — what makes this QLoRA
+var quantizer = new Int4Quantizer<double, Tensor<double>, Tensor<double>>();   // true 4-bit base weights — what makes this QLoRA
 var loraConfig = new DefaultLoRAConfiguration<double>(
     rank: loraRank, alpha: loraAlpha, freezeBaseLayer: true);
 
@@ -56,7 +56,7 @@ try
     var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
         .ConfigureModel(model)
         .ConfigureDataLoader(DataLoaders.FromTensors(trainX, trainY))
-        .ConfigureQuantization(quantConfig)
+        .ConfigureQuantization(quantizer)
         .ConfigureLoRA(loraConfig)
         .BuildAsync();
 

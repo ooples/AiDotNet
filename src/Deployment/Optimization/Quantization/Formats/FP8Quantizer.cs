@@ -64,6 +64,9 @@ public class FP8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// <inheritdoc/>
     public int BitWidth => 8;
 
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
+
     /// <summary>
     /// Gets the FP8 format being used (E4M3 or E5M2).
     /// </summary>

@@ -147,18 +147,36 @@ public class CreditRuleFacadeTrainingTests
         return new NeuralNetwork<double>(architecture);
     }
 
+
+    // The built-in rules by name, each with a fixed feedback-matrix seed (Backprop has none).
+    private static ICreditRule<double> BuiltInRule(string name, int seed = 42) => name switch
+    {
+        "Backprop" => CreditRules.Backprop<double>(),
+        "FeedbackAlignment" => CreditRules.FeedbackAlignment<double>(seed),
+        "DirectFeedbackAlignment" => CreditRules.DirectFeedbackAlignment<double>(seed),
+        "SignSymmetric" => CreditRules.SignSymmetric<double>(seed),
+        "KolenPollack" => CreditRules.KolenPollack<double>(seed),
+        "DirectKolenPollack" => CreditRules.DirectKolenPollack<double>(seed),
+        "DRTP" => CreditRules.DRTP<double>(seed),
+        "DFANormalized" => CreditRules.DFANormalized<double>(seed),
+        "LocalErrorSignal" => CreditRules.LocalErrorSignal<double>(seed),
+        "DifferenceTargetPropagation" => CreditRules.DifferenceTargetPropagation<double>(seed),
+        "DirectDifferenceTargetPropagation" => CreditRules.DirectDifferenceTargetPropagation<double>(seed),
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown built-in credit rule."),
+    };
+
     [Theory]
-    [InlineData(CreditRule.FeedbackAlignment, 0.60)]
-    [InlineData(CreditRule.DirectFeedbackAlignment, 0.60)]
-    [InlineData(CreditRule.SignSymmetric, 0.60)]
-    [InlineData(CreditRule.KolenPollack, 0.60)]
-    [InlineData(CreditRule.DirectKolenPollack, 0.60)]
-    [InlineData(CreditRule.DRTP, 0.60)]
-    [InlineData(CreditRule.DFANormalized, 0.60)]
-    [InlineData(CreditRule.LocalErrorSignal, 0.60)]
-    [InlineData(CreditRule.DifferenceTargetPropagation, 0.60)]
-    [InlineData(CreditRule.DirectDifferenceTargetPropagation, 0.60)]
-    public async Task ConfigureCreditRule_TrainsMlp_HeldOutAccuracyBeatsChance(CreditRule rule, double minAccuracy)
+    [InlineData("FeedbackAlignment", 0.60)]
+    [InlineData("DirectFeedbackAlignment", 0.60)]
+    [InlineData("SignSymmetric", 0.60)]
+    [InlineData("KolenPollack", 0.60)]
+    [InlineData("DirectKolenPollack", 0.60)]
+    [InlineData("DRTP", 0.60)]
+    [InlineData("DFANormalized", 0.60)]
+    [InlineData("LocalErrorSignal", 0.60)]
+    [InlineData("DifferenceTargetPropagation", 0.60)]
+    [InlineData("DirectDifferenceTargetPropagation", 0.60)]
+    public async Task ConfigureCreditRule_TrainsMlp_HeldOutAccuracyBeatsChance(string rule, double minAccuracy)
     {
         var (trainX, trainY, _) = MakeBlobs(300, seed: 1);
         var (testX, _, testLabels) = MakeBlobs(120, seed: 999);
@@ -178,7 +196,7 @@ public class CreditRuleFacadeTrainingTests
         var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(mlp)
             .ConfigureOptimizer(adam)
-            .ConfigureCreditRule(rule, seed: 42)
+            .ConfigureCreditRule(BuiltInRule(rule))
             .ConfigureLossFunction(new CategoricalCrossEntropyLoss<double>())
             .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(trainX, trainY))
             .BuildAsync();
@@ -235,9 +253,9 @@ public class CreditRuleFacadeTrainingTests
     /// variant routes a learned inverse from the output).
     /// </summary>
     [Theory]
-    [InlineData(CreditRule.DifferenceTargetPropagation)]
-    [InlineData(CreditRule.DirectDifferenceTargetPropagation)]
-    public async Task TargetPropagation_TrainsDeepContiguousNet_BeatsChance(CreditRule rule)
+    [InlineData("DifferenceTargetPropagation")]
+    [InlineData("DirectDifferenceTargetPropagation")]
+    public async Task TargetPropagation_TrainsDeepContiguousNet_BeatsChance(string rule)
     {
         var (trainX, trainY, _) = MakeBlobs(300, seed: 1);
         var (testX, _, testLabels) = MakeBlobs(120, seed: 999);
@@ -261,7 +279,7 @@ public class CreditRuleFacadeTrainingTests
             var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
                 .ConfigureModel(net)
                 .ConfigureOptimizer(adam)
-                .ConfigureCreditRule(rule, seed: 42)
+                .ConfigureCreditRule(BuiltInRule(rule))
                 .ConfigureLossFunction(new CategoricalCrossEntropyLoss<double>())
                 .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(trainX, trainY))
                 .BuildAsync();
@@ -353,7 +371,7 @@ public class CreditRuleFacadeTrainingTests
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(transformer)
             .ConfigureOptimizer(adam)
-            .ConfigureCreditRule(CreditRule.DirectFeedbackAlignment, seed: 42)
+            .ConfigureCreditRule(CreditRules.DirectFeedbackAlignment<float>(seed: 42))
             .ConfigureLossFunction(new CategoricalCrossEntropyLoss<float>())
             .ConfigureDataLoader(new InMemoryDataLoader<float, Tensor<float>, Tensor<float>>(trainX, trainY))
             .BuildAsync();
@@ -383,19 +401,19 @@ public class CreditRuleFacadeTrainingTests
         var (testX, _, testLabels) = MakeBlobs(120, seed: 999);
         double chance = 1.0 / MlpClasses;
 
-        var rules = new (string name, CreditRule rule)[]
+        var rules = new (string name, string rule)[]
         {
-            ("Backprop", CreditRule.Backprop),
-            ("FeedbackAlignment", CreditRule.FeedbackAlignment),
-            ("DirectFeedbackAlignment", CreditRule.DirectFeedbackAlignment),
-            ("SignSymmetric", CreditRule.SignSymmetric),
-            ("KolenPollack", CreditRule.KolenPollack),
-            ("DirectKolenPollack", CreditRule.DirectKolenPollack),
-            ("DRTP", CreditRule.DRTP),
-            ("DFANormalized", CreditRule.DFANormalized),
-            ("LocalErrorSignal", CreditRule.LocalErrorSignal),
-            ("DifferenceTargetPropagation", CreditRule.DifferenceTargetPropagation),
-            ("DirectDifferenceTargetPropagation", CreditRule.DirectDifferenceTargetPropagation),
+            ("Backprop", "Backprop"),
+            ("FeedbackAlignment", "FeedbackAlignment"),
+            ("DirectFeedbackAlignment", "DirectFeedbackAlignment"),
+            ("SignSymmetric", "SignSymmetric"),
+            ("KolenPollack", "KolenPollack"),
+            ("DirectKolenPollack", "DirectKolenPollack"),
+            ("DRTP", "DRTP"),
+            ("DFANormalized", "DFANormalized"),
+            ("LocalErrorSignal", "LocalErrorSignal"),
+            ("DifferenceTargetPropagation", "DifferenceTargetPropagation"),
+            ("DirectDifferenceTargetPropagation", "DirectDifferenceTargetPropagation"),
         };
 
         _output.WriteLine($"rule                       heldout(top1)   chance={chance:F3}");
@@ -414,7 +432,7 @@ public class CreditRuleFacadeTrainingTests
             var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
                 .ConfigureModel(mlp)
                 .ConfigureOptimizer(adam)
-                .ConfigureCreditRule(rule, seed: 42)
+                .ConfigureCreditRule(BuiltInRule(rule))
                 .ConfigureLossFunction(new CategoricalCrossEntropyLoss<double>())
                 .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(trainX, trainY))
                 .BuildAsync();
@@ -499,7 +517,7 @@ public class CreditRuleFacadeTrainingTests
         var mlp = BuildMlp();
 
         // The enum overload maps Backprop to a null rule → default reverse-mode path, unchanged.
-        mlp.SetCreditRule(CreditRuleFactory<double>.Create(CreditRule.Backprop));
+        mlp.SetCreditRule(null); // back-propagation
         Assert.Null(mlp.ActiveCreditRule);
 
         // The instance overload returns an exact-backprop rule that the engine bypasses (default path).
@@ -535,9 +553,9 @@ public class CreditRuleFacadeTrainingTests
         mlp.SetCreditRule(null);
         var backpropGrad = mlp.ComputeGradients(x, y);
 
-        foreach (var rule in new[] { CreditRule.DirectFeedbackAlignment, CreditRule.FeedbackAlignment, CreditRule.SignSymmetric })
+        foreach (var rule in new[] { "DirectFeedbackAlignment", "FeedbackAlignment", "SignSymmetric" })
         {
-            mlp.SetCreditRule(CreditRuleFactory<double>.Create(rule, seed: 123));
+            mlp.SetCreditRule(BuiltInRule(rule, seed: 123));
             var g = mlp.ComputeGradients(x, y);
             mlp.SetCreditRule(null);
 
@@ -567,11 +585,11 @@ public class CreditRuleFacadeTrainingTests
         var transformer = BuildTransformer();
         _ = transformer.Predict(x); // resolve shapes
 
-        transformer.SetCreditRule(CreditRuleFactory<float>.Create(CreditRule.SignSymmetric));
+        transformer.SetCreditRule(CreditRules.SignSymmetric<float>());
         Assert.Throws<NotSupportedException>(() => transformer.ComputeGradients(x, y));
 
         // DFA generalizes to attention and must NOT throw.
-        transformer.SetCreditRule(CreditRuleFactory<float>.Create(CreditRule.DirectFeedbackAlignment, seed: 1));
+        transformer.SetCreditRule(CreditRules.DirectFeedbackAlignment<float>(seed: 1));
         var grad = transformer.ComputeGradients(x, y);
         Assert.True(grad.Length > 0);
     }

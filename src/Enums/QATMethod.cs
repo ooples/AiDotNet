@@ -126,5 +126,32 @@ public enum QATMethod
     /// </list>
     /// <para><b>Best for:</b> Fine-tuning pre-trained models for deployment on edge devices</para>
     /// </remarks>
-    QABLoRA
+    QABLoRA,
+
+    /// <summary>
+    /// PV-Tuning - alternates continuous-parameter steps with discrete code updates.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A quantized weight is a scale (a continuous number) times an integer code (a
+    /// discrete choice). PV-Tuning keeps the codes fixed while the continuous parameters train (the P-step), then every
+    /// <c>PVTuningScaleStepInterval</c> steps it re-assigns the discrete codes from the updated weights and refits the
+    /// scale in closed form (the V-step), instead of re-rounding on every step.</para>
+    /// <para><b>Reference:</b> Malinovskii et al., "PV-Tuning: Beyond Straight-Through Estimation for Extreme LLM
+    /// Compression" (NeurIPS 2024, arXiv:2405.14852)</para>
+    /// </remarks>
+    PVTuning,
+
+    /// <summary>
+    /// QuEST - Hadamard-rotated, Gaussian-MSE-optimal clipped quantization with a trust gradient estimator.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Weights are rotated with a Hadamard transform so they look Gaussian, then clipped at
+    /// the multiple of their standard deviation that minimizes the expected squared error for a Gaussian at the target
+    /// bit width. During the backward pass, gradients of elements whose quantization error exceeds the trust bound
+    /// (<c>QATTrustClipFactor</c> times half a quantization step) are masked, so badly clipped values do not push the
+    /// weights in misleading directions.</para>
+    /// <para><b>Reference:</b> Panferov et al., "QuEST: Stable Training of LLMs with 1-Bit Weights and Activations"
+    /// (2025, arXiv:2502.05003)</para>
+    /// </remarks>
+    QuEST
 }

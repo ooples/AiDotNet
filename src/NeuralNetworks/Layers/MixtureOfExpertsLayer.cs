@@ -389,11 +389,100 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         metadata["NumExperts"] = _experts.Count.ToString();
         metadata["TopK"] = _topK.ToString();
         metadata["GatingNoise"] = _gatingNoise.ToString();
+        if (_routerBias is not null)
+        {
+            metadata["RouterBiasUpdateRate"] = _routerBiasUpdateRate.ToString(
+                "R", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         return metadata;
     }
 
     /// <summary>Construction state: the 'useLoadBalancing' the layer was built with.</summary>
     private readonly bool _useLoadBalancing;
+
+    /// <summary>
+    /// The per-expert routing bias of auxiliary-loss-free load balancing (DeepSeek-V3, arXiv:2412.19437,
+    /// Section 2.1.2), [numExperts]; null unless that balancing is configured.
+    /// </summary>
+    /// <remarks>
+    /// Added to the routing affinities only to choose the top-K experts, never to the gating weights. It is not
+    /// trained by the optimizer but it changes which experts run at inference, so it is a persistent buffer: saved,
+    /// restored and cloned with the layer. Absent (and out of the parameter vector) when the feature is off.
+    /// </remarks>
+    [Buffer(Name = "router_bias", Role = PersistentTensorRole.Constant,
+        Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    private Tensor<T>? _routerBias;
+
+    /// <summary>The routing-bias update speed γ used while <see cref="_routerBias"/> is present.</summary>
+    private double _routerBiasUpdateRate = AuxiliaryLossFreeLoadBalancer.DefaultUpdateRate;
+
+    /// <summary>Whether auxiliary-loss-free load balancing (a routing bias) is active.</summary>
+    internal bool UsesAuxiliaryLossFreeLoadBalancing => _routerBias is not null;
+
+    /// <summary>The current per-expert routing bias, or null when auxiliary-loss-free balancing is off.</summary>
+    internal Tensor<T>? RouterBias => _routerBias;
+
+    /// <summary>The routing-bias update speed γ.</summary>
+    internal double RouterBiasUpdateRate => _routerBiasUpdateRate;
+
+    /// <summary>
+    /// The unweighted sequence-wise balance loss of the latest training forward under auxiliary-loss-free
+    /// balancing (tape-connected), kept for <see cref="ComputeAuxiliaryLoss"/> and the diagnostics.
+    /// </summary>
+    [Scratch]
+    [KeepsActivation("Read after the forward by ComputeAuxiliaryLoss and the diagnostics.")]
+    private Tensor<T>? _lastSequenceBalanceLoss;
+
+    /// <summary>The weighted sequence-wise balance term not yet handed to the training objective.</summary>
+    [Scratch]
+    [KeepsActivation("Handed to the training objective after the forward by the network's auxiliary tape loss.")]
+    private Tensor<T>? _pendingSequenceBalanceLoss;
+
+    /// <summary>
+    /// Returns the weighted sequence-wise balance loss (α · L_Bal, a tape-connected [1] tensor) produced by the
+    /// latest training forward, and clears it so it is added to exactly one objective; null when there is none.
+    /// </summary>
+    internal Tensor<T>? TakeSequenceBalanceLoss()
+    {
+        var term = _pendingSequenceBalanceLoss;
+        _pendingSequenceBalanceLoss = null;
+        return term;
+    }
+
+    /// <summary>
+    /// Switches this layer to auxiliary-loss-free load balancing (DeepSeek-V3, arXiv:2412.19437, Section 2.1.2):
+    /// a zero-initialized per-expert routing bias used only for top-K selection and moved by
+    /// <c>updateRate · sign(meanLoad − load_i)</c> after each training-mode forward. The Switch-style auxiliary
+    /// load-balancing loss is replaced by the paper's complementary sequence-wise balance loss with
+    /// <see cref="AuxiliaryLossWeight"/> set to α = <see cref="AuxiliaryLossFreeLoadBalancer.DefaultSequenceBalanceWeight"/>
+    /// (it can be changed afterwards through <see cref="AuxiliaryLossWeight"/>).
+    /// </summary>
+    /// <param name="updateRate">The bias update speed γ; finite and non-negative.</param>
+    /// <remarks>
+    /// Calling it again only changes the rate; an existing (possibly restored or trained) bias is kept.
+    /// </remarks>
+    internal void ConfigureAuxiliaryLossFreeLoadBalancing(double updateRate)
+    {
+        if (double.IsNaN(updateRate) || double.IsInfinity(updateRate) || updateRate < 0)
+            throw new ArgumentOutOfRangeException(nameof(updateRate), updateRate,
+                "The routing-bias update rate must be finite and non-negative.");
+
+        bool firstConfiguration = _routerBias is null;
+        _routerBiasUpdateRate = updateRate;
+        _useAuxiliaryLoss = true;
+        if (firstConfiguration)
+            _auxiliaryLossWeight = NumOps.FromDouble(AuxiliaryLossFreeLoadBalancer.DefaultSequenceBalanceWeight);
+        if (_routerBias is not null && _routerBias.Length == _experts.Count) return;
+
+        var bias = new Tensor<T>(new[] { _experts.Count });
+        bias.Fill(NumOps.Zero);
+        _routerBias = bias;
+        // Registers the new buffer so ParameterCount, GetParameters and serialization see it at once.
+        _ = GetRegisteredBuffers();
+        InvalidateDerivedParameterCaches();
+        BumpParameterEpoch();
+    }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MixtureOfExpertsLayer{T}"/> class.
@@ -730,7 +819,33 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         // Step 3: Apply Top-K selection if enabled
         if (_topK > 0)
         {
+            var affinities = routingWeights;
             (routingWeights, _lastTopKIndices) = ApplyTopKCore(routingWeights, _topK, useDevicePredicatedRouting);
+
+            // DeepSeek-V3's complementary sequence-wise balance loss, from the normalized (pre-top-K) affinities
+            // and this step's selection; it reaches the objective through TakeSequenceBalanceLoss.
+            if (_routerBias is not null && _lastTopKMask is not null && IsTrainingMode && _useAuxiliaryLoss)
+            {
+                int sequences = 1;
+                if (_originalInputShape is { Length: >= 3 } shape && shape[shape.Length - 2] > 0
+                    && batchSize % shape[shape.Length - 2] == 0)
+                {
+                    sequences = batchSize / shape[shape.Length - 2];
+                }
+
+                var balance = AuxiliaryLossFreeLoadBalancer.SequenceBalanceLoss(
+                    Engine, affinities, _lastTopKMask, sequences, _topK);
+                _lastSequenceBalanceLoss = balance;
+                _pendingSequenceBalanceLoss = Engine.TensorMultiplyScalar(balance, _auxiliaryLossWeight);
+            }
+
+            // Auxiliary-loss-free balancing: move the routing bias against this step's load. A forward that is not
+            // a training step (a compiled step's sizing or replay probe) must not advance it.
+            if (_routerBias is not null && _lastTopKMask is not null && IsTrainingMode
+                && !AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward)
+            {
+                AuxiliaryLossFreeLoadBalancer.UpdateBias(Engine, _routerBias, _lastTopKMask, _routerBiasUpdateRate);
+            }
         }
         else
         {
@@ -898,6 +1013,8 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         _lastTopKIndices = null;
         _lastTopKMask = null;
         _originalInputShape = null;
+        _lastSequenceBalanceLoss = null;
+        _pendingSequenceBalanceLoss = null;
 
         // Reset router state
         _router.ResetState();
@@ -1018,6 +1135,13 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         if (!_useAuxiliaryLoss)
         {
             return NumOps.Zero;
+        }
+
+        // Under auxiliary-loss-free balancing the auxiliary loss is DeepSeek-V3's sequence-wise balance loss
+        // (unweighted, like the Switch-style value below), computed by the last training forward.
+        if (_routerBias is not null)
+        {
+            return _lastSequenceBalanceLoss is { Length: 1 } last ? last.GetFlat(0) : NumOps.Zero;
         }
 
         if (_lastRoutingWeights == null || _lastInput == null)
@@ -1322,8 +1446,13 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         int batchSize = weights.Shape[0];
         int numExperts = weights.Shape[1];
 
-        // Step 1: Use TensorTopK ONLY for index selection (non-differentiable, indices only)
-        _ = Engine.TensorTopK(weights, k, axis: 1, out Tensor<int> topKIndicesTensor);
+        // Step 1: Use TensorTopK ONLY for index selection (non-differentiable, indices only). Under
+        // auxiliary-loss-free balancing the routing bias joins the scores here and nowhere else: it decides which
+        // experts run, while the gating weights below stay the unbiased ones (DeepSeek-V3, Section 2.1.2).
+        var selectionScores = _routerBias is not null
+            ? AuxiliaryLossFreeLoadBalancer.SelectionScores(Engine, weights, _routerBias)
+            : weights;
+        _ = Engine.TensorTopK(selectionScores, k, axis: 1, out Tensor<int> topKIndicesTensor);
 
         // Step 2: Build binary mask from top-K indices (detached from tape — treated as constant).
         Tensor<T> mask;
@@ -1342,9 +1471,16 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         // Step 3: Multiply original weights by mask using tape-tracked Engine operation
         var maskedWeights = Engine.TensorMultiply(weights, mask); // [batchSize, numExperts]
 
-        // Step 4: Renormalize using tape-tracked operations (epsilon scalar for numerical stability)
+        // Step 4: Renormalize with tape-tracked operations. The selected weights are first divided by their row
+        // maximum (a stable masked softmax in probability space), so the row sum is at least 1 and no fixed epsilon
+        // can dominate it. A fixed 1e-10 epsilon on the raw sum would shrink a lone selected expert whose unbiased
+        // probability is tiny (the routing bias overrode a strong router preference) to almost zero weight.
+        var maxPerRow = Engine.ReduceMax(maskedWeights, new[] { 1 }, keepDims: true); // [batchSize, 1]
+        var tiny = NumOps.FromDouble(1e-30); // above float's smallest normal; only matters if a row underflowed to 0
+        maskedWeights = Engine.TensorDivide(maskedWeights,
+            Engine.TensorBroadcastTo(Engine.TensorAddScalar(maxPerRow, tiny), maskedWeights._shape));
         var sumPerRow = Engine.ReduceSum(maskedWeights, new[] { 1 }, keepDims: true); // [batchSize, 1]
-        var safeSumPerRow = Engine.TensorAddScalar(sumPerRow, NumOps.FromDouble(1e-10));
+        var safeSumPerRow = Engine.TensorAddScalar(sumPerRow, tiny);
         var sparseWeights = Engine.TensorDivide(maskedWeights,
             Engine.TensorBroadcastTo(safeSumPerRow, maskedWeights._shape)); // [batchSize, numExperts]
 

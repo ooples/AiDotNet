@@ -588,6 +588,77 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
+    /// Whether streaming training must run this optimizer's own tape step through
+    /// <see cref="CreateStreamingStepAdapter()"/> even when full precision was not requested. An optimizer whose
+    /// update rule has no 8-bit streaming counterpart sets this, so streaming never swaps it for a different
+    /// algorithm (the resolver's default 8-bit Adam).
+    /// </summary>
+    internal virtual bool RequiresNativeStreamingStep => false;
+
+    private WeakReference<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>>? _embeddingHeadNetwork;
+    private int _embeddingHeadStructureVersion = -1;
+    private int _embeddingHeadSurfaceEpoch = -1;
+    private HashSet<Tensor<T>>? _embeddingHeadParameters;
+
+    /// <summary>
+    /// The live parameter tensors of the bound network's embedding layers (every layer whose type name contains
+    /// "Embedding", including tied embedding heads) and of its output head (the last top-level layer that owns
+    /// parameters), compared by reference. Optimizers that treat these differently from hidden matrices (for example
+    /// Muon, which orthogonalizes hidden matrices only) use this; <c>null</c> when no neural network is bound.
+    /// Cached per network structure version and parameter-surface epoch.
+    /// </summary>
+    internal HashSet<Tensor<T>>? GetEmbeddingAndOutputHeadParameters()
+    {
+        if (Model is not AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network) return null;
+
+        int structureVersion = network.LayerStructureVersion;
+        int surfaceEpoch = LayerBase<T>.ParameterSurfaceEpoch;
+        if (_embeddingHeadParameters is not null
+            && _embeddingHeadStructureVersion == structureVersion
+            && _embeddingHeadSurfaceEpoch == surfaceEpoch
+            && _embeddingHeadNetwork is not null
+            && _embeddingHeadNetwork.TryGetTarget(out var cached)
+            && ReferenceEquals(cached, network))
+        {
+            return _embeddingHeadParameters;
+        }
+
+        var result = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+        var pending = new Stack<ILayer<T>>();
+        for (int i = network.Layers.Count - 1; i >= 0; i--) pending.Push(network.Layers[i]);
+        var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
+        while (pending.Count > 0)
+        {
+            var layer = pending.Pop();
+            if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
+            if (owner.GetType().Name.IndexOf("Embedding", StringComparison.Ordinal) >= 0)
+            {
+                foreach (var tensor in owner.GetTrainableParametersWithoutMaterialization()) result.Add(tensor);
+                continue;
+            }
+
+            var subLayers = owner.GetSubLayers();
+            if (subLayers is not null)
+                for (int i = subLayers.Count - 1; i >= 0; i--) pending.Push(subLayers[i]);
+        }
+
+        for (int i = network.Layers.Count - 1; i >= 0; i--)
+        {
+            if (network.Layers[i] is LayerBase<T> head && head.ParameterCount > 0)
+            {
+                foreach (var tensor in head.GetTrainableParametersWithoutMaterialization()) result.Add(tensor);
+                break;
+            }
+        }
+
+        _embeddingHeadNetwork = new WeakReference<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>>(network);
+        _embeddingHeadStructureVersion = structureVersion;
+        _embeddingHeadSurfaceEpoch = surfaceEpoch;
+        _embeddingHeadParameters = result;
+        return result;
+    }
+
+    /// <summary>
     /// Creates a universal streaming step adapter over this optimizer so all 35+ gradient-based optimizers
     /// execute natively in streaming and activation-checkpointed training without falling back to 8-bit
     /// approximations, preserving GPU list steps, learning-rate schedules, parameter groups, and anomaly guards.

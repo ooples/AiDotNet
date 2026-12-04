@@ -49,10 +49,14 @@ public class QuantizationDeepMathIntegrationTests
     // ============================
 
     [Fact(Timeout = 120000)]
-    public async Task QuantizationStrategy_HasSevenValues()
+    public async Task QuantizationStrategy_HasTenValues()
     {
         var values = (((QuantizationStrategy[])Enum.GetValues(typeof(QuantizationStrategy))));
-        Assert.Equal(7, values.Length);
+        // OSTQuant, FlatQuant and QTIPTrellis were added after the original seven.
+        Assert.Equal(10, values.Length);
+        Assert.Contains(QuantizationStrategy.OSTQuant, values);
+        Assert.Contains(QuantizationStrategy.FlatQuant, values);
+        Assert.Contains(QuantizationStrategy.QTIPTrellis, values);
     }
 
     [Theory]
@@ -95,10 +99,13 @@ public class QuantizationDeepMathIntegrationTests
     // ============================
 
     [Fact(Timeout = 120000)]
-    public async Task QATMethod_HasFiveValues()
+    public async Task QATMethod_HasSevenValues()
     {
         var values = (((QATMethod[])Enum.GetValues(typeof(QATMethod))));
-        Assert.Equal(5, values.Length);
+        // PVTuning and QuEST were added after the original five.
+        Assert.Equal(7, values.Length);
+        Assert.Contains(QATMethod.PVTuning, values);
+        Assert.Contains(QATMethod.QuEST, values);
     }
 
     [Theory]
