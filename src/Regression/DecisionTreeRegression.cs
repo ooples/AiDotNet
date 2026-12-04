@@ -838,8 +838,16 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         int featuresToConsider = (int)Math.Min(numFeatures, Math.Max(1, _options.MaxFeatures * numFeatures));
         var features = DrawFeatures(numFeatures, featuresToConsider, scratch);
 
-        var (bestFeature, bestThreshold, reduction, nodeVar) = FindBestSplitFast(columns, yArr, rows, features, scratch);
+        var (bestFeature, bestThreshold, reduction, nodeVar) = FindBestSplitFast(
+            columns, yArr, rows, features, scratch, Math.Max(1, _options.MinSamplesLeaf));
         if (bestFeature == -1)
+        {
+            return MakeLeaf(yArr, rows);
+        }
+
+        // The decrease is weighted by the share of the training rows that reach this node (scratch is sized to them).
+        if (_options.MinImpurityDecrease > 0.0
+            && (double)count / scratch.Keys.Length * reduction < _options.MinImpurityDecrease)
         {
             return MakeLeaf(yArr, rows);
         }
@@ -913,7 +921,8 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// the node's population variance. The sort buffers are the tree's, reused at every node.
     /// </summary>
     private static (int featureIndex, double threshold, double reduction, double nodeVariance) FindBestSplitFast(
-        double[][] columns, double[] yArr, ReadOnlySpan<int> indices, ReadOnlySpan<int> featureIndices, SplitScratch scratch)
+        double[][] columns, double[] yArr, ReadOnlySpan<int> indices, ReadOnlySpan<int> featureIndices, SplitScratch scratch,
+        int minSamplesLeaf)
     {
         int count = indices.Length;
         double totalSumY = 0.0, totalSumY2 = 0.0;
@@ -943,8 +952,9 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
             int leftCount = 0;
             for (int k = 0; k < count; k++)
             {
-                // Distinct-value boundary: accumulated rows are exactly those strictly smaller.
-                if (k > 0 && leftCount > 0 && keys[k] != keys[k - 1])
+                // Distinct-value boundary: accumulated rows are exactly those strictly smaller. A boundary that would
+                // leave either side with fewer than minSamplesLeaf rows is not a candidate.
+                if (k > 0 && leftCount >= minSamplesLeaf && count - leftCount >= minSamplesLeaf && keys[k] != keys[k - 1])
                 {
                     int rightCount = count - leftCount;
                     double leftMean = leftSumY / leftCount;
@@ -972,6 +982,72 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     }
 
     /// <summary>The prediction for row <paramref name="row"/> of <paramref name="input"/>, as <see cref="Predict"/> makes it.</summary>
+    /// <summary>The number of nodes in the fitted tree, leaves included.</summary>
+    internal int CountNodes() => CountNodes(Root, leavesOnly: false);
+
+    /// <summary>The number of leaves in the fitted tree.</summary>
+    internal int CountLeaves() => CountNodes(Root, leavesOnly: true);
+
+    private static int CountNodes(DecisionTreeNode<T>? node, bool leavesOnly)
+    {
+        if (node is null) return 0;
+        if (node.IsLeaf || node.Left is null || node.Right is null) return 1;
+        return (leavesOnly ? 0 : 1) + CountNodes(node.Left, leavesOnly) + CountNodes(node.Right, leavesOnly);
+    }
+
+    /// <summary>
+    /// Re-estimates every leaf from the training rows that reach it: the leaf's value becomes
+    /// <c>scale * sum(numerator) / sum(denominator)</c> over those rows.
+    /// </summary>
+    /// <param name="columns">The feature columns the tree was trained on (see <see cref="ToColumns"/>).</param>
+    /// <param name="rows">The rows the tree was trained on.</param>
+    /// <param name="numerator">Per training row, the numerator term of the leaf estimate.</param>
+    /// <param name="denominator">Per training row, the denominator term of the leaf estimate.</param>
+    /// <param name="scale">A factor applied to every leaf estimate.</param>
+    /// <remarks>
+    /// This is the terminal-region update of Friedman's TreeBoost (2001, Algorithm 5 and 6): the tree fitted to the
+    /// negative gradient fixes the regions, and each region then takes the one-step Newton estimate of its own
+    /// loss-minimizing value rather than the mean gradient. A leaf whose denominator sums to zero predicts zero.
+    /// </remarks>
+    internal void RefitLeaves(double[][] columns, int[] rows, double[] numerator, double[] denominator, double scale)
+    {
+        if (Root is null || rows.Length == 0) return;
+        var order = (int[])rows.Clone();
+        RefitNode(Root, columns, order, 0, order.Length, numerator, denominator, scale, new int[order.Length]);
+    }
+
+    private void RefitNode(
+        DecisionTreeNode<T> node, double[][] columns, int[] rows, int start, int count,
+        double[] numerator, double[] denominator, double scale, int[] right)
+    {
+        var segment = new Span<int>(rows, start, count);
+        if (node.IsLeaf || node.Left is null || node.Right is null)
+        {
+            double sumNumerator = 0.0, sumDenominator = 0.0;
+            foreach (int row in segment)
+            {
+                sumNumerator += numerator[row];
+                sumDenominator += denominator[row];
+            }
+
+            node.Prediction = NumOps.FromDouble(Math.Abs(sumDenominator) < 1e-150 ? 0.0 : scale * sumNumerator / sumDenominator);
+            return;
+        }
+
+        // The same routing as BuildNode and PredictRow: strictly below the split value goes left.
+        var column = columns[node.FeatureIndex];
+        double threshold = NumOps.ToDouble(node.SplitValue);
+        int leftCount = 0, rightCount = 0;
+        foreach (int row in segment)
+        {
+            if (column[row] < threshold) segment[leftCount++] = row; else right[rightCount++] = row;
+        }
+
+        new ReadOnlySpan<int>(right, 0, rightCount).CopyTo(segment.Slice(leftCount));
+        RefitNode(node.Left, columns, rows, start, leftCount, numerator, denominator, scale, right);
+        RefitNode(node.Right, columns, rows, start + leftCount, rightCount, numerator, denominator, scale, right);
+    }
+
     internal T PredictRowOf(Matrix<T> input, int row) => PredictRow(input, row);
 
     /// <summary>

@@ -27089,3 +27089,8 @@ AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.SaveModel(string! file
 AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData.get -> bool
 AiDotNet.Models.Options.ModelSaveOptions.ModelSaveOptions() -> void
 AiDotNet.Models.Options.ModelSaveOptions
+*REMOVED*AiDotNet.Classification.Ensemble.EnsembleClassifierBase<T>.NEstimators.get -> int
+virtual AiDotNet.Classification.Ensemble.EnsembleClassifierBase<T>.NEstimators.get -> int
+AiDotNet.Models.Options.DecisionTreeOptions.MinImpurityDecrease.set -> void
+AiDotNet.Models.Options.DecisionTreeOptions.MinImpurityDecrease.get -> double
+override AiDotNet.Classification.Ensemble.GradientBoostingClassifier<T>.NEstimators.get -> int

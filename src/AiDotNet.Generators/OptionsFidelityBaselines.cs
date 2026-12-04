@@ -362,7 +362,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.GLMMOptions<T>.Verbose",
             "AiDotNet.Models.Options.GammaRegressionOptions<T>.DecompositionType",
             "AiDotNet.Models.Options.GammaRegressionOptions<T>.MaxIterations",
-            "AiDotNet.Models.Options.GradientBoostingClassifierOptions<T>.MaxFeatures",
             "AiDotNet.Models.Options.GraphAttentionPortfolioOptions<T>.BatchSize",
             "AiDotNet.Models.Options.GraphAttentionPortfolioOptions<T>.L1Regularization",
             "AiDotNet.Models.Options.GraphAttentionPortfolioOptions<T>.LearningRate",
