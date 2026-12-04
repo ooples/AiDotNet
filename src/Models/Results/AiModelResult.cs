@@ -7485,8 +7485,69 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             BatchSize = exportConfig.BatchSize
         };
 
+        onnxConfig.SelectedFeatureIndices = ModelLevelExportFeatureSelection();
+
         var exporter = new OnnxModelExporter<T, TInput, TOutput>();
         exporter.Export(Model, outputPath, onnxConfig);
+    }
+
+    /// <summary>
+    /// For a model that writes its own ONNX operators (the classical regressors), the columns of the caller's input
+    /// it reads; <c>null</c> for any other model or when it reads the input as given.
+    /// </summary>
+    /// <exception cref="AiDotNet.Onnx.OnnxExportUnsupportedException">
+    /// The result transforms inputs or predictions around the model. The exported graph holds the model alone, so it
+    /// would load and predict something other than <see cref="Predict(TInput)"/> does.
+    /// </exception>
+    internal IReadOnlyList<int>? ModelLevelExportFeatureSelection()
+    {
+        if (Model is not AiDotNet.Onnx.IOnnxExportableModel)
+        {
+            return null;
+        }
+
+        if (HasPredictionTransforms)
+        {
+            throw new AiDotNet.Onnx.OnnxExportUnsupportedException(
+                Model.GetType().Name,
+                "This result applies a preprocessing, target or postprocessing pipeline around the model, and those have " +
+                "no ONNX form yet: the exported graph would not reproduce Predict. Export a model built without them, or " +
+                "apply the same transforms where the exported model is used.");
+        }
+
+        return OptimizationResult?.SelectedFeatureIndices;
+    }
+
+    /// <summary>
+    /// Whether <see cref="Predict(TInput)"/> transforms inputs or predictions around the model's own prediction.
+    /// </summary>
+    internal bool HasPredictionTransforms =>
+        PreprocessingInfo?.IsFitted == true
+        || PreprocessingInfo?.IsTargetFitted == true
+        || (PostprocessingPipeline is not null && PostprocessingPipeline.Count > 0);
+
+    /// <summary>
+    /// Whether <see cref="ExportToTFLite"/> can export this result's model, without attempting the export.
+    /// </summary>
+    /// <returns><c>true</c> when the model is fitted and everything it uses can be exported.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Use this to decide whether to offer an export, instead of calling the export and
+    /// catching the error. The TensorFlow Lite export packages the model's ONNX form, so a model exports to one
+    /// exactly when it exports to the other.</para>
+    /// </remarks>
+    public bool CanExportToTFLite()
+    {
+        if (Model == null)
+        {
+            return false;
+        }
+
+        if (Model is AiDotNet.Onnx.IOnnxExportableModel && HasPredictionTransforms)
+        {
+            return false;
+        }
+
+        return new OnnxModelExporter<T, TInput, TOutput>().CanExport(Model);
     }
 
     /// <summary>
@@ -7613,6 +7674,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             OptimizeModel = exportConfig.OptimizeModel,
             BatchSize = exportConfig.BatchSize
         };
+
+        tfliteConfig.SelectedFeatureIndices = ModelLevelExportFeatureSelection();
 
         var exporter = new TFLiteExporter<T, TInput, TOutput>();
         exporter.Export(Model, outputPath, tfliteConfig);

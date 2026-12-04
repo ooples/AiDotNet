@@ -222,6 +222,10 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
         }));
 
         _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
+
+        // The averaged importances were defined but never computed, so FeatureImportances stayed empty after a fit
+        // and nothing recorded how many features the ensemble reads.
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <summary>

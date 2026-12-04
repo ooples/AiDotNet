@@ -21,6 +21,8 @@ public sealed class OnnxGraphBuilder
     private readonly OnnxExportOptions _options;
     private readonly GraphProto _graph = new() { Name = "AiDotNetModel" };
     private int _tensorCounter;
+    // Operator sets beyond the default domain, in the order they were first required.
+    private readonly List<KeyValuePair<string, long>> _extraOpsets = new();
 
     public OnnxGraphBuilder(OnnxExportOptions options)
     {
@@ -102,6 +104,10 @@ public sealed class OnnxGraphBuilder
             model.DocString = _options.ModelDescription;
         }
         model.OpsetImport.Add(new OperatorSetIdProto { Domain = "", Version = _options.OpsetVersion });
+        foreach (var opset in _extraOpsets)
+        {
+            model.OpsetImport.Add(new OperatorSetIdProto { Domain = opset.Key, Version = opset.Value });
+        }
         return model;
     }
 
@@ -116,6 +122,56 @@ public sealed class OnnxGraphBuilder
             throw new ArgumentNullException(nameof(stream));
         }
         Build().WriteTo(stream);
+    }
+
+    /// <summary>
+    /// Declares that the graph uses operators from <paramref name="domain"/> at <paramref name="version"/>, for
+    /// example the classical-ML operators of <c>ai.onnx.ml</c> (tree ensembles). Declaring a domain twice keeps the
+    /// higher version.
+    /// </summary>
+    /// <param name="domain">The operator-set domain. The default domain is always imported and is not named here.</param>
+    /// <param name="version">The operator-set version the emitted nodes are written against.</param>
+    public void RequireOpset(string domain, long version)
+    {
+        if (string.IsNullOrEmpty(domain)) throw new ArgumentNullException(nameof(domain));
+        if (version <= 0) throw new ArgumentOutOfRangeException(nameof(version), version, "An operator-set version is positive.");
+        for (int i = 0; i < _extraOpsets.Count; i++)
+        {
+            if (string.Equals(_extraOpsets[i].Key, domain, StringComparison.Ordinal))
+            {
+                if (version > _extraOpsets[i].Value) _extraOpsets[i] = new KeyValuePair<string, long>(domain, version);
+                return;
+            }
+        }
+
+        _extraOpsets.Add(new KeyValuePair<string, long>(domain, version));
+    }
+
+    /// <summary>Adds a constant int64 tensor (indices, axes, shapes) and returns its name.</summary>
+    /// <param name="namePrefix">A readable prefix for the tensor's unique name.</param>
+    /// <param name="data">The values, in row-major order.</param>
+    /// <param name="shape">The tensor's shape; its product must equal the number of values.</param>
+    public string AddInt64Initializer(string namePrefix, long[] data, int[] shape)
+    {
+        if (data is null) throw new ArgumentNullException(nameof(data));
+        if (shape is null) throw new ArgumentNullException(nameof(shape));
+        long expected = 1;
+        foreach (var d in shape) expected *= d;
+        if (data.Length != expected)
+            throw new ArgumentException(
+                $"Initializer '{namePrefix}' data length {data.Length} does not match shape product {expected}.",
+                nameof(data));
+
+        var name = NextTensorName(namePrefix);
+        var tensor = new TensorProto
+        {
+            Name = name,
+            DataType = (int)TensorProto.Types.DataType.Int64,
+        };
+        foreach (var d in shape) tensor.Dims.Add(d);
+        tensor.Int64Data.AddRange(data);
+        _graph.Initializer.Add(tensor);
+        return name;
     }
 
     // Suppress unused-field warning until layer converters use this directly.

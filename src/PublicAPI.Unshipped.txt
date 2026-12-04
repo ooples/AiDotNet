@@ -27094,3 +27094,25 @@ virtual AiDotNet.Classification.Ensemble.EnsembleClassifierBase<T>.NEstimators.g
 AiDotNet.Models.Options.DecisionTreeOptions.MinImpurityDecrease.set -> void
 AiDotNet.Models.Options.DecisionTreeOptions.MinImpurityDecrease.get -> double
 override AiDotNet.Classification.Ensemble.GradientBoostingClassifier<T>.NEstimators.get -> int
+AiDotNet.Regression.NeuralNetworkRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.RandomForestRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.DecisionTreeRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Onnx.IOnnxExportableModel.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Onnx.OnnxGraphBuilder.AddInt64Initializer(string! namePrefix, long[]! data, int[]! shape) -> string!
+AiDotNet.Onnx.IOnnxExportableModel
+AiDotNet.Regression.MultilayerPerceptronRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.DecisionTreeRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.GradientBoostingRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.SupportVectorRegression<T>.OnnxInputFeatureCount.get -> int
+virtual AiDotNet.Regression.RegressionBase<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.SupportVectorRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+virtual AiDotNet.Regression.RegressionBase<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.NeuralNetworkRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Onnx.OnnxGraphBuilder.RequireOpset(string! domain, long version) -> void
+AiDotNet.Onnx.IOnnxExportableModel.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.MultilayerPerceptronRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.RandomForestRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.GradientBoostingRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CanExportToTFLite() -> bool
