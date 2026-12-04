@@ -19321,26 +19321,26 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     // an exact norm — so it samples a deterministic stride instead of every element.
 
     private ITrainableLayer<T>[]? _cachedTrainableLayersInstance;
-    private int _cachedTrainableLayersStructureVersion = -1;
-    private int _cachedTrainableLayersSurfaceEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedTrainableLayersStructureVersion = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedTrainableLayersSurfaceEpoch = -1;
 
     private IReadOnlyList<Tensor<T>>? _cachedModelParametersInstance;
-    private int _cachedModelParametersStructureVersion = -1;
-    private int _cachedModelParametersSurfaceEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedModelParametersStructureVersion = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedModelParametersSurfaceEpoch = -1;
 
     private LayerBase<T>[]? _cachedGraphBreakDeclarers;
-    private int _cachedGraphBreakStructureVersion = -1;
-    private int _cachedGraphBreakSurfaceEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedGraphBreakStructureVersion = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedGraphBreakSurfaceEpoch = -1;
 
-    private bool _cachedHasLayerLearningRatePolicy;
-    private int _cachedLrPolicyStructureVersion = -1;
-    private int _cachedLrPolicySurfaceEpoch = -1;
-    private long _cachedLrPolicyEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private bool _cachedHasLayerLearningRatePolicy;
+    [AiDotNet.Attributes.Scratch] private int _cachedLrPolicyStructureVersion = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedLrPolicySurfaceEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private long _cachedLrPolicyEpoch = -1;
 
     private object? _cachedLocalObjectiveRule;
     private object? _cachedLocalObjectiveLoss;
-    private int _cachedLocalObjectiveStructureVersion = -1;
-    private int _cachedLocalObjectiveSurfaceEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedLocalObjectiveStructureVersion = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedLocalObjectiveSurfaceEpoch = -1;
     private Func<Tensor<T>, Tensor<T>>? _cachedCompiledLocalForward;
     private Func<Tensor<T>, Tensor<T>, Tensor<T>>? _cachedCompiledLocalLoss;
 
