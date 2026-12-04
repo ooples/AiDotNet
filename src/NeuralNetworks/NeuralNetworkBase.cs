@@ -23582,6 +23582,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // network's copy serialized to different bytes than its original, and a clone taken mid-
         // training silently switched dropout and batch statistics off. Deserialize itself is
         // unchanged: loading a model still starts it in inference mode.
+        // A copy owns long-lived weights, so none of its storage may come from, or be tracked by, an ambient
+        // per-step TensorArena. Under an active arena every parameter install also scanned the arena for the
+        // tensor it was given, which made cloning a large convolutional model inside a training scope take minutes.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var copy = DeepCopyRestoredInInferenceMode();
         if (copy is NeuralNetworkBase<T> network && network.IsTrainingMode != IsTrainingMode)
         {
