@@ -32,8 +32,11 @@ namespace AiDotNet.Regression;
 /// </remarks>
 public abstract partial class RegressionBase<T> : IRegression<T>, IConfigurableModel<T>, IModelShape,
     IParameterizable<T, Matrix<T>, Vector<T>>, IFeatureAware, IGradientComputable<T, Matrix<T>, Vector<T>>,
-    IParameterManifestProvider
+    IParameterManifestProvider, IDirectFitModel
 {
+    /// <inheritdoc/>
+    public virtual bool FitsInTrain => true;
+
     private readonly ParameterComponentRegistry<T> _additionalParameterRegistry = new();
     private bool _additionalParametersRegistered;
 

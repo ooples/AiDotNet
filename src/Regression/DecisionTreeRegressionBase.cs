@@ -28,8 +28,11 @@ namespace AiDotNet.Regression;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
-public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegression<T>, IConfigurableModel<T>, IModelShape
+public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegression<T>, IConfigurableModel<T>, IModelShape, IDirectFitModel
 {
+    /// <inheritdoc/>
+    public virtual bool FitsInTrain => true;
+
     // --- declared state (ModelStateRegistry) ---
     // Identical in every model base because these bases are siblings over the same interfaces rather
     // than one hierarchy; the logic itself lives once in ModelStateRegistry/ModelStateEnvelope.

@@ -26773,7 +26773,6 @@ AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.CurrentTrueLabelBatch.
 AiDotNet.KnowledgeDistillation.DistillationLossAdapter<T>.Strategy.get -> AiDotNet.Interfaces.IDistillationStrategy<T>!
 AiDotNet.Interfaces.LarsGpuConfig.Epsilon.get -> float
 AiDotNet.Interfaces.LarsGpuConfig.Epsilon.init -> void
-
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureCompilation(AiDotNet.Models.Options.CompilationOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Configuration.YamlModelConfig.Compilation.get -> AiDotNet.Models.Options.CompilationOptions?
 AiDotNet.Configuration.YamlModelConfig.Compilation.set -> void
@@ -27077,3 +27076,10 @@ override AiDotNet.DistributedTraining.DDPModel<T, TInput, TOutput>.GatherFullPar
 *REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+virtual AiDotNet.Regression.RegressionBase<T>.FitsInTrain.get -> bool
+virtual AiDotNet.Regression.NonLinearRegressionBase<T>.FitsInTrain.get -> bool
+AiDotNet.Interfaces.IDirectFitModel
+virtual AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.FitsInTrain.get -> bool
+virtual AiDotNet.Regression.DecisionTreeRegressionBase<T>.FitsInTrain.get -> bool
+AiDotNet.Interfaces.IDirectFitModel.FitsInTrain.get -> bool
+virtual AiDotNet.Classification.ClassifierBase<T>.FitsInTrain.get -> bool
