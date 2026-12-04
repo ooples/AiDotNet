@@ -193,7 +193,8 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public Vector<T> GetARParameters()
     {
-        return new Vector<T>(_p);
+        // The fitted coefficients; zeros of the configured order before training.
+        return _arCoefficients.Length > 0 ? _arCoefficients.Clone() : new Vector<T>(_p);
     }
 
     /// <summary>
@@ -213,7 +214,8 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public Vector<T> GetMAParameters()
     {
-        return new Vector<T>(_q);
+        // The fitted coefficients; zeros of the configured order before training.
+        return _maCoefficients.Length > 0 ? _maCoefficients.Clone() : new Vector<T>(_q);
     }
 
     /// <summary>
@@ -233,7 +235,8 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public Vector<T> GetSeasonalARParameters()
     {
-        return new Vector<T>(_P);
+        // The fitted coefficients; zeros of the configured order before training.
+        return _sarCoefficients.Length > 0 ? _sarCoefficients.Clone() : new Vector<T>(_P);
     }
 
     /// <summary>
@@ -252,7 +255,8 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public Vector<T> GetSeasonalMAParameters()
     {
-        return new Vector<T>(_Q);
+        // The fitted coefficients; zeros of the configured order before training.
+        return _smaCoefficients.Length > 0 ? _smaCoefficients.Clone() : new Vector<T>(_Q);
     }
 
     /// <summary>
@@ -269,7 +273,8 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public int GetSeasonalPeriod()
     {
-        return _m;
+        // The period the fit used (detected when none was configured); the configured one before training.
+        return _trainingSeries.Length > 0 ? _fitPeriod : _m;
     }
 
 
