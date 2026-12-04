@@ -5995,6 +5995,21 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     public byte[] Serialize(ModelSaveOptions? options)
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
+
+        // The reduced view is swapped into this instance for the write and swapped back after it. Two saves at
+        // once would capture each other's reduced view as "the full result": one could then write the training
+        // data it was asked to leave out, and the instance could be left reduced.
+        lock (_serializeViewLock)
+        {
+            return SerializeView(options);
+        }
+    }
+
+    [JsonIgnore]
+    private readonly object _serializeViewLock = new();
+
+    private byte[] SerializeView(ModelSaveOptions? options)
+    {
         bool includeTrainingData = options?.IncludeTrainingData ?? false;
         var fullOptimizationResult = OptimizationResult;
         var fullCrossValidationResult = CrossValidationResult;
@@ -7525,7 +7540,10 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     internal bool HasPredictionTransforms =>
         PreprocessingInfo?.IsFitted == true
         || PreprocessingInfo?.IsTargetFitted == true
-        || (PostprocessingPipeline is not null && PostprocessingPipeline.Count > 0);
+        || (PostprocessingPipeline is not null && PostprocessingPipeline.Count > 0)
+        // A custom safety filter, or the default one with a content classifier, can rewrite a finite input row or
+        // a prediction. The default numeric filter passes finite values through unchanged, so it stays exportable.
+        || (SafetyFilter is not null && SafetyFilter is not SafetyFilter<T> { HasContentClassifier: false });
 
     /// <summary>
     /// Whether <see cref="ExportToTFLite"/> can export this result's model, without attempting the export.

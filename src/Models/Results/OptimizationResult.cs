@@ -503,7 +503,18 @@ public class OptimizationResult<T, TInput, TOutput>
             TrainingResult = trainingResult,
             ValidationResult = new DatasetResult(),
             TestResult = new DatasetResult(),
-            FitDetectionResult = FitDetectionResult,
+            // The verdict, without the detector's working values: a detector may record a value per observation
+            // there (Cook's distances), which is the data this view leaves out.
+            FitDetectionResult = FitDetectionResult is null
+                ? new FitDetectorResult<T>()
+                : new FitDetectorResult<T>
+                {
+                    FitType = FitDetectionResult.FitType,
+                    ConfidenceLevel = FitDetectionResult.ConfidenceLevel,
+                    Recommendations = FitDetectionResult.Recommendations is null
+                        ? new List<string>()
+                        : new List<string>(FitDetectionResult.Recommendations)
+                },
             CoefficientLowerBounds = CoefficientLowerBounds ?? Vector<T>.Empty(),
             CoefficientUpperBounds = CoefficientUpperBounds ?? Vector<T>.Empty()
         };
