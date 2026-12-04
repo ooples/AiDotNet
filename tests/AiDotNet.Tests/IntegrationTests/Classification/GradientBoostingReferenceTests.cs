@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using AiDotNet.Classification.Ensemble;
+using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.Helpers;
@@ -176,6 +177,63 @@ public class GradientBoostingReferenceTests
         double shallowRmse = Rmse(shallow.Predict(xTest), yTest);
         double deepRmse = Rmse(deep.Predict(xTest), yTest);
         Assert.True(shallowRmse < deepRmse, $"Depth 3 scored RMSE {shallowRmse}, depth 10 scored {deepRmse}.");
+    }
+
+    [Fact]
+    public void Classifier_refuses_empty_training_data()
+    {
+        var model = new GradientBoostingClassifier<double>();
+
+        Assert.Throws<ArgumentException>(() => model.Train(new Matrix<double>(0, 2), new Vector<double>(0)));
+    }
+
+    [Theory]
+    [InlineData(SplitCriterion.VarianceReduction, false)]
+    [InlineData(SplitCriterion.MeanSquaredError, false)]
+    [InlineData(SplitCriterion.VarianceReduction, true)]
+    public void Regression_tree_honours_min_impurity_decrease_on_every_training_path(SplitCriterion criterion, bool weighted)
+    {
+        var x = new Matrix<double>(4, 1);
+        var y = new Vector<double>(new[] { 0.0, 0.0, 10.0, 10.0 });
+        for (int i = 0; i < 4; i++) x[i, 0] = i;
+
+        int Leaves(double minImpurityDecrease)
+        {
+            var tree = new DecisionTreeRegression<double>(new DecisionTreeOptions
+            {
+                MaxDepth = 3, MinSamplesSplit = 2, SplitCriterion = criterion, MinImpurityDecrease = minImpurityDecrease, Seed = 1,
+            });
+            if (weighted) tree.TrainWithWeights(x, y, new Vector<double>(new[] { 1.0, 1.0, 1.0, 1.0 }));
+            else tree.Train(x, y);
+            return tree.CountLeaves();
+        }
+
+        // The one useful split lowers the variance by 25. It is kept under a small threshold and refused under
+        // one no split can meet.
+        Assert.True(Leaves(0.0) >= 2);
+        Assert.True(Leaves(1.0) >= 2);
+        Assert.Equal(1, Leaves(1e9));
+    }
+
+    [Fact]
+    public void Regression_tree_counts_missing_values_on_the_side_they_are_routed_to()
+    {
+        var x = new Matrix<double>(5, 1);
+        x[0, 0] = double.NaN;
+        for (int i = 1; i < 5; i++) x[i, 0] = i - 1;
+        var y = new Vector<double>(new[] { 0.0, 0.0, 10.0, 10.0, 10.0 });
+        var tree = new DecisionTreeRegression<double>(new DecisionTreeOptions { MaxDepth = 1, MinSamplesSplit = 2, MinSamplesLeaf = 2, Seed = 1 });
+
+        tree.Train(x, y);
+
+        // A missing value goes right. Counted on the left, it made the split at 1 look like two rows against
+        // three when the rows actually sent left were one. Every leaf must hold at least MinSamplesLeaf rows:
+        // each predicted value is shared by at least two training rows.
+        var predictions = tree.Predict(x).ToArray();
+        foreach (var group in predictions.GroupBy(value => value))
+        {
+            Assert.True(group.Count() >= 2, $"A leaf predicting {group.Key} holds {group.Count()} training row(s).");
+        }
     }
 
     [Fact]

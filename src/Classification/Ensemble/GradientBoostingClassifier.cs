@@ -157,6 +157,12 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             throw new ArgumentException("Number of samples in X must match length of y.");
         }
 
+        if (x.Rows == 0)
+        {
+            // Refused before any fitted state changes: with no rows there is no class to learn.
+            throw new ArgumentException("Training data must contain at least one sample.", nameof(x));
+        }
+
         var classLabels = ExtractClassLabels(y);
         if (Options.Loss == GradientBoostingLoss.Exponential && classLabels.Length > 2)
         {

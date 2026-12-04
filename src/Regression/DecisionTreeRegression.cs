@@ -403,7 +403,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// <param name="weights">The sample weights vector.</param>
     /// <param name="featureIndices">The indices of features to consider for splitting.</param>
     /// <returns>A tuple containing the index of the best feature and the best threshold value.</returns>
-    private (int featureIndex, T threshold) FindBestSplitWithWeights(Matrix<T> x, Vector<T> y, Vector<T> weights, IEnumerable<int> featureIndices)
+    private (int featureIndex, T threshold, T score, T nodeWeight) FindBestSplitWithWeights(Matrix<T> x, Vector<T> y, Vector<T> weights, IEnumerable<int> featureIndices)
     {
         int n = y.Length;
         var engine = AiDotNetEngine.Current;
@@ -463,12 +463,12 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
 
         if (candidateFeatures.Count == 0)
         {
-            return (-1, NumOps.Zero);
+            return (-1, NumOps.Zero, NumOps.Zero, totW);
         }
 
         // The first feature with the largest score wins (strictly-greater sweep order).
         int best = RegressionEngineOps.ArgMaxFirst(candidateScores);
-        return (candidateFeatures[best], candidateThresholds[best]);
+        return (candidateFeatures[best], candidateThresholds[best], candidateScores[best], totW);
     }
 
     /// <summary>
@@ -517,6 +517,41 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// <param name="y">The target vector for samples in this node.</param>
     /// <param name="weights">The sample weights vector for samples in this node.</param>
     /// <param name="depth">The current depth in the tree.</param>
+    // The size of the training set the current fit started from, by the builder that is not index-based: the total
+    // sample weight (weighted fit) and the row count (non-variance criteria). Set at the root of each fit.
+    private double _trainingWeight;
+    private int _trainingRows;
+
+    // Var(parent) - (n_L Var(left) + n_R Var(right)) / n, for a split given as two index lists.
+    private static double VarianceDecrease(double[] y, List<int> left, List<int> right)
+    {
+        static (double Sum, double SumSquares) Moments(double[] values, List<int> indices)
+        {
+            double sum = 0.0, squares = 0.0;
+            foreach (int index in indices)
+            {
+                sum += values[index];
+                squares += values[index] * values[index];
+            }
+
+            return (sum, squares);
+        }
+
+        int n = left.Count + right.Count;
+        if (left.Count == 0 || right.Count == 0)
+        {
+            return 0.0;
+        }
+
+        var (leftSum, leftSquares) = Moments(y, left);
+        var (rightSum, rightSquares) = Moments(y, right);
+        double total = leftSum + rightSum;
+        double parent = (leftSquares + rightSquares) / n - total / n * (total / n);
+        double leftVariance = leftSquares / left.Count - leftSum / left.Count * (leftSum / left.Count);
+        double rightVariance = rightSquares / right.Count - rightSum / right.Count * (rightSum / right.Count);
+        return parent - ((double)left.Count / n * leftVariance + (double)right.Count / n * rightVariance);
+    }
+
     private void BuildTreeWithWeights(DecisionTreeNode<T> node, Matrix<T> x, Vector<T> y, Vector<T> weights, int depth)
     {
         if (depth >= Options.MaxDepth || x.Rows < Options.MinSamplesSplit)
@@ -531,7 +566,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         var featureIndices = Enumerable.Range(0, x.Columns).OrderBy(_ => _random.Next()).Take(featuresToConsider);
 
         // Find the best split
-        var (featureIndex, threshold) = FindBestSplitWithWeights(x, y, weights, featureIndices);
+        var (featureIndex, threshold, score, nodeWeight) = FindBestSplitWithWeights(x, y, weights, featureIndices);
 
         if (featureIndex == -1)
         {
@@ -539,6 +574,20 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
             node.IsLeaf = true;
             node.Prediction = CalculateWeightedLeafValue(y, weights);
             return;
+        }
+
+        // The same gate the unweighted builder applies. The score is the node's weight times its drop in weighted
+        // variance, so over the training weight it is the decrease weighted by the node's share of the data.
+        if (_options.MinImpurityDecrease > 0.0)
+        {
+            if (depth == 0) _trainingWeight = NumOps.ToDouble(nodeWeight);
+            double weightedDecrease = _trainingWeight > 0.0 ? NumOps.ToDouble(score) / _trainingWeight : 0.0;
+            if (weightedDecrease < _options.MinImpurityDecrease)
+            {
+                node.IsLeaf = true;
+                node.Prediction = CalculateWeightedLeafValue(y, weights);
+                return;
+            }
         }
 
         // Split the data
@@ -661,6 +710,22 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         }
 
         var (bestLeft, bestRight) = PartitionStrictlyBelow(x.GetColumn(bestFeatureIndex), bestSplitValue);
+
+        // The same gate the variance-reduction builder applies, for every other split criterion: the drop in
+        // variance of the chosen split, weighted by the share of the training rows that reach this node.
+        if (_options.MinImpurityDecrease > 0.0)
+        {
+            if (depth == 0) _trainingRows = x.Rows;
+            double decrease = VarianceDecrease(Tensor<T>.FromVector(y).Contiguous().Cast<double>().ToArray(), bestLeft, bestRight);
+            if (_trainingRows > 0 && (double)x.Rows / _trainingRows * decrease < _options.MinImpurityDecrease)
+            {
+                return new DecisionTreeNode<T>
+                {
+                    IsLeaf = true,
+                    Prediction = StatisticsHelper<T>.CalculateMean(y)
+                };
+            }
+        }
 
         var node = new DecisionTreeNode<T>
         {
@@ -971,6 +1036,10 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
                         bestThreshold = keys[k];
                     }
                 }
+                // A missing value is routed right when the tree is built and when it predicts, so it never joins the
+                // left side here (NaN sorts first; its target stays in the node totals, on the right).
+                if (double.IsNaN(keys[k])) continue;
+
                 double yi = yArr[ord[k]];
                 leftSumY += yi;
                 leftSumY2 += yi * yi;
