@@ -23117,6 +23117,25 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     throw new InvalidDataException(
                         $"Auxiliary layer '{item.TypeName}' was reconstructed outside LayerBase<{typeof(T).Name}>.");
                 DeserializeAdditionalLayer(layer, item);
+
+                // Prefer restoring into the constructor-created layer when the full layer persistence
+                // contract accepts it, as the canonical Layers restore does. A lazy layer saved after its
+                // first forward differs from a fresh one only in its resolved shapes, and replacing it
+                // detached every other holder of the old instance: a helper object that runs the layers
+                // (a score-estimator network) kept the untrained constructor layers while the group
+                // serialized the restored ones, and a field aliasing the same layer as a collection
+                // ended up pointing at a second copy.
+                if (i < current.Count
+                    && current[i] is LayerBase<T> constructed
+                    && layer is LayerBase<T> restored
+                    && constructed.GetType() == restored.GetType()
+                    && !IsProtectedCloneSourceLayer(constructed)
+                    && TryRestoreLayerStateForClone(restored, constructed))
+                {
+                    restored.Dispose();
+                    layer = constructed;
+                }
+
                 replacements.Add(layer);
             }
             if (savedPartitionSizes is not null)
