@@ -516,7 +516,7 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
     {
         ThrowIfDisposed();
         ModelPersistenceGuard.EnforceBeforeSerialize();
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, SerializeInternalUnchecked());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
     }
 
     /// <summary>
@@ -552,9 +552,9 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
     {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
-        modelData = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, modelData);
         ThrowIfDisposed();
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         DeserializeInternalUnchecked(modelData);
     }
 
@@ -782,12 +782,12 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
         // clone path (closes the subclass-override bypass surface).
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] serialized = AiDotNet.Models.ModelStateEnvelope.Append(
+            byte[] serialized = AiDotNet.Models.ModelStateEnvelope.AppendOwned(
                 DeclaredState, SerializeInternalUnchecked());
             var copy = CreateNewInstance();
             if (copy is CausalModelBase<T> copyBase)
             {
-                byte[] inner = AiDotNet.Models.ModelStateEnvelope.Extract(
+                byte[] inner = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(
                     copyBase.DeclaredState, serialized);
                 copyBase.DeserializeInternalUnchecked(inner);
                 if (IsFitted)

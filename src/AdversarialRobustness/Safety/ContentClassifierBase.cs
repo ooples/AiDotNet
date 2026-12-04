@@ -145,7 +145,7 @@ public abstract partial class ContentClassifierBase<T> : IContentClassifier<T>, 
     /// Concrete classifiers receive their public override from <c>ModelStateGenerator</c>.
     /// </summary>
     protected byte[] SerializeGeneratedModelState()
-        => AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, Array.Empty<byte>());
+        => AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, Array.Empty<byte>());
 
     /// <summary>
     /// Restores a concrete classifier entirely from its generated state declarations.
@@ -153,7 +153,7 @@ public abstract partial class ContentClassifierBase<T> : IContentClassifier<T>, 
     protected void DeserializeGeneratedModelState(byte[] data)
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
-        _ = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, data);
+        _ = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
     }
 
     /// <inheritdoc/>

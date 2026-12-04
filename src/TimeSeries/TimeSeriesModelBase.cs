@@ -1341,7 +1341,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // Let derived classes serialize their specific data
         SerializeCore(writer);
 
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, ms.ToArray());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, ms.ToArray());
     }
 
     /// <summary>
@@ -1380,8 +1380,8 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         byte[] envelopedData = data;
-        data = AiDotNet.Models.ModelStateEnvelope.ExtractBeforeParameters(DeclaredState, data);
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedBeforeParameters(DeclaredState, data);
         if (data == null)
         {
             throw new ArgumentNullException(nameof(data), "Serialized data cannot be null.");
@@ -1526,7 +1526,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
             // phase (for example double[] working weights in a float model). Restore those exact
             // values after the public flat vector so cloning and persistence remain bit-identical
             // without any per-model serialization override.
-            _ = AiDotNet.Models.ModelStateEnvelope.ExtractAfterParameters(
+            _ = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedAfterParameters(
                 DeclaredState, envelopedData);
         }
         catch (Exception ex)
@@ -1679,8 +1679,8 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <remarks>
     /// VIRTUAL, NOT ABSTRACT, AND EMPTY BY DEFAULT. Declared state already round-trips without this
     /// method: <see cref="Serialize"/> ends with
-    /// <c>ModelStateEnvelope.Append(DeclaredState, ...)</c> and <see cref="Deserialize"/> begins with
-    /// <c>ModelStateEnvelope.Extract(DeclaredState, ...)</c>, so every member the model declares --
+    /// <c>ModelStateEnvelope.AppendOwned(DeclaredState, ...)</c> and <see cref="Deserialize"/> begins with
+    /// <c>ModelStateEnvelope.ExtractOwned(DeclaredState, ...)</c>, so every member the model declares --
     /// by hand in <c>RegisterState</c> or via the generated <c>RegisterGeneratedState</c> -- is
     /// written and read by the base.
     /// <para>
@@ -1725,7 +1725,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// </remarks>
     /// <remarks>
     /// Virtual and empty by default, for the reason given on <see cref="SerializeCore"/>: declared
-    /// state is restored by <c>ModelStateEnvelope.Extract(DeclaredState, ...)</c> before this runs,
+    /// state is restored by <c>ModelStateEnvelope.ExtractOwned(DeclaredState, ...)</c> before this runs,
     /// so a model that declares its members needs no body here at all. Override only for state that
     /// cannot be declared, and keep it in exact lockstep with <see cref="SerializeCore"/>.
     /// </remarks>

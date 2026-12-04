@@ -711,6 +711,42 @@ public partial class ModelPersistenceGuardTests : IDisposable
         });
     }
 
+    /// <summary>
+    /// The state envelope is public. Called directly it is a save and a load like any other: it is counted, and it
+    /// is refused once the trial is spent, before any state is written or replaced.
+    /// </summary>
+    [Fact(Timeout = 60000)]
+    public async Task StateEnvelope_CalledDirectly_IsCountedAndRefusedWhenTheTrialIsSpent()
+    {
+        await Task.Yield();
+        ClearAllLicenseSources();
+
+        int value = 3;
+        var state = new AiDotNet.Models.ModelStateRegistry<double>();
+        state.DeclareInt32("probe", () => value, restored => value = restored);
+
+        WithIsolatedTrial(() =>
+        {
+            byte[] saved = AiDotNet.Models.ModelStateEnvelope.Append(state, new byte[] { 1 });
+            Assert.Equal(1, new TrialStateManager(_trialFilePath).GetStatus().OperationsUsed);
+
+            value = 7;
+            AiDotNet.Models.ModelStateEnvelope.Extract(state, saved);
+            Assert.Equal(2, new TrialStateManager(_trialFilePath).GetStatus().OperationsUsed);
+            Assert.Equal(3, value);
+
+            int limit = new TrialStateManager(_trialFilePath).GetStatus().OperationsUsed;
+            for (int i = limit; i < 10; i++) AiDotNet.Models.ModelStateEnvelope.Append(state, new byte[] { 1 });
+
+            Assert.Throws<LicenseRequiredException>(() => AiDotNet.Models.ModelStateEnvelope.Append(state, new byte[] { 1 }));
+
+            // A refused load changes nothing.
+            value = 7;
+            Assert.Throws<LicenseRequiredException>(() => AiDotNet.Models.ModelStateEnvelope.Extract(state, saved));
+            Assert.Equal(7, value);
+        });
+    }
+
     [Fact(Timeout = 60000)]
     public async Task NeuralNetwork_DeepCopy_DoesNotCountTrialOperation()
     {

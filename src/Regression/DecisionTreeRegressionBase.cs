@@ -408,7 +408,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
         {
             writer.Write(Convert.ToDouble(importance));
         }
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, ms.ToArray());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, ms.ToArray());
     }
 
     /// <summary>
@@ -451,8 +451,8 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
-        modelData = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, modelData);
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         using var ms = new MemoryStream(modelData);
         using var reader = new BinaryReader(ms);
         // Deserialize options

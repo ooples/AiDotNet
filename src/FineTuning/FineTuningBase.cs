@@ -146,7 +146,7 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IFineTuning<T
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
         var json = JsonConvert.SerializeObject(Options, Formatting.None);
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, Encoding.UTF8.GetBytes(json));
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, Encoding.UTF8.GetBytes(json));
     }
 
     /// <inheritdoc/>
@@ -154,8 +154,8 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IFineTuning<T
     {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
-        data = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, data);
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
         if (data == null)
         {
             throw new ArgumentNullException(nameof(data));
