@@ -37,11 +37,6 @@ public partial class YamlModelConfig
     public YamlTimeSeriesModelSection? TimeSeriesModel { get; set; }
 
     /// <summary>
-    /// Model quantization configuration for compressing models with lower precision.
-    /// </summary>
-    public QuantizationConfig? Quantization { get; set; }
-
-    /// <summary>
     /// Model compression configuration for reducing model size.
     /// </summary>
     public CompressionConfig? Compression { get; set; }

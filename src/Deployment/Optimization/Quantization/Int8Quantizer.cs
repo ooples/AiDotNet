@@ -17,6 +17,22 @@ namespace AiDotNet.Deployment.Optimization.Quantization;
 /// </remarks>
 public class Int8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
+    private readonly QuantizationConfiguration _config;
+
+    /// <summary>
+    /// Creates the quantizer. <paramref name="config"/> is optional: when omitted, industry-standard Int8 defaults
+    /// are used. The mode is always Int8 for this quantizer.
+    /// </summary>
+    /// <param name="config">Optional configuration (calibration, granularity, quantization-aware training).</param>
+    public Int8Quantizer(QuantizationConfiguration? config = null)
+    {
+        _config = config ?? new QuantizationConfiguration();
+        _config.Mode = QuantizationMode.Int8;
+    }
+
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
+
     private readonly Dictionary<string, double> _scaleFactors = new();
     private readonly Dictionary<string, int> _zeroPoints = new();
     private bool _isCalibrated = false;

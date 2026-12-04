@@ -22,6 +22,14 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 /// <item><description>For each column: quantize, compute error, update remaining columns to compensate</description></item>
 /// </list>
 ///
+/// <para><b>Implementation:</b> the shared block coder applies the paper's lazy batch updates (blocks of 128 columns,
+/// one matrix product per block for the remaining columns) and the Cholesky reformulation (upper Cholesky factor of
+/// H^-1 after damping by <c>GPTQDampingFactor</c> times the mean Hessian diagonal). Group scales are computed from the
+/// error-updated weights when a group's first column is reached and are rounded to fp16 precision. The calibration
+/// statistics collected for a whole model are per-parameter magnitudes, not per-layer input matrices, so this class
+/// uses a diagonal Hessian built from them (which orders columns for act-order and groups but propagates no error
+/// between columns).</para>
+///
 /// <para><b>Key Features:</b></para>
 /// <list type="bullet">
 /// <item><description>Achieves near-lossless 4-bit quantization</description></item>
@@ -31,14 +39,13 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Strategies;
 /// </list>
 ///
 /// <para><b>Reference:</b> Frantar et al., "GPTQ: Accurate Post-Training Quantization for
-/// Generative Pre-trained Transformers" (2023)</para>
+/// Generative Pre-trained Transformers", arXiv:2210.17323 (2022)</para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used in the model</typeparam>
 /// <typeparam name="TInput">The input type for the model</typeparam>
 /// <typeparam name="TOutput">The output type for the model</typeparam>
 public class GPTQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
     private readonly QuantizationConfiguration _config;
     private readonly Dictionary<string, HessianInfo> _hessianCache = new();
@@ -52,6 +59,9 @@ public class GPTQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 
     /// <inheritdoc/>
     public int BitWidth => _config.EffectiveBitWidth;
+
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
 
     /// <summary>
     /// Gets whether the quantizer has been calibrated.
@@ -141,167 +151,65 @@ public class GPTQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// <summary>
     /// Quantizes parameters using the GPTQ algorithm with Hessian-based error compensation.
     /// </summary>
+    /// <remarks>
+    /// The flat parameter vector is treated as one row of columns with a diagonal Hessian (see the class remarks);
+    /// groups of <see cref="QuantizationConfiguration.GroupSize"/> columns share a scale and zero point.
+    /// </remarks>
     private Vector<T> QuantizeWithGPTQ(Vector<T> parameters, QuantizationConfiguration config)
     {
         int n = parameters.Length;
-        int groupSize = config.Granularity == QuantizationGranularity.PerGroup ? config.GroupSize : n;
-        int numGroups = (n + groupSize - 1) / groupSize;
-        int bitWidth = config.EffectiveBitWidth;
+        if (n == 0) return parameters;
 
-        // Compute quantization range
-        double qMin = config.UseSymmetricQuantization ? -(1 << (bitWidth - 1)) : 0;
-        double qMax = config.UseSymmetricQuantization ? (1 << (bitWidth - 1)) - 1 : (1 << bitWidth) - 1;
-
-        var result = new T[n];
-        var weights = new double[n];
-
-        // Convert to double for computation
-        for (int i = 0; i < n; i++)
+        var weights = TransformQuantizationHelper.ToDoubles(parameters);
+        var options = new GptqCoderOptions
         {
-            weights[i] = Convert.ToDouble(parameters[i]);
+            Bits = config.EffectiveBitWidth,
+            GroupSize = config.Granularity == QuantizationGranularity.PerGroup ? config.GroupSize : 0,
+            Symmetric = config.UseSymmetricQuantization,
+            ActOrder = config.GPTQActOrder,
+            DampPercent = config.GPTQDampingFactor,
+            BlockSize = GptqBlockCoder.DefaultBlockSize,
+            // The diagonal statistic is not tied to a real input column, so it must not zero weights.
+            ZeroDeadColumns = false
+        };
+
+        var codes = GptqBlockCoder.Quantize(weights, 1, n, null, BuildDiagonalHessian(n), options);
+
+        _scaleFactors.Clear();
+        _zeroPoints.Clear();
+        for (int g = 0; g < codes.GroupCount; g++)
+        {
+            _scaleFactors[$"group_{g}"] = codes.Scales[g];
+            _zeroPoints[$"group_{g}"] = (int)codes.Zeros[g];
         }
 
-        // Get column processing order (ActOrder optimization)
-        // Cache ActOrder flag to avoid repeated property access in hot loop
-        bool useActOrder = config.GPTQActOrder;
-        int[] order = GetProcessingOrder(weights, n, useActOrder);
+        _scaleFactors["global"] = codes.Scales.Average();
+        _zeroPoints["global"] = 0;
 
-        // Process each group
-        for (int g = 0; g < numGroups; g++)
-        {
-            int groupStart = g * groupSize;
-            int groupEnd = Math.Min(groupStart + groupSize, n);
-            int actualGroupSize = groupEnd - groupStart;
-
-            // Compute scale and zero point for this group
-            double groupMin = double.MaxValue;
-            double groupMax = double.MinValue;
-
-            for (int i = groupStart; i < groupEnd; i++)
-            {
-                int idx = order[i];
-                if (idx < n)
-                {
-                    groupMin = Math.Min(groupMin, weights[idx]);
-                    groupMax = Math.Max(groupMax, weights[idx]);
-                }
-            }
-
-            double scale;
-            int zeroPoint;
-
-            if (config.UseSymmetricQuantization)
-            {
-                double absMax = Math.Max(Math.Abs(groupMin), Math.Abs(groupMax));
-                scale = absMax / ((1 << (bitWidth - 1)) - 1);
-                scale = Math.Max(scale, config.MinScaleFactor);
-                zeroPoint = 0;
-            }
-            else
-            {
-                scale = (groupMax - groupMin) / ((1 << bitWidth) - 1);
-                scale = Math.Max(scale, config.MinScaleFactor);
-                zeroPoint = (int)Math.Round(-groupMin / scale);
-            }
-
-            _scaleFactors[$"group_{g}"] = scale;
-            _zeroPoints[$"group_{g}"] = zeroPoint;
-
-            // Get Hessian diagonal for this group (approximation for cross-element computation)
-            double[] hessianDiag = GetHessianDiagonal(groupStart, actualGroupSize);
-
-            // Process columns in order with error compensation
-            for (int i = groupStart; i < groupEnd; i++)
-            {
-                int idx = order[i];
-                if (idx >= n) continue;
-
-                double w = weights[idx];
-
-                // Quantize
-                double quantized = Math.Round(w / scale) + zeroPoint;
-                quantized = MathHelper.Clamp(quantized, qMin, qMax);
-
-                // Dequantize
-                double dequantized = (quantized - zeroPoint) * scale;
-
-                // Compute quantization error
-                double error = w - dequantized;
-
-                // Error compensation using Hessian (simplified OBS update)
-                // Update remaining weights in this group to compensate
-                if (Math.Abs(error) > 1e-10)
-                {
-                    // When ActOrder is enabled, idx may differ from i, so use idx for Hessian lookup
-                    double hDiag = useActOrder
-                        ? GetHessianDiagonalValue(idx)
-                        : hessianDiag[i - groupStart];
-
-                    if (hDiag > config.GPTQDampingFactor)
-                    {
-                        for (int j = i + 1; j < groupEnd; j++)
-                        {
-                            int jIdx = order[j];
-                            if (jIdx < n)
-                            {
-                                double hCross = GetHessianCrossElement(idx, jIdx, hessianDiag);
-                                weights[jIdx] -= error * hCross / (hDiag + config.GPTQDampingFactor);
-                            }
-                        }
-                    }
-                }
-
-                result[idx] = NumOps.FromDouble(dequantized);
-            }
-        }
-
-        // Store global scale (average)
-        if (_scaleFactors.Count > 0)
-        {
-            _scaleFactors["global"] = _scaleFactors.Values.Average();
-            _zeroPoints["global"] = 0;
-        }
-
-        return new Vector<T>(result);
+        return TransformQuantizationHelper.FromPadded<T>(codes.Dequantized, n);
     }
 
     /// <summary>
-    /// Gets the processing order for columns based on activation importance (ActOrder optimization).
+    /// Diagonal Hessian of length <paramref name="n"/> from the calibration cache. Entries without a statistic get the
+    /// mean of the available ones (or 1 when none are available).
     /// </summary>
-    private int[] GetProcessingOrder(double[] weights, int n, bool useActOrder)
+    private double[] BuildDiagonalHessian(int n)
     {
-        int[] order = new int[n];
-
-        if (useActOrder && _activationStats?.GlobalActivationMagnitudes != null &&
-            _activationStats.GlobalActivationMagnitudes.Length > 0)
+        var diag = new double[n];
+        double[]? cached = _hessianCache.TryGetValue("global", out var info) ? info.Diagonal : null;
+        int available = cached is null ? 0 : Math.Min(cached.Length, n);
+        double fill = 1.0;
+        if (cached is not null && available > 0)
         {
-            // Compute activation importance scores from calibration statistics
-            var importance = new (int index, double score)[n];
-            var magnitudes = _activationStats.GlobalActivationMagnitudes;
-
-            for (int i = 0; i < n; i++)
-            {
-                double score = i < magnitudes.Length ? magnitudes[i] : 0;
-                importance[i] = (i, score);
-            }
-
-            // Sort by importance (descending) - process most important first
-            var sorted = importance.OrderByDescending(x => x.score).ToArray();
-            for (int i = 0; i < n; i++)
-            {
-                order[i] = sorted[i].index;
-            }
-        }
-        else
-        {
-            // Default order
-            for (int i = 0; i < n; i++)
-            {
-                order[i] = i;
-            }
+            Array.Copy(cached, diag, available);
+            double mean = 0;
+            for (int i = 0; i < available; i++) mean += cached[i];
+            mean /= available;
+            if (mean > 0) fill = mean;
         }
 
-        return order;
+        for (int i = available; i < n; i++) diag[i] = fill;
+        return diag;
     }
 
     /// <summary>
@@ -314,14 +222,11 @@ public class GPTQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         var activations = _activationStats.GlobalMaxAbsActivations;
         int n = activations.Length;
 
-        // Compute diagonal of H = 2 * X^T * X using max absolute activations
-        // This is a diagonal approximation that works well in practice
+        // Diagonal of H = 2 * X^T * X approximated with max absolute activations; damping is added by the coder.
         var hessianDiag = new double[n];
-
         for (int i = 0; i < n; i++)
         {
-            // H_ii ≈ 2 * activation² + damping
-            hessianDiag[i] = 2.0 * activations[i] * activations[i] + _config.GPTQDampingFactor;
+            hessianDiag[i] = 2.0 * activations[i] * activations[i];
         }
 
         _hessianCache["global"] = new HessianInfo
@@ -336,96 +241,20 @@ public class GPTQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// </summary>
     private void ComputeHessianFromParameters(Vector<T> parameters)
     {
-        int n = parameters.Length;
-        var hessianDiag = new double[n];
+        var values = TransformQuantizationHelper.ToDoubles(parameters);
+        var hessianDiag = new double[values.Length];
 
         // Simple approximation: use squared magnitudes
-        for (int i = 0; i < n; i++)
+        for (int i = 0; i < values.Length; i++)
         {
-            double val = Convert.ToDouble(parameters[i]);
-            hessianDiag[i] = 2.0 * val * val + _config.GPTQDampingFactor;
+            hessianDiag[i] = 2.0 * values[i] * values[i];
         }
 
         _hessianCache["global"] = new HessianInfo
         {
             Diagonal = hessianDiag,
-            Size = n
+            Size = values.Length
         };
-    }
-
-    /// <summary>
-    /// Gets the Hessian diagonal for a specific range.
-    /// </summary>
-    private double[] GetHessianDiagonal(int start, int size)
-    {
-        var diag = new double[size];
-
-        if (_hessianCache.TryGetValue("global", out var info) && info.Diagonal != null)
-        {
-            for (int i = 0; i < size; i++)
-            {
-                int idx = start + i;
-                diag[i] = idx < info.Diagonal.Length
-                    ? info.Diagonal[idx]
-                    : _config.GPTQDampingFactor;
-            }
-        }
-        else
-        {
-            // Default: identity diagonal
-            for (int i = 0; i < size; i++)
-            {
-                diag[i] = 1.0 + _config.GPTQDampingFactor;
-            }
-        }
-
-        return diag;
-    }
-
-    /// <summary>
-    /// Gets the Hessian diagonal value for a single global index.
-    /// Used when ActOrder is enabled and indices are reordered.
-    /// </summary>
-    /// <param name="globalIndex">Global parameter index</param>
-    /// <returns>Hessian diagonal value at the given index</returns>
-    private double GetHessianDiagonalValue(int globalIndex)
-    {
-        if (_hessianCache.TryGetValue("global", out var info) && info.Diagonal != null)
-        {
-            return globalIndex < info.Diagonal.Length
-                ? info.Diagonal[globalIndex]
-                : _config.GPTQDampingFactor;
-        }
-        return 1.0 + _config.GPTQDampingFactor;
-    }
-
-    /// <summary>
-    /// Gets Hessian cross-element (off-diagonal) approximation.
-    /// </summary>
-    /// <param name="i">Global parameter index i</param>
-    /// <param name="j">Global parameter index j</param>
-    /// <param name="hessianDiag">Hessian diagonal for the local group</param>
-    /// <returns>Approximated off-diagonal H^-1 element</returns>
-    private double GetHessianCrossElement(int i, int j, double[] hessianDiag)
-    {
-        // Simplified: use geometric mean of diagonals for off-diagonal elements.
-        // This is an approximation; full GPTQ would use actual H^-1 elements from
-        // Cholesky decomposition. The 0.1 factor dampens cross-correlations.
-
-        // Map global indices to local indices within the hessianDiag array
-        if (hessianDiag.Length == 0) return _config.GPTQDampingFactor;
-
-        int iLocal = i % hessianDiag.Length;
-        int jLocal = j % hessianDiag.Length;
-
-        // Both indices are guaranteed to be in range after modulo
-        if (iLocal >= 0 && jLocal >= 0)
-        {
-            return Math.Sqrt(hessianDiag[iLocal] * hessianDiag[jLocal]) * 0.1;
-        }
-
-        // Fallback for out-of-range indices: use damping factor
-        return _config.GPTQDampingFactor;
     }
 
     /// <summary>

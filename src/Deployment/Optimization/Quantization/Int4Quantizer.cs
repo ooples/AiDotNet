@@ -23,6 +23,22 @@ namespace AiDotNet.Deployment.Optimization.Quantization;
 /// </remarks>
 public class Int4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
+    private readonly QuantizationConfiguration _config;
+
+    /// <summary>
+    /// Creates the quantizer. <paramref name="config"/> is optional: when omitted, industry-standard Int4 defaults
+    /// are used. The mode is always Int4 for this quantizer.
+    /// </summary>
+    /// <param name="config">Optional configuration (calibration, granularity, quantization-aware training).</param>
+    public Int4Quantizer(QuantizationConfiguration? config = null)
+    {
+        _config = config ?? new QuantizationConfiguration();
+        _config.Mode = QuantizationMode.Int4;
+    }
+
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
+
     private readonly Dictionary<string, double> _scaleFactors = new();
     private readonly Dictionary<string, int> _zeroPoints = new();
     private bool _isCalibrated = false;

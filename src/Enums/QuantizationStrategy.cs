@@ -142,5 +142,52 @@ public enum QuantizationStrategy
     /// <para><b>For Beginners:</b> The simplest approach - just look at the smallest and largest
     /// values and divide the range evenly. Fast but not optimal.</para>
     /// </remarks>
-    MinMax
+    MinMax,
+
+    /// <summary>
+    /// OSTQuant - learnable orthogonal and scaling transforms that improve how fully the quantization grid is used,
+    /// calibrated with a KL-Top loss.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Weights are first rotated (an orthogonal transform that keeps their energy) and
+    /// rescaled per channel so that their values fill the available integer levels more evenly. The rotation and scales
+    /// are learned on the weights, and the final choice is made by comparing the quantized model's outputs with the
+    /// full-precision model's outputs on calibration data, looking only at the full-precision model's top-k logits
+    /// (the KL-Top loss).</para>
+    /// <para><b>Key Innovation:</b> Joint orthogonal (Cayley-retracted) and diagonal scaling transforms, plus a
+    /// KL divergence restricted to the teacher's top-k logits for calibration.</para>
+    /// <para><b>Reference:</b> Hu et al., "OSTQuant: Refining Large Language Model Quantization with Orthogonal and
+    /// Scaling Transformations for Better Distribution Fitting" (ICLR 2025, arXiv:2501.13987)</para>
+    /// </remarks>
+    OSTQuant,
+
+    /// <summary>
+    /// FlatQuant - learnable Kronecker-decomposed affine transforms with per-channel scaling and clipping that flatten
+    /// weight distributions before quantization.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Instead of one big transform per block of weights, FlatQuant learns two small
+    /// matrices whose Kronecker product forms the transform (P = P1 kron P2). This is cheap to store and apply, and it
+    /// is trained to make the transformed weights "flat" (no single value much larger than the rest), so a uniform
+    /// integer grid fits them well. Per-channel scaling and clipping thresholds are also calibrated.</para>
+    /// <para><b>Reference:</b> Sun et al., "FlatQuant: Flatness Matters for LLM Quantization"
+    /// (ICML 2025, arXiv:2410.09426)</para>
+    /// </remarks>
+    FlatQuant,
+
+    /// <summary>
+    /// QTIP - incoherence processing followed by trellis-coded quantization with a bitshift trellis and Viterbi
+    /// decoding.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Weights are first mixed with a randomized Hadamard transform so they look roughly
+    /// Gaussian. Each group of weights is then encoded as a walk through a "trellis": every step shifts a few new bits
+    /// into a small state register, and each state maps to a reconstruction value. The Viterbi algorithm finds the
+    /// walk with the lowest squared error, so the code can use many more distinct values than plain integer rounding at
+    /// the same number of bits per weight.</para>
+    /// <para><b>Bit width:</b> Uses 1-4 bits per weight (the configured bit width is clamped to this range).</para>
+    /// <para><b>Reference:</b> Tseng et al., "QTIP: Quantization with Trellises and Incoherence Processing"
+    /// (NeurIPS 2024, arXiv:2406.11235)</para>
+    /// </remarks>
+    QTIPTrellis
 }

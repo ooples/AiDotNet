@@ -85,6 +85,14 @@ public static class LayerCloning
 
         var clone = Reconstruct(source, constructionSeed);
 
+        // Post-construction configuration that changes the parameter layout must be on the clone before the
+        // tensors are installed, or the clone is one weight short of the original.
+        if (source is AiDotNet.NeuralNetworks.Attention.IAttentionSinkFreeGatedLayer gatedSource
+            && clone is AiDotNet.NeuralNetworks.Attention.IAttentionSinkFreeGatedLayer gatedClone)
+        {
+            gatedClone.UseAttentionSinkFreeSigmoidGate = gatedSource.UseAttentionSinkFreeSigmoidGate;
+        }
+
         // A shared stream must restart from the same deterministic seed. The default derives a
         // different, reproducible stream so two independently-trained clones do not receive the
         // same stochastic masks forever. An unseeded source remains intentionally unseeded.

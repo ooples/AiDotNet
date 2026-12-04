@@ -60,10 +60,11 @@ public sealed class DistillationLossComponentsTests
             sums[DistillationComponentSlots.TeacherEntropy] += ent;
             sums[DistillationComponentSlots.Top1Agreement] += agree;
             sums[DistillationComponentSlots.Rows] += 1;
-            if (labeled)
+            // An ignored row (label < 0) carries no hard-label term, so it is not a labeled row.
+            if (labeled && idx is not null && idx[r] >= 0)
             {
                 sums[DistillationComponentSlots.LabeledRows] += 1;
-                if (idx![r] >= 0) sums[DistillationComponentSlots.HardCrossEntropy] += -(s[o + idx[r]] - maxS - Math.Log(z1));
+                sums[DistillationComponentSlots.HardCrossEntropy] += -(s[o + idx[r]] - maxS - Math.Log(z1));
             }
         }
         return sums;
@@ -102,10 +103,11 @@ public sealed class DistillationLossComponentsTests
             sums[DistillationComponentSlots.TeacherEntropy] += ent;
             sums[DistillationComponentSlots.Top1Agreement] += s[o + best] == maxS ? 1 : 0;
             sums[DistillationComponentSlots.Rows] += 1;
-            if (labeled)
+            // An ignored row (label < 0) carries no hard-label term, so it is not a labeled row.
+            if (labeled && idx is not null && idx[r] >= 0)
             {
                 sums[DistillationComponentSlots.LabeledRows] += 1;
-                if (idx![r] >= 0) sums[DistillationComponentSlots.HardCrossEntropy] += -(s[o + idx[r]] - maxS - Math.Log(z1));
+                sums[DistillationComponentSlots.HardCrossEntropy] += -(s[o + idx[r]] - maxS - Math.Log(z1));
             }
         }
         return sums;

@@ -373,7 +373,10 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
                     // This explicitly passes savedParameters (pre-update state) to prevent double-stepping
                     // Works for ANY optimizer (SGD, Adam, RMSprop, etc.) because ApplyGradients
                     // handles optimizer-specific state (momentum, variance, etc.)
-                    var finalModel = gradientOptimizer.ApplyGradients(savedParameters, localGradients, localResult.BestSolution);
+                    // The local step's training forward advanced persistent buffers (e.g. an MoE routing bias); keep
+                    // them instead of rolling them back with the trainable weights.
+                    var restartParameters = CarryForwardNonTrainableState(savedParameters, localResult.BestSolution);
+                    var finalModel = gradientOptimizer.ApplyGradients(restartParameters, localGradients, localResult.BestSolution);
                     localResult.BestSolution = finalModel;
                 }
             }

@@ -54,6 +54,9 @@ public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// <inheritdoc/>
     public int BitWidth => _config.EffectiveBitWidth;
 
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
+
     /// <summary>
     /// Gets whether the quantizer has been calibrated.
     /// </summary>
@@ -256,7 +259,8 @@ public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         if (_activationStats.GlobalActivationMagnitudes != null &&
             _activationStats.GlobalActivationMagnitudes.Length > 0)
         {
-            _activationScales["global"] = _activationStats.GlobalActivationMagnitudes;
+            _activationScales["global"] = ActivationScaleFloor.Apply(
+                _activationStats.GlobalActivationMagnitudes, _config.ScaleFloorRatio);
             return;
         }
 
@@ -307,7 +311,7 @@ public class AWQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
                 }
             }
 
-            _activationScales["global"] = avgActivations;
+            _activationScales["global"] = ActivationScaleFloor.Apply(avgActivations, _config.ScaleFloorRatio);
         }
     }
 

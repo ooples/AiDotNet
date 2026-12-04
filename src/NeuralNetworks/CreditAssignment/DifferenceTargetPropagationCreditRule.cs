@@ -84,7 +84,7 @@ internal sealed class DifferenceTargetPropagationCreditRule<T> : CreditRuleBase<
                 throw new NotSupportedException(
                     "DifferenceTargetPropagation requires contiguous trainable layers (each layer's input must be the " +
                     "previous trainable layer's output); a shape-changing or frozen layer sits between trainable layers " +
-                    $"{j - 1} and {j}. Use CreditRule.LocalErrorSignal or CreditRule.DirectFeedbackAlignment for " +
+                    $"{j - 1} and {j}. Use LocalErrorSignalCreditRule or DirectFeedbackAlignmentCreditRule for " +
                     "non-contiguous stacks (e.g. attention separated by frozen blocks).");
             }
         }

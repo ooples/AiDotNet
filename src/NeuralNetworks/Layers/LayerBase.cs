@@ -3008,6 +3008,17 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </remarks>
     internal virtual string? CompiledTrainingGraphBreakReason => null;
 
+    /// <summary>
+    /// Why this layer's inference forward cannot be traced once and replayed, or null when it can.
+    /// </summary>
+    /// <remarks>
+    /// A compiled inference plan records tensor operations. A layer that derives part of its computation from the
+    /// input's VALUES on the host (for example hashed table indices computed from token ids) would replay the traced
+    /// input's host result for every later input of the same shape. A network collects this from every layer at any
+    /// depth, and a non-null reason keeps its predictions on the eager forward.
+    /// </remarks>
+    internal virtual string? CompiledInferenceGraphBreakReason => null;
+
     private static bool ShapeContainsSentinel(int[] shape)
     {
         for (int i = 0; i < shape.Length; i++)
@@ -5062,14 +5073,30 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         }
 
         var observer = LayerForwardObserver<T>.Current;
-        if (observer is null) return ForwardTraced(input);
+        var tap = ForwardTap;
+        if (observer is null)
+        {
+            if (tap is null) return ForwardTraced(input);
+            var tapped = ForwardTraced(input);
+            tap(input, tapped);
+            return tapped;
+        }
 
         observer.ValidateInput(this, input, InputPorts.Count > 0 ? InputPorts[0].Name : null);
 
         var output = ForwardTraced(input);
         observer.Record(this, input, output);
+        tap?.Invoke(input, output);
         return output;
     }
+
+    /// <summary>
+    /// Training-time hook called with (input, output) after each <see cref="Forward"/> call, or null. A training-only
+    /// objective that needs an activation of the network's own forward (for example multi-token prediction reading the
+    /// trunk's final hidden state) takes it from here, on the same tape, instead of running the layers a second time
+    /// (which would apply stateful updates such as batch-norm running statistics twice).
+    /// </summary>
+    internal Action<Tensor<T>, Tensor<T>>? ForwardTap { get; set; }
 
     internal bool RequiresForwardInputValidation
     {

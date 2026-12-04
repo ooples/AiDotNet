@@ -62,7 +62,7 @@ public sealed class FacadeOptimizationBlockerTests
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(new HistGradientBoostingRegression<double>())
             .ConfigureDataLoader(loader)
-            .ConfigureQuantization(new QuantizationConfig { Mode = QuantizationMode.Float16 })
+            .ConfigureQuantization(new AiDotNet.Deployment.Optimization.Quantization.Float16Quantizer<double, Matrix<double>, Vector<double>>())
             .BuildAsync();
 
         var predictions = result.Predict(x);   // must NOT throw "Model must be trained before making predictions"

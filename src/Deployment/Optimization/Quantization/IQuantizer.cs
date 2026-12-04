@@ -12,7 +12,7 @@ namespace AiDotNet.Deployment.Optimization.Quantization;
 /// <typeparam name="T">The numeric type used in the model</typeparam>
 /// <typeparam name="TInput">The input type for the model</typeparam>
 /// <typeparam name="TOutput">The output type for the model</typeparam>
-[AiDotNet.Configuration.YamlConfigurable("Quantizer")]
+[AiDotNet.Configuration.YamlConfigurable("Quantization")]
 public interface IQuantizer<T, TInput, TOutput>
 {
     /// <summary>
@@ -24,6 +24,13 @@ public interface IQuantizer<T, TInput, TOutput>
     /// Gets the target bit width for quantization.
     /// </summary>
     int BitWidth { get; }
+
+    /// <summary>
+    /// Gets the configuration this quantizer was constructed with (or its industry-standard defaults when none was
+    /// given). <see cref="AiDotNet.AiModelBuilder{T, TInput, TOutput}"/> reads calibration, quantization-aware training
+    /// and reporting settings from it, so a quantizer passed to <c>ConfigureQuantization</c> fully describes the run.
+    /// </summary>
+    QuantizationConfiguration Configuration { get; }
 
     /// <summary>
     /// Quantizes the model parameters using IFullModel architecture.

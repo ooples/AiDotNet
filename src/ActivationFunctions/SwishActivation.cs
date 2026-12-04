@@ -106,6 +106,10 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
     /// </remarks>
     public override T Derivative(T x)
     {
+        // At an infinite input the formula multiplies an infinity by a vanishing sigmoid term (inf * 0 = NaN);
+        // the derivative tends to the sigmoid itself there: 0 at negative infinity, 1 at positive infinity.
+        double xValue = NumOps.ToDouble(x);
+        if (double.IsInfinity(xValue)) return xValue > 0 ? NumOps.One : NumOps.Zero;
         T sigX = Sigmoid(x);
         return NumOps.Add(
             sigX,
@@ -147,8 +151,11 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
         var engine = Engine;
         var sigmoid = engine.Sigmoid(input);
         var oneMinusSigmoid = engine.TensorAddScalar(engine.TensorNegate(sigmoid), NumOps.One);
-        return engine.TensorAdd(
+        var derivative = engine.TensorAdd(
             sigmoid, engine.TensorMultiply(input, engine.TensorMultiply(sigmoid, oneMinusSigmoid)));
+        // At an infinite input the product is inf * (a vanishing or clamped sigmoid term), which is NaN or an
+        // infinity; the derivative tends to the sigmoid itself there, as in the scalar overload. NaN stays NaN.
+        return engine.TensorWhere(engine.TensorIsFinite(input), derivative, sigmoid);
     }
 
     /// <summary>

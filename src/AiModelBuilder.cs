@@ -210,8 +210,6 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
     /// </summary>
     private Interfaces.ICreditRule<T>? _creditRule;
 
-    /// <summary>Optional RNG seed for the credit rule's fixed feedback matrices (reproducibility).</summary>
-    private int? _creditRuleSeed;
 
     private IDataLoader<T>? _dataLoader;
 
@@ -336,7 +334,7 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
     private FederatedLearning.Fairness.IFairnessConstraint<T>? _federatedFairnessConstraint;
 
     // Deployment configuration fields
-    private QuantizationConfig? _quantizationConfig;
+    private Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>? _quantizer;
     private CompressionConfig? _compressionConfig;
     private CacheConfig? _cacheConfig;
     private VersioningConfig? _versioningConfig;
