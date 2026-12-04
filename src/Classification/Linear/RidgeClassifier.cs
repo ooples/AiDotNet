@@ -1,6 +1,7 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Parameters;
 
 namespace AiDotNet.Classification.Linear;
 
@@ -18,9 +19,12 @@ namespace AiDotNet.Classification.Linear;
 /// Ridge Classifier treats classification as a regression problem:
 ///
 /// How it works:
-/// 1. Convert class labels to numbers (-1 and +1 for binary)
+/// 1. Convert class labels to numbers (-1 and +1 for two classes; with more, one -1/+1 column per class)
 /// 2. Fit a ridge regression to these numbers
-/// 3. For prediction, output whichever class the regression is closest to
+/// 3. For prediction, output whichever class the regression scores highest
+///
+/// Any number of classes works: with more than two, each class gets its own set of weights ("one versus
+/// all"), all solved together, which is what scikit-learn's RidgeClassifier does.
 ///
 /// Why use Ridge Classifier:
 /// - Very fast training (closed-form solution)
@@ -62,7 +66,7 @@ namespace AiDotNet.Classification.Linear;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Ridge Regression: Biased Estimation for Nonorthogonal Problems", "https://doi.org/10.1080/00401706.1970.10488634")]
-public class RidgeClassifier<T> : LinearClassifierBase<T>
+public partial class RidgeClassifier<T> : LinearClassifierBase<T>
 {
     /// <summary>
     /// Initializes a new instance of the RidgeClassifier class.
@@ -90,12 +94,12 @@ public class RidgeClassifier<T> : LinearClassifierBase<T>
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(y);
 
-        // Validate binary classification
-        if (NumClasses != 2)
+        _classWeights = null;
+        _classIntercepts = null;
+        if (NumClasses > 2)
         {
-            throw new NotSupportedException(
-                "RidgeClassifier currently supports binary classification. " +
-                "Use OneVsRestClassifier for multi-class problems.");
+            TrainOneVsAll(x, y);
+            return;
         }
 
         // Convert labels to +1/-1 for binary classification
@@ -151,6 +155,162 @@ public class RidgeClassifier<T> : LinearClassifierBase<T>
     /// <summary>
     /// Computes the mean of each column in a matrix.
     /// </summary>
+    // One row of weights and one intercept per class, for more than two classes. Null for a binary fit, which
+    // keeps the single weight vector of the base class.
+    private Matrix<T>? _classWeights;
+    private Vector<T>? _classIntercepts;
+
+    /// <inheritdoc />
+    /// <remarks>The binary weights and intercept as before, followed, for a multi-class fit, by the per-class weight
+    /// rows and the per-class intercepts.</remarks>
+    protected override void RegisterComponents()
+    {
+        base.RegisterComponents();
+        RegisterParameterComponent(new VariableLengthParameterSource<T>(
+            // Through the method, not the fields: a field named in this registration is taken to be persisted by the
+            // parameter registry and is left out of the model's saved state, and a copy then loses the class weights.
+            () => PackClassParameters().Length,
+            PackClassParameters,
+            UnpackClassParameters));
+    }
+
+    private Vector<T> PackClassParameters()
+    {
+        if (_classWeights is null || _classIntercepts is null)
+        {
+            return new Vector<T>(0);
+        }
+
+        var weights = Tensor<T>.FromMatrix(_classWeights).Reshape(_classWeights.Rows * _classWeights.Columns).ToVector();
+        return Vector<T>.Concatenate(weights, _classIntercepts);
+    }
+
+    private void UnpackClassParameters(Vector<T> parameters)
+    {
+        if (parameters.Length == 0)
+        {
+            _classWeights = null;
+            _classIntercepts = null;
+            return;
+        }
+
+        int classes = NumClasses;
+        if (classes < 1 || parameters.Length % classes != 0)
+        {
+            throw new ArgumentException(
+                $"Expected a multiple of {classes} class parameters (weights and an intercept per class), got {parameters.Length}.");
+        }
+
+        int features = parameters.Length / classes - 1;
+        _classWeights = new Tensor<T>(new[] { classes, features }, parameters.GetSubVector(0, classes * features)).ToMatrix();
+        _classIntercepts = parameters.GetSubVector(classes * features, classes).Clone();
+    }
+
+    /// <summary>
+    /// Fits more than two classes as scikit-learn's RidgeClassifier does: each class becomes a +1/-1 target and all
+    /// of them are solved against the same regularized system, W = (X'X + alpha I)^-1 X'Y, factored once.
+    /// </summary>
+    private void TrainOneVsAll(Matrix<T> x, Vector<T> y)
+    {
+        var engine = Engine;
+        int classes = NumClasses;
+
+        // +1 where a row belongs to the class, -1 elsewhere: [rows, classes].
+        var targets = engine.TensorSubtractScalar(engine.TensorMultiplyScalar(ClassMembership(y), NumOps.FromDouble(2)), NumOps.One);
+
+        var xTensor = Tensor<T>.FromMatrix(x);
+        Tensor<T>? xMean = null;
+        Tensor<T>? yMean = null;
+        if (Options.FitIntercept)
+        {
+            xMean = engine.ReduceMean(xTensor, new[] { 0 }, true);
+            yMean = engine.ReduceMean(targets, new[] { 0 }, true);
+            xTensor = engine.TensorSubtract(xTensor, xMean);
+            targets = engine.TensorSubtract(targets, yMean);
+        }
+
+        var xTranspose = xTensor.Transpose([1, 0]);
+        var gram = engine.TensorAdd(engine.TensorMatMul(xTranspose, xTensor),
+            engine.TensorMultiplyScalar(engine.TensorEye<T>(NumFeatures), NumOps.FromDouble(Options.Alpha))).ToMatrix();
+
+        // [features, classes] = (X'X + alpha I)^-1 X'Y
+        var solution = engine.TensorMatMul(Tensor<T>.FromMatrix(InvertMatrix(gram)), engine.TensorMatMul(xTranspose, targets));
+        var weights = solution.Transpose([1, 0]);
+        _classWeights = weights.ToMatrix();
+
+        // intercept_c = mean(y_c) - w_c . mean(x)
+        _classIntercepts = xMean is not null && yMean is not null
+            ? engine.TensorSubtract(yMean.Reshape(classes), engine.TensorMatMul(weights, xMean.Reshape(NumFeatures, 1)).Reshape(classes)).ToVector()
+            : new Vector<T>(classes);
+
+        // The single weight vector belongs to the binary fit.
+        Weights = null;
+        Intercept = NumOps.Zero;
+    }
+
+    /// <summary>
+    /// The decision value of every class for every row: <c>X · W' + b</c>, shaped <c>[rows, classes]</c>. For a
+    /// binary fit there is one decision value per row; use <see cref="LinearClassifierBase{T}.DecisionFunctionBatch"/>.
+    /// </summary>
+    /// <param name="input">The feature matrix.</param>
+    /// <exception cref="InvalidOperationException">The model was not fitted on more than two classes.</exception>
+    public Matrix<T> ClassDecisionFunction(Matrix<T> input)
+    {
+        if (_classWeights is null || _classIntercepts is null)
+        {
+            throw new InvalidOperationException(
+                "Per-class decision values exist for a model fitted on more than two classes. A binary fit has one decision value per row (DecisionFunctionBatch).");
+        }
+
+        if (input.Rows == 0)
+        {
+            return new Matrix<T>(0, _classWeights.Rows);
+        }
+
+        var engine = Engine;
+        var scores = engine.TensorMatMul(Tensor<T>.FromMatrix(input), Tensor<T>.FromMatrix(_classWeights).Transpose([1, 0]));
+        return engine.TensorAdd(scores, _classIntercepts.AsTensor().Reshape(1, _classIntercepts.Length)).ToMatrix();
+    }
+
+    /// <inheritdoc />
+    public override Vector<T> Predict(Matrix<T> input)
+    {
+        if (_classWeights is null || ClassLabels is null)
+        {
+            return base.Predict(input);
+        }
+
+        if (input.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        // The class with the largest decision value; the first one on a tie.
+        var winners = ArgMaxRows(ClassDecisionFunction(input));
+        return Engine.TensorGather(ClassLabels.AsTensor(), winners.Reshape(winners.Length), 0).AsVector();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Ridge classification fits decision values, not probabilities. For two classes these are the sigmoid of the
+    /// decision value, as before; for more, the softmax of the per-class decision values. Both order the classes as
+    /// <see cref="Predict"/> does, and neither is calibrated.
+    /// </remarks>
+    public override Matrix<T> PredictProbabilities(Matrix<T> input)
+    {
+        if (_classWeights is null)
+        {
+            return base.PredictProbabilities(input);
+        }
+
+        if (input.Rows == 0)
+        {
+            return new Matrix<T>(0, NumClasses);
+        }
+
+        return Engine.Softmax(Tensor<T>.FromMatrix(ClassDecisionFunction(input)), 1).ToMatrix();
+    }
+
     private Vector<T> ComputeMean(Matrix<T> x)
     {
         if (x.Rows == 0)

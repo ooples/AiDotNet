@@ -27116,3 +27116,8 @@ AiDotNet.Regression.MultilayerPerceptronRegression<T>.ConvertToOnnx(AiDotNet.Onn
 AiDotNet.Regression.RandomForestRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
 AiDotNet.Regression.GradientBoostingRegression<T>.OnnxInputFeatureCount.get -> int
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CanExportToTFLite() -> bool
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Classification.Linear.RidgeClassifier<T>.ClassDecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.RegisterComponents() -> void
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
