@@ -171,34 +171,23 @@ internal static class OnnxClassicalModelWriter
         return output;
     }
 
-    // ||x - sv||², shaped [batch, count], as ||x||² + ||sv||² - 2 x·sv and clamped at zero against rounding.
+    // ||x - sv||², shaped [batch, count], summed from the element-wise differences. The norm expansion
+    // ||x||² + ||sv||² - 2 x·sv cancels in float32 when the features share a large offset (x = 10001 against
+    // sv = 10000 comes out as distance 0), so it is not used.
     private static string SquaredDistances(OnnxGraphBuilder builder, string input, float[] supportVectors, int count, int features)
     {
-        var squared = builder.NextTensorName("x_squared");
-        builder.AddOp("Mul", new[] { input, input }, new[] { squared });
-        var axes = builder.AddInt64Initializer("axes", new long[] { 1 }, new[] { 1 });
-        var inputNorms = builder.NextTensorName("x_norms");
-        var reduce = builder.AddOp("ReduceSum", new[] { squared, axes }, new[] { inputNorms });
-        reduce.Attribute.Add(new AttributeProto { Name = "keepdims", Type = AttributeProto.Types.AttributeType.Int, I = 1 });
-
-        var norms = new float[count];
-        for (int s = 0; s < count; s++)
-        {
-            double sum = 0.0;
-            for (int f = 0; f < features; f++) sum += (double)supportVectors[s * features + f] * supportVectors[s * features + f];
-            norms[s] = (float)sum;
-        }
-
-        var supportNorms = builder.AddFloatInitializer("support_norms", norms, new[] { 1, count });
-        var cross = CrossDotProducts(builder, input, supportVectors, count, features);
-        var doubled = builder.NextTensorName("cross_doubled");
-        builder.AddOp("Mul", new[] { cross, builder.AddFloatInitializer("two", new[] { 2f }, new[] { 1 }) }, new[] { doubled });
-        var sum2 = builder.NextTensorName("norm_sum");
-        builder.AddOp("Add", new[] { inputNorms, supportNorms }, new[] { sum2 });
-        var raw = builder.NextTensorName("squared_distance_raw");
-        builder.AddOp("Sub", new[] { sum2, doubled }, new[] { raw });
+        var axis = builder.AddInt64Initializer("axes", new long[] { 1 }, new[] { 1 });
+        var expanded = builder.NextTensorName("x_expanded");
+        builder.AddOp("Unsqueeze", new[] { input, axis }, new[] { expanded });
+        var vectors = builder.AddFloatInitializer("support_vectors", supportVectors, new[] { 1, count, features });
+        var difference = builder.NextTensorName("difference");
+        builder.AddOp("Sub", new[] { expanded, vectors }, new[] { difference });
+        var squared = builder.NextTensorName("squared_difference");
+        builder.AddOp("Mul", new[] { difference, difference }, new[] { squared });
+        var lastAxis = builder.AddInt64Initializer("axes", new long[] { 2 }, new[] { 1 });
         var output = builder.NextTensorName("squared_distance");
-        builder.AddOp("Relu", new[] { raw }, new[] { output });
+        var reduce = builder.AddOp("ReduceSum", new[] { squared, lastAxis }, new[] { output });
+        reduce.Attribute.Add(new AttributeProto { Name = "keepdims", Type = AttributeProto.Types.AttributeType.Int, I = 0 });
         return output;
     }
 

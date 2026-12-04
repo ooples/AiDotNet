@@ -17,6 +17,9 @@ internal static class OnnxClassicalModelExport
     /// </param>
     /// <exception cref="InvalidOperationException">The model has not been fitted.</exception>
     /// <exception cref="OnnxExportUnsupportedException">The fitted model uses something with no ONNX form yet.</exception>
+    /// <summary>The lowest ONNX opset the classical-model graphs are valid in.</summary>
+    internal const int MinimumOpsetVersion = 13;
+
     internal static byte[] ToBytes(IOnnxExportableModel model, OnnxExportOptions? options, IReadOnlyList<int>? selectedFeatures)
     {
         if (model is null) throw new ArgumentNullException(nameof(model));
@@ -28,11 +31,22 @@ internal static class OnnxClassicalModelExport
                 $"Cannot export {model.GetType().Name} to ONNX: the model has not been fitted. Train it first.");
         }
 
+        if (options.OpsetVersion < MinimumOpsetVersion)
+        {
+            throw new ArgumentException(
+                $"Cannot export {model.GetType().Name} to ONNX opset {options.OpsetVersion}: the graph uses operator " +
+                $"forms introduced in opset {MinimumOpsetVersion} (ReduceSum and Unsqueeze with the axes as an input). " +
+                $"Use opset {MinimumOpsetVersion} or later.",
+                nameof(options));
+        }
+
         var builder = new OnnxGraphBuilder(options);
         var inputName = options.InputNames?.Count > 0 ? options.InputNames[0] : "input";
         string current = inputName;
-        if (selectedFeatures is not null && selectedFeatures.Count > 0 && !IsIdentity(selectedFeatures, features))
+        if (selectedFeatures is not null && selectedFeatures.Count > 0)
         {
+            // Every selection is applied, an identity or a prefix included: the result's Predict accepts every
+            // original column and picks the model's own, and the exported graph must accept the same input.
             if (selectedFeatures.Count != features)
             {
                 throw new InvalidOperationException(
@@ -93,14 +107,4 @@ internal static class OnnxClassicalModelExport
         }
     }
 
-    private static bool IsIdentity(IReadOnlyList<int> selectedFeatures, int features)
-    {
-        if (selectedFeatures.Count != features) return false;
-        for (int i = 0; i < selectedFeatures.Count; i++)
-        {
-            if (selectedFeatures[i] != i) return false;
-        }
-
-        return true;
-    }
 }

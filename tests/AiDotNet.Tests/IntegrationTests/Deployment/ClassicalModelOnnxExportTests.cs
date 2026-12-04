@@ -168,6 +168,67 @@ public class ClassicalModelOnnxExportTests
     }
 
     [Fact]
+    public void Rbf_svr_on_features_sharing_a_large_offset_predicts_what_the_model_predicts()
+    {
+        // In float32 the norm expansion ||x||² + ||sv||² - 2 x·sv cancels to zero for rows this far from the
+        // origin, which turned every kernel value into 1.
+        var (x, y) = Data(samples: 120, seed: 42);
+        var probe = Data(samples: 40, seed: 4242).X;
+        for (int j = 0; j < Features; j++)
+        {
+            // Kept exactly representable in float32, the graph's input type, so both sides see the same rows.
+            for (int i = 0; i < x.Rows; i++) x[i, j] = (float)(x[i, j] + 10000.0);
+            for (int i = 0; i < probe.Rows; i++) probe[i, j] = (float)(probe[i, j] + 10000.0);
+        }
+
+        var model = Create("svr-rbf");
+        model.Train(x, y);
+        var expected = model.Predict(probe);
+
+        float[] actual = Run(new OnnxModelExporter<double, Matrix<double>, Vector<double>>().ExportToBytes(model, new ExportConfiguration()), probe);
+
+        Assert.True(expected.ToArray().Max() - expected.ToArray().Min() > 0.1, "The model predicts a near-constant; the comparison would not discriminate.");
+        AssertClose(expected, actual, "svr-rbf with offset features");
+    }
+
+    [Fact]
+    public void An_opset_below_the_graphs_minimum_is_refused()
+    {
+        var (x, y) = Data(samples: 60, seed: 3);
+        var model = Create("svr-rbf");
+        model.Train(x, y);
+
+        var error = Assert.Throws<ArgumentException>(() => OnnxClassicalModelExport.ToBytes(
+            (IOnnxExportableModel)model, new OnnxExportOptions { OpsetVersion = 11 }, selectedFeatures: null));
+        Assert.Contains("13", error.Message);
+    }
+
+    [Fact]
+    public void A_selection_of_the_leading_columns_still_takes_the_full_input()
+    {
+        var (x, y) = Data(samples: 120, seed: 9);
+        var probe = Data(samples: 20, seed: 99).X;
+        var selected = new[] { 0, 1 };
+        var model = new RidgeRegression<double>();
+        model.Train(Columns(x, selected), y);
+        var expected = model.Predict(Columns(probe, selected));
+
+        // The probe has every original column; the graph must pick the first two, as Predict on the result does.
+        float[] actual = Run(OnnxClassicalModelExport.ToBytes(model, new OnnxExportOptions(), selected), probe);
+
+        AssertClose(expected, actual, "leading-column selection");
+    }
+
+    [Fact]
+    public void An_initializer_with_negative_dimensions_is_refused()
+    {
+        var builder = new OnnxGraphBuilder(new OnnxExportOptions());
+
+        Assert.Throws<ArgumentException>(() => builder.AddInt64Initializer("bad", new long[] { 42 }, new[] { -1, -1 }));
+        Assert.Throws<ArgumentException>(() => builder.AddFloatInitializer("bad", new[] { 42f }, new[] { -1, -1 }));
+    }
+
+    [Fact]
     public void An_unfitted_model_is_refused_with_the_reason()
     {
         var exporter = new OnnxModelExporter<double, Matrix<double>, Vector<double>>();

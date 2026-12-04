@@ -156,7 +156,15 @@ public sealed class OnnxGraphBuilder
         if (data is null) throw new ArgumentNullException(nameof(data));
         if (shape is null) throw new ArgumentNullException(nameof(shape));
         long expected = 1;
-        foreach (var d in shape) expected *= d;
+        foreach (var d in shape)
+        {
+            // Two negative dimensions multiply to a positive count and would pass the length check below.
+            if (d < 0)
+                throw new ArgumentException(
+                    $"Initializer '{namePrefix}' has a negative dimension ({d}); tensor dimensions are zero or more.",
+                    nameof(shape));
+            expected *= d;
+        }
         if (data.Length != expected)
             throw new ArgumentException(
                 $"Initializer '{namePrefix}' data length {data.Length} does not match shape product {expected}.",
@@ -188,7 +196,15 @@ public sealed class OnnxGraphBuilder
         if (data is null) throw new ArgumentNullException(nameof(data));
         if (shape is null) throw new ArgumentNullException(nameof(shape));
         long expected = 1;
-        foreach (var d in shape) expected *= d;
+        foreach (var d in shape)
+        {
+            // Two negative dimensions multiply to a positive count and would pass the length check below.
+            if (d < 0)
+                throw new ArgumentException(
+                    $"Initializer '{namePrefix}' has a negative dimension ({d}); tensor dimensions are zero or more.",
+                    nameof(shape));
+            expected *= d;
+        }
         if (data.Length != expected)
         {
             throw new ArgumentException(
