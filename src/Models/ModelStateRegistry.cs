@@ -53,6 +53,10 @@ public static class ModelStateEnvelope
         if (state is null || state.Count == 0) return payload;
 
         using var buffer = new MemoryStream();
+        // Member models written here are part of the owner's one save, which the owner's Serialize has already
+        // counted. Without the scope each member counted again: saving a 100-tree ensemble spent 101 of a trial's
+        // 10 save operations and failed.
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
         using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
         {
             state.WriteAll(writer);
@@ -144,6 +148,8 @@ public static class ModelStateEnvelope
         {
             using var buffer = new MemoryStream(payload, innerLength, blockLength);
             using var reader = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
+            // One load for the owner, counted by its Deserialize; the member models restored here are not further loads.
+            using var memberScope = AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation();
             if (!restoreAfterParameters.HasValue) state.ReadAll(reader);
             else if (restoreAfterParameters.Value) state.ReadAfterParameters(reader);
             else state.ReadBeforeParameters(reader);
