@@ -106,6 +106,15 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         _preExtractedOutputClasses = outputClasses;
     }
 
+    /// <summary>The pre-extracted top-K class ids the next loss call scores against, or null.</summary>
+    internal Tensor<int>? PreExtractedTopIndices => _preExtractedTopIndices;
+
+    /// <summary>The class count <see cref="PreExtractedTopIndices"/> indexes (0 when none are set).</summary>
+    internal int PreExtractedOutputClasses => _preExtractedOutputClasses;
+
+    /// <summary>Whether the teacher output this adapter is handed is pre-extracted sparse top-K probabilities.</summary>
+    internal bool HasPreExtractedSparseTeacherTargets => _preExtractedTopIndices is not null;
+
     internal void ClearPreExtractedSparseTeacherTargets()
     {
         _preExtractedTopIndices = null;
@@ -661,6 +670,10 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         }
 
         contig.AsSpan().CopyTo(destination.AsWritableSpan());
+        // A write through the raw span does not advance the tensor's version, and a GPU engine keys its device copy of a
+        // host tensor on that version: without the bump, every compiled replay after the first kept reading the first
+        // step's values (the teacher's top-K class ids in particular) from the stale device copy.
+        destination.IncrementVersion();
     }
 
     private static void CopyIntTensorData(IEngine engine, Tensor<int> source, Tensor<int> destination)
@@ -674,6 +687,10 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         }
 
         contig.AsSpan().CopyTo(destination.AsWritableSpan());
+        // A write through the raw span does not advance the tensor's version, and a GPU engine keys its device copy of a
+        // host tensor on that version: without the bump, every compiled replay after the first kept reading the first
+        // step's values (the teacher's top-K class ids in particular) from the stale device copy.
+        destination.IncrementVersion();
     }
 
     private Matrix<T> ToBatchMatrix(Tensor<T> tensor)

@@ -12,6 +12,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TrainingMonitoring;
 using Xunit;
@@ -163,6 +164,191 @@ public sealed class DistillationLossComponentsTests
         var expectedS = ReferenceSparse(s.Select(v => (double)v).ToArray(), topP.ToArray().Select(v => (double)v).ToArray(),
             topI.ToArray(), idx, rows, cols, k, temp, alpha);
         AssertSums(expectedS, accS, "sparse");
+    }
+
+    // Gradchecks for a trainable teacher: the gradient each loss hands its teacher-side input must match central
+    // differences of the same loss, per entry and (for top-K probabilities, which live on a simplex) along directions
+    // that move mass between two entries of a row.
+    private const int GcRows = 4, GcCols = 23, GcK = 5;
+    private const double GcTemp = 2.0;
+
+    private static Tensor<TN> TensorOf<TN>(double[] values, int[] shape)
+    {
+        var ops = MathHelper.GetNumericOperations<TN>();
+        return new Tensor<TN>(values.Select(v => ops.FromDouble(v)).ToArray(), shape);
+    }
+
+    private static double[] ValuesOf<TN>(Tensor<TN> t)
+    {
+        var ops = MathHelper.GetNumericOperations<TN>();
+        return t.ToArray().Select(v => ops.ToDouble(v)).ToArray();
+    }
+
+    private static (double[] Q, Tensor<int> Indices) TeacherTopK()
+    {
+        var (p, idx) = DistillationTensorEngineBridge<double>.TemperatureSoftmaxTopKFallback(
+            AiDotNetEngine.Current,
+            new Tensor<double>(Random(11, GcRows * GcCols).Select(v => (double)v).ToArray(), new[] { GcRows, GcCols }),
+            GcTemp,
+            GcK);
+        return (p.ToArray(), idx);
+    }
+
+    private static double[] StudentLogits() => Random(3, GcRows * GcCols).Select(v => (double)v).ToArray();
+
+    private static double[] AnalyticGradient<TN>(Func<Tensor<TN>, Tensor<TN>> loss, double[] at, int[] shape)
+    {
+        var x = TensorOf<TN>(at, shape);
+        IReadOnlyDictionary<Tensor<TN>, Tensor<TN>> grads;
+        using (var tape = new GradientTape<TN>())
+        {
+            var l = loss(x);
+            grads = tape.ComputeGradients(l, new[] { x });
+        }
+        Assert.True(grads.TryGetValue(x, out var g), "no gradient reached the trainable teacher input");
+        return ValuesOf(g);
+    }
+
+    private static double LossAt<TN>(Func<Tensor<TN>, Tensor<TN>> loss, double[] at, int[] shape)
+        => ValuesOf(loss(TensorOf<TN>(at, shape)))[0];
+
+    private static void Gradcheck<TN>(
+        Func<Tensor<TN>, Tensor<TN>> loss, double[] at, int[] shape, double h, double tol, int simplexRow, string what)
+    {
+        var analytic = AnalyticGradient(loss, at, shape);
+        Assert.Equal(at.Length, analytic.Length);
+        double magnitude = 0;
+        for (int i = 0; i < at.Length; i++)
+        {
+            var plus = (double[])at.Clone();
+            var minus = (double[])at.Clone();
+            plus[i] += h;
+            minus[i] -= h;
+            double numeric = (LossAt(loss, plus, shape) - LossAt(loss, minus, shape)) / (2 * h);
+            magnitude += Math.Abs(numeric);
+            Assert.True(Math.Abs(numeric - analytic[i]) <= tol * Math.Max(1.0, Math.Abs(numeric)),
+                $"{what}: d/dx[{i}] analytic {analytic[i]} vs central difference {numeric}");
+        }
+        Assert.True(magnitude > 1e-6, $"{what}: the gradient check ran on a vanishing gradient");
+
+        if (simplexRow <= 0) return;
+        // Sum-preserving directions: x_i + e, x_j - e within one row.
+        for (int r = 0; r < at.Length / simplexRow; r++)
+        {
+            for (int j = 1; j < simplexRow; j++)
+            {
+                int a = r * simplexRow, b = r * simplexRow + j;
+                var plus = (double[])at.Clone();
+                var minus = (double[])at.Clone();
+                plus[a] += h; plus[b] -= h;
+                minus[a] -= h; minus[b] += h;
+                double numeric = (LossAt(loss, plus, shape) - LossAt(loss, minus, shape)) / (2 * h);
+                double directional = analytic[a] - analytic[b];
+                Assert.True(Math.Abs(numeric - directional) <= tol * Math.Max(1.0, Math.Abs(numeric)),
+                    $"{what}: sum-preserving direction ({a}, {b}) analytic {directional} vs central difference {numeric}");
+            }
+        }
+    }
+
+    private static Func<Tensor<TN>, Tensor<TN>> SparseFallbackLoss<TN>(Tensor<int> indices)
+    {
+        var student = TensorOf<TN>(StudentLogits(), new[] { GcRows, GcCols });
+        return q => DistillationTensorEngineBridge<TN>.SparseTopKTailDistillationLossFallback(
+            AiDotNetEngine.Current, student, q, indices, null, null, null, GcRows, GcCols, GcK, GcTemp, 0.0, false);
+    }
+
+    [Fact]
+    public void Bridge_SparseTopKTail_DifferentiatesTrainableTeacherProbabilities()
+    {
+        // A trainable teacher's top-K probabilities sit on the tape as a [rows, 1, K] source, so the bridge's reshape to
+        // [rows, K] is recorded and the loss must hand dLoss/dq back through it.
+        var (q, indices) = TeacherTopK();
+        var shape = new[] { GcRows, 1, GcK };
+        Func<Tensor<double>, Tensor<double>> loss64 = x => DistillationTensorEngineBridge<double>.SparseTopKTailDistillationLoss(
+            AiDotNetEngine.Current, TensorOf<double>(StudentLogits(), new[] { GcRows, GcCols }), x, indices, null, null, GcTemp, 0.0);
+        Gradcheck(loss64, q, shape, 1e-6, 1e-6, GcK, "bridge sparse loss (float64)");
+        Func<Tensor<float>, Tensor<float>> loss32 = x => DistillationTensorEngineBridge<float>.SparseTopKTailDistillationLoss(
+            AiDotNetEngine.Current, TensorOf<float>(StudentLogits(), new[] { GcRows, GcCols }), x, indices, null, null, GcTemp, 0.0);
+        Gradcheck(loss32, q, shape, 1e-3, 3e-2, GcK, "bridge sparse loss (float32)");
+    }
+
+    [Fact]
+    public void Bridge_SparseTopKTailFallback_DifferentiatesTrainableTeacherProbabilities()
+    {
+        // The composed fallback directly, so it stays covered once an engine supplies the fused op.
+        var (q, indices) = TeacherTopK();
+        var shape = new[] { GcRows, GcK };
+        Gradcheck(SparseFallbackLoss<double>(indices), q, shape, 1e-6, 1e-6, GcK, "sparse fallback (float64)");
+        Gradcheck(SparseFallbackLoss<float>(indices), q, shape, 1e-3, 3e-2, GcK, "sparse fallback (float32)");
+    }
+
+    [Fact]
+    public void Bridge_SparseTopKTailFallback_WidenedTypeKeepsTheTeacherGradient()
+    {
+        // A type the fallback widens to float (Half) must still hand the teacher probabilities their gradient.
+        var (q, indices) = TeacherTopK();
+        var shape = new[] { GcRows, GcK };
+        var reference = AnalyticGradient(SparseFallbackLoss<float>(indices), q, shape);
+        var widened = AnalyticGradient(SparseFallbackLoss<Half>(indices), q, shape);
+        for (int i = 0; i < q.Length; i++)
+            Assert.True(Math.Abs(widened[i] - reference[i]) <= 2e-2 * Math.Max(1.0, Math.Abs(reference[i])),
+                $"Half dq[{i}] {widened[i]} vs float {reference[i]}");
+    }
+
+    private static Func<Tensor<TN>, Tensor<TN>> DenseFallbackLoss<TN>()
+    {
+        var student = TensorOf<TN>(StudentLogits(), new[] { GcRows, GcCols });
+        return t => DistillationTensorEngineBridge<TN>.DistillationKlCrossEntropyFallback(
+            AiDotNetEngine.Current, student, t, null, null, GcRows, GcCols, GcTemp, 0.0, false);
+    }
+
+    private static double[] TeacherLogits() => Random(11, GcRows * GcCols).Select(v => (double)v).ToArray();
+
+    [Fact]
+    public void Bridge_DenseKlFallback_DifferentiatesTrainableTeacherLogits()
+    {
+        var t = TeacherLogits();
+        var shape = new[] { GcRows, GcCols };
+        Gradcheck(DenseFallbackLoss<double>(), t, shape, 1e-6, 1e-6, 0, "dense KL fallback (float64)");
+        Gradcheck(DenseFallbackLoss<float>(), t, shape, 1e-3, 3e-2, 0, "dense KL fallback (float32)");
+    }
+
+    [Fact]
+    public void Bridge_DenseKlFallback_WidenedTypeKeepsTheTeacherGradient()
+    {
+        var t = TeacherLogits();
+        var shape = new[] { GcRows, GcCols };
+        var reference = AnalyticGradient(DenseFallbackLoss<float>(), t, shape);
+        var widened = AnalyticGradient(DenseFallbackLoss<Half>(), t, shape);
+        for (int i = 0; i < t.Length; i++)
+            Assert.True(Math.Abs(widened[i] - reference[i]) <= 2e-2 * Math.Max(1.0, Math.Abs(reference[i])),
+                $"Half dz_t[{i}] {widened[i]} vs float {reference[i]}");
+    }
+
+    private static Func<Tensor<TN>, Tensor<TN>> TopKFallbackObjective<TN>()
+    {
+        // A fixed linear read-out of the top-K probabilities, so the check covers every kept probability.
+        var weights = TensorOf<TN>(Random(29, GcRows * GcK).Select(v => (double)v).ToArray(), new[] { GcRows, GcK });
+        return z =>
+        {
+            var engine = AiDotNetEngine.Current;
+            var (p, _) = DistillationTensorEngineBridge<TN>.TemperatureSoftmaxTopKFallback(engine, z, GcTemp, GcK);
+            return engine.ReduceSum(engine.TensorMultiply(p, weights), new[] { 0, 1 }, keepDims: false);
+        };
+    }
+
+    [Fact]
+    public void Bridge_TemperatureSoftmaxTopKFallback_DifferentiatesTrainableTeacherLogits()
+    {
+        var z = TeacherLogits();
+        var shape = new[] { GcRows, GcCols };
+        Gradcheck(TopKFallbackObjective<double>(), z, shape, 1e-6, 1e-6, 0, "top-K fallback (float64)");
+        Gradcheck(TopKFallbackObjective<float>(), z, shape, 1e-3, 3e-2, 0, "top-K fallback (float32)");
+        var reference = AnalyticGradient(TopKFallbackObjective<float>(), z, shape);
+        var widened = AnalyticGradient(TopKFallbackObjective<Half>(), z, shape);
+        for (int i = 0; i < z.Length; i++)
+            Assert.True(Math.Abs(widened[i] - reference[i]) <= 2e-2 * Math.Max(1.0, Math.Abs(reference[i])),
+                $"Half top-K dz[{i}] {widened[i]} vs float {reference[i]}");
     }
 
     [Fact]

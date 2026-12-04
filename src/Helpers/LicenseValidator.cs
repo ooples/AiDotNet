@@ -20,18 +20,13 @@ namespace AiDotNet.Helpers;
 /// <para>When no server URL is configured (offline-only mode), the validator performs offline
 /// format/signature validation and returns <see cref="LicenseKeyStatus.Active"/> for valid keys.</para>
 ///
-/// <para><b>Default server:</b> The default license validation endpoint is
-/// <c>https://yfkqwpgjahoamlgckjib.supabase.co/functions/v1/validate-license</c>.
-/// Set <see cref="AiDotNetLicenseKey.ServerUrl"/> to override.</para>
+/// <para><b>Default server:</b> When <see cref="AiDotNetLicenseKey.ServerUrl"/> is null the validator calls
+/// <c>/functions/v1/validate-license</c> on the hosts from <see cref="LicensingEndpoints"/>: the SDK's own
+/// domain first, then the legacy Supabase host only when the first fails at the transport level or with a
+/// 5xx. Set <see cref="AiDotNetLicenseKey.ServerUrl"/> to use one custom URL with no fallback.</para>
 /// </remarks>
 internal sealed class LicenseValidator
 {
-    /// <summary>
-    /// Default license validation endpoint (Supabase Edge Function).
-    /// </summary>
-    internal const string DefaultServerUrl =
-        "https://yfkqwpgjahoamlgckjib.supabase.co/functions/v1/validate-license";
-
     private static readonly TimeSpan OnlineCacheLifetime = TimeSpan.FromHours(1);
     private readonly AiDotNetLicenseKey _licenseKey;
     private readonly Func<DateTimeOffset> _utcNow;
@@ -45,10 +40,8 @@ internal sealed class LicenseValidator
     private string? _lastUnavailableEndpoint;
 
 #if !AIDN_LEGACY_TFM
-    private static readonly System.Net.Http.HttpClient SharedHttpClient = new()
-    {
-        Timeout = TimeSpan.FromSeconds(15)
-    };
+    private static readonly System.Net.Http.HttpClient SharedHttpClient =
+        LicensingHttp.CreateHttpClient(TimeSpan.FromSeconds(15));
     private readonly System.Net.Http.HttpClient _httpClient = SharedHttpClient;
 
     internal LicenseValidator(AiDotNetLicenseKey licenseKey, Func<DateTimeOffset> utcNow,
@@ -89,7 +82,7 @@ internal sealed class LicenseValidator
             var local = TryValidateLocally(serverUrl);
             if (local is not null) return local;
 
-            string endpoint = serverUrl ?? DefaultServerUrl;
+            string endpoint = serverUrl ?? DefaultEndpointsKey;
             if (previousOutage != _outageGeneration && _lastUnavailableEndpoint == endpoint)
                 return AfterUnavailable();
             var observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
@@ -193,7 +186,7 @@ internal sealed class LicenseValidator
             // A revocation recorded after the clear above (for example by a concurrent validation) wins.
             if (!OnlineValidationAttestation.RecordUnlessRevoked(_licenseKey.Key))
                 return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
-            OnlineLicenseServices.RefreshInBackground(endpoint, _licenseKey.Key, GetMachineIdHash());
+            OnlineLicenseServices.RefreshInBackground(ResolveValidateUrls(), _licenseKey.Key, GetMachineIdHash());
         }
         else if (result.Status == LicenseKeyStatus.Revoked)
         {
@@ -471,16 +464,44 @@ internal sealed class LicenseValidator
         return result == 0;
     }
 
-    private LicenseValidationResult ValidateOnline(string url)
+    // The outage-tracking identity of the default hosts (no ServerUrl): every host of LicensingEndpoints, in order.
+    private static string DefaultEndpointsKey => string.Join(" | ", LicensingEndpoints.ValidateLicenseUrls());
+
+    /// <summary>
+    /// The validate-license URLs to try, in order: the caller's explicit <see cref="AiDotNetLicenseKey.ServerUrl"/>
+    /// alone (no fallback), or the <see cref="LicensingEndpoints"/> hosts.
+    /// </summary>
+    private IReadOnlyList<string> ResolveValidateUrls()
+    {
+        string? custom = _licenseKey.ServerUrl;
+        return custom is not null ? new[] { custom } : LicensingEndpoints.ValidateLicenseUrls();
+    }
+
+    // endpoint is the outage-tracking identity (Validate); the request goes to ResolveValidateUrls().
+    private LicenseValidationResult ValidateOnline(string endpoint)
     {
         var requestBody = BuildRequestBody();
         string json = JsonConvert.SerializeObject(requestBody);
 
+        // A definitive primary answer (2xx/4xx) is returned as-is; only a transport failure or 5xx moves on to
+        // the next host. The final host's exception propagates to Validate()'s outage handling.
+        var response = LicensingHttp.SendWithFallback(ResolveValidateUrls(), url => PostJson(url, json));
+        return ParseResponse(response.Body, response.StatusCode);
+    }
+
+    // The client: a test's LicensingHttp override, else this validator's (an injected one, or the shared one).
+    private LicensingHttpResponse PostJson(string url, string json)
+    {
+        var client = LicensingHttp.OverrideClient;
 #if AIDN_LEGACY_TFM
-        return ValidateOnlineNet471(url, json);
+        if (client is null)
+        {
+            return LicensingHttp.SendWebClient(TimeSpan.FromSeconds(15), "POST", url, json);
+        }
 #else
-        return ValidateOnlineModern(url, json);
+        client ??= _httpClient;
 #endif
+        return LicensingHttp.Send(client, System.Net.Http.HttpMethod.Post, url, json);
     }
 
     /// <summary>
@@ -552,15 +573,17 @@ internal sealed class LicenseValidator
 
 #if !AIDN_LEGACY_TFM
     private async System.Threading.Tasks.Task<LicenseValidationResult> ValidateOnlineAsync(
-        string url, System.Threading.CancellationToken cancellationToken)
+        string endpoint, System.Threading.CancellationToken cancellationToken)
     {
         var requestBody = BuildRequestBody();
         string json = JsonConvert.SerializeObject(requestBody);
-        using var content = new System.Net.Http.StringContent(json, Encoding.UTF8, "application/json");
-        using var response = await _httpClient.PostAsync(url, content, cancellationToken).ConfigureAwait(false);
-        string responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        var client = LicensingHttp.OverrideClient ?? _httpClient;
+        var response = await LicensingHttp.SendWithFallbackAsync(
+            ResolveValidateUrls(),
+            (url, ct) => LicensingHttp.SendAsync(client, System.Net.Http.HttpMethod.Post, url, json, null, ct),
+            cancellationToken).ConfigureAwait(false);
 
-        return ParseResponse(responseJson, (int)response.StatusCode);
+        return ParseResponse(response.Body, response.StatusCode);
     }
 
     /// <summary>
@@ -578,7 +601,7 @@ internal sealed class LicenseValidator
             var local = TryValidateLocally(serverUrl);
             if (local is not null) return local;
 
-            string endpoint = serverUrl ?? DefaultServerUrl;
+            string endpoint = serverUrl ?? DefaultEndpointsKey;
             if (previousOutage != _outageGeneration && _lastUnavailableEndpoint == endpoint)
                 return AfterUnavailable();
             var observedRevocation = OnlineLicenseServices.ReadRevocationVersion(_licenseKey.Key);
@@ -599,34 +622,6 @@ internal sealed class LicenseValidator
         {
             _validationGate.Release();
         }
-    }
-#endif
-
-#if AIDN_LEGACY_TFM
-    private LicenseValidationResult ValidateOnlineNet471(string url, string json)
-    {
-        using var client = new TimedWebClient(TimeSpan.FromSeconds(15));   // as SharedHttpClient
-        client.Headers[System.Net.HttpRequestHeader.ContentType] = "application/json";
-        try
-        {
-            string responseJson = client.UploadString(url, "POST", json);
-            return ParseResponse(responseJson, 200);
-        }
-        catch (System.Net.WebException ex) when (ex.Response is System.Net.HttpWebResponse httpResponse)
-        {
-            using var reader = new System.IO.StreamReader(httpResponse.GetResponseStream()!);
-            string errorJson = reader.ReadToEnd();
-            return ParseResponse(errorJson, (int)httpResponse.StatusCode);
-        }
-    }
-#else
-    private LicenseValidationResult ValidateOnlineModern(string url, string json)
-    {
-        using var content = new System.Net.Http.StringContent(json, Encoding.UTF8, "application/json");
-        using var response = _httpClient.PostAsync(url, content).ConfigureAwait(false).GetAwaiter().GetResult();
-        string responseJson = response.Content.ReadAsStringAsync().ConfigureAwait(false).GetAwaiter().GetResult();
-
-        return ParseResponse(responseJson, (int)response.StatusCode);
     }
 #endif
 

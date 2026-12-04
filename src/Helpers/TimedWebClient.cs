@@ -20,12 +20,29 @@ internal sealed class TimedWebClient : WebClient
         _timeoutMilliseconds = (int)Math.Min(int.MaxValue, timeout.TotalMilliseconds);
     }
 
+    /// <summary>The status code of the last response, so a 3xx (not followed, see below) is reported as such.</summary>
+    internal int? LastStatusCode { get; private set; }
+
     protected override WebRequest GetWebRequest(Uri address)
     {
         var request = base.GetWebRequest(address);
         request.Timeout = _timeoutMilliseconds;
-        if (request is HttpWebRequest http) http.ReadWriteTimeout = _timeoutMilliseconds;
+        if (request is HttpWebRequest http)
+        {
+            http.ReadWriteTimeout = _timeoutMilliseconds;
+            // A host's 3xx is its final answer for the licensing fallback rule; following it would let the redirect
+            // target's 5xx send the request on to the legacy host.
+            http.AllowAutoRedirect = false;
+        }
+
         return request;
+    }
+
+    protected override WebResponse GetWebResponse(WebRequest request)
+    {
+        var response = base.GetWebResponse(request);
+        LastStatusCode = (response as HttpWebResponse) is { } http ? (int)http.StatusCode : null;
+        return response;
     }
 }
 #endif

@@ -1,1 +1,1 @@
-{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"prod-2026a","x":"kEaBMOkSFRV5p-GtRBbXdmxW7XT6uniKN-_1U--c2bM"}]}
+{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"prod-2026a","x":"kEaBMOkSFRV5p-GtRBbXdmxW7XT6uniKN-_1U--c2bM"},{"kty":"OKP","crv":"Ed25519","kid":"selfhost-2026a","x":"SVNWxaLEPtQ9G-qTw5pEx7BtBQWFE7_9LLX1Jo0J_gw"}]}

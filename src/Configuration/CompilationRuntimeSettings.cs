@@ -61,10 +61,16 @@ internal static class CompilationRuntimeSettings
     /// Applies <paramref name="options"/> (plus any explicit overrides from <paramref name="jitConfig"/> when the
     /// caller also invoked <c>ConfigureJitCompilation</c>) to the active thread and engine runtime.
     /// </summary>
+    /// <param name="options">The options to apply; <c>null</c> applies <see cref="CompilationOptions.Default"/>.</param>
+    /// <param name="jitConfig">Explicit JIT overrides, or <c>null</c>.</param>
+    /// <param name="setAsProcessDefault">Also make <paramref name="options"/> the default of threads that never applied any.</param>
+    /// <param name="configureBackendRuntime">Also push the process-wide Tensors backend policy (TF32, vendor libraries,
+    /// autotune, inference CUDA graphs). A thread-scoped apply (<see cref="Push"/>) leaves it alone: it is not per thread.</param>
     internal static void Apply(
         CompilationOptions? options,
         JitCompilationConfig? jitConfig = null,
-        bool setAsProcessDefault = false)
+        bool setAsProcessDefault = false,
+        bool configureBackendRuntime = true)
     {
         var sourceOptions = options ?? CompilationOptions.Default;
         long fp = ComputeFastFingerprint(sourceOptions, jitConfig);
@@ -126,12 +132,77 @@ internal static class CompilationRuntimeSettings
         };
         TensorCodecOptions.SetCurrent(codecOptions);
 
-        TryConfigureTensorBackendRuntime(resolved, compileEnabled);
+        if (configureBackendRuntime)
+        {
+            TryConfigureTensorBackendRuntime(resolved, compileEnabled);
+        }
 
         t_lastAppliedSource = sourceOptions;
         t_lastAppliedJit = jitConfig;
         t_lastAppliedFingerprint = fp;
         t_lastAppliedCodec = codecOptions;
+    }
+
+    /// <summary>
+    /// Applies <paramref name="options"/> to the calling thread until the returned scope is disposed, which puts back
+    /// everything the thread had: its compilation options, its <see cref="TensorCodecOptions"/> (including "none") and
+    /// BLAS determinism override, and its derived-weight caching override. Dispose it on the same thread, with no await
+    /// in between. The process default is not touched, nor the process-wide backend policy unless
+    /// <paramref name="configureBackendRuntime"/> asks for it (it is not per thread, so it is not put back).
+    /// </summary>
+    internal static ThreadScope Push(
+        CompilationOptions? options, JitCompilationConfig? jitConfig, bool configureBackendRuntime = false)
+    {
+        var scope = SaveThread();
+        Apply(options, jitConfig, setAsProcessDefault: false, configureBackendRuntime: configureBackendRuntime);
+        return scope;
+    }
+
+    /// <summary>Captures the calling thread's compilation state, unchanged, for <see cref="ThreadScope.Dispose"/> to put back.</summary>
+    internal static ThreadScope SaveThread() => new(
+        t_current, t_lastAppliedSource, t_lastAppliedJit, t_lastAppliedFingerprint, t_lastAppliedCodec,
+        TensorCodecOptions.Save(), DerivedTensorCacheSettings.ThreadOverride);
+
+    /// <summary>
+    /// The calling thread's compilation state captured by <see cref="Push"/> or <see cref="SaveThread"/>; disposing it
+    /// (once - later calls do nothing) restores that state on the disposing thread.
+    /// </summary>
+    internal sealed class ThreadScope : IDisposable
+    {
+        private readonly CompilationOptions? _current;
+        private readonly CompilationOptions? _lastSource;
+        private readonly JitCompilationConfig? _lastJit;
+        private readonly long _lastFingerprint;
+        private readonly TensorCodecOptions? _lastCodec;
+        private readonly TensorCodecOptions.Scope _codec;
+        private readonly bool? _derivedCacheOverride;
+        private bool _disposed;
+
+        internal ThreadScope(
+            CompilationOptions? current, CompilationOptions? lastSource, JitCompilationConfig? lastJit, long lastFingerprint,
+            TensorCodecOptions? lastCodec, TensorCodecOptions.Scope codec, bool? derivedCacheOverride)
+        {
+            _current = current;
+            _lastSource = lastSource;
+            _lastJit = lastJit;
+            _lastFingerprint = lastFingerprint;
+            _lastCodec = lastCodec;
+            _codec = codec;
+            _derivedCacheOverride = derivedCacheOverride;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            t_current = _current;
+            t_lastAppliedSource = _lastSource;
+            t_lastAppliedJit = _lastJit;
+            t_lastAppliedFingerprint = _lastFingerprint;
+            t_lastAppliedCodec = _lastCodec;
+            _codec.Dispose();
+            DerivedTensorCacheSettings.SetThreadOverride(_derivedCacheOverride);
+        }
     }
 
     /// <summary>

@@ -7744,6 +7744,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
     private Tensor<T> PredictFunnel(Tensor<T> input, bool differentiable)
     {
+        using var ownCompilation = PushOwnCompilationSettings();
         differentiable |= t_differentiablePredict;
         RequireArchitectureAgreesWithInput();
         // A model that assembles its layers lazily does so here; the seed must be wired onto those layers.
@@ -8414,6 +8415,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         bool rankInvariant = false)
     {
+        using var ownCompilation = PushOwnCompilationSettings();
         if (microBatches is null) throw new ArgumentNullException(nameof(microBatches));
         ThrowIfCannotTrain();
         EnsureLayerRandomSeedsWired();
@@ -8449,6 +8451,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         bool leadingAxisIsBatch = !PredictCoreOwnsPublicInputPreparation();
         var preparedMicroBatches = PrepareAccumulatedMicroBatches(
             microBatches, normalizeAndPrepareInputs, leadingAxisIsBatch);
+        if (_accumulationMicroBatchBinder is not null && preparedMicroBatches.Count != microBatches.Count)
+            throw new InvalidOperationException(
+                $"Per-micro-batch targets were bound for {microBatches.Count} micro-batches, but {preparedMicroBatches.Count} " +
+                "remained after preparation; every bound micro-batch must be non-empty.");
 
         if (preparedMicroBatches.Count > 0 && HasLazyUninitializedLayers())
         {
@@ -8491,6 +8497,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 return;
             }
 
+            // A non-backprop credit rule supplies each micro-batch's gradients exactly as TrainWithTape does for one batch.
+            // Back-propagating the loss here would silently train a different rule than the one configured.
+            if (_creditRule is { IsExactBackprop: false } accumulatedRule)
+            {
+                if (mpCtx is not null)
+                    throw new NotSupportedException(
+                        $"Credit rule '{accumulatedRule.Name}' cannot be combined with mixed-precision training yet.");
+                TrainAccumulatedWithCreditRule(accumulatedRule, preparedMicroBatches, loss, selectedParameters, resolvedOptimizer);
+                DropGpuActivationCacheForEagerStep();
+                return;
+            }
+
             PrepareMixedPrecisionWorkingWeights(mpCtx, selectedParameters, out mpSnapshots, out mpTargets, ref mpRestored);
 
             using var arena = TensorArena.Create();
@@ -8512,6 +8530,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 arena.Reset();
                 var mb = preparedMicroBatches[m];
+                _accumulationMicroBatchBinder?.Invoke(m);
                 RunAccumulationMicroBatch(
                     mb.Input,
                     mb.Target,
@@ -8522,6 +8541,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
             arena.Reset();
             var lastMb = preparedMicroBatches[count - 1];
+            _accumulationMicroBatchBinder?.Invoke(count - 1);
             using var lastMbScope = TensorScope.Begin();
             using var lastTape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
             var (lastLossTensor, lastAlignedTarget) = ComputeAccumulationMicroBatchObjective(
@@ -8604,6 +8624,109 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
             if (!wasTraining) SetTrainingMode(false);
         }
+    }
+
+    /// <summary>
+    /// One accumulated step under a non-backprop credit rule: every micro-batch's gradients come from the rule (the same
+    /// computers <see cref="TrainWithTape"/> uses), are token-weighted into one logical-batch mean, and take the single
+    /// clip and optimizer step of the accumulated path (or the distributed group update).
+    /// </summary>
+    private void TrainAccumulatedWithCreditRule(
+        Interfaces.ICreditRule<T> rule,
+        IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> preparedMicroBatches,
+        LossFunctions.LossFunctionBase<T> loss,
+        IReadOnlyList<Tensor<T>> selectedParameters,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> resolvedOptimizer)
+    {
+        var accumState = default(AccumulationStepState);
+        Tensor<T>? lastAlignedTarget = null;
+        for (int mbIndex = 0; mbIndex < preparedMicroBatches.Count; mbIndex++)
+        {
+            var mb = preparedMicroBatches[mbIndex];
+            _accumulationMicroBatchBinder?.Invoke(mbIndex);
+            CreditAssignment.LocalObjectiveGradients<T>? localResult = null;
+            try
+            {
+                Dictionary<Tensor<T>, Tensor<T>> mbGrads;
+                Tensor<T> lossTensor;
+                Tensor<T> alignedTarget;
+                if (rule is ILocalObjectiveCreditRule<T> localRule)
+                {
+                    localResult = CreditAssignment.LocalObjectiveGradientComputer<T>.Compute(
+                        this, mb.Input, mb.Target, localRule, loss, AlignTargetToOutputShape);
+                    mbGrads = localResult.Gradients;
+                    lossTensor = localResult.OutputLoss;
+                    alignedTarget = AlignTargetToOutputShape(localResult.Prediction, mb.Target);
+                }
+                else
+                {
+                    var flat = CreditAssignment.CreditAssignmentGradientComputer<T>.ComputeGradients(
+                        this, mb.Input, mb.Target, rule, _creditRuleRandom, loss);
+                    mbGrads = UnflattenParameterChunkGradients(flat);
+                    var output = GuardedTrainingForward(mb.Input);
+                    alignedTarget = AlignTargetToOutputShape(output, mb.Target);
+                    lossTensor = loss.ComputeTapeLoss(output, alignedTarget);
+                }
+
+                lastAlignedTarget = alignedTarget;
+                long tokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(alignedTarget, loss);
+                if (tokens <= 0) continue;
+                accumState.LocalTotalTokens += tokens;
+                accumState.LocalWeightedUnscaledLossSum += ReadScalarLossAsDouble(lossTensor) * tokens;
+                SparseEmbeddingOptimizerHelpers.MaterializeSparseGradients(selectedParameters, mbGrads, Engine);
+                using (TensorScope.Suspend())
+                {
+                    AccumulateWeightedMicroBatchGradients(selectedParameters, mbGrads, tokens, ref accumState.WeightedGrads);
+                }
+            }
+            finally
+            {
+                localResult?.Dispose();
+            }
+        }
+
+        long totalTokens = accumState.LocalTotalTokens;
+        double meanLoss = totalTokens > 0 ? accumState.LocalWeightedUnscaledLossSum / totalTokens : 0.0;
+        var weighted = accumState.WeightedGrads;
+        Dictionary<Tensor<T>, Tensor<T>> MeanGradients()
+        {
+            var mean = new Dictionary<Tensor<T>, Tensor<T>>(
+                selectedParameters.Count, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+            if (weighted is null || totalTokens <= 0) return mean;
+            using var noGrad = new NoGradScope<T>();
+            T inv = NumOps.FromDouble(1.0 / totalTokens);
+            foreach (var kvp in weighted)
+            {
+                Engine.TensorMultiplyScalarInPlace(kvp.Value, inv);
+                mean[kvp.Key] = kvp.Value;
+            }
+            return mean;
+        }
+
+        var last = preparedMicroBatches[preparedMicroBatches.Count - 1];
+        var contextTarget = lastAlignedTarget ?? last.Target;
+        if (_distributedCoordinator is { } activeCoord)
+        {
+            CompleteDistributedAccumulatedUpdate(
+                activeCoord, preparedMicroBatches, loss, contextTarget, selectedParameters, resolvedOptimizer,
+                totalTokens, meanLoss, MeanGradients, restoreFp32Masters: null, gradientsPersist: false);
+            return;
+        }
+
+        if (totalTokens <= 0) return;
+        var finalGrads = MeanGradients();
+        T avgLossT = NumOps.FromDouble(meanLoss);
+        LastLoss = avgLossT;
+        CompleteAccumulatedUpdate(resolvedOptimizer, selectedParameters, finalGrads, avgLossT,
+            skipUpdate: false, createContext: () => new TapeStepContext<T>(
+                selectedParameters.ToList(),
+                finalGrads,
+                avgLossT,
+                last.Input,
+                contextTarget,
+                (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, coord: null),
+                (recomputedLoss, _) => recomputedLoss,
+                parameterBuffer: null));
     }
 
     /// <summary>Reduces token-weighted rank means and applies one distributed optimizer update for the group.</summary>
@@ -8724,6 +8847,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         for (int i = 0; i < preparedMicroBatches.Count; i++)
         {
             var (mbInput, mbTarget) = preparedMicroBatches[i];
+            _accumulationMicroBatchBinder?.Invoke(i);
             var (lossTensor, alignedTarget) = ComputeAccumulationMicroBatchObjective(mbInput, mbTarget, loss);
             long mbTokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(alignedTarget, loss);
             if (mbTokens <= 0) continue;
@@ -8912,6 +9036,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         using var noGrad = new NoGradScope<T>();
         T weightScalar = NumOps.FromDouble(mbTokens);
+        bool onDevice = Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine;
         for (int i = 0; i < selectedParameters.Count; i++)
         {
             var param = selectedParameters[i];
@@ -8921,8 +9046,25 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 selectedParameters.Count,
                 Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
 
-            var weighted = mbTokens == 1L ? grad : Engine.TensorMultiplyScalar(grad, weightScalar);
-            if (accumWeightedGrads.TryGetValue(param, out var existing))
+            bool hasSum = accumWeightedGrads.TryGetValue(param, out var existing);
+            if (onDevice && !hasSum)
+            {
+                // On a GPU engine the running sum is the engine's own result, so it stays bound to its device buffer
+                // and every later in-place add, the final scale and clipping run there. A pinned host sum made each of
+                // them download it, run on the host, and upload it again. Kept out of the step's scope and arena:
+                // the sum lives until the last micro-batch.
+                using (TensorScope.Suspend())
+                using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+                {
+                    accumWeightedGrads[param] = Engine.TensorMultiplyScalar(grad, weightScalar);
+                }
+                continue;
+            }
+
+            // On a GPU engine the addend is a fresh engine result too: an in-place add runs on the device only when
+            // both operands are device-resident.
+            var weighted = mbTokens == 1L && !onDevice ? grad : Engine.TensorMultiplyScalar(grad, weightScalar);
+            if (hasSum && existing is not null)
             {
                 Engine.TensorAddInPlace(existing, weighted);
             }
@@ -10635,9 +10777,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 (_layersSeededAtConstruction ??= new HashSet<ILayer<T>>(Helpers.TensorReferenceComparer<ILayer<T>>.Instance))
                     .Add(layer);
             }
-            else if (_layersSeededAtConstruction is { } seededLayers && seededLayers.Remove(layer))
+            else if ((_layersSeededAtConstruction is { } seededLayers && seededLayers.Remove(layer))
+                || baseLayer.RandomSeedCameFromConstructionScope)
             {
-                // The model has no seed any more, so the seed it gave this layer goes too.
+                // The model has no seed (any more), so neither the seed it gave this layer nor one the layer drew from
+                // a scope an earlier model left armed on this thread stays: an unseeded model's layers are unseeded.
+                // Keeping the stale one tied this model's dropout masks to whichever model was last built on the
+                // thread, so the same run drew different masks depending on what had run before it.
                 baseLayer.RandomSeed = null;
             }
         }
@@ -15311,6 +15457,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <inheritdoc />
     public virtual void Train(Tensor<T> input, Tensor<T> expectedOutput)
     {
+        using var ownCompilation = PushOwnCompilationSettings();
         Guard.NotNull(input);
         Guard.NotNull(expectedOutput);
         ThrowIfCannotTrain();
@@ -17387,6 +17534,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     protected void TrainWithTape(Tensor<T> input, Tensor<T> expected,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
     {
+        using var ownCompilation = PushOwnCompilationSettings();
         // Reentrancy guard: a single instance is single-thread-per-step until
         // the multi-thread training story (HOGWILD / DDP-shard) ships. The
         // using-declaration generates the try/finally that releases the
@@ -18871,7 +19019,16 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         Tensor<T> teacherOutput,
         LossFunctions.LossFunctionBase<T> distillationLoss,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        => TrainDistillationBatchCore(input, teacherOutput, distillationLoss, optimizer);
+    {
+        using var ownCompilation = PushOwnCompilationSettings();
+        // Builder distillation (in-memory and streaming) steps here rather than through Train, so it opens the
+        // optimizer-step hooks itself: one OnOptimizerStepStarting / OnOptimizerStepEnded pair per distillation step,
+        // as on every other training path. Without it, per-update state a subclass keeps in the hooks (step counters,
+        // deferred router-bias updates, schedules) never advanced during distillation.
+        T loss = NumOps.Zero;
+        RunWithOptimizerStepHooks(() => loss = TrainDistillationBatchCore(input, teacherOutput, distillationLoss, optimizer));
+        return loss;
+    }
 
     /// <summary>
     /// Sticky disable for the fused training path on this model instance. Set
@@ -19171,7 +19328,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private int _cachedModelParametersStructureVersion = -1;
     private int _cachedModelParametersSurfaceEpoch = -1;
 
-    private string? _cachedLayerGraphBreakReason;
+    private LayerBase<T>[]? _cachedGraphBreakDeclarers;
     private int _cachedGraphBreakStructureVersion = -1;
     private int _cachedGraphBreakSurfaceEpoch = -1;
 
@@ -19241,29 +19398,41 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     private protected string? LayerGraphBreakReason()
     {
+        // Only WHICH layers can declare a break is cached: a declaration may change from step to step (a sampler that
+        // reads its forward on the host on some steps), so each declarer is asked again on every call.
         int sv = _layerStructureVersion;
         int pe = LayerBase<T>.ParameterSurfaceEpoch;
-        if (_cachedGraphBreakStructureVersion == sv && _cachedGraphBreakSurfaceEpoch == pe)
-            return _cachedLayerGraphBreakReason;
-
-        string? found = null;
-        var pending = new Stack<ILayer<T>>(Layers);
-        var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
-        while (pending.Count > 0)
+        if (_cachedGraphBreakDeclarers is null || _cachedGraphBreakStructureVersion != sv || _cachedGraphBreakSurfaceEpoch != pe)
         {
-            var layer = pending.Pop();
-            if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.CompiledTrainingGraphBreakReason is { } reason) { found = reason; break; }
-            var subLayers = owner.GetSubLayers();
-            if (subLayers is not null)
-                foreach (var child in subLayers) pending.Push(child);
+            var declarers = new List<LayerBase<T>>();
+            var pending = new Stack<ILayer<T>>(Layers);
+            var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
+            while (pending.Count > 0)
+            {
+                var layer = pending.Pop();
+                if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
+                if (DeclaresGraphBreaks(owner.GetType())) declarers.Add(owner);
+                var subLayers = owner.GetSubLayers();
+                if (subLayers is not null)
+                    foreach (var child in subLayers) pending.Push(child);
+            }
+            _cachedGraphBreakDeclarers = declarers.ToArray();
+            _cachedGraphBreakStructureVersion = sv;
+            _cachedGraphBreakSurfaceEpoch = pe;
         }
 
-        _cachedLayerGraphBreakReason = found;
-        _cachedGraphBreakStructureVersion = sv;
-        _cachedGraphBreakSurfaceEpoch = pe;
-        return found;
+        foreach (var declarer in _cachedGraphBreakDeclarers)
+            if (declarer.CompiledTrainingGraphBreakReason is { } reason) return reason;
+        return null;
     }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> s_declaresGraphBreaks = new();
+
+    // Whether a layer type overrides CompiledTrainingGraphBreakReason; the base implementation never declares one.
+    private static bool DeclaresGraphBreaks(Type layerType) => s_declaresGraphBreaks.GetOrAdd(layerType, static type =>
+        type.GetProperty(nameof(LayerBase<T>.CompiledTrainingGraphBreakReason),
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetMethod is { } getter
+        && getter.DeclaringType != getter.GetBaseDefinition().DeclaringType);
 
     /// <summary>Whether any layer, at any depth, declares its own learning rate.</summary>
     private bool HasLayerLearningRatePolicy()
@@ -22945,6 +23114,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             byId.Add(groups[i].StableId, groups[i]);
         }
 
+        // One layer can belong to two groups (a model's duration-predictor field that is also the first entry of
+        // its base's component list). Each group saves its own copy, but the restored model must keep ONE layer
+        // there, or the copy runs one instance and trains and counts both. Map every constructed layer to the
+        // layer that holds its restored state, and let a later group that owns the same layer reuse it.
+        var restoredLayers = new Dictionary<object, ILayer<T>>(ReferenceIdentityComparer.Instance);
+
         int groupCount = reader.ReadInt32();
         for (int groupIndex = 0; groupIndex < groupCount; groupIndex++)
         {
@@ -23019,27 +23194,71 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             bool canReplace = savedPartitionSizes is null
                 ? targetGroup.Replace is not null
                 : targetGroup.ReplacePartitioned is not null;
-            bool canRestoreInPlace = current.Count == saved.Count;
-            if (canRestoreInPlace && savedPartitionSizes is not null)
+            bool aligned = current.Count == saved.Count;
+            if (aligned && savedPartitionSizes is not null)
             {
                 var currentPartitionSizes = targetGroup.GetPartitionSizes?.Invoke();
-                canRestoreInPlace = currentPartitionSizes is not null
+                aligned = currentPartitionSizes is not null
                     && currentPartitionSizes.SequenceEqual(savedPartitionSizes);
             }
-            for (int i = 0; canRestoreInPlace && i < saved.Count; i++)
-            {
-                var layer = current[i];
-                var item = saved[i];
-                // A constructor can build the same layer type with different dimensions from the fitted model.
-                // Rebuild replaceable groups from the saved geometry before loading their parameter vectors.
-                canRestoreInPlace = string.Equals(GetPersistentLayerTypeName(layer), item.TypeName, StringComparison.Ordinal)
-                    && (!canReplace || (layer.GetInputShape().AsSpan().SequenceEqual(item.InputShape)
-                        && layer.GetOutputShape().AsSpan().SequenceEqual(item.OutputShape)));
-            }
+            for (int i = 0; aligned && i < saved.Count; i++)
+                aligned = string.Equals(GetPersistentLayerTypeName(current[i]), saved[i].TypeName, StringComparison.Ordinal);
 
-            if (canRestoreInPlace)
+            if (aligned)
             {
-                for (int i = 0; i < saved.Count; i++) DeserializeAdditionalLayer(current[i], saved[i]);
+                // Restore each constructed layer in place where it can take the saved state, and rebuild only the
+                // ones that cannot. A rebuilt layer is a new object: every other reference to the old one (a helper
+                // that runs it, a field or another group that also names it) would keep the unrestored weights.
+                var restored = new List<ILayer<T>>(saved.Count);
+                bool rebuiltAny = false;
+                for (int i = 0; i < saved.Count; i++)
+                {
+                    var layer = current[i];
+                    var item = saved[i];
+                    if (restoredLayers.TryGetValue(layer, out var prior))
+                    {
+                        restored.Add(prior);
+                        rebuiltAny |= !ReferenceEquals(prior, layer);
+                        continue;
+                    }
+
+                    ILayer<T> result;
+                    // In place keeps the constructed layer's constructor constants (a dropout rate held only in a
+                    // readonly field): only a layer whose construction metadata equals the saved metadata may keep
+                    // them. Any other layer is rebuilt from the saved metadata, as the whole group used to be.
+                    bool sameConstruction = !canReplace || ConstructionMetadataMatches(layer, item.Metadata);
+                    // A lazy layer not yet resolved (-1 dimensions) is the saved layer before its first forward.
+                    if (!canReplace || (sameConstruction
+                            && ShapeAdmitsSaved(layer.GetInputShape(), item.InputShape)
+                            && ShapeAdmitsSaved(layer.GetOutputShape(), item.OutputShape)))
+                    {
+                        DeserializeAdditionalLayer(layer, item);
+                        result = layer;
+                    }
+                    // A layer the source re-resolved at its first forward (a projection sized from the features it
+                    // first saw) takes the saved geometry from its own state when its persistence contract allows.
+                    else if (sameConstruction && TryDeserializeAdditionalLayerInPlace(layer, item))
+                    {
+                        result = layer;
+                    }
+                    // A constructor can build the same layer type with different dimensions from the fitted model.
+                    else
+                    {
+                        result = RebuildAdditionalLayer(item);
+                        rebuiltAny = true;
+                    }
+                    restoredLayers[layer] = result;
+                    restored.Add(result);
+                }
+
+                if (!rebuiltAny) continue;
+                if (!canReplace)
+                {
+                    throw new InvalidDataException(
+                        $"Auxiliary-layer group '{stableId}' shares a layer another group rebuilt, but it is not " +
+                        "replaceable, so the restored model would hold two copies of that layer.");
+                }
+                ReplaceAdditionalLayerGroup(targetGroup, restored, savedPartitionSizes);
                 continue;
             }
 
@@ -23051,24 +23270,84 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
 
             var replacements = new List<ILayer<T>>(saved.Count);
-            for (int i = 0; i < saved.Count; i++)
-            {
-                var item = saved[i];
-                var layer = DeserializationHelper.CreateLayerFromType<T>(
-                    item.TypeName, item.InputShape, item.OutputShape, item.Metadata);
-                if (layer is not LayerBase<T>)
-                    throw new InvalidDataException(
-                        $"Auxiliary layer '{item.TypeName}' was reconstructed outside LayerBase<{typeof(T).Name}>.");
-                DeserializeAdditionalLayer(layer, item);
-                replacements.Add(layer);
-            }
-            if (savedPartitionSizes is not null)
-                (targetGroup.ReplacePartitioned ?? throw new InvalidOperationException("targetGroup.ReplacePartitioned is null where it is required."))(replacements, savedPartitionSizes);
-            else
-                (targetGroup.Replace ?? throw new InvalidOperationException("targetGroup.Replace is null where it is required."))(replacements);
+            for (int i = 0; i < saved.Count; i++) replacements.Add(RebuildAdditionalLayer(saved[i]));
+            ReplaceAdditionalLayerGroup(targetGroup, replacements, savedPartitionSizes);
         }
 
         InvalidateParameterCountCache();
+    }
+
+    private static void ReplaceAdditionalLayerGroup(
+        GeneratedAdditionalLayerGroup group,
+        IReadOnlyList<ILayer<T>> layers,
+        IReadOnlyList<int>? partitionSizes)
+    {
+        if (partitionSizes is not null)
+            (group.ReplacePartitioned ?? throw new InvalidOperationException("group.ReplacePartitioned is null where it is required."))(layers, partitionSizes);
+        else
+            (group.Replace ?? throw new InvalidOperationException("group.Replace is null where it is required."))(layers);
+    }
+
+    private static ILayer<T> RebuildAdditionalLayer(SerializedAdditionalLayer item)
+    {
+        var layer = DeserializationHelper.CreateLayerFromType<T>(
+            item.TypeName, item.InputShape, item.OutputShape, item.Metadata);
+        if (layer is not LayerBase<T>)
+            throw new InvalidDataException(
+                $"Auxiliary layer '{item.TypeName}' was reconstructed outside LayerBase<{typeof(T).Name}>.");
+        DeserializeAdditionalLayer(layer, item);
+        return layer;
+    }
+
+    // Loads saved state whose geometry differs from the constructed layer's; true only when the layer read the whole
+    // state and now has the saved geometry.
+    private static bool TryDeserializeAdditionalLayerInPlace(ILayer<T> layer, SerializedAdditionalLayer saved)
+    {
+        try
+        {
+            using var buffer = new MemoryStream(saved.State, writable: false);
+            using var stateReader = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: false);
+            ((LayerBase<T>)layer).Deserialize(stateReader);
+            return buffer.Position == buffer.Length
+                && layer.GetInputShape().AsSpan().SequenceEqual(saved.InputShape)
+                && layer.GetOutputShape().AsSpan().SequenceEqual(saved.OutputShape);
+        }
+        catch (Exception ex) when (ex is ArgumentException
+                                   or InvalidDataException
+                                   or InvalidOperationException
+                                   or NotSupportedException
+                                   or EndOfStreamException)
+        {
+            return false;
+        }
+    }
+
+    // The metadata a rebuild would construct the layer from (WriteGeneratedAdditionalLayerState saves GetMetadata).
+    private static bool ConstructionMetadataMatches(ILayer<T> layer, Dictionary<string, object>? saved)
+    {
+        var constructed = layer is LayerBase<T> layerBase
+            ? layerBase.GetMetadata()
+            : new Dictionary<string, string>(StringComparer.Ordinal);
+        int savedCount = saved?.Count ?? 0;
+        if (constructed.Count != savedCount) return false;
+        foreach (var pair in constructed)
+        {
+            if (saved is null || !saved.TryGetValue(pair.Key ?? string.Empty, out var value)
+                || !string.Equals(pair.Value ?? string.Empty, value as string, StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
+
+    // A constructed shape admits a saved one when they agree on every dimension the constructed layer has resolved.
+    private static bool ShapeAdmitsSaved(int[] constructed, int[] saved)
+    {
+        if (constructed.Length != saved.Length) return false;
+        for (int i = 0; i < constructed.Length; i++)
+        {
+            if (constructed[i] >= 0 && constructed[i] != saved[i]) return false;
+        }
+        return true;
     }
 
     private static void DeserializeAdditionalLayer(ILayer<T> layer, SerializedAdditionalLayer saved)

@@ -178,21 +178,39 @@ function ConvertTo-Instant([object] $Value) {
     return [datetimeoffset]::Parse([string] $Value, [System.Globalization.CultureInfo]::InvariantCulture)
 }
 
-$runJson = gh api "repos/$Repository/actions/runs/$RunId" 2>$null
+# gh api calls fail transiently (5xx, secondary rate limits, a run whose jobs are still being written).
+# Retry a few times before treating the evidence as missing. The caller still reads $LASTEXITCODE.
+function Invoke-GhApi([string[]] $Arguments) {
+    $delays = @(5, 15, 30)
+    for ($attempt = 0; ; $attempt++) {
+        $output = gh api @Arguments 2>$null
+        if ($LASTEXITCODE -eq 0 -or $attempt -ge $delays.Count) { return $output }
+        Start-Sleep -Seconds $delays[$attempt]
+    }
+}
+
+# A report this step cannot produce is a warning, not a failure: the step runs as ". '{0}'", so its exit
+# code is the last native command's, and a failed gh call would otherwise fail the job after the warning.
+function Skip-Report([string] $Message) {
+    Write-Host "::warning::$Message"
+    $global:LASTEXITCODE = 0
+}
+
+$runJson = Invoke-GhApi @("repos/$Repository/actions/runs/$RunId")
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($runJson)) {
-    Write-Host "::warning::Could not read run $RunId; no cancellation report published."
+    Skip-Report "Could not read run $RunId; no cancellation report published."
     return
 }
 $run = $runJson | ConvertFrom-Json
 
 # Jobs are paginated at 100 and this repository's validation run has well over that, so a
 # single page would undercount the cancellations the report exists to explain.
-$jobsJson = gh api --paginate "repos/$Repository/actions/runs/$RunId/jobs?per_page=100" `
-    --jq '.jobs[] | {name, conclusion, html_url}' 2>$null
+$jobsJson = Invoke-GhApi @('--paginate', "repos/$Repository/actions/runs/$RunId/jobs?per_page=100",
+    '--jq', '.jobs[] | {name, conclusion, html_url}')
 # A failed request is missing evidence, not an empty run: reporting "0 failures" from it would hide
 # the failed jobs this report exists to point at.
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "::warning::Could not read jobs for run $RunId; no cancellation report published."
+    Skip-Report "Could not read jobs for run $RunId; no cancellation report published."
     return
 }
 $jobs = @()
@@ -211,13 +229,12 @@ $successorLookupSucceeded = $true
 $branch = [uri]::EscapeDataString([string] $run.head_branch)
 $cancelledAt = ConvertTo-Instant $run.updated_at
 $startedAt = ConvertTo-Instant $run.created_at
-$candidatesJson = gh api `
-    "repos/$Repository/actions/workflows/$($run.workflow_id)/runs?branch=$branch&per_page=20" `
-    --jq '.workflow_runs[] | {id, head_sha, html_url, run_number, created_at}' 2>$null
+$candidatesJson = Invoke-GhApi @("repos/$Repository/actions/workflows/$($run.workflow_id)/runs?branch=$branch&per_page=20",
+    '--jq', '.workflow_runs[] | {id, head_sha, html_url, run_number, created_at}')
 if ($LASTEXITCODE -ne 0) {
     # Missing evidence, not an absent successor: the summary must not conclude eviction either way.
     $successorLookupSucceeded = $false
-    Write-Host "::warning::Could not list newer runs for workflow $($run.workflow_id); this report cannot rule out concurrency eviction."
+    Skip-Report "Could not list newer runs for workflow $($run.workflow_id); this report cannot rule out concurrency eviction."
 }
 elseif (-not [string]::IsNullOrWhiteSpace($candidatesJson)) {
     $candidates = @($candidatesJson -split "`n" |
@@ -256,7 +273,7 @@ $payload = [ordered]@{
 $payloadPath = Join-Path ([System.IO.Path]::GetTempPath()) "cancel-report-$RunId.json"
 ($payload | ConvertTo-Json -Depth 5) | Out-File -FilePath $payloadPath -Encoding utf8
 
-gh api "repos/$Repository/check-runs" -X POST --input $payloadPath | Out-Null
+Invoke-GhApi @("repos/$Repository/check-runs", '-X', 'POST', '--input', $payloadPath) | Out-Null
 if ($LASTEXITCODE -ne 0) {
-    Write-Host '::warning::Could not publish the cancellation check run; the step summary still carries it.'
+    Skip-Report 'Could not publish the cancellation check run; the step summary still carries it.'
 }

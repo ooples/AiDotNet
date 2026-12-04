@@ -142,12 +142,19 @@ public class LicenseValidatorTests
 #endif
 
     [Fact(Timeout = 60000)]
-    public async Task DefaultServerUrl_IsSet()
+    public async Task DefaultValidateUrls_PrimaryThenLegacy()
     {
         await Task.Yield();
-        Assert.False(string.IsNullOrWhiteSpace(LicenseValidator.DefaultServerUrl));
-        Assert.Contains("supabase.co", LicenseValidator.DefaultServerUrl);
-        Assert.Contains("validate-license", LicenseValidator.DefaultServerUrl);
+        var urls = LicensingEndpoints.ResolveHosts(_ => null)
+            .Select(h => LicensingEndpoints.FunctionUrl(h.BaseUrl, "validate-license"))
+            .ToArray();
+        Assert.Equal(
+            new[]
+            {
+                LicensingEndpoints.PrimaryBaseUrl + "/functions/v1/validate-license",
+                LicensingEndpoints.LegacyBaseUrl + "/functions/v1/validate-license"
+            },
+            urls);
     }
 
     [Fact(Timeout = 60000)]

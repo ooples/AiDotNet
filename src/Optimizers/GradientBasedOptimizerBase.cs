@@ -48,6 +48,16 @@ namespace AiDotNet.Optimizers;
 public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : OptimizerBase<T, TInput, TOutput>, IGradientBasedOptimizer<T, TInput, TOutput>, IFunctionOptimizer<T>
 {
     /// <summary>
+    /// Whether <paramref name="backing"/> holds all <paramref name="length"/> elements from <paramref name="offset"/>.
+    /// The writable host accessor does not materialize a streamed weight, so a parameter that weight streaming has
+    /// paged out exposes storage shorter than its logical length (often empty). A fused host step must leave that
+    /// one to the tensor-op path, which rehydrates it; writing through the short array throws or drops the update.
+    /// </summary>
+    private protected static bool CoversHostRange<TElement>(
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] TElement[]? backing, int offset, int length)
+        => backing is not null && offset >= 0 && backing.Length - offset >= length;
+
+    /// <summary>
     /// Options specific to gradient-based optimization algorithms.
     /// </summary>
     protected GradientBasedOptimizerOptions<T, TInput, TOutput> GradientOptions;

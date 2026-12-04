@@ -1150,8 +1150,8 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// </summary>
     private static TElement[]? WritableParameterArray<TElement>(Tensor<T> param)
     {
-        var array = param.GetCpuBackingForContiguousWrite(out int storageOffset);
-        return storageOffset == 0 ? array as TElement[] : null;
+        var array = param.GetCpuBackingForContiguousWrite(out int storageOffset) as TElement[];
+        return storageOffset == 0 && CoversHostRange(array, 0, param.Length) ? array : null;
     }
 
     /// <inheritdoc />
@@ -1535,8 +1535,9 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                     ? (double[]?)(object?)(vMax ?? throw new InvalidOperationException("vMax is null where it is required.")).GetLiveBackingArrayOrNull()
                     : null;
                 if (!bypassRawDoubleArrays
-                    && paramArr is not null && gradArr is not null && mArr is not null && vArr is not null
-                    && (!useAmsgrad || vMaxArr is not null))
+                    && CoversHostRange(paramArr, 0, n) && CoversHostRange(gradArr, 0, n)
+                    && CoversHostRange(mArr, 0, n) && CoversHostRange(vArr, 0, n)
+                    && (!useAmsgrad || CoversHostRange(vMaxArr, 0, n)))
                 {
                     for (int i = 0; i < n; i++)
                     {
@@ -1655,8 +1656,9 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 float fbc1 = (float)bc1, fbc2 = (float)bc2;
                 float feps = (float)eps, flr = (float)lr;
                 if (!bypassRawFloatArrays
-                    && paramArr is not null && gradArr is not null && mArr is not null && vArr is not null
-                    && (!useAmsgrad || vMaxArr is not null))
+                    && CoversHostRange(paramArr, 0, n) && CoversHostRange(gradArr, 0, n)
+                    && CoversHostRange(mArr, 0, n) && CoversHostRange(vArr, 0, n)
+                    && (!useAmsgrad || CoversHostRange(vMaxArr, 0, n)))
                 {
                     // SIMD (AVX2/FMA) Adam/AMSGrad step — single source of truth in
                     // AdamMomentKernels (InternalsVisibleTo "AiDotNet"). Replaces the
