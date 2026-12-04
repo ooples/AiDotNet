@@ -137,7 +137,7 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
             Assert.True(strategy.CurrentInterpolation > 0.4, "the TAID schedule never advanced during training");
             Assert.InRange(strategy.CurrentInterpolation, 0.4, 1.0);
             Assert.NotEmpty(losses);
-            Assert.All(losses, l => Assert.True(float.IsFinite(l) && l >= -1e-5f, $"loss {l}"));
+            Assert.All(losses, l => Assert.True(!(float.IsNaN(l) || float.IsInfinity(l)) && l >= -1e-5f, $"loss {l}"));
             Assert.NotEqual(before, student.GetParameters().ToArray());
         }
         finally { AiDotNetEngine.Current = previous; }
@@ -162,7 +162,7 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
 
             Assert.InRange(strategy.LastAcceptanceRate, 0.0, 1.0);
             Assert.NotEmpty(losses);
-            Assert.All(losses, l => Assert.True(float.IsFinite(l) && l >= -1e-5f, $"loss {l}"));
+            Assert.All(losses, l => Assert.True(!(float.IsNaN(l) || float.IsInfinity(l)) && l >= -1e-5f, $"loss {l}"));
             Assert.NotEqual(before, student.GetParameters().ToArray());
         }
         finally { AiDotNetEngine.Current = previous; }
@@ -277,7 +277,7 @@ public class AdaptiveSpeculativeAndMultiTokenDistillationTests
         }
 
         Assert.NotEmpty(losses);
-        Assert.All(losses, l => Assert.True(float.IsFinite(l), $"loss {l}"));
+        Assert.All(losses, l => Assert.True(!(float.IsNaN(l) || float.IsInfinity(l)), $"loss {l}"));
         inspectOptimizer(optimizer);
         return (student, student.Predict(x), ownParameters);
     }
