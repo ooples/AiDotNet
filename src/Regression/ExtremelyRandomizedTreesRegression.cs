@@ -206,17 +206,23 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
         _trees.Clear();
-        var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(_ => new Func<DecisionTreeRegression<T>>(() =>
+        // System.Random is not thread-safe and the trees are grown in parallel: each tree's seed is drawn here, in
+        // order, and the tree samples from its own generator. A seeded fit is then the same on every run.
+        var treeSeeds = new List<int>(_options.NumberOfTrees);
+        for (int i = 0; i < _options.NumberOfTrees; i++) treeSeeds.Add(_random.Next());
+
+        var treeTasks = treeSeeds.Select(treeSeed => new Func<DecisionTreeRegression<T>>(() =>
         {
+            var treeRandom = RandomHelper.CreateSeededRandom(treeSeed);
             var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
             {
                 MaxDepth = _options.MaxDepth,
                 MinSamplesSplit = _options.MinSamplesSplit,
                 MaxFeatures = _options.MaxFeatures,
-                Seed = _random.Next()
+                Seed = treeRandom.Next()
             }, Regularization);
 
-            var (sampledX, sampledY) = SampleWithReplacement(x, y);
+            var (sampledX, sampledY) = SampleWithReplacement(x, y, treeRandom);
             tree.Train(sampledX, sampledY);
             return tree;
         }));
@@ -288,13 +294,14 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// </summary>
     /// <param name="x">The feature matrix to sample from.</param>
     /// <param name="y">The target vector to sample from.</param>
+    /// <param name="random">The calling tree's own generator.</param>
     /// <returns>A tuple containing the sampled feature matrix and target vector.</returns>
-    private (Matrix<T> sampledX, Vector<T> sampledY) SampleWithReplacement(Matrix<T> x, Vector<T> y)
+    private (Matrix<T> sampledX, Vector<T> sampledY) SampleWithReplacement(Matrix<T> x, Vector<T> y, Random random)
     {
         var sampledIndices = new List<int>();
         for (int i = 0; i < x.Rows; i++)
         {
-            sampledIndices.Add(_random.Next(0, x.Rows));
+            sampledIndices.Add(random.Next(0, x.Rows));
         }
 
         var sampledX = x.GetRows(sampledIndices);
