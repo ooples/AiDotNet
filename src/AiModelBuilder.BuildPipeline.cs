@@ -4873,7 +4873,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return arity < 0 ? name : name.Substring(0, arity);
         }
 
-        if (fitsInTrain && (_optimizer is null || _optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>))
+        if (fitsInTrain && (_optimizer is null || _optimizer is IGradientBasedOptimizer<T, TInput, TOutput>))
         {
             if (_optimizer is not null)
             {

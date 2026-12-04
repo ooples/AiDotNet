@@ -144,6 +144,83 @@ public class RidgeClassifierMultiClassTests
     }
 
     // Three classes labelled 10, 20, 30 on three features, by formula (no random source).
+    [Fact]
+    public void Three_class_parameters_can_be_set_back_and_copied_with_new_values()
+    {
+        var (x, y) = Data();
+        var model = new RidgeClassifier<double>();
+        model.Train(x, y);
+        var probe = ToMatrix(Probe);
+        var decision = model.ClassDecisionFunction(probe);
+        var parameters = model.GetParameters();
+
+        // Restoring was refused outright: two resizable components were registered where one is allowed.
+        model.SetParameters(parameters);
+        var restored = model.ClassDecisionFunction(probe);
+        for (int i = 0; i < decision.Rows; i++)
+        {
+            for (int j = 0; j < decision.Columns; j++) Assert.Equal(decision[i, j], restored[i, j], 12);
+        }
+
+        var zeros = new Vector<double>(parameters.Length);
+        var cleared = (RidgeClassifier<double>)model.WithParameters(zeros);
+        var clearedDecision = cleared.ClassDecisionFunction(probe);
+        for (int i = 0; i < clearedDecision.Rows; i++)
+        {
+            for (int j = 0; j < clearedDecision.Columns; j++) Assert.Equal(0.0, clearedDecision[i, j], 12);
+        }
+    }
+
+    [Fact]
+    public void A_binary_fit_restores_its_parameters()
+    {
+        var (x, y) = Data();
+        var binary = new Vector<double>(y.Length);
+        for (int i = 0; i < y.Length; i++) binary[i] = y[i] == y[0] ? 0 : 1;
+        var model = new RidgeClassifier<double>();
+        model.Train(x, binary);
+        var expected = model.Predict(x);
+
+        model.SetParameters(model.GetParameters());
+
+        var actual = model.Predict(x);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i]);
+    }
+
+    [Fact]
+    public void A_single_class_is_refused()
+    {
+        var x = new Matrix<double>(3, 1);
+        x[1, 0] = 1;
+        x[2, 0] = 2;
+        var y = new Vector<double>(new[] { 10.0, 10.0, 10.0 });
+
+        Assert.Throws<ArgumentException>(() => new RidgeClassifier<double>().Train(x, y));
+    }
+
+    [Fact]
+    public void A_gradient_step_on_a_three_class_fit_moves_the_class_parameters_downhill()
+    {
+        var (x, y) = Data();
+        var model = new RidgeClassifier<double>();
+        model.Train(x, y);
+        // Start away from the optimum so there is a slope to follow.
+        var start = model.GetParameters();
+        model.SetParameters(new Vector<double>(start.Length));
+
+        static double Norm(Vector<double> v) => Math.Sqrt(v.ToArray().Sum(value => value * value));
+        var gradient = model.ComputeGradients(x, y);
+        Assert.Equal(start.Length, gradient.Length);
+        double before = Norm(gradient);
+        Assert.True(before > 1e-6, "The gradient at zero parameters is zero; the step would not be exercised.");
+
+        model.ApplyGradients(gradient, 0.01);
+
+        // The step was silently skipped before: the parameters must change, and toward a smaller gradient.
+        Assert.True(Norm(model.GetParameters()) > 0.0);
+        Assert.True(Norm(model.ComputeGradients(x, y)) < before);
+    }
+
     private static (Matrix<double> X, Vector<double> Y) Data()
     {
         const int n = 90;

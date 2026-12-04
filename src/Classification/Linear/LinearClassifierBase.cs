@@ -261,7 +261,7 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     }
 
     /// <inheritdoc/>
-    private Vector<T> PackParameters()
+    private protected Vector<T> PackParameters()
     {
         if (Weights is null)
         {
@@ -276,7 +276,7 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     }
 
     /// <inheritdoc/>
-    private void UnpackParameters(Vector<T> parameters)
+    private protected void UnpackParameters(Vector<T> parameters)
     {
         // When the model is untrained (NumFeatures == 0), infer NumFeatures from the
         // parameter vector. This is required for the optimizer's InitializeRandomSolution
@@ -310,6 +310,10 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
 
     /// <inheritdoc/>
     public Vector<T> ComputeGradients(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
+        => ComputeGradientsCore(input, target, lossFunction);
+
+    // The gradient a subclass with its own parameter layout (a weight row per class) supplies in that layout.
+    private protected virtual Vector<T> ComputeGradientsCore(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction)
     {
         // Compute gradients for linear classifier
         if (Weights is null || input.Rows == 0)
@@ -331,7 +335,9 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     }
 
     /// <inheritdoc/>
-    public void ApplyGradients(Vector<T> gradients, T learningRate)
+    public void ApplyGradients(Vector<T> gradients, T learningRate) => ApplyGradientsCore(gradients, learningRate);
+
+    private protected virtual void ApplyGradientsCore(Vector<T> gradients, T learningRate)
     {
         if (Weights is null || Weights.Length == 0) return;
 

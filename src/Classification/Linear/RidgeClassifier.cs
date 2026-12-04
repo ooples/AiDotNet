@@ -94,6 +94,12 @@ public partial class RidgeClassifier<T> : LinearClassifierBase<T>
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(y);
 
+        if (NumClasses < 2)
+        {
+            throw new ArgumentException(
+                $"RidgeClassifier needs at least two classes to separate; the labels hold {NumClasses}.", nameof(y));
+        }
+
         _classWeights = null;
         _classIntercepts = null;
         if (NumClasses > 2)
@@ -165,13 +171,90 @@ public partial class RidgeClassifier<T> : LinearClassifierBase<T>
     /// rows and the per-class intercepts.</remarks>
     protected override void RegisterComponents()
     {
-        base.RegisterComponents();
+        // One component, not a second one beside the base's: a manifest holds at most one resizable
+        // variable-length component, and with two every SetParameters call was refused.
         RegisterParameterComponent(new VariableLengthParameterSource<T>(
-            // Through the method, not the fields: a field named in this registration is taken to be persisted by the
+            // Through the methods, not the fields: a field named in this registration is taken to be persisted by the
             // parameter registry and is left out of the model's saved state, and a copy then loses the class weights.
-            () => PackClassParameters().Length,
-            PackClassParameters,
-            UnpackClassParameters));
+            () => PackAllParameters().Length,
+            PackAllParameters,
+            UnpackAllParameters));
+    }
+
+    // A binary fit is the base's weight vector and intercept; a fit on more than two classes is the per-class
+    // weight rows followed by the per-class intercepts. Never both.
+    private Vector<T> PackAllParameters() =>
+        _classWeights is null || _classIntercepts is null ? PackParameters() : PackClassParameters();
+
+    private void UnpackAllParameters(Vector<T> parameters)
+    {
+        if (NumClasses > 2)
+        {
+            int expected = NumClasses * (NumFeatures + 1);
+            if (parameters.Length != expected)
+            {
+                throw new ArgumentException(
+                    $"Expected {expected} parameters for {NumClasses} classes and {NumFeatures} features " +
+                    $"(a weight row and an intercept per class), got {parameters.Length}.");
+            }
+
+            UnpackClassParameters(parameters);
+            Weights = null;
+            Intercept = NumOps.Zero;
+            return;
+        }
+
+        _classWeights = null;
+        _classIntercepts = null;
+        UnpackParameters(parameters);
+    }
+
+    // For a fit on more than two classes the gradient is that of the mean squared error against the +1/-1 class
+    // targets, laid out as the per-class parameters are: the weight rows, then the intercepts.
+    private protected override Vector<T> ComputeGradientsCore(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction)
+    {
+        if (_classWeights is null || _classIntercepts is null)
+        {
+            return base.ComputeGradientsCore(input, target, lossFunction);
+        }
+
+        int classes = _classWeights.Rows;
+        int features = _classWeights.Columns;
+        if (input.Rows == 0)
+        {
+            return new Vector<T>(classes * (features + 1));
+        }
+
+        var engine = Engine;
+        var targets = engine.TensorSubtractScalar(engine.TensorMultiplyScalar(ClassMembership(target), NumOps.FromDouble(2)), NumOps.One);
+        var errors = engine.TensorSubtract(Tensor<T>.FromMatrix(ClassDecisionFunction(input)), targets);
+        T scale = NumOps.FromDouble(1.0 / input.Rows);
+
+        // [classes, features] = errors' X / n, and the mean error per class for the intercepts.
+        var weightGradient = engine.TensorMultiplyScalar(
+            engine.TensorMatMul(errors.Transpose([1, 0]), Tensor<T>.FromMatrix(input)), scale);
+        var interceptGradient = engine.ReduceMean(errors, new[] { 0 }, false);
+        return Vector<T>.Concatenate(weightGradient.Reshape(classes * features).ToVector(), interceptGradient.Reshape(classes).ToVector());
+    }
+
+    // For a fit on more than two classes the step is applied to the per-class weights and intercepts.
+    private protected override void ApplyGradientsCore(Vector<T> gradients, T learningRate)
+    {
+        if (_classWeights is null || _classIntercepts is null)
+        {
+            base.ApplyGradientsCore(gradients, learningRate);
+            return;
+        }
+
+        var current = PackClassParameters();
+        if (gradients is null || gradients.Length != current.Length)
+        {
+            throw new ArgumentException(
+                $"Expected {current.Length} gradients (a weight row and an intercept per class), got {gradients?.Length ?? 0}.",
+                nameof(gradients));
+        }
+
+        UnpackClassParameters(Engine.Subtract(current, Engine.Multiply(gradients, learningRate)));
     }
 
     private Vector<T> PackClassParameters()
