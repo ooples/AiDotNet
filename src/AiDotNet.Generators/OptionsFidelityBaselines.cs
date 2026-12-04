@@ -351,7 +351,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.VerboseEval",
             "AiDotNet.Models.Options.ExplainableBoostingMachineOptions.EarlyStoppingRounds",
             "AiDotNet.Models.Options.ExplainableBoostingMachineOptions.ValidationFraction",
-            "AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.GridSearchStep",
             "AiDotNet.Models.Options.FEDformerOptions<T>.LossFunction",
             "AiDotNet.Models.Options.GARCHModelOptions<T>.MaxIterations",
             "AiDotNet.Models.Options.GARCHModelOptions<T>.Tolerance",

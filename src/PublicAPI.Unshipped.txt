@@ -27137,3 +27137,5 @@ AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectSeasonality.set -> void
 AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectSeasonality.set -> void
 AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectSeasonality.get -> bool
 AiDotNet.Models.Options.ModelSaveOptions.ModelSaveOptions(AiDotNet.Models.Options.ModelSaveOptions! other) -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.get -> int?
