@@ -84,4 +84,30 @@ public class ARModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// provides a good balance between accuracy and training time.</para>
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
+
+    /// <summary>
+    /// Gets or sets the deterministic part fitted alongside the lags: none, a constant level, a level with a linear
+    /// trend, or (the default) whichever of the last two the data supports.
+    /// </summary>
+    /// <value>The trend, defaulting to <see cref="AiDotNet.Enums.AutoRegressiveTrend.Auto"/>.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> If your series keeps rising or falling, the model needs a trend to follow it;
+    /// otherwise its forecasts fall back toward the average of the past. Leave this on Auto and the model adds a
+    /// trend only when the data clearly has one.</para>
+    /// </remarks>
+    public AiDotNet.Enums.AutoRegressiveTrend Trend { get; set; } = AiDotNet.Enums.AutoRegressiveTrend.Auto;
+
+    /// <summary>
+    /// Gets or sets whether a repeating seasonal pattern is looked for when <c>SeasonalPeriod</c> is 0.
+    /// </summary>
+    /// <value><c>true</c> (the default) to detect the period from the data; <c>false</c> to fit no seasonal pattern
+    /// unless <c>SeasonalPeriod</c> names one.</value>
+    /// <remarks>
+    /// <para>When a period is found or given, the model fits one level per position in the cycle (a seasonal
+    /// dummy per month, for monthly data with a yearly cycle), as statsmodels <c>AutoReg(seasonal=True)</c> does,
+    /// and keeps them only when they improve the fit by more than their cost (BIC).</para>
+    /// <para><b>For Beginners:</b> Sales that peak every December have a seasonal pattern with period 12. Left on,
+    /// the model finds such a pattern by itself.</para>
+    /// </remarks>
+    public bool AutoDetectSeasonality { get; set; } = true;
 }

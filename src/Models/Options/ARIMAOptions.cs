@@ -50,7 +50,24 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// an upward or downward trend. Think of it like focusing on how much warmer or cooler it gets each day rather than the
     /// actual temperature.</para>
     /// </remarks>
-    public int D { get; set; } = 1;
+    public int D
+    {
+        get => _d;
+        set
+        {
+            _d = value;
+            IsDAssigned = true;
+        }
+    }
+
+    private int _d = 1;
+
+    /// <summary>
+    /// Whether <see cref="D"/> was assigned. Until it is, and while <see cref="AutoDetectDifferencing"/> is on,
+    /// the model chooses the order from the data and 1 is only the value reported here.
+    /// </summary>
+    [Newtonsoft.Json.JsonProperty]
+    public bool IsDAssigned { get; private set; }
 
     /// <summary>
     /// Gets or sets the order of the Moving Average (MA) component.
@@ -100,7 +117,24 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// For example, it might look at the difference between this December's sales and last December's sales.
     /// This helps remove predictable seasonal patterns, allowing the model to focus on other factors affecting the data.</para>
     /// </remarks>
-    public int SeasonalD { get; set; } = 1;
+    public int SeasonalD
+    {
+        get => _seasonalD;
+        set
+        {
+            _seasonalD = value;
+            IsSeasonalDAssigned = true;
+        }
+    }
+
+    private int _seasonalD = 1;
+
+    /// <summary>
+    /// Whether <see cref="SeasonalD"/> was assigned. Until it is, and while <see cref="AutoDetectDifferencing"/> is on,
+    /// the model chooses the order from the data and 1 is only the value reported here.
+    /// </summary>
+    [Newtonsoft.Json.JsonProperty]
+    public bool IsSeasonalDAssigned { get; private set; }
 
     /// <summary>
     /// Gets or sets the seasonal Moving Average order for seasonal ARIMA models.
@@ -224,4 +258,32 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public double AnomalyThresholdSigma { get; set; } = 3.0;
+
+    /// <summary>
+    /// Gets or sets whether the differencing orders are chosen from the data when <see cref="D"/> and
+    /// <see cref="SeasonalD"/> have not been assigned.
+    /// </summary>
+    /// <value><c>true</c> (the default) to choose them; <c>false</c> to use the values of <see cref="D"/> and
+    /// <see cref="SeasonalD"/> as they stand.</value>
+    /// <remarks>
+    /// <para>The regular order is the number of differences the KPSS test needs to find the series level-stationary
+    /// (at most 2), the rule of R's <c>forecast::ndiffs</c>. One seasonal difference is taken when the seasonal
+    /// pattern is strong (seasonal strength above 0.64), the rule of <c>forecast::nsdiffs</c>. Assigning
+    /// <see cref="D"/> fixes the differencing: nothing about it is chosen for you.</para>
+    /// <para><b>For Beginners:</b> Differencing is how these models handle a trend or a repeating yearly pattern.
+    /// Left on, the model works out how much is needed; you only set D yourself when you already know.</para>
+    /// </remarks>
+    public bool AutoDetectDifferencing { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether a seasonal period is looked for when <c>SeasonalPeriod</c> is 0.
+    /// </summary>
+    /// <value><c>true</c> (the default) to detect the period from the data; <c>false</c> to treat a period of 0 as
+    /// no seasonality.</value>
+    /// <remarks>
+    /// <para>The period is the lag at which the autocorrelation of the differenced series peaks, when that peak is
+    /// strong and the series holds at least three full cycles.</para>
+    /// <para><b>For Beginners:</b> Monthly data with a yearly cycle has period 12. Left on, the model finds it.</para>
+    /// </remarks>
+    public bool AutoDetectSeasonality { get; set; } = true;
 }

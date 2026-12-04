@@ -1,0 +1,252 @@
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
+using AiDotNet.TimeSeries;
+using Xunit;
+
+namespace AiDotNet.Tests.IntegrationTests.TimeSeries;
+
+/// <summary>
+/// The protocol of issue #2762 on the classic monthly airline-passenger series (Box and Jenkins, series G): train
+/// on the first 120 months with X = the time index, then predict months 120 to 143 one row at a time.
+/// </summary>
+/// <remarks>
+/// Reference errors (MAPE over the 24 held-out months) from statsmodels 0.14 on the same split:
+/// <c>AutoReg(1, trend='ct')</c> 0.1103, <c>AutoReg(1, trend='ct', seasonal=True, period=12)</c> 0.0695,
+/// <c>ARIMA(1,1,1)</c> 0.1884, <c>SARIMAX(1,1,1)(1,1,1,12)</c> 0.1470. Before the fix all three models returned the
+/// first training value (112) for every row, a MAPE near 0.75.
+/// </remarks>
+public class AutoregressiveTrendForecastTests
+{
+    private const int TrainLength = 120;
+
+    private static readonly double[] Airline =
+    {
+        112, 118, 132, 129, 121, 135, 148, 148, 136, 119, 104, 118, 115, 126, 141, 135, 125, 149, 170, 170, 158, 133, 114, 140,
+        145, 150, 178, 163, 172, 178, 199, 199, 184, 162, 146, 166, 171, 180, 193, 181, 183, 218, 230, 242, 209, 191, 172, 194,
+        196, 196, 236, 235, 229, 243, 264, 272, 237, 211, 180, 201, 204, 188, 235, 227, 234, 264, 302, 293, 259, 229, 203, 229,
+        242, 233, 267, 269, 270, 315, 364, 347, 312, 274, 237, 278, 284, 277, 317, 313, 318, 374, 413, 405, 355, 306, 271, 306,
+        315, 301, 356, 348, 355, 422, 465, 467, 404, 347, 305, 336, 340, 318, 362, 348, 363, 435, 491, 505, 404, 359, 310, 337,
+        360, 342, 406, 396, 420, 472, 548, 559, 463, 407, 362, 405, 417, 391, 419, 461, 472, 535, 622, 606, 508, 461, 390, 432,
+    };
+
+    public static IEnumerable<object[]> Models() => new[]
+    {
+        // name, the largest MAPE accepted: at or below the statsmodels reference for the same model family
+        new object[] { "AR", 0.0750 },
+        new object[] { "ARIMA", 0.1470 },
+        new object[] { "SARIMA", 0.1470 },
+    };
+
+    private static IFullModel<double, Matrix<double>, Vector<double>> Create(string name) => name switch
+    {
+        "AR" => new ARModel<double>(),
+        "ARIMA" => new ARIMAModel<double>(),
+        _ => new SARIMAModel<double>(),
+    };
+
+    private static IFullModel<double, Matrix<double>, Vector<double>> Trained(string name)
+    {
+        var x = new Matrix<double>(TrainLength, 1);
+        var y = new Vector<double>(TrainLength);
+        for (int i = 0; i < TrainLength; i++)
+        {
+            x[i, 0] = i;
+            y[i] = Airline[i];
+        }
+
+        var model = Create(name);
+        model.Train(x, y);
+        return model;
+    }
+
+    private static double PredictAt(IFullModel<double, Matrix<double>, Vector<double>> model, int time)
+    {
+        var row = new Matrix<double>(1, 1);
+        row[0, 0] = time;
+        return model.Predict(row)[0];
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void DefaultModel_PredictingHeldOutMonthsOneRowAtATime_FollowsTheTrend(string name, double maxMape)
+    {
+        var model = Trained(name);
+
+        double mape = 0.0, forecastMean = 0.0, actualMean = 0.0;
+        for (int t = TrainLength; t < Airline.Length; t++)
+        {
+            double prediction = PredictAt(model, t);
+            mape += Math.Abs(prediction - Airline[t]) / Airline[t];
+            forecastMean += prediction;
+            actualMean += Airline[t];
+        }
+
+        int count = Airline.Length - TrainLength;
+        mape /= count;
+        forecastMean /= count;
+        actualMean /= count;
+
+        Assert.True(mape <= maxMape, $"{name}: MAPE {mape:F4} is above {maxMape:F4}");
+        // The reported symptom: a forecast level far below the series it continues (139 against 449).
+        Assert.InRange(forecastMean, 0.85 * actualMean, 1.15 * actualMean);
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void Predict_RowsOneAtATime_MatchRowsTogetherAndForecast(string name, double maxMape)
+    {
+        Assert.True(maxMape > 0.0);
+        var model = Trained(name);
+        int count = Airline.Length - TrainLength;
+
+        var together = new Matrix<double>(count, 1);
+        for (int i = 0; i < count; i++) together[i, 0] = TrainLength + i;
+        var batch = model.Predict(together);
+
+        var history = new Vector<double>(TrainLength);
+        for (int i = 0; i < TrainLength; i++) history[i] = Airline[i];
+        var forecast = ((TimeSeriesModelBase<double>)model).Forecast(history, count);
+
+        for (int i = 0; i < count; i++)
+        {
+            double single = PredictAt(model, TrainLength + i);
+            Assert.Equal(batch[i], single, 9);
+            Assert.Equal(forecast[i], single, 9);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void Predict_TimeInsideTraining_IsTheOneStepPredictionNotTheObservation(string name, double maxMape)
+    {
+        Assert.True(maxMape > 0.0);
+        var model = Trained(name);
+
+        double error = 0.0;
+        int exact = 0;
+        for (int t = 36; t < TrainLength; t++)
+        {
+            double prediction = PredictAt(model, t);
+            error += Math.Abs(prediction - Airline[t]) / Airline[t];
+            if (prediction == Airline[t]) exact++;
+        }
+
+        // A model that hands back its training values scores a perfect, meaningless zero here.
+        Assert.True(exact < 5, $"{name}: {exact} in-sample predictions equal the training value exactly");
+        Assert.InRange(error / (TrainLength - 36), 1e-4, 0.10);
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void Predict_TimeBeforeTraining_Throws(string name, double maxMape)
+    {
+        Assert.True(maxMape > 0.0);
+        var model = Trained(name);
+        var row = new Matrix<double>(1, 1);
+        row[0, 0] = -5;
+
+        Assert.Throws<ArgumentException>(() => model.Predict(row));
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void SerializeRoundTrip_KeepsTheForecast(string name, double maxMape)
+    {
+        Assert.True(maxMape > 0.0);
+        var model = Trained(name);
+        var restored = Create(name);
+        restored.Deserialize(model.Serialize());
+
+        foreach (int t in new[] { 50, TrainLength, TrainLength + 11, Airline.Length - 1 })
+        {
+            Assert.Equal(PredictAt(model, t), PredictAt(restored, t), 9);
+        }
+    }
+
+    [Theory]
+    [InlineData(120, 0)]
+    [InlineData(144, 1)]
+    public void Arima_DifferencingLeftToTheModel_IsChosenFromTheData(int length, int expectedD)
+    {
+        var x = new Matrix<double>(length, 1);
+        var y = new Vector<double>(length);
+        for (int i = 0; i < length; i++)
+        {
+            x[i, 0] = i;
+            y[i] = Airline[i];
+        }
+
+        var model = new ARIMAModel<double>();
+        model.Train(x, y);
+        var info = model.GetModelMetadata().AdditionalInfo;
+
+        // Monthly data with a yearly cycle: period 12 and one seasonal difference. The regular difference follows
+        // the KPSS test on the seasonally differenced series at the 5% level (critical value 0.463): statsmodels
+        // kpss gives 0.328 for the first 120 months (stationary, no difference) and 0.666 for all 144 (one
+        // difference, the order forecast::auto.arima reports for the full series).
+        Assert.Equal(12, info["SeasonalPeriod"]);
+        Assert.Equal(1, info["SeasonalD"]);
+        Assert.Equal(expectedD, info["D"]);
+    }
+
+    [Fact]
+    public void Arima_AssignedDifferencing_IsUsedAsGiven()
+    {
+        var x = new Matrix<double>(TrainLength, 1);
+        var y = new Vector<double>(TrainLength);
+        for (int i = 0; i < TrainLength; i++)
+        {
+            x[i, 0] = i;
+            y[i] = Airline[i];
+        }
+
+        var model = new ARIMAModel<double>(new ARIMAOptions<double> { D = 0, SeasonalD = 0, AutoDetectSeasonality = false });
+        model.Train(x, y);
+        var info = model.GetModelMetadata().AdditionalInfo;
+
+        Assert.Equal(0, info["D"]);
+        Assert.Equal(0, info["SeasonalD"]);
+        Assert.Equal(0, info["SeasonalPeriod"]);
+    }
+
+    [Fact]
+    public void Ar_ConstantTrend_RevertsToTheMeanWhileTheDefaultFollowsTheTrend()
+    {
+        var x = new Matrix<double>(TrainLength, 1);
+        var y = new Vector<double>(TrainLength);
+        double mean = 0.0;
+        for (int i = 0; i < TrainLength; i++)
+        {
+            x[i, 0] = i;
+            y[i] = Airline[i];
+            mean += Airline[i] / TrainLength;
+        }
+
+        var constant = new ARModel<double>(new ARModelOptions<double> { Trend = AutoRegressiveTrend.Constant, AutoDetectSeasonality = false });
+        constant.Train(x, y);
+        var automatic = new ARModel<double>();
+        automatic.Train(x, y);
+
+        // Two years out, a level-only AR(1) has moved from the last value toward the training mean; the default
+        // keeps rising with the series.
+        double levelOnly = PredictAt(constant, Airline.Length - 1);
+        Assert.InRange(levelOnly, mean, Airline[TrainLength - 1]);
+        Assert.True(PredictAt(automatic, Airline.Length - 1) > Airline[TrainLength - 1]);
+    }
+
+    [Fact]
+    public void Ar_RowsWithoutATimeIndex_AreTakenInOrderFromTheStartOfTraining()
+    {
+        var y = new Vector<double>(TrainLength);
+        for (int i = 0; i < TrainLength; i++) y[i] = Airline[i];
+        var model = new ARModel<double>();
+        model.Train(new Matrix<double>(TrainLength, 1), y);
+
+        var predictions = model.Predict(new Matrix<double>(TrainLength + 3, 1));
+        var forecast = model.Forecast(y, 3);
+
+        Assert.Equal(TrainLength + 3, predictions.Length);
+        for (int i = 0; i < 3; i++) Assert.Equal(forecast[i], predictions[TrainLength + i], 9);
+    }
+}

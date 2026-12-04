@@ -27121,3 +27121,24 @@ AiDotNet.Classification.Linear.RidgeClassifier<T>.ClassDecisionFunction(AiDotNet
 override AiDotNet.Classification.Linear.RidgeClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.Classification.Linear.RidgeClassifier<T>.RegisterComponents() -> void
 override AiDotNet.Classification.Linear.RidgeClassifier<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Enums.AutoRegressiveTrend.Auto = 0 -> AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Models.Options.ARModelOptions<T>.Trend.set -> void
+AiDotNet.Enums.AutoRegressiveTrend.Constant = 2 -> AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Models.Options.ARModelOptions<T>.Trend.get -> AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Models.Options.ARModelOptions<T>.AutoDetectSeasonality.set -> void
+AiDotNet.Models.Options.ARModelOptions<T>.AutoDetectSeasonality.get -> bool
+AiDotNet.Enums.AutoRegressiveTrend.None = 1 -> AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Enums.AutoRegressiveTrend.ConstantAndLinear = 3 -> AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectSeasonality.get -> bool
+AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectSeasonality.set -> void
+AiDotNet.Models.Options.ARIMAOptions<T>.IsDAssigned.get -> bool
+AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectDifferencing.set -> void
+AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectSeasonality.set -> void
+AiDotNet.Models.Options.SARIMAOptions<T>.IsDAssigned.get -> bool
+AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectSeasonality.get -> bool
+AiDotNet.Models.Options.ARIMAOptions<T>.IsSeasonalDAssigned.get -> bool
+AiDotNet.Models.Options.SARIMAOptions<T>.IsSeasonalDAssigned.get -> bool
+AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectDifferencing.set -> void
+AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectDifferencing.get -> bool
+AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectDifferencing.get -> bool
