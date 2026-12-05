@@ -27174,3 +27174,5 @@ override AiDotNet.TimeSeries.STLDecomposition<T>.Forecast(AiDotNet.Tensors.Linea
 override AiDotNet.TimeSeries.VectorAutoRegressionModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 *REMOVED*override AiDotNet.TimeSeries.VARMAModel<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.DeepARModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.InformerModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.AutoformerModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
