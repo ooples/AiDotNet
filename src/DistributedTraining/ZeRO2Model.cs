@@ -61,7 +61,7 @@ namespace AiDotNet.DistributedTraining;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.High)]
 [ResearchPaper("ZeRO: Memory Optimizations Toward Training Trillion Parameter Models", "https://arxiv.org/abs/1910.02054")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class ZeRO2Model<T, TInput, TOutput> : ShardedModelBase<T, TInput, TOutput>
 {
     [AiDotNet.Attributes.TrainableParameter]

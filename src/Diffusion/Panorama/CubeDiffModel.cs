@@ -47,7 +47,7 @@ namespace AiDotNet.Diffusion.Panorama;
 [ModelTask(ModelTask.TextToImage)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("CubeDiff: Repurposing Diffusion-Based Image Models for Panorama Generation", "https://arxiv.org/abs/2501.17162")]
+[ResearchPaper("CubeDiff: Repurposing Diffusion-Based Image Models for Panorama Generation", "https://arxiv.org/abs/2501.17162")]
 public partial class CubeDiffModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -102,9 +102,14 @@ public partial class CubeDiffModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "CubeDiff", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "CubeDiff",
+            Version = "1.0",
             Description = "Cubemap 360x180 panorama with cross-face attention consistency",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "cubemap-cross-face-panorama");
         m.SetProperty("base_model", "Stable Diffusion 1.5");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");

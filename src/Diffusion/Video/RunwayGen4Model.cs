@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Runway Gen-4", "https://runwayml.com/research/gen-4")]
+[ResearchPaper("Runway Gen-4", "https://runwayml.com/research/gen-4")]
 public partial class RunwayGen4Model<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />

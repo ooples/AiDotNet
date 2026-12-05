@@ -102,7 +102,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     /// <summary>

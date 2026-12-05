@@ -289,11 +289,16 @@ public partial class TLoRAModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "T-LoRA", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "T-LoRA",
+            Version = "1.0",
             // Was "Temporal LoRA-based style transfer with video consistency" — the fabricated purpose
             // this class carried before the rebuild. T-LoRA is single-image concept customization.
             Description = "Timestep-dependent low-rank adaptation for single-image diffusion customization",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "timestep-dependent-lora");
         m.SetProperty("base_model", "Stable Diffusion XL");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");

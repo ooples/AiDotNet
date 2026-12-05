@@ -46,7 +46,7 @@ namespace AiDotNet.Diffusion.Panorama;
 [ModelTask(ModelTask.TextToImage)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("StitchDiffusion: Create a Stitched Panorama in Diffusion", "https://arxiv.org/abs/2312.13156")]
+[ResearchPaper("StitchDiffusion: Create a Stitched Panorama in Diffusion", "https://arxiv.org/abs/2312.13156")]
 public partial class StitchDiffusionModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -105,9 +105,14 @@ public partial class StitchDiffusionModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "StitchDiffusion", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "StitchDiffusion",
+            Version = "1.0",
             Description = "360-degree panorama with circular padding and wrap-around consistency",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "circular-padding-panorama");
         m.SetProperty("base_model", "Stable Diffusion 1.5");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");
