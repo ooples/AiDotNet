@@ -27176,3 +27176,4 @@ override AiDotNet.TimeSeries.VectorAutoRegressionModel<T>.Forecast(AiDotNet.Tens
 override AiDotNet.TimeSeries.DeepARModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.InformerModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.AutoformerModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.TemporalFusionTransformer<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
