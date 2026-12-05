@@ -553,4 +553,71 @@ public class AutoregressiveTrendForecastTests
         // A history of the series alone does not say what the regressor will be.
         Assert.Throws<ArgumentException>(() => model.Forecast(y, 3));
     }
+
+    [Fact]
+    public void Varma_MovingAveragePartExplainsWhatTheAutoregressionCannot()
+    {
+        // y[t] = 0.6 y[t-1] + e[t] + 0.5 e[t-1] with unit-variance errors: an autoregression of order one leaves
+        // part of e[t-1] in its error, and the moving-average term takes it out.
+        const int n = 1500;
+        var random = RandomHelper.CreateSeededRandom(11);
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        var errors = new double[n];
+        double previous = 0.0, previousError = 0.0, squares = 0.0;
+        for (int t = 0; t < n; t++)
+        {
+            double error = Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+            double value = 0.6 * previous + error + 0.5 * previousError;
+            x[t, 0] = t;
+            y[t] = value;
+            errors[t] = error;
+            squares += error * error;
+            previous = value;
+            previousError = error;
+        }
+
+        double OneStepError(IFullModel<double, Matrix<double>, Vector<double>> model)
+        {
+            model.Train(x, y);
+            var predicted = model.Predict(x);
+            double total = 0.0;
+            for (int t = 10; t < n; t++) total += (predicted[t] - y[t]) * (predicted[t] - y[t]);
+            return Math.Sqrt(total / (n - 10));
+        }
+
+        double noise = Math.Sqrt(squares / n);
+        double autoregression = OneStepError(new VectorAutoRegressionModel<double>(new VARModelOptions<double> { Lag = 1, OutputDimension = 1 }));
+        double withMovingAverage = OneStepError(new VARMAModel<double>(new VARMAModelOptions<double> { Lag = 1, MaLag = 1, OutputDimension = 1 }));
+        Assert.True(withMovingAverage < autoregression - 0.02, $"VARMA one-step error {withMovingAverage} against VAR's {autoregression}");
+        Assert.InRange(withMovingAverage, 0.97 * noise, 1.03 * noise);
+    }
+
+    [Fact]
+    public void Var_ForecastsEverySeriesFromAHistoryOfAll()
+    {
+        // Two series that drive each other with no noise: the forecast from any history is the recursion itself.
+        const int n = 60;
+        var observations = new Matrix<double>(n, 2);
+        double a = 1.0, b = -0.5;
+        for (int t = 0; t < n; t++)
+        {
+            observations[t, 0] = a;
+            observations[t, 1] = b;
+            (a, b) = (0.2 + 0.5 * a + 0.3 * b, -0.1 + 0.2 * a - 0.4 * b);
+        }
+
+        var model = new VectorAutoRegressionModel<double>(new VARModelOptions<double> { Lag = 1, OutputDimension = 2 });
+        model.Train(observations, new Vector<double>(n));
+        var forecast = model.Forecast(observations, 3);
+        for (int h = 0; h < 3; h++)
+        {
+            Assert.Equal(a, forecast[h, 0], 6);
+            Assert.Equal(b, forecast[h, 1], 6);
+            (a, b) = (0.2 + 0.5 * a + 0.3 * b, -0.1 + 0.2 * a - 0.4 * b);
+        }
+
+        // One history is not an observation of two series.
+        Assert.Throws<NotSupportedException>(() => ((TimeSeriesModelBase<double>)model).Forecast(new Vector<double>(n), 3));
+    }
 }
