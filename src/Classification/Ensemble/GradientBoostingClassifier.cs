@@ -2,7 +2,7 @@ using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Classification;
 using AiDotNet.Enums;
-using AiDotNet.Classification.Trees;
+using AiDotNet.Regression;
 using AiDotNet.Models.Options;
 using AiDotNet.Regularization;
 using AiDotNet.Tensors.Helpers;
@@ -67,6 +67,7 @@ namespace AiDotNet.Classification.Ensemble;
 [ModelCategory(ModelCategory.Classifier)]
 [ModelTask(ModelTask.Classification)]
 [ModelTask(ModelTask.BinaryClassification)]
+[ModelTask(ModelTask.MultiClassClassification)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Greedy Function Approximation: A Gradient Boosting Machine",
@@ -81,31 +82,40 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
     protected new GradientBoostingClassifierOptions<T> Options => (GradientBoostingClassifierOptions<T>)base.Options;
 
     /// <summary>
-    /// Initial prediction (prior).
+    /// Initial raw score of each output: the log-odds of the positive class for two classes,
+    /// or the log prior of every class for more than two.
     /// </summary>
+    private Vector<T>? _initialScores;
 
-    private T _initPrediction;
-
+    /// <summary>
+    /// Regression trees, one per output per boosting stage, stage-major: tree <c>m * outputs + k</c>
+    /// is stage m's tree for output k. Each leaf holds the Newton step for the rows that reached it.
+    /// </summary>
+    private readonly List<DecisionTreeRegression<T>> _trees = new();
 
     /// <summary>
     /// Random number generator.
     /// </summary>
     private Random? _random;
 
-    /// <summary>
-    /// Mean residual values for each tree's leaf predictions.
-    /// Each entry contains [meanForClass0, meanForClass1] for the corresponding tree.
-    /// </summary>
-    private readonly List<T[]> _leafResidualMeans = new();
-
     /// <inheritdoc/>
     public int MaxDepth => Options.MaxDepth;
 
     /// <inheritdoc/>
-    public int LeafCount => CalculateTotalLeafCount();
+    public int LeafCount => _trees.Sum(tree => tree.CountTreeNodes().Leaves);
 
     /// <inheritdoc/>
-    public int NodeCount => CalculateTotalNodeCount();
+    public int NodeCount => _trees.Sum(tree => tree.CountTreeNodes().Nodes);
+
+    /// <summary>
+    /// The number of boosting stages in the fitted model.
+    /// </summary>
+    public override int NEstimators => _trees.Count / OutputCount;
+
+    /// <summary>
+    /// Raw-score columns the model keeps: one log-odds column for two classes, one score per class otherwise.
+    /// </summary>
+    private int OutputCount => NumClasses > 2 ? NumClasses : 1;
 
     /// <summary>
     /// Initializes a new instance of the GradientBoostingClassifier class.
@@ -116,16 +126,24 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(options ?? new GradientBoostingClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
     {
-        _initPrediction = NumOps.Zero;
     }
-
-    /// <summary>
-    /// Returns the model type identifier for this classifier.
-    /// </summary>
 
     /// <summary>
     /// Trains the Gradient Boosting classifier on the provided data.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Follows Friedman (2001) and scikit-learn's <c>GradientBoostingClassifier</c> with log loss. Two classes
+    /// boost a single log-odds score. More than two classes boost one score per class under the softmax
+    /// (multinomial deviance), fitting K regression trees per stage, one to each class's residual
+    /// <c>y_k - p_k</c>.
+    /// </para>
+    /// <para>
+    /// Each tree's structure is fitted to the residuals by squared error, then every leaf's value is replaced by
+    /// a single Newton step for the rows that reached it: <c>sum(r) / sum(|r| (1 - |r|))</c>, scaled by
+    /// <c>(K - 1) / K</c> for K classes.
+    /// </para>
+    /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         if (x.Rows != y.Length)
@@ -142,188 +160,259 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
             : RandomHelper.CreateSeededRandom(42);
 
-        // Clear existing estimators and residual means
         Estimators.Clear();
-        _leafResidualMeans.Clear();
+        _trees.Clear();
 
         int n = x.Rows;
+        int outputs = OutputCount;
+        bool multiclass = outputs > 1;
 
-        var engine = Engine;
+        // One-hot targets: column k is 1 where the label is class k. Two classes keep only the positive
+        // (last) class, the column whose log-odds the single score models.
+        var targets = new double[outputs][];
+        var classOf = GetClassIndicesFromLabels(y);
+        for (int k = 0; k < outputs; k++)
+        {
+            int classIndex = multiclass ? k : NumClasses - 1;
+            targets[k] = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                targets[k][i] = classOf[i] == classIndex ? 1.0 : 0.0;
+            }
+        }
 
-        // Convert labels to 0/1 for binary classification
-        T positiveClass = ClassLabels[ClassLabels.Length - 1];
-        var yBinary = engine.TensorEquals(y.AsTensor(), positiveClass).ToVector();
+        var initial = new double[outputs];
+        for (int k = 0; k < outputs; k++)
+        {
+            double prior = Math.Max(1e-10, Math.Min(1 - 1e-10, targets[k].Average()));
+            initial[k] = multiclass ? Math.Log(prior) : Math.Log(prior / (1 - prior));
+        }
 
-        // Initialize F0 = log(p / (1 - p)) where p is the prior probability
-        int posCount = engine.TensorCountNonzero(yBinary.AsTensor());
-        double p = (double)posCount / n;
-        p = Math.Max(1e-10, Math.Min(1 - 1e-10, p)); // Clip for numerical stability
-        _initPrediction = NumOps.FromDouble(Math.Log(p / (1 - p)));
+        _initialScores = FromDoubles(initial);
 
-        // Current predictions (in log-odds space)
-        var fValues = FilledVector(n, _initPrediction);
+        var scores = new double[outputs][];
+        for (int k = 0; k < outputs; k++)
+        {
+            scores[k] = Enumerable.Repeat(initial[k], n).ToArray();
+        }
 
-        // Learning rate
-        T lr = NumOps.FromDouble(Options.LearningRate);
+        double lr = Options.LearningRate;
+        double leafScale = multiclass ? (outputs - 1.0) / outputs : 1.0;
+        var residual = new double[n];
+        var probabilities = new double[outputs][];
+        var columns = DecisionTreeRegression<T>.ToColumns(x);
 
-        // Train trees
         for (int m = 0; m < Options.NEstimators; m++)
         {
-            // Compute probabilities from current predictions
-            var probs = engine.Sigmoid(fValues);
-
-            // Compute negative gradient (residuals for log loss): y - p
-            var residuals = engine.Subtract(yBinary, probs);
-
-            // Subsample if needed
-            Matrix<T> xSample;
-            Vector<T> residualsSample;
-            int[] sampleIndices;
-
-            if (Options.Subsample < 1.0)
+            Probabilities(scores, probabilities);
+            int[] sampleIndices = SampleRows(n);
+            for (int k = 0; k < outputs; k++)
             {
-                (xSample, residualsSample, sampleIndices) = SubsampleData(x, residuals);
+                for (int i = 0; i < n; i++)
+                {
+                    residual[i] = targets[k][i] - probabilities[k][i];
+                }
+
+                var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
+                {
+                    MaxDepth = Options.MaxDepth,
+                    MinSamplesSplit = Options.MinSamplesSplit,
+                    MinSamplesLeaf = Options.MinSamplesLeaf,
+                    MaxFeatures = Options.MaxFeatures,
+                    SplitCriterion = SplitCriterion.VarianceReduction,
+                    Seed = _random.Next()
+                });
+                tree.MinImpurityDecrease = Options.MinImpurityDecrease;
+                tree.TrainOnColumns(columns, residual, sampleIndices);
+                SetNewtonLeafValues(tree, x, sampleIndices, residual, leafScale);
+                _trees.Add(tree);
+
+                AddScaled(scores[k], ToDoubles(tree.Predict(x)), lr);
             }
-            else
+        }
+
+        AggregateTreeFeatureImportances();
+    }
+
+    /// <summary>
+    /// Replaces each leaf's value with the Newton step sum(r) / sum(|r| (1 - |r|)) over the sampled rows in it.
+    /// </summary>
+    private void SetNewtonLeafValues(DecisionTreeRegression<T> tree, Matrix<T> x, int[] sampleIndices,
+        double[] residual, double scale)
+    {
+        var leaves = tree.ApplyLeaves(x);
+        var sums = new Dictionary<DecisionTreeNode<T>, (double Numerator, double Denominator)>();
+        foreach (int row in sampleIndices)
+        {
+            var leaf = leaves[row];
+            if (leaf is null)
             {
-                xSample = x;
-                residualsSample = residuals;
-                sampleIndices = Enumerable.Range(0, n).ToArray();
+                continue;
             }
 
-            // Train a regression tree on residuals
-            // Note: We're using DecisionTreeClassifier but treating residuals as targets
-            // In a full implementation, we'd use a DecisionTreeRegressor
-            var treeOptions = new DecisionTreeClassifierOptions<T>
-            {
-                MaxDepth = Options.MaxDepth,
-                MinSamplesSplit = Options.MinSamplesSplit,
-                MinSamplesLeaf = Options.MinSamplesLeaf,
-                Seed = _random.Next(),
-                MinImpurityDecrease = Options.MinImpurityDecrease
-            };
-
-            // Fit to residual signs to determine tree structure (1 where residual >= 0)
-            var residualClasses = engine.ScalarMinusTensor(NumOps.One,
-                engine.TensorLessThan(residualsSample.AsTensor(), NumOps.Zero)).ToVector();
-
-            var tree = new DecisionTreeClassifier<T>(treeOptions);
-            tree.Train(xSample, residualClasses);
-            Estimators.Add(tree);
-
-            // Compute Newton-Raphson leaf values per leaf region
-            // For log loss: leaf_value = sum(residuals) / sum(p * (1 - p))
-            // where residuals = y - p (negative gradient) and p*(1-p) is the Hessian
-            var samplePreds = tree.Predict(xSample);
-
-            // Hessian p(1 - p) of each sampled point (clamped for numerical stability)
-            var sampleProbs = SelectElements(probs, sampleIndices).AsTensor();
-            var hessian = engine.TensorClampMin(
-                engine.TensorMultiply(sampleProbs, engine.ScalarMinusTensor(NumOps.One, sampleProbs)), Tolerance(1e-10));
-
-            // Sums of residuals and hessians in each leaf region (tree output 1 vs anything else)
-            var inLeafOne = engine.TensorEquals(samplePreds.AsTensor(), NumOps.One);
-            var inLeafZero = engine.ScalarMinusTensor(NumOps.One, inLeafOne);
-            var r = residualsSample.AsTensor();
-            var (leafVal0, leafVal1) = NewtonLeafValues(
-                engine.TensorSum(engine.TensorMultiply(r, inLeafZero)), engine.TensorSum(engine.TensorMultiply(hessian, inLeafZero)),
-                engine.TensorSum(engine.TensorMultiply(r, inLeafOne)), engine.TensorSum(engine.TensorMultiply(hessian, inLeafOne)));
-
-            _leafResidualMeans.Add(new[] { leafVal0, leafVal1 });
-
-            // Update predictions using Newton-step leaf values
-            fValues = engine.Add(fValues, engine.Multiply(TreeOutput(tree.Predict(x), leafVal0, leafVal1), lr));
+            double r = residual[row];
+            double absR = Math.Abs(r);
+            sums.TryGetValue(leaf, out var sum);
+            sums[leaf] = (sum.Numerator + r, sum.Denominator + absR * (1 - absR));
         }
 
-        // Aggregate feature importances
-        AggregateFeatureImportances();
-    }
-
-    /// <summary>
-    /// Newton-step leaf values sum(residual) / sum(hessian) for the two leaf regions (zero when the hessian is tiny).
-    /// </summary>
-    private (T LeafZero, T LeafOne) NewtonLeafValues(T sumResid0, T sumHessian0, T sumResid1, T sumHessian1)
-    {
-        // Newton step: sum(gradient) / sum(hessian) per leaf region
-        T minHessian = Tolerance(1e-10);
-        T leafVal0 = NumOps.Compare(sumHessian0, minHessian) > 0 ? NumOps.Divide(sumResid0, sumHessian0) : NumOps.Zero;
-        T leafVal1 = NumOps.Compare(sumHessian1, minHessian) > 0 ? NumOps.Divide(sumResid1, sumHessian1) : NumOps.Zero;
-        return (leafVal0, leafVal1);
-    }
-
-    /// <summary>
-    /// Log-odds of every sample: init + lr * sum over trees of the leaf value selected by the tree's 0/1 output.
-    /// </summary>
-    private Vector<T> ComputeLogOdds(Matrix<T> input)
-    {
-        var engine = Engine;
-        int n = input.Rows;
-        T lr = NumOps.FromDouble(Options.LearningRate);
-        var fValues = FilledVector(n, _initPrediction);
-        for (int m = 0; m < Estimators.Count; m++)
+        var leafNodes = sums.Keys.ToArray();
+        var values = new double[leafNodes.Length];
+        for (int l = 0; l < leafNodes.Length; l++)
         {
-            fValues = engine.Add(fValues, engine.Multiply(TreeOutput(Estimators[m].Predict(input), _leafResidualMeans[m][0],
-                _leafResidualMeans[m][1]), lr));
+            // Same guard as scikit-learn: a leaf whose rows are all predicted with certainty takes no step
+            var sum = sums[leafNodes[l]];
+            values[l] = sum.Denominator < 1e-150 ? 0.0 : scale * sum.Numerator / sum.Denominator;
         }
 
-        return fValues;
-    }
-
-    /// <summary>
-    /// leafOne where the tree predicts class 1, leafZero elsewhere.
-    /// </summary>
-    private Vector<T> TreeOutput(Vector<T> treePredictions, T leafZero, T leafOne)
-    {
-        int n = treePredictions.Length;
-        var isOne = Engine.TensorEquals(treePredictions.AsTensor(), NumOps.One);
-        return Engine.TensorWhere(isOne, FilledVector(n, leafOne).AsTensor(), FilledVector(n, leafZero).AsTensor()).ToVector();
-    }
-
-    /// <summary>
-    /// Subsamples data for stochastic gradient boosting.
-    /// </summary>
-    private (Matrix<T> x, Vector<T> y, int[] indices) SubsampleData(Matrix<T> x, Vector<T> y)
-    {
-        if (_random is null)
+        var converted = FromDoubles(values).ToArray();
+        for (int l = 0; l < leafNodes.Length; l++)
         {
-            throw new InvalidOperationException("Random number generator not initialized.");
+            leafNodes[l].Prediction = converted[l];
+        }
+    }
+
+    /// <summary>
+    /// target[i] += scale * values[i].
+    /// </summary>
+    private static void AddScaled(double[] target, double[] values, double scale)
+    {
+        for (int i = 0; i < target.Length; i++)
+        {
+            target[i] += scale * values[i];
+        }
+    }
+
+    private static double[] ToDoubles(Vector<T> values) => values.AsTensor().Cast<double>().ToArray();
+
+    private static Vector<T> FromDoubles(double[] values)
+        => new Tensor<double>(new[] { values.Length }, new Vector<double>(values)).Cast<T>().ToVector();
+
+    /// <summary>
+    /// Row indices for one stage: every row, or a draw without replacement when Subsample is below 1.
+    /// </summary>
+    private int[] SampleRows(int n)
+    {
+        if (Options.Subsample >= 1.0 || _random is null)
+        {
+            return Enumerable.Range(0, n).ToArray();
         }
 
-        int n = x.Rows;
-        int sampleSize = (int)(n * Options.Subsample);
-        sampleSize = Math.Max(1, sampleSize);
-
-        var indices = new int[sampleSize];
+        int sampleSize = Math.Max(1, (int)(n * Options.Subsample));
+        var order = Enumerable.Range(0, n).ToArray();
         for (int i = 0; i < sampleSize; i++)
         {
-            indices[i] = _random.Next(n);
+            int j = i + _random.Next(n - i);
+            (order[i], order[j]) = (order[j], order[i]);
         }
 
-        var (xSample, ySample) = SelectSamples(x, y, indices);
-        return (xSample, ySample, indices);
+        var sample = order.Take(sampleSize).ToArray();
+        Array.Sort(sample);
+        return sample;
+    }
+
+    /// <summary>
+    /// Probabilities from raw scores: the sigmoid for one log-odds column, the softmax across columns otherwise.
+    /// </summary>
+    private static void Probabilities(double[][] scores, double[][] probabilities)
+    {
+        int outputs = scores.Length;
+        int n = scores[0].Length;
+        for (int k = 0; k < outputs; k++)
+        {
+            if (probabilities[k] is null || probabilities[k].Length != n)
+            {
+                probabilities[k] = new double[n];
+            }
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            if (outputs == 1)
+            {
+                probabilities[0][i] = 1.0 / (1.0 + Math.Exp(-scores[0][i]));
+                continue;
+            }
+
+            double max = double.NegativeInfinity;
+            for (int k = 0; k < outputs; k++) max = Math.Max(max, scores[k][i]);
+            double total = 0;
+            for (int k = 0; k < outputs; k++)
+            {
+                probabilities[k][i] = Math.Exp(scores[k][i] - max);
+                total += probabilities[k][i];
+            }
+
+            for (int k = 0; k < outputs; k++) probabilities[k][i] /= total;
+        }
+    }
+
+    /// <summary>
+    /// Raw scores of every row: the initial score plus the learning rate times every stage's tree output.
+    /// </summary>
+    private double[][] RawScores(Matrix<T> input)
+    {
+        if (_initialScores is null || _trees.Count == 0)
+        {
+            throw new InvalidOperationException("Model has not been trained.");
+        }
+
+        var initial = ToDoubles(_initialScores);
+        int outputs = initial.Length;
+        int n = input.Rows;
+        double lr = Options.LearningRate;
+        var scores = new double[outputs][];
+        for (int k = 0; k < outputs; k++)
+        {
+            scores[k] = Enumerable.Repeat(initial[k], n).ToArray();
+        }
+
+        for (int t = 0; t < _trees.Count; t++)
+        {
+            AddScaled(scores[t % outputs], ToDoubles(_trees[t].Predict(input)), lr);
+        }
+
+        return scores;
+    }
+
+    /// <summary>
+    /// Averages the trees' feature importances.
+    /// </summary>
+    private void AggregateTreeFeatureImportances()
+    {
+        var importances = new double[NumFeatures];
+        int treeCount = 0;
+        foreach (var tree in _trees)
+        {
+            if (tree.FeatureImportances is null)
+            {
+                continue;
+            }
+
+            var treeImportances = ToDoubles(tree.FeatureImportances);
+            Array.Resize(ref treeImportances, NumFeatures);
+            AddScaled(importances, treeImportances, 1.0);
+            treeCount++;
+        }
+
+        FeatureImportances = FromDoubles(importances.Select(v => treeCount > 0 ? v / treeCount : 0.0).ToArray());
     }
 
     /// <inheritdoc/>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (Estimators.Count == 0 || ClassLabels is null)
+        if (_trees.Count == 0 || ClassLabels is null)
         {
             throw new InvalidOperationException("Model has not been trained.");
         }
 
-        if (input.Rows == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        // Convert to probability and threshold at 0.5
-        return PredictBinaryLabels(BinaryProbabilitiesFromLogOdds(ComputeLogOdds(input)));
+        return input.Rows == 0 ? new Vector<T>(0) : base.Predict(input);
     }
 
     /// <inheritdoc/>
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
-        if (Estimators.Count == 0)
+        if (_trees.Count == 0)
         {
             throw new InvalidOperationException("Model has not been trained.");
         }
@@ -334,53 +423,32 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             return new Matrix<T>(0, NumClasses);
         }
 
-        // Column 0 = negative class, column 1 = positive class, any further columns stay zero
-        var engine = Engine;
-        var prob = engine.Sigmoid(ComputeLogOdds(input));
-        var columns = new List<Vector<T>> { engine.ScalarMinusTensor(NumOps.One, prob.AsTensor()).ToVector() };
-        if (NumClasses > 1)
-        {
-            columns.Add(prob);
-        }
+        var scores = RawScores(input);
+        var probabilities = new double[scores.Length][];
+        Probabilities(scores, probabilities);
 
-        for (int c = 2; c < NumClasses; c++)
+        var flat = new double[n * NumClasses];
+        for (int i = 0; i < n; i++)
         {
-            columns.Add(new Vector<T>(n));
-        }
-
-        return StackColumns(columns);
-    }
-
-    /// <summary>
-    /// Calculates the total number of leaf nodes.
-    /// </summary>
-    private int CalculateTotalLeafCount()
-    {
-        int total = 0;
-        foreach (var estimator in Estimators)
-        {
-            if (estimator is ITreeBasedClassifier<T> tree)
+            if (scores.Length == 1)
             {
-                total += tree.LeafCount;
+                // Column 0 = negative class, last column = positive class
+                flat[i * NumClasses + NumClasses - 1] = probabilities[0][i];
+                if (NumClasses > 1)
+                {
+                    flat[i * NumClasses] = 1.0 - probabilities[0][i];
+                }
+
+                continue;
+            }
+
+            for (int k = 0; k < NumClasses; k++)
+            {
+                flat[i * NumClasses + k] = probabilities[k][i];
             }
         }
-        return total;
-    }
 
-    /// <summary>
-    /// Calculates the total number of nodes.
-    /// </summary>
-    private int CalculateTotalNodeCount()
-    {
-        int total = 0;
-        foreach (var estimator in Estimators)
-        {
-            if (estimator is ITreeBasedClassifier<T> tree)
-            {
-                total += tree.NodeCount;
-            }
-        }
-        return total;
+        return new Tensor<double>(new[] { n, NumClasses }, new Vector<double>(flat)).Cast<T>().ToMatrix();
     }
 
     /// <inheritdoc/>

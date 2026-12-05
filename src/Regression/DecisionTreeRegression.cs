@@ -792,8 +792,21 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// contiguous segment, split by a stable partition into its children's segments. Every buffer the split
     /// search needs is allocated once per tree.
     /// </summary>
+    /// <summary>
+    /// A node is split only when its weighted impurity decrease, (rows in node / rows in tree) times the drop in
+    /// squared error per row, reaches this value (scikit-learn's <c>min_impurity_decrease</c>). Set by ensembles
+    /// whose own options carry the setting; 0 splits on any improvement.
+    /// </summary>
+    internal double MinImpurityDecrease { get; set; }
+
+    /// <summary>
+    /// Rows the tree being built was trained on, the denominator of the weighted impurity decrease.
+    /// </summary>
+    private int _buildRowCount;
+
     private DecisionTreeNode<T> BuildFromColumns(double[][] columns, double[] yArr, int[] indices)
     {
+        _buildRowCount = indices.Length;
         var scratch = new SplitScratch(indices.Length, columns.Length);
         return BuildNode(columns, yArr, indices, 0, indices.Length, 0, scratch);
     }
@@ -838,8 +851,10 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         int featuresToConsider = (int)Math.Min(numFeatures, Math.Max(1, _options.MaxFeatures * numFeatures));
         var features = DrawFeatures(numFeatures, featuresToConsider, scratch);
 
-        var (bestFeature, bestThreshold, reduction, nodeVar) = FindBestSplitFast(columns, yArr, rows, features, scratch);
-        if (bestFeature == -1)
+        var (bestFeature, bestThreshold, reduction, nodeVar) = FindBestSplitFast(
+            columns, yArr, rows, features, scratch, Math.Max(1, _options.MinSamplesLeaf));
+        if (bestFeature == -1
+            || (MinImpurityDecrease > 0 && (double)count / Math.Max(1, _buildRowCount) * reduction < MinImpurityDecrease))
         {
             return MakeLeaf(yArr, rows);
         }
@@ -913,7 +928,8 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// the node's population variance. The sort buffers are the tree's, reused at every node.
     /// </summary>
     private static (int featureIndex, double threshold, double reduction, double nodeVariance) FindBestSplitFast(
-        double[][] columns, double[] yArr, ReadOnlySpan<int> indices, ReadOnlySpan<int> featureIndices, SplitScratch scratch)
+        double[][] columns, double[] yArr, ReadOnlySpan<int> indices, ReadOnlySpan<int> featureIndices, SplitScratch scratch,
+        int minSamplesLeaf)
     {
         int count = indices.Length;
         double totalSumY = 0.0, totalSumY2 = 0.0;
@@ -944,7 +960,8 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
             for (int k = 0; k < count; k++)
             {
                 // Distinct-value boundary: accumulated rows are exactly those strictly smaller.
-                if (k > 0 && leftCount > 0 && keys[k] != keys[k - 1])
+                // Both sides must keep at least MinSamplesLeaf rows.
+                if (k > 0 && leftCount >= minSamplesLeaf && count - leftCount >= minSamplesLeaf && keys[k] != keys[k - 1])
                 {
                     int rightCount = count - leftCount;
                     double leftMean = leftSumY / leftCount;
@@ -981,8 +998,17 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// <param name="input">The feature matrix holding the sample.</param>
     /// <param name="row">The index of the sample's row.</param>
     /// <returns>The predicted value for the sample.</returns>
-    [AiDotNet.Attributes.ScalarKernel("A tree walk compares one feature per level, depth-many per row, against a node threshold; there is no array operation to vectorize.")]
     private T PredictRow(Matrix<T> input, int row)
+    {
+        var node = LeafFor(input, row);
+        return node == null ? NumOps.Zero : node.Prediction;
+    }
+
+    /// <summary>
+    /// The leaf a row reaches, walking the same comparisons <see cref="Predict"/> does.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("A tree walk compares one feature per level, depth-many per row, against a node threshold; there is no array operation to vectorize.")]
+    private DecisionTreeNode<T>? LeafFor(Matrix<T> input, int row)
     {
         var features = input.GetRowReadOnlySpan(row);
         var node = Root;
@@ -991,7 +1017,56 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
             node = NumOps.LessThan(features[node.FeatureIndex], node.SplitValue) ? node.Left : node.Right;
         }
 
-        return node == null ? NumOps.Zero : node.Prediction;
+        return node;
+    }
+
+    /// <summary>
+    /// The leaf every row reaches, in row order (scikit-learn's <c>tree.apply</c>).
+    /// </summary>
+    /// <remarks>
+    /// Gradient boosting fits a tree's structure to the loss gradient and then replaces each leaf's value
+    /// with a Newton step computed from the rows that reached it. That second pass needs to know which
+    /// rows share a leaf, and the leaves themselves so their values can be set.
+    /// </remarks>
+    internal DecisionTreeNode<T>?[] ApplyLeaves(Matrix<T> input)
+    {
+        var leaves = new DecisionTreeNode<T>?[input.Rows];
+        for (int i = 0; i < input.Rows; i++)
+        {
+            leaves[i] = LeafFor(input, i);
+        }
+
+        return leaves;
+    }
+
+    /// <summary>
+    /// The number of leaves and of all nodes in the fitted tree.
+    /// </summary>
+    internal (int Leaves, int Nodes) CountTreeNodes()
+    {
+        int leaves = 0;
+        int nodes = 0;
+        var pending = new Stack<DecisionTreeNode<T>>();
+        if (Root != null)
+        {
+            pending.Push(Root);
+        }
+
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            nodes++;
+            if (node.IsLeaf)
+            {
+                leaves++;
+                continue;
+            }
+
+            if (node.Left != null) pending.Push(node.Left);
+            if (node.Right != null) pending.Push(node.Right);
+        }
+
+        return (leaves, nodes);
     }
 
     /// <summary>
