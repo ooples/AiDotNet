@@ -187,10 +187,10 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         _trainingSeries = new Vector<T>(y.Length);
         for (int i = 0; i < y.Length; i++) _trainingSeries[i] = y[i];
 
-        // The network is trained on the series less its fitted trend and season (TimeSeriesRegressionOptions.Trend;
+        // The network is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend;
         // None leaves the series as it is): a window shows it a level and a short stretch of movement, and it
         // forecast a rising series flat.
-        y = ArimaEstimation.ToVector<T>(FitBaselineAndKeepLevel(ArimaEstimation.ToDoubles(y)));
+        y = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = NumOps.FromDouble(y.Length);
 
@@ -454,11 +454,10 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
                 : input.GetRow(i))
             .ToArray();
 
-        // A window is raw values: one cut from the training series ends at its own row, any other where training
-        // ended. The trend and season of its times come out here and those of the predicted time go back below.
-        int[] windowEnds = Enumerable.Range(0, n)
-            .Select(i => inSample && Math.Min(lookback, i) > 0 ? i : Math.Max(_trainingSeries.Length, windows[i].Length))
-            .ToArray();
+        // A window is raw values given without a time, and is taken to end where training ended, as PredictSingle
+        // takes it (so a row's prediction is PredictSingle's of its window). The trend of its times comes out
+        // here and that of the predicted time goes back below.
+        int[] windowEnds = windows.Select(window => EndOf(window.Length)).ToArray();
         windows = windows.Select((window, i) => WithoutTrend(window, windowEnds[i])).ToArray();
 
         // One batched forward per (effective window length, chunk) instead of one ForwardEngine call per row:
@@ -523,8 +522,8 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
 
     /// <summary>
     /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
-    /// start where the training series started: the model's forecast of its horizon, continued from its own
-    /// forecasts for as long as asked.
+    /// end where the training series ended (or to run past it, when it is longer): the model's forecast of its
+    /// horizon, continued from its own forecasts for as long as asked.
     /// </summary>
     /// <param name="history">The series to continue.</param>
     /// <param name="steps">The number of steps to forecast.</param>
@@ -537,7 +536,8 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
 
         // (The base forecast handed PredictSingle lag features, newest first with a step counter, and
         // PredictSingle read them as a history.)
-        Vector<T> extended = WithoutTrend(history, history.Length);
+        int end = EndOf(history.Length);
+        Vector<T> extended = WithoutTrend(history, end);
         int start = extended.Length;
         while (extended.Length - start < steps)
         {
@@ -547,7 +547,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
             extended = Vector<T>.Concatenate(extended, forecast.GetSubVector(0, taken));
         }
 
-        return WithTrend(extended.GetSubVector(start, steps), start);
+        return WithTrend(extended.GetSubVector(start, steps), end);
     }
 
     /// <summary>

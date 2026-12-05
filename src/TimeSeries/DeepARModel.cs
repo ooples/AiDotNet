@@ -152,10 +152,14 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = NumOps.FromDouble(n);
         // Row s of [windows, T + 1] is window s: z₀ (the value before it, or 0 at the series start), then z₁ … z_T.
-        // The network is trained on the series less its fitted trend and season (TimeSeriesRegressionOptions.Trend;
+        // The network is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend;
         // None leaves the series as it is): a window shows it a level and a short stretch of movement, and the
         // forecast of a rising series was flat.
-        var detrended = ArimaEstimation.ToVector<T>(FitBaselineAndKeepLevel(ArimaEstimation.ToDoubles(y)));
+        // Counts are left as they are: taking a trend out of them leaves values the negative binomial has no
+        // probability for.
+        Vector<T> detrended = y;
+        if (_likelihood == DeepARLikelihood.NegativeBinomial) KeepSeriesAsIs();
+        else detrended = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
         var series = Engine.TensorUnfold(
             Engine.TensorConcatenate(new[] { new Tensor<T>(new[] { 1 }), Tensor<T>.FromVector(detrended) }, 0), 0, steps + 1, 1);
         Matrix<T> covariateSource = x ?? new Matrix<T>(0, 0);
@@ -279,7 +283,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
     private double[][] Paths(IReadOnlyList<double> series, int endIndex, Func<int, int, double>? historyCovariate,
         Func<int, int, double>? futureCovariate, int horizon)
     {
-        // The series ends just before `endIndex`: the trend and season of its times come out before the network
+        // The series ends just before `endIndex`: the trend of its times comes out before the network
         // sees it, and those of the forecast times go back onto every path.
         var detrended = new double[series.Count];
         for (int i = 0; i < detrended.Length; i++) detrended[i] = series[i] - TrendOffsetAt(endIndex - detrended.Length + i);
@@ -345,11 +349,10 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         // Several columns: each row is a history window, and gets the median of the value after it.
         if (input.Columns != 1) return NextMedians(input);
 
-        // One column: each row asks about a time (its own time index when training was given one, otherwise its
-        // row number). A time inside training gets the median one-step prediction from the observations before
-        // it, and a time past the end the median of the sampled paths that many steps ahead. (Rows were taken
-        // as in-sample only when there were exactly as many as training observations.)
-        int[] positions = TimePositions(input);
+        // One column: each row asks about a time (ForecastPositions). A time inside training gets the median
+        // one-step prediction from the observations before it, and a time past the end the median of the
+        // sampled paths that many steps ahead.
+        int[] positions = ForecastPositions(input, _trainingSeries.Length);
         double[] series = ArimaEstimation.ToDoubles(_trainingSeries);
         int n = series.Length;
         int beyond = positions.Length == 0 ? 0 : Math.Max(positions.Max() - n + 1, 0);
@@ -388,7 +391,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
 
     /// <summary>
     /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
-    /// start where the training series started: the median of the sampled paths at each step.
+    /// end where the training series ended (or to run past it, when it is longer): the median of the sampled paths at each step.
     /// </summary>
     /// <param name="history">The series to continue.</param>
     /// <param name="steps">The number of steps to forecast.</param>
@@ -403,7 +406,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         // (The base forecast handed PredictSingle lag features, newest first with a step counter, and
         // PredictSingle read them as a history.)
         double[] series = ArimaEstimation.ToDoubles(history);
-        double[][] paths = Paths(series, series.Length, null, null, steps);
+        double[][] paths = Paths(series, EndOf(series.Length), null, null, steps);
         var forecast = new double[steps];
         for (int h = 0; h < steps; h++)
         {

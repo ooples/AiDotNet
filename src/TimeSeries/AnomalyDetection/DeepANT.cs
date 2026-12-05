@@ -130,10 +130,10 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
                 if (windows <= 0)
                     throw new ArgumentException(
                         $"Training series must contain at least WindowSize + ForecastHorizon ({w + horizon}) values; got {y.Length}.", nameof(y));
-                // The predictor is trained on the series less its fitted trend and season
+                // The predictor is trained on the series less its fitted trend
                 // (TimeSeriesRegressionOptions.Trend; None leaves the series as it is): it is scaled to the range
                 // it was trained on, and could not follow a series past that range.
-                var detrended = ArimaEstimation.ToVector<T>(FitBaselineAndKeepLevel(ArimaEstimation.ToDoubles(y)));
+                var detrended = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
                 samples = Engine.TensorUnfold(Tensor<T>.FromVector(detrended), 0, w + horizon, 1);
             }
             else
@@ -278,9 +278,9 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
         if (steps <= 0) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
         int w = _options.WindowSize;
         // The last WindowSize values, extended to the left by repeating the first; each forecast then shifts in.
-        // The history starts where training started: the trend and season of its times come out, and those of
-        // the forecast times go back on at the end.
-        var window = TimeSeriesEngineOps<T>.Gather(WithoutTrend(history, history.Length),
+        // The history ends where training ended, or runs past it when it is longer: the trend of its times comes
+        // out, and that of the forecast times goes back on at the end.
+        var window = TimeSeriesEngineOps<T>.Gather(WithoutTrend(history, EndOf(history.Length)),
             Enumerable.Range(history.Length - w, w).Select(t => Math.Max(0, t)));
         var forecasts = new List<T>(steps);
         for (int s = 0; s < steps; s++)
@@ -290,7 +290,7 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
             var shifted = new Vector<T>(new[] { next });
             window = w == 1 ? shifted : Vector<T>.Concatenate(window.GetSubVector(1, w - 1), shifted);
         }
-        return WithTrend(new Vector<T>(forecasts), history.Length);
+        return WithTrend(new Vector<T>(forecasts), EndOf(history.Length));
     }
 
     /// <summary>
@@ -305,9 +305,9 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
             throw new ArgumentException($"Data length must be greater than WindowSize ({w}).", nameof(data));
         int count = data.Length - w;
 
-        // The data starts where training started; the predictor sees it less the fitted trend and season, and
-        // the observation it is compared with is taken the same way.
-        var series = Tensor<T>.FromVector(WithoutTrend(data, data.Length));
+        // The data ends where training ended, or runs past it when it is longer; the predictor sees it less the
+        // fitted trend, and the observation it is compared with is taken the same way.
+        var series = Tensor<T>.FromVector(WithoutTrend(data, EndOf(data.Length)));
         var windows = Engine.TensorSlice(Engine.TensorUnfold(series, 0, w, 1), new[] { 0, 0 }, new[] { count, w });
         var predicted = Engine.TensorSlice(ScaledForecast(windows), new[] { 0, 0 }, new[] { count, 1 });
         var actual = ScaleAll(Engine.Reshape(Engine.TensorSlice(series, new[] { w }, new[] { count }), new[] { count, 1 }));

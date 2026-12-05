@@ -607,30 +607,71 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         return deviations;
     }
 
-    // The average of the fitted baseline over the training times: what TrendOffsetAt leaves out, so that a
-    // series less its offset keeps its own level.
-    private double _baselineCenter;
+    // The time at which TrendOffsetAt is zero: the last training observation.
+    private double _trendAnchor;
 
     /// <summary>
-    /// Fits the deterministic baseline and returns the series less its trend and season but at its own level:
-    /// what a model that scales its input by that level (a network, mostly) is trained on, so that it need not
-    /// extrapolate a trend it has only seen a window of. <see cref="TrendOffsetAt"/> is what was taken out at
-    /// each time, and averages zero over training; with <see cref="AiDotNet.Enums.AutoRegressiveTrend.None"/> or a
-    /// level alone it is zero and the series is returned as it is.
+    /// Fits the deterministic baseline and returns the series less its linear trend, at the level it ends on: what
+    /// a model that reads windows of values (a network, mostly) is trained on, so that it need not carry a series
+    /// past the range it has seen. The season stays in the series for the model to learn.
+    /// <see cref="TrendOffsetAt"/> is what was taken out at each time; it is zero at the last observation, and
+    /// zero everywhere when no trend is fitted (<see cref="AiDotNet.Enums.AutoRegressiveTrend.None"/>, a level
+    /// alone, or a series the baseline finds no trend in), in which case the series is returned as it is.
     /// </summary>
-    private protected double[] FitBaselineAndKeepLevel(double[] series)
+    private protected double[] RemoveFittedTrend(double[] series)
     {
         FitBaselineAndRemove(series, 1);
-        double center = 0.0;
-        for (int t = 0; t < series.Length; t++) center += DeterministicBaselineAt(t) / series.Length;
-        _baselineCenter = center;
+        _trendAnchor = series.Length - 1;
         var kept = new double[series.Length];
         for (int t = 0; t < series.Length; t++) kept[t] = series[t] - TrendOffsetAt(t);
         return kept;
     }
 
-    /// <summary>The trend and season taken out at a time counted from the first training observation.</summary>
-    private protected double TrendOffsetAt(int time) => DeterministicBaselineAt(time) - _baselineCenter;
+    /// <summary>
+    /// Declares that the model is trained on its series as it is (counts, for one, which have no additive
+    /// trend to take out): <see cref="TrendOffsetAt"/> is then zero.
+    /// </summary>
+    private protected void KeepSeriesAsIs()
+    {
+        _baselineSlope = 0.0;
+        _trendAnchor = 0.0;
+    }
+
+    /// <summary>The trend taken out at a time counted from the first training observation.</summary>
+    private protected double TrendOffsetAt(int time) => _baselineSlope * (time - _trendAnchor);
+
+    /// <summary>
+    /// The time just past a series of <paramref name="length"/> values given without times: it is taken to end
+    /// where training ended, or to run past that when it is longer than the training series.
+    /// </summary>
+    private protected int EndOf(int length) => Math.Max(_timeAxisLength, length);
+
+    /// <summary>
+    /// The time each row of a one-column input asks a windowed forecaster about, counted from the first training
+    /// observation. With a time index learned in training, a row's own time index. Without one, or when the
+    /// column is a placeholder (several rows of one value, which no time index is), as many rows as training
+    /// observations are those observations and any other number of rows are the steps after them.
+    /// </summary>
+    private protected int[] ForecastPositions(Matrix<T> input, int trained)
+    {
+        if (_timeAxisKnown && !IsPlaceholder(ArimaEstimation.FirstColumn(input))) return TimePositions(input);
+        var positions = new int[input.Rows];
+        int first = input.Rows == trained ? 0 : trained;
+        for (int i = 0; i < positions.Length; i++) positions[i] = first + i;
+        return positions;
+    }
+
+    // Several rows that all carry one value: a column filled in to give a row count, not a time index.
+    private static bool IsPlaceholder(double[] column)
+    {
+        if (column.Length < 2) return false;
+        for (int i = 1; i < column.Length; i++)
+        {
+            if (column[i] != column[0]) return false;
+        }
+
+        return true;
+    }
 
     /// <summary>The fitted baseline at a time counted from the first training observation.</summary>
     private protected double DeterministicBaselineAt(int time) =>
@@ -677,7 +718,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         int rows = input.Rows;
         var steps = new int[rows];
         double[] column = _timeAxisKnown ? ArimaEstimation.FirstColumn(input) : Array.Empty<double>();
-        if (!_timeAxisKnown || column.Length != rows)
+        if (!_timeAxisKnown || column.Length != rows || IsPlaceholder(column))
         {
             for (int i = 0; i < rows; i++) steps[i] = i - _timeAxisLength + 1;
             return steps;
@@ -1053,10 +1094,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <summary>
     /// Answers a one-column time-index input (the public supervised calling convention) with the model's own forecasts,
     /// for models that read a lookback window of <paramref name="window"/> values (more than one, so a one-column input
-    /// cannot itself be a window). Each row asks about a time: its own time index when training was given one,
-    /// otherwise its row number. A time inside training gets the one-step forecast from the observations before it
-    /// (the first, which has none, gets the training mean), and a time past the end the forecast that many steps
-    /// ahead, each appended to the history for the next. A history shorter than the window is extended to the left by
+    /// cannot itself be a window). Each row asks about a time (<see cref="ForecastPositions"/>). A time inside
+    /// training gets the one-step forecast from the observations before it (the first, which has none, gets the
+    /// training mean), and a time past the end the forecast that many steps ahead, each appended to the history
+    /// for the next. A history shorter than the window is extended to the left by
     /// repeating its first value.
     /// A model whose multi-step forecast is not that recursion (Chronos holds the context's scale over the horizon)
     /// passes it as <paramref name="forecastSteps"/>, which then gives the times past the training series. A model that
@@ -1064,10 +1105,9 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// false.
     /// </summary>
     /// <remarks>
-    /// The fitted trend and season are handled here: <paramref name="forecastNext"/> and
-    /// <paramref name="forecastSteps"/> are given values with <see cref="TrendOffsetAt"/> taken out and answer in
-    /// the same terms, and the offset of each answer's own time is put back. For a model that fitted none the
-    /// offset is zero.
+    /// The fitted trend is handled here: <paramref name="forecastNext"/> and <paramref name="forecastSteps"/> are
+    /// given values with <see cref="TrendOffsetAt"/> taken out and answer in the same terms, and the offset of
+    /// each answer's own time is put back. For a model that fitted none the offset is zero.
     /// </remarks>
     /// <returns>False when the input is a matrix of windows rather than a time index; the caller then reads its rows.</returns>
     protected bool TryForecastTimeIndex(Matrix<T> input, Vector<T> trainingSeries, int window, Func<Vector<T>, T> forecastNext,
@@ -1081,7 +1121,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         if (input.Rows == 0) return true;
 
         int trained = trainingSeries.Length;
-        int[] positions = TimePositions(input);
+        int[] positions = ForecastPositions(input, trained);
         int beyond = Math.Max(positions.Max() - trained + 1, 0);
         Vector<T> detrended = WithoutTrend(trainingSeries, trained);
         T[] observed = detrended.ToArray();
@@ -1090,8 +1130,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // steps past it.
         var answers = new T[trained + beyond];
         var asked = new bool[trained + beyond];
-        double[] values = ArimaEstimation.ToDoubles(detrended);
-        T level = NumOps.FromDouble(values.Average());
+        T level = NumOps.FromDouble(ArimaEstimation.ToDoubles(trainingSeries).Average());
         foreach (int position in positions)
         {
             if (position >= trained || asked[position]) continue;
@@ -1122,7 +1161,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         for (int i = 0; i < positions.Length; i++)
         {
             picked[i] = answers[positions[i]];
-            offsets[i] = TrendOffsetAt(positions[i]);
+            offsets[i] = positions[i] == 0 ? 0.0 : TrendOffsetAt(positions[i]);
         }
 
         predictions = GuardPredictions(Engine.TensorAdd(
@@ -1132,8 +1171,8 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
 
     /// <summary>
     /// Values at the times <c>end - count</c> to <c>end - 1</c>, counted from the first training observation, less
-    /// the fitted trend and season of those times: what a model trained on
-    /// <see cref="FitBaselineAndKeepLevel"/>'s series is shown.
+    /// the fitted trend of those times: what a model trained on <see cref="RemoveFittedTrend"/>'s series is
+    /// shown.
     /// </summary>
     private protected Vector<T> WithoutTrend(Vector<T> values, int end)
     {
@@ -1144,7 +1183,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
 
     /// <summary>
     /// A forecast of the times <paramref name="start"/> onward in the model's own terms, with the fitted trend
-    /// and season of those times put back.
+    /// of those times put back.
     /// </summary>
     private protected Vector<T> WithTrend(Vector<T> forecast, int start)
     {
@@ -2599,7 +2638,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         _baselineSlope = 0.0;
         _baselineSeasonal = Array.Empty<double>();
         _baselineCoefficients = Array.Empty<double>();
-        _baselineCenter = 0.0;
+        _trendAnchor = 0.0;
 
         // Clear evaluation metrics
         LastEvaluationMetrics.Clear();

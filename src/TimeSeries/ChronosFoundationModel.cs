@@ -94,10 +94,10 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
         _trainingSeries = y.Clone();
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = _numOps.FromDouble(y.Length);
-        // The model is trained on the series less its fitted trend and season (TimeSeriesRegressionOptions.Trend;
+        // The model is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend;
         // None leaves the series as it is): tokens are values on the context's own scale, and a forecast
         // sampled from them carried a rising series on at about twice its slope.
-        double[] series = FitBaselineAndKeepLevel(ArimaEstimation.ToDoubles(y));
+        double[] series = RemoveFittedTrend(ArimaEstimation.ToDoubles(y));
         bool timeBounded = o.MaxTrainingTimeSeconds > 0;
         _core.Train(series, new ChronosTraining(o.LearningRate, o.WeightDecay, o.TrainingSteps, o.BatchSize, o.MinPast,
                 o.MissingValueProbability, o.MaxGradNorm),
@@ -110,18 +110,18 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
         if (history is null) throw new ArgumentNullException(nameof(history));
         if (history.Length == 0) throw new ArgumentException("Chronos needs at least one observed value to forecast from.", nameof(history));
 
-        // A history starts where training started: the trend and season of its times come out before it is
-        // tokenised (ForecastTimes puts those of the forecast times back).
-        return ArimaEstimation.ToDoubles(WithoutTrend(history, history.Length));
+        // A history ends where training ended, or runs past it when it is longer: the trend of its times comes
+        // out before it is tokenised (Paths puts that of the forecast times back).
+        return ArimaEstimation.ToDoubles(WithoutTrend(history, EndOf(history.Length)));
     }
 
-    // The sampled paths of the steps after a history, with the trend and season of their times put back.
+    // The sampled paths of the steps after a history, with the trend of their times put back.
     private double[][] Paths(Vector<T> history, int steps)
     {
         double[][] paths = _core.SamplePaths(History(history), steps, Sampler());
         foreach (double[] path in paths)
         {
-            for (int h = 0; h < path.Length; h++) path[h] += TrendOffsetAt(history.Length + h);
+            for (int h = 0; h < path.Length; h++) path[h] += TrendOffsetAt(EndOf(history.Length) + h);
         }
 
         return paths;
