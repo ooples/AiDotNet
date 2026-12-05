@@ -122,6 +122,18 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     private double[] _effectiveSeasonalPeriods;
 
     /// <summary>
+    /// First time value of the training data and the spacing between consecutive training times,
+    /// captured at training time so <see cref="Forecast"/> can continue the training time axis.
+    /// </summary>
+    /// <remarks>
+    /// The defaults (origin 0, step 1) describe a series trained on its row index, which is what a
+    /// model restored without these values falls back to.
+    /// </remarks>
+    private double _timeOrigin;
+
+    private double _timeStep = 1.0;
+
+    /// <summary>
     /// Stores the coefficients for all seasonal components.
     /// </summary>
     /// <remarks>
@@ -277,6 +289,11 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             if (ti < tMin) tMin = ti;
             if (ti > tMax) tMax = ti;
         }
+
+        // Where the training time axis starts and how far apart its points are, for Forecast.
+        _timeOrigin = tMin;
+        _timeStep = n > 1 && tMax > tMin ? (tMax - tMin) / (n - 1) : 1.0;
+
         if (!(tMax > tMin)) tMax = tMin + 1.0;
 
         // --- Fixed structure of the model (changepoint locations, seasonal periods) ---
@@ -698,10 +715,21 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     private T GetHolidayComponent(Vector<T> x)
     {
         T _holidayComponent = NumOps.Zero;
-        DateTime _currentDate = DateTime.FromOADate(Convert.ToDouble(x[0])); // Assume the date is the first element of x
+        if (_prophetOptions.Holidays is null || _prophetOptions.Holidays.Count == 0)
+        {
+            return _holidayComponent;
+        }
+
+        // The time value (first element of x) as a calendar date, exactly as the design matrix reads it;
+        // a time outside the OLE Automation date range is not a holiday.
+        DateTime? currentDate = TryToDate(x[0]);
+        if (currentDate is null)
+        {
+            return _holidayComponent;
+        }
 
         // Assume only one holiday per day: the first matching holiday contributes
-        int holiday = _prophetOptions.Holidays.FindIndex(h => _currentDate.Date == h.Date);
+        int holiday = _prophetOptions.Holidays.FindIndex(h => currentDate.Value == h.Date);
         if (holiday >= 0)
         {
             _holidayComponent = NumOps.Add(_holidayComponent, _holidayComponents[holiday]);
@@ -1034,6 +1062,65 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         ApplyParameters(ModelParameters);
     }
 
+
+    /// <summary>
+    /// Forecasts the <paramref name="steps"/> points that follow <paramref name="history"/> on the
+    /// training time axis.
+    /// </summary>
+    /// <param name="history">The observed series, starting at the first training time point.</param>
+    /// <param name="steps">The number of future points to forecast.</param>
+    /// <returns>The forecasts for the next <paramref name="steps"/> time points.</returns>
+    /// <remarks>
+    /// <para>
+    /// Prophet is a regression on time, <c>y(t) = g(t) + s(t) + h(t)</c>, so a forecast is a prediction
+    /// at future times rather than a function of past values. The history is taken to start at the
+    /// first training time and to be spaced like the training data, so the forecast for step i is
+    /// <c>Predict</c> at time <c>origin + (history.Length + i) · spacing</c>. With the training series
+    /// as history this continues right after the last training point.
+    /// </para>
+    /// <para>
+    /// The base implementation fed the lagged values in as the time feature, so the model read
+    /// passenger counts as dates and the recursion diverged until <c>DateTime.FromOADate</c> threw
+    /// "Not a legal OleAut date" (issue #2766).
+    /// </para>
+    /// <para><b>For Beginners:</b> Prophet draws its forecast from the calendar, not from the last few
+    /// values, so this asks the model what it expects at each of the next time points.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the model is untrained, or when it uses extra regressors, whose future values a
+    /// history of the target alone cannot supply (call <see cref="Predict"/> with them instead).
+    /// </exception>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        if (!IsTrained)
+        {
+            throw new InvalidOperationException("The model must be trained before forecasting.");
+        }
+
+        if (history == null)
+        {
+            throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        }
+
+        if (steps <= 0)
+        {
+            throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        }
+
+        if (_prophetOptions.RegressorCount > 0)
+        {
+            throw new InvalidOperationException(
+                $"This Prophet model uses {_prophetOptions.RegressorCount} extra regressor(s), whose future values " +
+                "Forecast(history, steps) cannot know. Call Predict with rows of [time, regressors...] instead.");
+        }
+
+        // Times origin + (history.Length + i) · spacing for i = 0..steps-1, as a one-column matrix.
+        var times = Engine.Add(
+            Engine.Fill(steps, NumOps.FromDouble(_timeOrigin)),
+            Engine.Multiply(Engine.TensorArange<T>(history.Length, history.Length + steps, 1).ToVector(), NumOps.FromDouble(_timeStep)));
+        return Predict(Matrix<T>.FromColumnVectors(new[] { times }));
+    }
 
     /// <summary>
     /// Predicts a single value based on the input vector.
