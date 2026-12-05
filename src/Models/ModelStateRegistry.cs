@@ -48,11 +48,30 @@ public static class ModelStateEnvelope
     /// <param name="state">The model's declared state.</param>
     /// <param name="payload">Whatever the base already produced.</param>
     /// <returns>The payload, with a state trailer when there is state to carry.</returns>
+    /// <remarks>
+    /// This is a save: it passes the same licence check as a model's <c>Serialize</c> and counts as one operation,
+    /// however many member models the state holds.
+    /// </remarks>
     public static byte[] Append<T>(ModelStateRegistry<T> state, byte[] payload)
+    {
+        if (state is null || state.Count == 0) return payload;
+        AiDotNet.Helpers.ModelPersistenceGuard.EnforceBeforeSerialize();
+        return AppendOwned(state, payload);
+    }
+
+    /// <summary>
+    /// <see cref="Append{T}"/> for a model's own <c>Serialize</c>, which has already passed the licence check and
+    /// been counted: the member models written here are part of that one save.
+    /// </summary>
+    internal static byte[] AppendOwned<T>(ModelStateRegistry<T> state, byte[] payload)
     {
         if (state is null || state.Count == 0) return payload;
 
         using var buffer = new MemoryStream();
+        // Member models written here are part of one save, already checked and counted by the caller. Without the
+        // scope each member counted again: saving a 100-tree ensemble spent 101 of a trial's 10 save operations
+        // and failed.
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
         using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
         {
             state.WriteAll(writer);
@@ -109,6 +128,17 @@ public static class ModelStateEnvelope
     }
 
     public static byte[] Extract<T>(ModelStateRegistry<T> state, byte[] payload)
+    {
+        // A load: the licence check runs before any member state is replaced.
+        AiDotNet.Helpers.ModelPersistenceGuard.EnforceBeforeDeserialize();
+        return Extract(state, payload, restoreAfterParameters: null);
+    }
+
+    /// <summary>
+    /// <see cref="Extract{T}"/> for a model's own <c>Deserialize</c>, which has already passed the licence check
+    /// and been counted.
+    /// </summary>
+    internal static byte[] ExtractOwned<T>(ModelStateRegistry<T> state, byte[] payload)
         => Extract(state, payload, restoreAfterParameters: null);
 
     /// <summary>
@@ -116,6 +146,17 @@ public static class ModelStateEnvelope
     /// parameter shadows until the ordinary flat parameter vector has been restored.
     /// </summary>
     public static byte[] ExtractBeforeParameters<T>(ModelStateRegistry<T> state, byte[] payload)
+    {
+        // A load: the licence check runs before any member state is replaced.
+        AiDotNet.Helpers.ModelPersistenceGuard.EnforceBeforeDeserialize();
+        return Extract(state, payload, restoreAfterParameters: false);
+    }
+
+    /// <summary>
+    /// <see cref="ExtractBeforeParameters{T}"/> for a model's own <c>Deserialize</c>, which has already passed the licence check
+    /// and been counted.
+    /// </summary>
+    internal static byte[] ExtractOwnedBeforeParameters<T>(ModelStateRegistry<T> state, byte[] payload)
         => Extract(state, payload, restoreAfterParameters: false);
 
     /// <summary>
@@ -123,6 +164,17 @@ public static class ModelStateEnvelope
     /// payload is provided for symmetry and can be ignored by callers that already parsed it.
     /// </summary>
     public static byte[] ExtractAfterParameters<T>(ModelStateRegistry<T> state, byte[] payload)
+    {
+        // A load: the licence check runs before any member state is replaced.
+        AiDotNet.Helpers.ModelPersistenceGuard.EnforceBeforeDeserialize();
+        return Extract(state, payload, restoreAfterParameters: true);
+    }
+
+    /// <summary>
+    /// <see cref="ExtractAfterParameters{T}"/> for a model's own <c>Deserialize</c>, which has already passed the licence check
+    /// and been counted.
+    /// </summary>
+    internal static byte[] ExtractOwnedAfterParameters<T>(ModelStateRegistry<T> state, byte[] payload)
         => Extract(state, payload, restoreAfterParameters: true);
 
     private static byte[] Extract<T>(
@@ -144,6 +196,8 @@ public static class ModelStateEnvelope
         {
             using var buffer = new MemoryStream(payload, innerLength, blockLength);
             using var reader = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
+            // One load for the owner, counted by its Deserialize; the member models restored here are not further loads.
+            using var memberScope = AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation();
             if (!restoreAfterParameters.HasValue) state.ReadAll(reader);
             else if (restoreAfterParameters.Value) state.ReadAfterParameters(reader);
             else state.ReadBeforeParameters(reader);

@@ -27077,6 +27077,115 @@ override AiDotNet.DistributedTraining.DDPModel<T, TInput, TOutput>.GatherFullPar
 *REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureStreamingTraining(AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IStreamingDataLoader<T, TInput, TOutput>! dataLoader, AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+virtual AiDotNet.Regression.RegressionBase<T>.FitsInTrain.get -> bool
+virtual AiDotNet.Regression.NonLinearRegressionBase<T>.FitsInTrain.get -> bool
+AiDotNet.Interfaces.IDirectFitModel
+virtual AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.FitsInTrain.get -> bool
+virtual AiDotNet.Regression.DecisionTreeRegressionBase<T>.FitsInTrain.get -> bool
+AiDotNet.Interfaces.IDirectFitModel.FitsInTrain.get -> bool
+virtual AiDotNet.Classification.ClassifierBase<T>.FitsInTrain.get -> bool
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.Serialize(AiDotNet.Models.Options.ModelSaveOptions? options) -> byte[]!
+AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData.set -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.SaveModel(string! filePath, AiDotNet.Models.Options.ModelSaveOptions? options) -> void
+AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData.get -> bool
+AiDotNet.Models.Options.ModelSaveOptions.ModelSaveOptions() -> void
+AiDotNet.Models.Options.ModelSaveOptions
+*REMOVED*AiDotNet.Classification.Ensemble.EnsembleClassifierBase<T>.NEstimators.get -> int
+virtual AiDotNet.Classification.Ensemble.EnsembleClassifierBase<T>.NEstimators.get -> int
+AiDotNet.Models.Options.DecisionTreeOptions.MinImpurityDecrease.set -> void
+AiDotNet.Models.Options.DecisionTreeOptions.MinImpurityDecrease.get -> double
+override AiDotNet.Classification.Ensemble.GradientBoostingClassifier<T>.NEstimators.get -> int
+AiDotNet.Regression.NeuralNetworkRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.RandomForestRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.DecisionTreeRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Onnx.IOnnxExportableModel.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Onnx.OnnxGraphBuilder.AddInt64Initializer(string! namePrefix, long[]! data, int[]! shape) -> string!
+AiDotNet.Onnx.IOnnxExportableModel
+AiDotNet.Regression.MultilayerPerceptronRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.DecisionTreeRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.GradientBoostingRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.SupportVectorRegression<T>.OnnxInputFeatureCount.get -> int
+virtual AiDotNet.Regression.RegressionBase<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.SupportVectorRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+virtual AiDotNet.Regression.RegressionBase<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.NeuralNetworkRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Onnx.OnnxGraphBuilder.RequireOpset(string! domain, long version) -> void
+AiDotNet.Onnx.IOnnxExportableModel.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Regression.MultilayerPerceptronRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.RandomForestRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
+AiDotNet.Regression.GradientBoostingRegression<T>.OnnxInputFeatureCount.get -> int
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CanExportToTFLite() -> bool
+AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Enums.AutoRegressiveTrend.Auto = 0 -> AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Enums.AutoRegressiveTrend.Constant = 2 -> AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Models.Options.ARModelOptions<T>.AutoDetectSeasonality.set -> void
+AiDotNet.Models.Options.ARModelOptions<T>.AutoDetectSeasonality.get -> bool
+AiDotNet.Enums.AutoRegressiveTrend.None = 1 -> AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Enums.AutoRegressiveTrend.ConstantAndLinear = 3 -> AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectSeasonality.get -> bool
+AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectSeasonality.set -> void
+AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectSeasonality.set -> void
+AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectSeasonality.get -> bool
+AiDotNet.Models.Options.ModelSaveOptions.ModelSaveOptions(AiDotNet.Models.Options.ModelSaveOptions! other) -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.get -> int?
+override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.AutoDetectSeasonality.get -> bool
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.AutoDetectSeasonality.set -> void
+AiDotNet.Classification.Linear.LinearClassifierBase<T>.ClassDecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Enums.SeasonalComponent
+AiDotNet.Enums.SeasonalComponent.Auto = 0 -> AiDotNet.Enums.SeasonalComponent
+AiDotNet.Enums.SeasonalComponent.Additive = 1 -> AiDotNet.Enums.SeasonalComponent
+AiDotNet.Enums.SeasonalComponent.Multiplicative = 2 -> AiDotNet.Enums.SeasonalComponent
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.get -> AiDotNet.Enums.SeasonalComponent
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.set -> void
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.get -> AiDotNet.Enums.AutoRegressiveTrend
+override AiDotNet.TimeSeries.GARCHModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.InterventionAnalysisModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.Models.Options.InterventionAnalysisOptions<T, TInput, TOutput>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>?
+*REMOVED*AiDotNet.Models.Options.InterventionAnalysisOptions<T, TInput, TOutput>.Optimizer.set -> void
+*REMOVED*AiDotNet.Models.Options.TransferFunctionOptions<T, TInput, TOutput>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>?
+*REMOVED*AiDotNet.Models.Options.TransferFunctionOptions<T, TInput, TOutput>.Optimizer.set -> void
+override AiDotNet.TimeSeries.TransferFunctionModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.StateSpaceModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.BoxCoxLambda.get -> int
+*REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.TrendDampingFactor.get -> int
+*REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.DecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
+*REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.DecompositionType.set -> void
+AiDotNet.Models.Options.TBATSModelOptions<T>.TrendDampingFactor.get -> double
+override AiDotNet.TimeSeries.TBATSModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.TBATSModelOptions<T>.BoxCoxLambda.get -> double
+*REMOVED*AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.OptimizeParameters.get -> bool
+*REMOVED*AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.OptimizeParameters.set -> void
+*REMOVED*AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>?
+*REMOVED*AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.Optimizer.set -> void
+*REMOVED*AiDotNet.TimeSeries.NeuralNetworkARIMAModel<T>.IsOptimized.get -> bool
+override AiDotNet.TimeSeries.NeuralNetworkARIMAModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.TrainingEpochs.set -> void
+AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.TrainingEpochs.get -> int
+*REMOVED*AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions<T>.RegressionDecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
+*REMOVED*AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions<T>.RegressionDecompositionType.set -> void
+override AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.STLDecomposition<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.VectorAutoRegressionModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.TimeSeries.VARMAModel<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.DeepARModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.InformerModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.AutoformerModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.TemporalFusionTransformer<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.ARMAOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.ARMAOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.MaxIterations.get -> int
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.MaxIterations.set -> void
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.Tolerance.get -> double
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.Tolerance.set -> void
 AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>
 AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.BitWidth.get -> int
 AiDotNet.Deployment.Optimization.Quantization.Strategies.FlatQuantQuantizer<T, TInput, TOutput>.Calibrate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, System.Collections.Generic.IEnumerable<TInput>! calibrationData) -> void

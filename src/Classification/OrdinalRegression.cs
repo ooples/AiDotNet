@@ -225,33 +225,120 @@ public partial class OrdinalRegression<T> : ClassifierBase<T>,
             ? new Vector<T>(0)
             : engine.TensorSubtractScalar(engine.TensorArange<T>(1, NumClasses), NumOps.FromDouble(NumClasses / 2.0)).ToVector();
 
-        // Gradient descent optimization
-        T prevLogLikelihood = NumOps.FromDouble(double.NegativeInfinity);
-        T learningRate = NumOps.FromDouble(_options.LearningRate);
-        T regStrength = NumOps.FromDouble(_options.RegularizationStrength);
+        // The fit runs on standardized features (each column centred and scaled to unit spread) and on the mean
+        // log-likelihood, with a step that grows while the likelihood rises and halves when a step overshoots.
+        // A fixed step on the summed gradient of raw features, which this was, overshoots as soon as the features
+        // are not already of unit size: on three ordered clusters with values between 3 and 11 every row came out
+        // as the last class.
+        int n = x.Rows;
+        int d = NumFeatures;
+        double[] raw = FeatureBlock(x).Contiguous().Cast<double>().ToArray();
+        var mean = new double[d];
+        var spread = new double[d];
+        for (int row = 0; row < n; row++)
+        {
+            for (int col = 0; col < d; col++) mean[col] += raw[row * d + col] / n;
+        }
 
+        for (int row = 0; row < n; row++)
+        {
+            for (int col = 0; col < d; col++)
+            {
+                double centred = raw[row * d + col] - mean[col];
+                spread[col] += centred * centred / n;
+            }
+        }
+
+        var standardized = new double[raw.Length];
+        for (int col = 0; col < d; col++) spread[col] = spread[col] > 0.0 ? Math.Sqrt(spread[col]) : 1.0;
+        for (int row = 0; row < n; row++)
+        {
+            for (int col = 0; col < d; col++) standardized[row * d + col] = (raw[row * d + col] - mean[col]) / spread[col];
+        }
+
+        var xs = n == 0 || d == 0
+            ? new Matrix<T>(n, d)
+            : new Vector<double>(standardized).AsTensor().Cast<T>().Reshape(n, d).ToMatrix();
+
+        double step = _options.LearningRate;
+        double regularization = _options.RegularizationStrength;
+        double scale = n > 0 ? 1.0 / n : 1.0;
+        var (coeffGradient, threshGradient, logLikelihoodValue) = ComputeGradients(xs, y);
+        double logLikelihood = ToDouble(logLikelihoodValue) * scale;
         for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
         {
-            // Compute gradients and update parameters
-            var (coeffGradient, threshGradient, logLikelihood) = ComputeGradients(x, y);
+            var previousCoefficients = _coefficients;
+            var previousThresholds = _thresholds;
+            var ascent = engine.Subtract(engine.Multiply(coeffGradient, FromDouble(scale)), engine.Multiply(previousCoefficients, FromDouble(regularization)));
+            var thresholdAscent = engine.Multiply(threshGradient, FromDouble(scale));
 
-            // Update coefficients (with the L2 regularization gradient) and thresholds
-            var grad = engine.Subtract(coeffGradient, engine.Multiply(_coefficients, regStrength));
-            _coefficients = engine.Add(_coefficients, engine.Multiply(grad, learningRate));
-            _thresholds = engine.Add(_thresholds, engine.Multiply(threshGradient, learningRate));
-
-            // Enforce threshold ordering: α_1 < α_2 < ... < α_{K-1}
-            EnforceThresholdOrdering();
-
-            // Check convergence
-            if (HasConverged(prevLogLikelihood, logLikelihood))
+            bool improved = false;
+            double candidateLikelihood = logLikelihood;
+            Vector<T> candidateCoefficientGradient = coeffGradient, candidateThresholdGradient = threshGradient;
+            for (int attempt = 0; attempt < MaxStepHalvings; attempt++)
             {
+                _coefficients = engine.Add(previousCoefficients, engine.Multiply(ascent, FromDouble(step)));
+                _thresholds = engine.Add(previousThresholds, engine.Multiply(thresholdAscent, FromDouble(step)));
+
+                // Enforce threshold ordering: α_1 < α_2 < ... < α_{K-1}
+                EnforceThresholdOrdering();
+
+                T candidate;
+                (candidateCoefficientGradient, candidateThresholdGradient, candidate) = ComputeGradients(xs, y);
+                candidateLikelihood = ToDouble(candidate) * scale;
+                if (candidateLikelihood >= logLikelihood && !double.IsNaN(candidateLikelihood))
+                {
+                    improved = true;
+                    break;
+                }
+
+                step /= 2.0;
+            }
+
+            if (!improved)
+            {
+                // No step along the gradient raises the likelihood: this is the optimum to the step's resolution.
+                _coefficients = previousCoefficients;
+                _thresholds = previousThresholds;
                 break;
             }
 
-            prevLogLikelihood = logLikelihood;
+            bool converged = Math.Abs(candidateLikelihood - logLikelihood) < _options.Tolerance;
+            logLikelihood = candidateLikelihood;
+            coeffGradient = candidateCoefficientGradient;
+            threshGradient = candidateThresholdGradient;
+            step *= 2.0;
+
+            // Check convergence
+            if (converged)
+            {
+                break;
+            }
+        }
+
+        // Back to the units of the data: beta . (x - mean) / spread = (beta / spread) . x - (beta / spread) . mean,
+        // so the coefficients are divided by the spread and every threshold moves by (beta / spread) . mean.
+        double[] fitted = d == 0 ? Array.Empty<double>() : _coefficients.AsTensor().Contiguous().Cast<double>().ToArray();
+        double shift = 0.0;
+        for (int col = 0; col < d; col++)
+        {
+            fitted[col] /= spread[col];
+            shift += fitted[col] * mean[col];
+        }
+
+        _coefficients = d == 0 ? new Vector<T>(0) : new Vector<double>(fitted).AsTensor().Cast<T>().ToVector();
+        if (_thresholds.Length > 0)
+        {
+            _thresholds = engine.TensorAddScalar(_thresholds.AsTensor(), FromDouble(shift)).ToVector();
         }
     }
+
+    // The most times one iteration halves its step looking for a rise in the likelihood.
+    private const int MaxStepHalvings = 30;
+
+    private T FromDouble(double value) => NumOps.FromDouble(value);
+
+    private double ToDouble(T value) => NumOps.ToDouble(value);
 
     /// <summary>
     /// Whether the log-likelihood changed by less than the tolerance.

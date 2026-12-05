@@ -46,10 +46,16 @@ public class RReLUActivation<T> : ActivationFunctionBase<T>
     /// </summary>
     private T _alpha;
 
+    /// <summary>The slope for negative inputs used outside training mode.</summary>
+    internal T Alpha => _alpha;
+
     /// <summary>
     /// Indicates whether the activation function is in training mode (true) or inference mode (false).
     /// </summary>
     private bool _isTraining;
+
+    /// <summary>Whether the slope is drawn at random for every value.</summary>
+    internal bool IsTraining => _isTraining;
 
     /// <summary>
     /// Initializes a new instance of the RReLU activation function with specified bounds for the random alpha parameter.

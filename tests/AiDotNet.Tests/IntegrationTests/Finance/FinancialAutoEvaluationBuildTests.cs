@@ -44,7 +44,7 @@ public class FinancialAutoEvaluationBuildTests
         BuildArSetup()
     {
         var (x, y) = StationaryData(120);
-        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 });
+        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3 });
         var loader = new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y);
         return (model, loader);
     }

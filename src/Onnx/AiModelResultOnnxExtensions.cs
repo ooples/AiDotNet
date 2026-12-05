@@ -54,6 +54,15 @@ public static class AiModelResultOnnxExtensions
         if (stream is null) throw new ArgumentNullException(nameof(stream));
 
         options ??= new OnnxExportOptions();
+
+        // A model that writes its own operators (the classical regressors) has no layers to walk.
+        if (result.Model is IOnnxExportableModel selfDescribing)
+        {
+            var bytes = OnnxClassicalModelExport.ToBytes(selfDescribing, options, result.ModelLevelExportFeatureSelection());
+            stream.Write(bytes, 0, bytes.Length);
+            return;
+        }
+
         var builder = new OnnxGraphBuilder(options);
 
         var layers = GetLayers(result);
@@ -114,6 +123,11 @@ public static class AiModelResultOnnxExtensions
         this AiModelResult<T, TInput, TOutput> result)
     {
         if (result is null) throw new ArgumentNullException(nameof(result));
+
+        if (result.Model is IOnnxExportableModel selfDescribing)
+        {
+            return !result.HasPredictionTransforms && OnnxClassicalModelExport.CanExport(selfDescribing);
+        }
 
         var layers = GetLayers(result);
         if (layers.Count == 0) return false;

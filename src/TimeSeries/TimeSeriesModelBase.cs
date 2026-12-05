@@ -558,6 +558,177 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// </summary>
     private double _autoGuardThreshold = 1e15;
 
+    // The evenly spaced time index of the training rows (first value and step), when the first column of the
+    // training matrix was one, and the number of training observations.
+    private bool _timeAxisKnown;
+    private double _timeAxisStart;
+    private double _timeAxisStep;
+    private int _timeAxisLength;
+
+    // The deterministic baseline a stationary model was fitted around: level + slope * t + seasonal[t mod period],
+    // t counted from the first training observation. All zero when the model fits none.
+    private double _baselineLevel;
+    private double _baselineSlope;
+    private double[] _baselineSeasonal = Array.Empty<double>();
+
+    // The coefficients of the regressors fitted together with the baseline, in the order they were given.
+    private double[] _baselineCoefficients = Array.Empty<double>();
+
+    /// <summary>The coefficients of the regressors last fitted together with the baseline.</summary>
+    private protected double[] BaselineRegressorCoefficients => _baselineCoefficients;
+
+    /// <summary>
+    /// Fits the deterministic baseline <see cref="TimeSeriesRegressionOptions{T}.Trend"/> asks for (a level, a
+    /// linear trend, and seasonal levels when the series has a period) and returns the series less that baseline:
+    /// the stationary part a model of movement around a level is fitted to.
+    /// </summary>
+    /// <param name="arOrder">The autoregressive order the candidates are compared with.</param>
+    /// <param name="regressors">
+    /// Columns the series is regressed on together with the baseline, each as long as the series. Their fitted
+    /// effect is removed from the returned series too, and their coefficients are kept in
+    /// <see cref="BaselineRegressorCoefficients"/>.
+    /// </param>
+    private protected double[] FitBaselineAndRemove(double[] series, int arOrder, double[][]? regressors = null)
+    {
+        int period = Options.SeasonalPeriod >= 2
+            ? Options.SeasonalPeriod
+            : Options.Trend == AiDotNet.Enums.AutoRegressiveTrend.Auto ? ArimaEstimation.DetectSeasonalPeriod(series) : 0;
+        (_baselineLevel, _baselineSlope, _baselineSeasonal, _baselineCoefficients) =
+            ArimaEstimation.ChooseBaseline(series, Options.Trend, period, arOrder, regressors);
+        double[] deviations = WithoutBaseline(series);
+        if (regressors is not null)
+        {
+            for (int k = 0; k < regressors.Length; k++)
+            {
+                for (int t = 0; t < deviations.Length; t++) deviations[t] -= _baselineCoefficients[k] * regressors[k][t];
+            }
+        }
+
+        return deviations;
+    }
+
+    // The time at which TrendOffsetAt is zero: the last training observation.
+    private double _trendAnchor;
+
+    /// <summary>
+    /// Fits the deterministic baseline and returns the series less its linear trend, at the level it ends on: what
+    /// a model that reads windows of values (a network, mostly) is trained on, so that it need not carry a series
+    /// past the range it has seen. The season stays in the series for the model to learn.
+    /// <see cref="TrendOffsetAt"/> is what was taken out at each time; it is zero at the last observation, and
+    /// zero everywhere when no trend is fitted (<see cref="AiDotNet.Enums.AutoRegressiveTrend.None"/>, a level
+    /// alone, or a series the baseline finds no trend in), in which case the series is returned as it is.
+    /// </summary>
+    private protected double[] RemoveFittedTrend(double[] series)
+    {
+        FitBaselineAndRemove(series, 1);
+        _trendAnchor = series.Length - 1;
+        var kept = new double[series.Length];
+        for (int t = 0; t < series.Length; t++) kept[t] = series[t] - TrendOffsetAt(t);
+        return kept;
+    }
+
+    /// <summary>
+    /// Declares that the model is trained on its series as it is (counts, for one, which have no additive
+    /// trend to take out): <see cref="TrendOffsetAt"/> is then zero.
+    /// </summary>
+    private protected void KeepSeriesAsIs()
+    {
+        _baselineSlope = 0.0;
+        _trendAnchor = 0.0;
+    }
+
+    /// <summary>The trend taken out at a time counted from the first training observation.</summary>
+    private protected double TrendOffsetAt(int time) => _baselineSlope * (time - _trendAnchor);
+
+    /// <summary>
+    /// The time just past a series of <paramref name="length"/> values given without times: it is taken to end
+    /// where training ended, or to run past that when it is longer than the training series.
+    /// </summary>
+    private protected int EndOf(int length) => Math.Max(_timeAxisLength, length);
+
+    /// <summary>
+    /// The time each row of a one-column input asks a windowed forecaster about, counted from the first training
+    /// observation. With a time index learned in training, a row's own time index. Without one, or when the
+    /// column is a placeholder (several rows of one value, which no time index is), as many rows as training
+    /// observations are those observations and any other number of rows are the steps after them.
+    /// </summary>
+    private protected int[] ForecastPositions(Matrix<T> input, int trained)
+    {
+        if (_timeAxisKnown && !IsPlaceholder(ArimaEstimation.FirstColumn(input))) return TimePositions(input);
+        var positions = new int[input.Rows];
+        int first = input.Rows == trained ? 0 : trained;
+        for (int i = 0; i < positions.Length; i++) positions[i] = first + i;
+        return positions;
+    }
+
+    // Several rows that all carry one value: a column filled in to give a row count, not a time index.
+    private static bool IsPlaceholder(double[] column)
+    {
+        if (column.Length < 2) return false;
+        for (int i = 1; i < column.Length; i++)
+        {
+            if (column[i] != column[0]) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>The fitted baseline at a time counted from the first training observation.</summary>
+    private protected double DeterministicBaselineAt(int time) =>
+        ArimaEstimation.BaselineAt(_baselineLevel, _baselineSlope, _baselineSeasonal, time);
+
+    /// <summary>A series that starts where training started, less the fitted baseline.</summary>
+    private protected double[] WithoutBaseline(double[] series)
+    {
+        var deviations = new double[series.Length];
+        for (int t = 0; t < series.Length; t++) deviations[t] = series[t] - DeterministicBaselineAt(t);
+        return deviations;
+    }
+
+    /// <summary>
+    /// The time each row of <paramref name="input"/> asks about, counted from the first training observation
+    /// (the number of training observations is the first step past them). See <see cref="StepsAhead"/>.
+    /// </summary>
+    private protected int[] TimePositions(Matrix<T> input)
+    {
+        int[] positions = StepsAhead(input);
+        for (int i = 0; i < positions.Length; i++) positions[i] += _timeAxisLength - 1;
+        return positions;
+    }
+
+    /// <summary>The number of observations the model was last trained on.</summary>
+    private protected int TrainedSeriesLength => _timeAxisLength;
+
+    /// <summary>Whether the training rows were labelled with an evenly spaced time index in their first column.</summary>
+    private protected bool HasTimeAxis => _timeAxisKnown;
+
+    /// <summary>The time index a position (counted from the first training observation) is labelled with.</summary>
+    private protected double TimeAxisValueAt(int position) => _timeAxisStart + _timeAxisStep * position;
+
+    /// <summary>
+    /// How many steps past the end of training each row of <paramref name="input"/> asks about: 1 is the first
+    /// step after the last training observation, 0 and below are times inside training (0 the last observation).
+    /// When training was given a time index in its first column, a row's own time index says which step it is;
+    /// otherwise row <c>i</c> is the <c>i</c>-th time from the start of training, as it is for the autoregressive
+    /// models.
+    /// </summary>
+    /// <exception cref="ArgumentException">A row's time index is before the start of training or is not a number.</exception>
+    private protected int[] StepsAhead(Matrix<T> input)
+    {
+        int rows = input.Rows;
+        var steps = new int[rows];
+        double[] column = _timeAxisKnown ? ArimaEstimation.FirstColumn(input) : Array.Empty<double>();
+        if (!_timeAxisKnown || column.Length != rows || IsPlaceholder(column))
+        {
+            for (int i = 0; i < rows; i++) steps[i] = i - _timeAxisLength + 1;
+            return steps;
+        }
+
+        int[] positions = ArimaEstimation.ResolvePositions(column, rows, true, _timeAxisStart, _timeAxisStep);
+        for (int i = 0; i < rows; i++) steps[i] = positions[i] - _timeAxisLength + 1;
+        return steps;
+    }
+
     // A negative, model-specific marker cannot be confused with a valid legacy LagOrder. Version 1
     // introduced the stable-ID checkpoint layout between the parameter values and metric records.
     private const int SerializationMagic = unchecked((int)0xA1D07E51);
@@ -589,6 +760,11 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
             maxAbsY = Math.Max(maxAbsY, NumOps.ToDouble(Engine.TensorMaxValue(finiteAbsY)));
         }
         _autoGuardThreshold = maxAbsY > 0 ? maxAbsY * 1000.0 : 1e15;
+
+        // The time index the rows were labelled with, if the first column is one, and how many observations the
+        // series held: what a later Predict needs to tell which times it is being asked about.
+        _timeAxisKnown = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out _timeAxisStart, out _timeAxisStep);
+        _timeAxisLength = y.Length;
 
         // Create a linked CancellationTokenSource that combines:
         // 1. The caller's token (for external cancellation)
@@ -797,7 +973,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         }
 
         // Check for sufficient data to handle seasonality
-        if (Options.SeasonalPeriod > 0 && x.Rows < 2 * Options.SeasonalPeriod)
+        if (Options.SeasonalPeriod > 0 && x.Rows < 2L * Options.SeasonalPeriod)
         {
             throw new ArgumentException(
                 $"For seasonal models, the number of samples ({x.Rows}) should be at least twice the seasonal period ({Options.SeasonalPeriod}).");
@@ -918,15 +1094,21 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <summary>
     /// Answers a one-column time-index input (the public supervised calling convention) with the model's own forecasts,
     /// for models that read a lookback window of <paramref name="window"/> values (more than one, so a one-column input
-    /// cannot itself be a window). With as many rows as the training series, row i is the one-step forecast of
-    /// observation i from the observations before it (row 0, which has none, is the training mean); otherwise the rows
-    /// are the forecasts of the steps after the training series, each appended to the history for the next. A history
-    /// shorter than the window is extended to the left by repeating its first value. The input's values are not read.
+    /// cannot itself be a window). Each row asks about a time (<see cref="ForecastPositions"/>). A time inside
+    /// training gets the one-step forecast from the observations before it (the first, which has none, gets the
+    /// training mean), and a time past the end the forecast that many steps ahead, each appended to the history
+    /// for the next. A history shorter than the window is extended to the left by
+    /// repeating its first value.
     /// A model whose multi-step forecast is not that recursion (Chronos holds the context's scale over the horizon)
-    /// passes it as <paramref name="forecastSteps"/>, which then gives the rows past the training series. A model that
+    /// passes it as <paramref name="forecastSteps"/>, which then gives the times past the training series. A model that
     /// reads a shorter history as it is (Chronos masks what is missing) passes <paramref name="extendShortHistory"/>
     /// false.
     /// </summary>
+    /// <remarks>
+    /// The fitted trend is handled here: <paramref name="forecastNext"/> and <paramref name="forecastSteps"/> are
+    /// given values with <see cref="TrendOffsetAt"/> taken out and answer in the same terms, and the offset of
+    /// each answer's own time is put back. For a model that fitted none the offset is zero.
+    /// </remarks>
     /// <returns>False when the input is a matrix of windows rather than a time index; the caller then reads its rows.</returns>
     protected bool TryForecastTimeIndex(Matrix<T> input, Vector<T> trainingSeries, int window, Func<Vector<T>, T> forecastNext,
         out Vector<T> predictions, Func<Vector<T>, int, Vector<T>>? forecastSteps = null, bool extendShortHistory = true)
@@ -936,32 +1118,78 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         predictions = new Vector<T>(0);
         if (input.Columns != 1 || window <= 1) return false;
         if (trainingSeries.Length == 0) throw new InvalidOperationException("The model must be trained before predicting.");
-        int n = input.Rows;
-        predictions = new Vector<T>(n);
-        if (n == trainingSeries.Length)
+        if (input.Rows == 0) return true;
+
+        int trained = trainingSeries.Length;
+        int[] positions = ForecastPositions(input, trained);
+        int beyond = Math.Max(positions.Max() - trained + 1, 0);
+        Vector<T> detrended = WithoutTrend(trainingSeries, trained);
+        T[] observed = detrended.ToArray();
+
+        // The answers in the model's own terms, by time: those inside training that were asked for, then the
+        // steps past it.
+        var answers = new T[trained + beyond];
+        var asked = new bool[trained + beyond];
+        T level = NumOps.FromDouble(ArimaEstimation.ToDoubles(trainingSeries).Average());
+        foreach (int position in positions)
         {
-            double mean = 0;
-            for (int i = 0; i < n; i++) mean += NumOps.ToDouble(trainingSeries[i]);
-            predictions[0] = GuardPrediction(NumOps.FromDouble(mean / n));
-            var observed = trainingSeries.ToArray();
-            for (int i = 1; i < n; i++)
-                predictions[i] = GuardPrediction(forecastNext(LookbackWindow(observed, i, window, extendShortHistory)));
-            return true;
+            if (position >= trained || asked[position]) continue;
+            asked[position] = true;
+            answers[position] = position == 0
+                ? level
+                : forecastNext(LookbackWindow(observed, position, window, extendShortHistory));
         }
-        if (forecastSteps != null)
+
+        if (beyond > 0 && forecastSteps != null)
         {
-            var steps = forecastSteps(trainingSeries, n);
-            for (int i = 0; i < n; i++) predictions[i] = GuardPrediction(steps[i]);
-            return true;
+            T[] steps = forecastSteps(detrended, beyond).ToArray();
+            Array.Copy(steps, 0, answers, trained, beyond);
         }
-        var history = trainingSeries.ToList();
-        for (int i = 0; i < n; i++)
+        else if (beyond > 0)
         {
-            var value = GuardPrediction(forecastNext(LookbackWindow(history, history.Count, window, extendShortHistory)));
-            predictions[i] = value;
-            history.Add(value);
+            var history = new List<T>(observed);
+            for (int h = 0; h < beyond; h++)
+            {
+                T value = GuardPrediction(forecastNext(LookbackWindow(history, history.Count, window, extendShortHistory)));
+                answers[trained + h] = value;
+                history.Add(value);
+            }
         }
+
+        var picked = new T[positions.Length];
+        var offsets = new double[positions.Length];
+        for (int i = 0; i < positions.Length; i++)
+        {
+            picked[i] = answers[positions[i]];
+            offsets[i] = positions[i] == 0 ? 0.0 : TrendOffsetAt(positions[i]);
+        }
+
+        predictions = GuardPredictions(Engine.TensorAdd(
+            Tensor<T>.FromVector(new Vector<T>(picked)), Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(offsets))));
         return true;
+    }
+
+    /// <summary>
+    /// Values at the times <c>end - count</c> to <c>end - 1</c>, counted from the first training observation, less
+    /// the fitted trend of those times: what a model trained on <see cref="RemoveFittedTrend"/>'s series is
+    /// shown.
+    /// </summary>
+    private protected Vector<T> WithoutTrend(Vector<T> values, int end)
+    {
+        var offsets = new double[values.Length];
+        for (int i = 0; i < offsets.Length; i++) offsets[i] = TrendOffsetAt(end - offsets.Length + i);
+        return (Vector<T>)Engine.Subtract(values, ArimaEstimation.ToVector<T>(offsets));
+    }
+
+    /// <summary>
+    /// A forecast of the times <paramref name="start"/> onward in the model's own terms, with the fitted trend
+    /// of those times put back.
+    /// </summary>
+    private protected Vector<T> WithTrend(Vector<T> forecast, int start)
+    {
+        var offsets = new double[forecast.Length];
+        for (int i = 0; i < offsets.Length; i++) offsets[i] = TrendOffsetAt(start + i);
+        return (Vector<T>)Engine.Add(forecast, ArimaEstimation.ToVector<T>(offsets));
     }
 
     /// <summary>
@@ -1341,7 +1569,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // Let derived classes serialize their specific data
         SerializeCore(writer);
 
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, ms.ToArray());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, ms.ToArray());
     }
 
     /// <summary>
@@ -1380,8 +1608,8 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         byte[] envelopedData = data;
-        data = AiDotNet.Models.ModelStateEnvelope.ExtractBeforeParameters(DeclaredState, data);
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedBeforeParameters(DeclaredState, data);
         if (data == null)
         {
             throw new ArgumentNullException(nameof(data), "Serialized data cannot be null.");
@@ -1526,7 +1754,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
             // phase (for example double[] working weights in a float model). Restore those exact
             // values after the public flat vector so cloning and persistence remain bit-identical
             // without any per-model serialization override.
-            _ = AiDotNet.Models.ModelStateEnvelope.ExtractAfterParameters(
+            _ = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedAfterParameters(
                 DeclaredState, envelopedData);
         }
         catch (Exception ex)
@@ -1679,8 +1907,8 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <remarks>
     /// VIRTUAL, NOT ABSTRACT, AND EMPTY BY DEFAULT. Declared state already round-trips without this
     /// method: <see cref="Serialize"/> ends with
-    /// <c>ModelStateEnvelope.Append(DeclaredState, ...)</c> and <see cref="Deserialize"/> begins with
-    /// <c>ModelStateEnvelope.Extract(DeclaredState, ...)</c>, so every member the model declares --
+    /// <c>ModelStateEnvelope.AppendOwned(DeclaredState, ...)</c> and <see cref="Deserialize"/> begins with
+    /// <c>ModelStateEnvelope.ExtractOwned(DeclaredState, ...)</c>, so every member the model declares --
     /// by hand in <c>RegisterState</c> or via the generated <c>RegisterGeneratedState</c> -- is
     /// written and read by the base.
     /// <para>
@@ -1725,7 +1953,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// </remarks>
     /// <remarks>
     /// Virtual and empty by default, for the reason given on <see cref="SerializeCore"/>: declared
-    /// state is restored by <c>ModelStateEnvelope.Extract(DeclaredState, ...)</c> before this runs,
+    /// state is restored by <c>ModelStateEnvelope.ExtractOwned(DeclaredState, ...)</c> before this runs,
     /// so a model that declares its members needs no body here at all. Override only for state that
     /// cannot be declared, and keep it in exact lockstep with <see cref="SerializeCore"/>.
     /// </remarks>
@@ -2405,6 +2633,12 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
 
         // Reset trained flag
         IsTrained = false;
+
+        _baselineLevel = 0.0;
+        _baselineSlope = 0.0;
+        _baselineSeasonal = Array.Empty<double>();
+        _baselineCoefficients = Array.Empty<double>();
+        _trendAnchor = 0.0;
 
         // Clear evaluation metrics
         LastEvaluationMetrics.Clear();

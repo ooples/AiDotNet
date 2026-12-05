@@ -43,6 +43,9 @@ public class SELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     /// </remarks>
     private readonly T _lambda;
 
+    /// <summary>The scale of the whole activation.</summary>
+    internal T Lambda => _lambda;
+
     /// <summary>
     /// The alpha parameter for the SELU function, which controls the negative saturation value.
     /// </summary>
@@ -50,6 +53,9 @@ public class SELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     /// This specific value works together with lambda to ensure self-normalization.
     /// </remarks>
     private readonly T _alpha;
+
+    /// <summary>The scale of the exponential part.</summary>
+    internal T Alpha => _alpha;
 
     /// <summary>
     /// Initializes a new instance of the SELU activation function with predefined constants.

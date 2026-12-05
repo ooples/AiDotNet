@@ -36,6 +36,14 @@ public class CoreMLExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput, T
             throw new ArgumentNullException(nameof(model));
 
         // Step 1: Export to ONNX first
+        // The classical regressors export to ONNX with operators (tree ensembles, kernel expansions) the ONNX to
+        // CoreML conversion below does not translate, and its MatMul translation assumes a neural layer.
+        if (model is AiDotNet.Onnx.IOnnxExportableModel)
+        {
+            throw new NotSupportedException(
+                $"Model type {model.GetType().Name} is not supported for CoreML export yet. It exports to ONNX with ExportToOnnx.");
+        }
+
         var onnxBytes = _onnxExporter.ExportToBytes(model, config);
 
         // Step 2: Convert ONNX to CoreML format

@@ -891,7 +891,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
     public virtual byte[] Serialize()
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, SerializeInternalUnchecked());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
     }
 
     /// <summary>
@@ -921,8 +921,8 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
     {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
-        modelData = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, modelData);
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         DeserializeInternalUnchecked(modelData);
     }
 
@@ -1019,12 +1019,12 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
         // clone path (closes the subclass-override bypass surface).
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] serialized = AiDotNet.Models.ModelStateEnvelope.Append(
+            byte[] serialized = AiDotNet.Models.ModelStateEnvelope.AppendOwned(
                 DeclaredState, SerializeInternalUnchecked());
             var copy = CreateNewInstance();
             if (copy is SurvivalModelBase<T> copyBase)
             {
-                byte[] inner = AiDotNet.Models.ModelStateEnvelope.Extract(
+                byte[] inner = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(
                     copyBase.DeclaredState, serialized);
                 copyBase.DeserializeInternalUnchecked(inner);
 
