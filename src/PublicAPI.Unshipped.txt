@@ -27177,3 +27177,13 @@ override AiDotNet.TimeSeries.DeepARModel<T>.Forecast(AiDotNet.Tensors.LinearAlge
 override AiDotNet.TimeSeries.InformerModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.AutoformerModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.TemporalFusionTransformer<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.ARMAOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.ARMAOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.MaxIterations.get -> int
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.MaxIterations.set -> void
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.Tolerance.get -> double
+*REMOVED*AiDotNet.Models.Options.ARModelOptions<T>.Tolerance.set -> void

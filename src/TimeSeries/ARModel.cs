@@ -129,53 +129,6 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     private int _arOrder;
 
     /// <summary>
-    /// The step size for gradient descent during training.
-    /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// The learning rate controls how quickly the model updates its coefficients during training.
-    /// 
-    /// - A small learning rate means the model takes small, cautious steps, which may
-    ///   take longer to train but is less likely to overshoot the optimal solution
-    /// - A large learning rate means the model takes larger steps, which may train faster
-    ///   but risks overshooting and not finding the best solution
-    /// 
-    /// Think of it like adjusting a shower's temperature: a small learning rate is like
-    /// making tiny adjustments to get exactly the right temperature, while a large learning
-    /// rate is like making big adjustments that might go from too cold to too hot.
-    /// </remarks>
-    private readonly double _learningRate;
-
-    /// <summary>
-    /// The maximum number of iterations for the training algorithm.
-    /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// This sets a limit on how many attempts the model makes to improve its coefficients.
-    /// 
-    /// If the model hasn't converged (found a stable solution) after this many iterations,
-    /// it will stop anyway. This prevents the training from running indefinitely.
-    /// 
-    /// Higher values give the model more chances to improve but increase training time.
-    /// </remarks>
-    private readonly int _maxIterations;
-
-    /// <summary>
-    /// The convergence threshold for training.
-    /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// This determines how small the changes to the model coefficients need to be
-    /// before training stops.
-    /// 
-    /// When adjustments to coefficients become smaller than this value, the model
-    /// is considered "good enough" and training finishes.
-    /// 
-    /// Smaller values may lead to more precise models but require more training time.
-    /// </remarks>
-    private readonly double _tolerance;
-
-    /// <summary>
     /// Creates a new AR model with the specified options.
     /// </summary>
     /// <param name="options">Options for the AR model, including AR order and training parameters.</param>
@@ -184,18 +137,12 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     /// This constructor creates a new AR model. You need to provide options to customize the model:
     /// 
     /// - AROrder: How many past values to consider (like using yesterday and the day before to predict today)
-    /// - LearningRate: How quickly the model adjusts during training
-    /// - MaxIterations: The maximum number of training attempts
-    /// - Tolerance: How precise the model needs to be before training stops
     /// 
     /// Choosing good values for these options depends on your specific data and requirements.
     /// </remarks>
     public ARModel(ARModelOptions<T> options) : base(options)
     {
         _arOrder = options.AROrder;
-        _learningRate = options.LearningRate;
-        _maxIterations = options.MaxIterations;
-        _tolerance = options.Tolerance;
         _arCoefficients = Vector<T>.Empty();
         _trainedSeries = Vector<T>.Empty();
         _seriesMean = NumOps.Zero;
@@ -469,10 +416,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
                 { "ARCoefficients", _arCoefficients },
             
                 // Include model configuration as well
-                { "AROrder", arOptions.AROrder },
-                { "LearningRate", arOptions.LearningRate },
-                { "MaxIterations", arOptions.MaxIterations },
-                { "Tolerance", arOptions.Tolerance }
+                { "AROrder", arOptions.AROrder }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };

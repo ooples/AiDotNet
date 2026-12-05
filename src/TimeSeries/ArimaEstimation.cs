@@ -368,13 +368,19 @@ internal static class ArimaEstimation
     /// Fits <c>w[t] = c + Σ φ_l w[t - l] + Σ θ_l e[t - l] + e[t]</c> by the Hannan-Rissanen method: a long
     /// autoregression supplies estimates of the innovations, then one least-squares regression on the lags of the
     /// series and of those innovations gives every coefficient together. With no moving-average lags it is
-    /// ordinary conditional least squares.
+    /// ordinary conditional least squares. With moving-average lags the regression is then repeated on the
+    /// innovations of its own fit, up to <paramref name="maxIterations"/> times, for as long as each pass lowers
+    /// the conditional sum of squares by more than <paramref name="tolerance"/> of it: the long autoregression's
+    /// residuals are only a first estimate of the innovations.
     /// </summary>
     /// <param name="w">The (differenced) series.</param>
     /// <param name="arLags">The autoregressive lags, each at least 1.</param>
     /// <param name="maLags">The moving-average lags, each at least 1.</param>
     /// <param name="constant">Whether to fit the constant.</param>
-    internal static ArmaFit FitArma(double[] w, int[] arLags, int[] maLags, bool constant)
+    /// <param name="maxIterations">The most repeats of the regression on the fit's own innovations; 0 for none.</param>
+    /// <param name="tolerance">The relative fall in the conditional sum of squares below which the repeats stop.</param>
+    internal static ArmaFit FitArma(
+        double[] w, int[] arLags, int[] maLags, bool constant, int maxIterations = 0, double tolerance = 0.0)
     {
         // With a constant, the lags are fitted on the series less its mean and the constant follows from the
         // coefficients, c = mean (1 - Σ φ). A level is then never traded against a lag coefficient: a flat series
@@ -384,7 +390,7 @@ internal static class ArimaEstimation
         {
             var centred = new double[w.Length];
             for (int t = 0; t < w.Length; t++) centred[t] = w[t] - mean;
-            var inner = FitArma(centred, arLags, maLags, constant: false);
+            var inner = FitArma(centred, arLags, maLags, constant: false, maxIterations, tolerance);
             double arSum = 0.0;
             for (int i = 0; i < inner.Ar.Length; i++) arSum += inner.Ar[i];
             inner.Constant = mean * (1.0 - arSum);
@@ -465,7 +471,65 @@ internal static class ArimaEstimation
 
         Stabilize(fit);
         fit.Residuals = InnovationsOf(fit, w);
+        if (useMa) Refine(fit, w, maxIterations, tolerance);
         return fit;
+    }
+
+    // Repeats the regression of the series on its own lags and the lagged innovations of the current fit. A pass
+    // is kept only when it lowers the conditional sum of squares, so the fit never gets worse than the one it
+    // started from.
+    private static void Refine(ArmaFit fit, double[] w, int maxIterations, double tolerance)
+    {
+        int maxAr = fit.ArLags.Length == 0 ? 0 : fit.ArLags.Max();
+        int start = Math.Max(maxAr, fit.MaLags.Max());
+        int terms = fit.ArLags.Length + fit.MaLags.Length;
+        int rows = w.Length - start;
+        if (rows < terms + 2) return;
+
+        var target = new double[rows];
+        Array.Copy(w, start, target, 0, rows);
+        double best = SumOfSquares(fit.Residuals, start);
+        for (int iteration = 0; iteration < maxIterations; iteration++)
+        {
+            var columns = new double[terms][];
+            int column = 0;
+            foreach (int lag in fit.ArLags)
+            {
+                columns[column] = new double[rows];
+                for (int r = 0; r < rows; r++) columns[column][r] = w[start + r - lag];
+                column++;
+            }
+
+            foreach (int lag in fit.MaLags)
+            {
+                columns[column] = new double[rows];
+                for (int r = 0; r < rows; r++) columns[column][r] = fit.Residuals[start + r - lag];
+                column++;
+            }
+
+            double[] beta = LeastSquares(columns, target);
+            var candidate = new ArmaFit
+            {
+                ArLags = fit.ArLags,
+                MaLags = fit.MaLags,
+                Ar = new double[fit.ArLags.Length],
+                Ma = new double[fit.MaLags.Length],
+                Constant = fit.Constant,
+            };
+            Array.Copy(beta, 0, candidate.Ar, 0, candidate.Ar.Length);
+            Array.Copy(beta, candidate.Ar.Length, candidate.Ma, 0, candidate.Ma.Length);
+            Stabilize(candidate);
+            candidate.Residuals = InnovationsOf(candidate, w);
+            double sum = SumOfSquares(candidate.Residuals, start);
+            if (!(sum < best)) return;
+
+            double fall = best - sum;
+            fit.Ar = candidate.Ar;
+            fit.Ma = candidate.Ma;
+            fit.Residuals = candidate.Residuals;
+            best = sum;
+            if (!(fall > tolerance * best)) return;
+        }
     }
 
     /// <summary>

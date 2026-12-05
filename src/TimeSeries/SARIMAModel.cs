@@ -464,7 +464,9 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
             differenced,
             ArimaEstimation.Lags(p, seasonalP, _fitPeriod),
             ArimaEstimation.Lags(q, seasonalQ, _fitPeriod),
-            constant: _fitD + _fitSeasonalD <= 1);
+            constant: _fitD + _fitSeasonalD <= 1,
+            _sarimaOptions.MaxIterations,
+            _sarimaOptions.Tolerance);
 
         _arCoefficients = ArimaEstimation.ToVector<T>(fit.Ar.Take(p).ToArray());
         _sarCoefficients = ArimaEstimation.ToVector<T>(fit.Ar.Skip(p).ToArray());

@@ -121,24 +121,6 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
     private int _maOrder;
 
     /// <summary>
-    /// The step size for gradient descent during training.
-    /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// The learning rate controls how quickly the model updates its coefficients during training.
-    /// 
-    /// - A small learning rate means the model takes small, cautious steps, which may
-    ///   take longer to train but is less likely to overshoot the optimal solution
-    /// - A large learning rate means the model takes larger steps, which may train faster
-    ///   but risks overshooting and not finding the best solution
-    /// 
-    /// Think of it like adjusting a shower's temperature: a small learning rate is like
-    /// making tiny adjustments to get exactly the right temperature, while a large learning
-    /// rate is like making big adjustments that might go from too cold to too hot.
-    /// </remarks>
-    private readonly double _learningRate;
-
-    /// <summary>
     /// The maximum number of iterations for the training algorithm.
     /// </summary>
     /// <remarks>
@@ -189,7 +171,6 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
     /// 
     /// - AROrder: How many past values to consider (like using yesterday and the day before to predict today)
     /// - MAOrder: How many past prediction errors to consider
-    /// - LearningRate: How quickly the model adjusts during training
     /// - MaxIterations: The maximum number of training attempts
     /// - Tolerance: How precise the model needs to be before training stops
     /// 
@@ -199,7 +180,6 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
     {
         _arOrder = options.AROrder;
         _maOrder = options.MAOrder;
-        _learningRate = options.LearningRate;
         _maxIterations = options.MaxIterations;
         _tolerance = options.Tolerance;
         _arCoefficients = Vector<T>.Empty();
@@ -397,7 +377,6 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
                 // Include model configuration as well
                 { "AROrder", armaOptions.AROrder },
                 { "MAOrder", armaOptions.MAOrder },
-                { "LearningRate", armaOptions.LearningRate },
                 { "MaxIterations", armaOptions.MaxIterations },
                 { "Tolerance", armaOptions.Tolerance }
             },
@@ -550,7 +529,8 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
         // then describe the trend and the forecast falls back to the mean.
         double[] deviations = FitBaselineAndRemove(ArimaEstimation.ToDoubles(y), Math.Max(1, _arOrder));
         var fit = ArimaEstimation.FitArma(
-            deviations, Enumerable.Range(1, _arOrder).ToArray(), Enumerable.Range(1, _maOrder).ToArray(), constant: false);
+            deviations, Enumerable.Range(1, _arOrder).ToArray(), Enumerable.Range(1, _maOrder).ToArray(), constant: false,
+            _maxIterations, _tolerance);
         _arCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, _arOrder));
         _maCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, _maOrder));
         _trainedResiduals = ArimaEstimation.ToVector<T>(fit.Residuals);
