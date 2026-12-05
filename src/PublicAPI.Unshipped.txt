@@ -27365,3 +27365,62 @@ AiDotNet.Configuration.YamlModelConfig.Quantization.get -> AiDotNet.Configuratio
 override AiDotNet.NeuralNetworks.MixtureOfExpertsNeuralNetwork<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.ScaleFloorRatio.get -> double
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.ScaleFloorRatio.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ContrastivePenaltyBeta.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ContrastivePenaltyBeta.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ContrastiveSkewAlpha.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.ContrastiveSkewAlpha.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.PullOffConfidenceThreshold.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.PullOffConfidenceThreshold.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.UseContrastiveSkewKL.get -> bool
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.UseContrastiveSkewKL.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.UsePullOffSafeGating.get -> bool
+AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.UsePullOffSafeGating.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointResumeIntervalSteps.get -> int
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointResumeIntervalSteps.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointResumePath.get -> string?
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointResumePath.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.EnableOnPolicyRollouts.get -> bool
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.EnableOnPolicyRollouts.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OnPolicyRolloutInterval.get -> int
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OnPolicyRolloutInterval.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OnPolicyRolloutTokens.get -> int
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OnPolicyRolloutTokens.set -> void
+AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>
+AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.ManifoldHyperConnectionLayer(int featureSize, int numStreams = 4, int sinkhornIterations = 4) -> void
+AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.NumStreams.get -> int
+AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.SinkhornIterations.get -> int
+AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>
+AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.MaxDepth.get -> int
+AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.MixtureOfRecursionsLayer(int modelDimension, int feedForwardDimension, int maxDepth = 4, int seed = 42) -> void
+AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.IsShapePreserving.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.ZeroGrad() -> void
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.IsShapePreserving.get -> bool
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+virtual AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!

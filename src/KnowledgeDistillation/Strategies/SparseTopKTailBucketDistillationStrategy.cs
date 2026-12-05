@@ -59,11 +59,70 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
 {
     private static readonly bool NeedsDoublePrecision = typeof(T) != typeof(float) && typeof(T) != typeof(double);
     private readonly int _topK;
+    private double _pullOffConfidenceThreshold = 0.50;
+    private double _contrastiveSkewAlpha = 0.10;
+    private double _contrastivePenaltyBeta = 0.25;
 
     /// <summary>
     /// Gets the maximum number of top teacher classes retained explicitly before aggregating the remainder into the tail bucket.
     /// </summary>
     public int TopK => _topK;
+
+    /// <summary>
+    /// Gets or sets whether pull-off-safe capacity-gap gating is enabled. When enabled alongside ground-truth labels,
+    /// teacher KL pressure is smoothly attenuated on tokens where the student already predicts the gold class with
+    /// confidence above <see cref="PullOffConfidenceThreshold"/>, preventing extreme-gap teacher pull-off interference.
+    /// </summary>
+    public bool UsePullOffSafeGating { get; set; }
+
+    /// <summary>
+    /// Gets or sets the student gold-class confidence threshold <c>τ ∈ (0, 1)</c> above which pull-off-safe gating
+    /// attenuates teacher KL pressure (default <c>0.50</c>).
+    /// </summary>
+    public double PullOffConfidenceThreshold
+    {
+        get => _pullOffConfidenceThreshold;
+        set
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value) || value <= 0.0 || value >= 1.0)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "PullOffConfidenceThreshold must be strictly in (0, 1).");
+            _pullOffConfidenceThreshold = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether DistiLLM-2 contrastive skew-KL suppression is enabled, penalizing overconfident student
+    /// probability excess above the skew-interpolated target <c>(1 - α) p_T + α p_S</c>.
+    /// </summary>
+    public bool UseContrastiveSkewKL { get; set; }
+
+    /// <summary>
+    /// Gets or sets the skew interpolation weight <c>α ∈ (0, 1)</c> for contrastive skew-KL (default <c>0.10</c>).
+    /// </summary>
+    public double ContrastiveSkewAlpha
+    {
+        get => _contrastiveSkewAlpha;
+        set
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value) || value <= 0.0 || value >= 1.0)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "ContrastiveSkewAlpha must be strictly in (0, 1).");
+            _contrastiveSkewAlpha = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the non-negative weight <c>β</c> on the contrastive skew excess penalty (default <c>0.25</c>).
+    /// </summary>
+    public double ContrastivePenaltyBeta
+    {
+        get => _contrastivePenaltyBeta;
+        set
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "ContrastivePenaltyBeta must be finite and non-negative.");
+            _contrastivePenaltyBeta = value;
+        }
+    }
 
     /// <summary>
     /// Gets or sets a value indicating whether training performs host-synchronizing value range and uniqueness scans on
@@ -269,7 +328,7 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
             }
         }
 
-        return DistillationTensorEngineBridge<T>.SparseTopKTailDistillationLoss(
+        var baseLoss = DistillationTensorEngineBridge<T>.SparseTopKTailDistillationLoss(
             Engine,
             studentBatchOutput,
             topProbabilities,
@@ -280,6 +339,82 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
             alpha: Alpha,
             precomputedFlatTopIndices: precomputedFlatTopIndices,
             componentAccumulator: ComponentAccumulator);
+
+        if (!UsePullOffSafeGating && !UseContrastiveSkewKL)
+        {
+            return baseLoss;
+        }
+
+        var logits2D = Engine.Reshape(studentBatchOutput, new[] { rows, cols });
+        var result = baseLoss;
+
+        if (UseContrastiveSkewKL && _contrastivePenaltyBeta > 0.0)
+        {
+            var invT = NumOps.FromDouble(1.0 / Temperature);
+            var studentProbs2D = Engine.TensorSoftmax(Engine.TensorMultiplyScalar(logits2D, invT), 1);
+            var probs2D = Engine.Reshape(topProbabilities, new[] { rows, k });
+            Tensor<int> flatTopIdx;
+            if (precomputedFlatTopIndices is not null)
+            {
+                flatTopIdx = precomputedFlatTopIndices;
+            }
+            else
+            {
+                var idxSpan = topIndices.AsSpan();
+                var flatArr = new int[rows * k];
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    int dstOff = r * k;
+                    for (int j = 0; j < k; j++)
+                    {
+                        flatArr[dstOff + j] = rowOff + idxSpan[dstOff + j];
+                    }
+                }
+                flatTopIdx = new Tensor<int>(new[] { rows * k }, new Vector<int>(flatArr));
+            }
+
+            var gatheredFlat = Engine.TensorGather(Engine.Reshape(studentProbs2D, new[] { rows * cols }), flatTopIdx, axis: 0);
+            var gatheredStudent = Engine.Reshape(gatheredFlat, new[] { rows, k });
+            var skewTarget = Engine.TensorAdd(
+                Engine.TensorMultiplyScalar(probs2D, NumOps.FromDouble(1.0 - _contrastiveSkewAlpha)),
+                Engine.TensorMultiplyScalar(gatheredStudent, NumOps.FromDouble(_contrastiveSkewAlpha)));
+            var excess = Engine.TensorMax(Engine.TensorSubtract(gatheredStudent, skewTarget), NumOps.Zero);
+            var penalty = Engine.ReduceMean(Engine.TensorMultiply(excess, excess), new[] { 0, 1 }, keepDims: false);
+            result = Engine.TensorAdd(result, Engine.TensorMultiplyScalar(penalty, NumOps.FromDouble(_contrastivePenaltyBeta)));
+        }
+
+        if (UsePullOffSafeGating && (trueLabelsBatch is not null || trueLabelIndices is not null))
+        {
+            var studentProbs1 = Engine.TensorSoftmax(logits2D, 1);
+            Tensor<T> goldConfidence;
+            if (trueLabelIndices is not null)
+            {
+                var lblSpan = trueLabelIndices.AsSpan();
+                var flatGold = new int[rows];
+                for (int r = 0; r < rows; r++)
+                {
+                    flatGold[r] = r * cols + lblSpan[r];
+                }
+                var goldFlatIdx = new Tensor<int>(new[] { rows }, new Vector<int>(flatGold));
+                goldConfidence = Engine.ReduceMean(
+                    Engine.TensorGather(Engine.Reshape(studentProbs1, new[] { rows * cols }), goldFlatIdx, axis: 0),
+                    new[] { 0 },
+                    keepDims: false);
+            }
+            else
+            {
+                var labels2D = Engine.Reshape(trueLabelsBatch ?? studentProbs1, new[] { rows, cols });
+                goldConfidence = Engine.ReduceMean(Engine.ReduceSum(Engine.TensorMultiply(studentProbs1, labels2D), new[] { 1 }, keepDims: false), new[] { 0 }, keepDims: false);
+            }
+
+            var overTau = Engine.TensorMax(Engine.TensorAddScalar(goldConfidence, NumOps.FromDouble(-_pullOffConfidenceThreshold)), NumOps.Zero);
+            var invSpan = NumOps.FromDouble(-1.0 / Math.Max(1e-4, 1.0 - _pullOffConfidenceThreshold));
+            var gate = Engine.TensorClamp(Engine.TensorAddScalar(Engine.TensorMultiplyScalar(overTau, invSpan), NumOps.One), NumOps.FromDouble(0.10), NumOps.One);
+            result = Engine.TensorMultiply(result, gate);
+        }
+
+        return result;
     }
 
     /// <inheritdoc />

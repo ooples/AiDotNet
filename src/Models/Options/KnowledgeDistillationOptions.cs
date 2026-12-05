@@ -502,6 +502,12 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
         if (double.IsNaN(MultiTokenLossWeight) || double.IsInfinity(MultiTokenLossWeight) || MultiTokenLossWeight < 0)
             throw new ArgumentOutOfRangeException(nameof(MultiTokenLossWeight), MultiTokenLossWeight, "MultiTokenLossWeight must be finite and non-negative.");
         ValidateTeacherSources();
+        if (OnPolicyRolloutInterval < 1)
+            throw new ArgumentOutOfRangeException(nameof(OnPolicyRolloutInterval), OnPolicyRolloutInterval, "OnPolicyRolloutInterval must be at least 1.");
+        if (OnPolicyRolloutTokens < 1)
+            throw new ArgumentOutOfRangeException(nameof(OnPolicyRolloutTokens), OnPolicyRolloutTokens, "OnPolicyRolloutTokens must be at least 1.");
+        if (CheckpointResumeIntervalSteps < 0)
+            throw new ArgumentOutOfRangeException(nameof(CheckpointResumeIntervalSteps), CheckpointResumeIntervalSteps, "CheckpointResumeIntervalSteps cannot be negative.");
 
         // Validate validation data consistency
         if (ValidationInputs != null || ValidationLabels != null)
@@ -529,4 +535,33 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
         if (ValidateAfterEpoch && ValidationInputs == null)
             throw new ArgumentException("Validation data must be provided when ValidateAfterEpoch is true");
     }
+
+    /// <summary>
+    /// Gets or sets whether periodic on-policy student rollouts are enabled during online distillation
+    /// (scoring student-generated continuations live against the teacher to reduce exposure bias).
+    /// </summary>
+    public bool EnableOnPolicyRollouts { get; set; }
+
+    /// <summary>
+    /// Gets or sets how frequently (in optimizer steps) an on-policy student rollout is collected when
+    /// <see cref="EnableOnPolicyRollouts"/> is <c>true</c> (default <c>4</c>).
+    /// </summary>
+    public int OnPolicyRolloutInterval { get; set; } = 4;
+
+    /// <summary>
+    /// Gets or sets the number of suffix tokens generated per on-policy student rollout (default <c>16</c>).
+    /// </summary>
+    public int OnPolicyRolloutTokens { get; set; } = 16;
+
+    /// <summary>
+    /// Gets or sets the periodic checkpoint save interval in steps for long-horizon resumable distillation
+    /// (<c>0</c> disables periodic mid-run checkpoints).
+    /// </summary>
+    public int CheckpointResumeIntervalSteps { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional file path used to persist and resume periodic distillation checkpoints when
+    /// <see cref="CheckpointResumeIntervalSteps"/> is positive.
+    /// </summary>
+    public string? CheckpointResumePath { get; set; }
 }
