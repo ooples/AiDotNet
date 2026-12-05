@@ -52,7 +52,42 @@ public class ClassicalModelOnnxExportTests
         yield return new object[] { "mlp-default" };
         yield return new object[] { "mlp-sigmoid" };
         yield return new object[] { "mlp-elu" };
+        foreach (string activation in ElementWiseActivations.Keys) yield return new object[] { "activation-" + activation };
     }
+
+    // Every element-wise activation with an ONNX form beyond the common ones above, as a hidden activation.
+    private static readonly Dictionary<string, Func<IActivationFunction<double>>> ElementWiseActivations = new()
+    {
+        ["BentIdentity"] = () => new BentIdentityActivation<double>(),
+        ["CELU"] = () => new CELUActivation<double>(),
+        ["ExactGELU"] = () => new ExactGELUActivation<double>(),
+        ["GELU"] = () => new GELUActivation<double>(),
+        ["Gaussian"] = () => new GaussianActivation<double>(),
+        ["HardSigmoid"] = () => new HardSigmoidActivation<double>(),
+        ["HardSwish"] = () => new HardSwishActivation<double>(),
+        ["HardTanh"] = () => new HardTanhActivation<double>(),
+        ["ISRU"] = () => new ISRUActivation<double>(),
+        ["LiSHT"] = () => new LiSHTActivation<double>(),
+        ["Mish"] = () => new MishActivation<double>(),
+        ["PReLU"] = () => new PReLUActivation<double>(),
+        ["ReLU6"] = () => new ReLU6Activation<double>(),
+        ["SELU"] = () => new SELUActivation<double>(),
+        ["SQRBF"] = () => new SQRBFActivation<double>(),
+        ["ScaledTanh"] = () => new ScaledTanhActivation<double>(),
+        ["SiLU"] = () => new SiLUActivation<double>(),
+        ["Swish"] = () => new SwishActivation<double>(),
+        ["Sign"] = () => new SignActivation<double>(),
+        ["SoftPlus"] = () => new SoftPlusActivation<double>(),
+        ["SoftSign"] = () => new SoftSignActivation<double>(),
+        ["ThresholdedReLU"] = () => new ThresholdedReLUActivation<double>(),
+        ["RReLU"] = () =>
+        {
+            // Outside training mode the slope is fixed, so there is one function to export.
+            var activation = new RReLUActivation<double>();
+            activation.SetTrainingMode(false);
+            return activation;
+        },
+    };
 
     [Theory]
     [MemberData(nameof(Models))]
@@ -264,14 +299,31 @@ public class ClassicalModelOnnxExportTests
         {
             LayerSizes = new List<int> { Features, 4, 1 },
             Epochs = 2,
-            HiddenActivationFunction = new MishActivation<double>(),
+            HiddenActivationFunction = new SoftmaxActivation<double>(),
         });
         model.Train(x, y);
         var exporter = new OnnxModelExporter<double, Matrix<double>, Vector<double>>();
 
         Assert.False(exporter.CanExport(model));
         var error = Assert.Throws<OnnxExportUnsupportedException>(() => exporter.ExportToBytes(model, new ExportConfiguration()));
-        Assert.Contains("MishActivation", error.Message);
+        Assert.Contains("SoftmaxActivation", error.Message);
+    }
+
+    [Fact]
+    public void A_randomized_activation_in_training_mode_is_refused_with_the_reason()
+    {
+        var (x, y) = Data(samples: 60, seed: 9);
+        var model = new NeuralNetworkRegression<double>(new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
+        {
+            LayerSizes = new List<int> { Features, 4, 1 },
+            Epochs = 2,
+            HiddenActivationFunction = new RReLUActivation<double>(),
+        });
+        model.Train(x, y);
+        var exporter = new OnnxModelExporter<double, Matrix<double>, Vector<double>>();
+
+        var error = Assert.Throws<OnnxExportUnsupportedException>(() => exporter.ExportToBytes(model, new ExportConfiguration()));
+        Assert.Contains("training mode", error.Message);
     }
 
     private static IFullModel<double, Matrix<double>, Vector<double>> Create(string name)
@@ -310,7 +362,14 @@ public class ClassicalModelOnnxExportTests
                 return new MultilayerPerceptronRegression<double>(options);
             }
 
-            default: throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown model.");
+            default:
+                if (name.StartsWith("activation-", StringComparison.Ordinal)
+                    && ElementWiseActivations.TryGetValue(name.Substring("activation-".Length), out var activation))
+                {
+                    return Network(activation());
+                }
+
+                throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown model.");
         }
     }
 

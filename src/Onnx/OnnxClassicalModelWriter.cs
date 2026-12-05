@@ -245,10 +245,100 @@ internal static class OnnxClassicalModelWriter
         }
 
         var ops = MathHelper.GetNumericOperations<T>();
+        string Op(string type, params string[] sources)
+        {
+            var name = builder.NextTensorName("activation");
+            builder.AddOp(type, sources, new[] { name });
+            return name;
+        }
+
+        string OpWith(string type, string source, params (string Name, float Value)[] attributes)
+        {
+            var name = builder.NextTensorName("activation");
+            var made = builder.AddOp(type, new[] { source }, new[] { name });
+            foreach (var attribute in attributes)
+            {
+                made.Attribute.Add(new AttributeProto
+                {
+                    Name = attribute.Name, Type = AttributeProto.Types.AttributeType.Float, F = attribute.Value,
+                });
+            }
+
+            return name;
+        }
+
+        string Constant(double value) => builder.AddFloatInitializer("activation_constant", new[] { (float)value }, new[] { 1 });
+        float Value(T value) => (float)ops.ToDouble(value);
+
         string opType;
         float? alpha = null;
         switch (scalar)
         {
+            // Each of these is the activation's own formula in default-domain operators.
+            case BentIdentityActivation<T>:
+                return Op("Add", Op("Mul", Op("Sub", Op("Sqrt", Op("Add", Op("Mul", input, input), Constant(1))), Constant(1)), Constant(0.5)), input);
+            case CELUActivation<T> celu:
+                return OpWith("Celu", input, ("alpha", Value(celu.Alpha)));
+            case ExactGELUActivation<T>:
+                return Op("Mul", Op("Mul", input, Op("Add", Op("Erf", Op("Mul", input, Constant(1 / Math.Sqrt(2)))), Constant(1))), Constant(0.5));
+            case GELUActivation<T>:
+            {
+                // The tanh approximation the activation computes, not the erf form.
+                var inner = Op("Add", input, Op("Mul", Op("Mul", Op("Mul", input, input), input), Constant(0.044715)));
+                var tanh = Op("Tanh", Op("Mul", inner, Constant(Math.Sqrt(2.0 / Math.PI))));
+                return Op("Mul", Op("Mul", input, Op("Add", tanh, Constant(1))), Constant(0.5));
+            }
+
+            case GaussianActivation<T>:
+                return Op("Exp", Op("Neg", Op("Mul", input, input)));
+            case HardSigmoidActivation<T>:
+                return OpWith("HardSigmoid", input, ("alpha", 0.5f), ("beta", 0.5f));
+            case HardSwishActivation<T>:
+                return Op("Mul", input, OpWith("HardSigmoid", input, ("alpha", 1f / 6f), ("beta", 0.5f)));
+            case HardTanhActivation<T>:
+                return Op("Max", Op("Min", input, Constant(1)), Constant(-1));
+            case ISRUActivation<T> isru:
+                return Op("Div", input, Op("Sqrt", Op("Add", Op("Mul", Op("Mul", input, input), Constant(Value(isru.Alpha))), Constant(1))));
+            case LiSHTActivation<T>:
+                return Op("Mul", input, Op("Tanh", input));
+            case MishActivation<T>:
+                return Op("Mul", input, Op("Tanh", Op("Softplus", input)));
+            case PReLUActivation<T> prelu:
+                opType = "LeakyRelu";
+                alpha = Value(prelu.Alpha);
+                break;
+            case RReLUActivation<T> rrelu:
+                if (rrelu.IsTraining)
+                {
+                    throw new OnnxExportUnsupportedException(
+                        modelName,
+                        "RReLUActivation draws a new random slope for every value while it is in training mode, so there is no one function to export. Take it out of training mode first.");
+                }
+
+                opType = "LeakyRelu";
+                alpha = Value(rrelu.Alpha);
+                break;
+            case ReLU6Activation<T>:
+                return Op("Min", Op("Relu", input), Constant(6));
+            case SELUActivation<T> selu:
+                return OpWith("Selu", input, ("alpha", Value(selu.Alpha)), ("gamma", Value(selu.Lambda)));
+            case SQRBFActivation<T> sqrbf:
+                return Op("Exp", Op("Neg", Op("Mul", Op("Mul", input, input), Constant(Value(sqrbf.Beta)))));
+            case ScaledTanhActivation<T> scaledTanh:
+                // (1 - e^(-βx)) / (1 + e^(-βx)) is tanh(βx / 2).
+                return Op("Tanh", Op("Mul", input, Constant(Value(scaledTanh.Beta) / 2.0)));
+            case SiLUActivation<T>:
+            case SwishActivation<T>:
+                return Op("Mul", input, Op("Sigmoid", input));
+            case SignActivation<T>:
+                return Op("Sign", input);
+            case SoftPlusActivation<T>:
+                return Op("Softplus", input);
+            case SoftSignActivation<T>:
+                return Op("Softsign", input);
+            case ThresholdedReLUActivation<T> thresholded:
+                return OpWith("ThresholdedRelu", input, ("alpha", Value(thresholded.Theta)));
+
             case null:
             case IdentityActivation<T>:
                 return input;
@@ -272,7 +362,7 @@ internal static class OnnxClassicalModelWriter
             default:
                 throw new OnnxExportUnsupportedException(
                     modelName,
-                    $"The activation {scalar.GetType().Name} has no ONNX form yet. Identity, ReLU, LeakyReLU, ELU, Tanh and Sigmoid export.");
+                    $"The activation {scalar.GetType().Name} has no ONNX form here: it is not a function of one value at a time, or it is random. The element-wise activations export.");
         }
 
         var output = builder.NextTensorName("activation");
