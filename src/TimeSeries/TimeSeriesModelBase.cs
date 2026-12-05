@@ -607,6 +607,31 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         return deviations;
     }
 
+    // The average of the fitted baseline over the training times: what TrendOffsetAt leaves out, so that a
+    // series less its offset keeps its own level.
+    private double _baselineCenter;
+
+    /// <summary>
+    /// Fits the deterministic baseline and returns the series less its trend and season but at its own level:
+    /// what a model that scales its input by that level (a network, mostly) is trained on, so that it need not
+    /// extrapolate a trend it has only seen a window of. <see cref="TrendOffsetAt"/> is what was taken out at
+    /// each time, and averages zero over training; with <see cref="AiDotNet.Enums.AutoRegressiveTrend.None"/> or a
+    /// level alone it is zero and the series is returned as it is.
+    /// </summary>
+    private protected double[] FitBaselineAndKeepLevel(double[] series)
+    {
+        FitBaselineAndRemove(series, 1);
+        double center = 0.0;
+        for (int t = 0; t < series.Length; t++) center += DeterministicBaselineAt(t) / series.Length;
+        _baselineCenter = center;
+        var kept = new double[series.Length];
+        for (int t = 0; t < series.Length; t++) kept[t] = series[t] - TrendOffsetAt(t);
+        return kept;
+    }
+
+    /// <summary>The trend and season taken out at a time counted from the first training observation.</summary>
+    private protected double TrendOffsetAt(int time) => DeterministicBaselineAt(time) - _baselineCenter;
+
     /// <summary>The fitted baseline at a time counted from the first training observation.</summary>
     private protected double DeterministicBaselineAt(int time) =>
         ArimaEstimation.BaselineAt(_baselineLevel, _baselineSlope, _baselineSeasonal, time);
@@ -2520,6 +2545,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         _baselineSlope = 0.0;
         _baselineSeasonal = Array.Empty<double>();
         _baselineCoefficients = Array.Empty<double>();
+        _baselineCenter = 0.0;
 
         // Clear evaluation metrics
         LastEvaluationMetrics.Clear();
