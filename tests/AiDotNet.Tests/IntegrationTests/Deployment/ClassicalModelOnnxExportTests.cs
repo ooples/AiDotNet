@@ -79,7 +79,9 @@ public class ClassicalModelOnnxExportTests
         ["Sign"] = () => new SignActivation<double>(),
         ["SoftPlus"] = () => new SoftPlusActivation<double>(),
         ["SoftSign"] = () => new SoftSignActivation<double>(),
-        ["ThresholdedReLU"] = () => new ThresholdedReLUActivation<double>(),
+        // The default threshold of 1 silences every hidden unit on this data and the network predicts a constant;
+        // a threshold inside the range of the pre-activations leaves both branches in use.
+        ["ThresholdedReLU"] = () => new ThresholdedReLUActivation<double>(0.05),
         ["RReLU"] = () =>
         {
             // Outside training mode the slope is fixed, so there is one function to export.
