@@ -1053,15 +1053,22 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <summary>
     /// Answers a one-column time-index input (the public supervised calling convention) with the model's own forecasts,
     /// for models that read a lookback window of <paramref name="window"/> values (more than one, so a one-column input
-    /// cannot itself be a window). With as many rows as the training series, row i is the one-step forecast of
-    /// observation i from the observations before it (row 0, which has none, is the training mean); otherwise the rows
-    /// are the forecasts of the steps after the training series, each appended to the history for the next. A history
-    /// shorter than the window is extended to the left by repeating its first value. The input's values are not read.
+    /// cannot itself be a window). Each row asks about a time: its own time index when training was given one,
+    /// otherwise its row number. A time inside training gets the one-step forecast from the observations before it
+    /// (the first, which has none, gets the training mean), and a time past the end the forecast that many steps
+    /// ahead, each appended to the history for the next. A history shorter than the window is extended to the left by
+    /// repeating its first value.
     /// A model whose multi-step forecast is not that recursion (Chronos holds the context's scale over the horizon)
-    /// passes it as <paramref name="forecastSteps"/>, which then gives the rows past the training series. A model that
+    /// passes it as <paramref name="forecastSteps"/>, which then gives the times past the training series. A model that
     /// reads a shorter history as it is (Chronos masks what is missing) passes <paramref name="extendShortHistory"/>
     /// false.
     /// </summary>
+    /// <remarks>
+    /// The fitted trend and season are handled here: <paramref name="forecastNext"/> and
+    /// <paramref name="forecastSteps"/> are given values with <see cref="TrendOffsetAt"/> taken out and answer in
+    /// the same terms, and the offset of each answer's own time is put back. For a model that fitted none the
+    /// offset is zero.
+    /// </remarks>
     /// <returns>False when the input is a matrix of windows rather than a time index; the caller then reads its rows.</returns>
     protected bool TryForecastTimeIndex(Matrix<T> input, Vector<T> trainingSeries, int window, Func<Vector<T>, T> forecastNext,
         out Vector<T> predictions, Func<Vector<T>, int, Vector<T>>? forecastSteps = null, bool extendShortHistory = true)
@@ -1071,32 +1078,79 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         predictions = new Vector<T>(0);
         if (input.Columns != 1 || window <= 1) return false;
         if (trainingSeries.Length == 0) throw new InvalidOperationException("The model must be trained before predicting.");
-        int n = input.Rows;
-        predictions = new Vector<T>(n);
-        if (n == trainingSeries.Length)
+        if (input.Rows == 0) return true;
+
+        int trained = trainingSeries.Length;
+        int[] positions = TimePositions(input);
+        int beyond = Math.Max(positions.Max() - trained + 1, 0);
+        Vector<T> detrended = WithoutTrend(trainingSeries, trained);
+        T[] observed = detrended.ToArray();
+
+        // The answers in the model's own terms, by time: those inside training that were asked for, then the
+        // steps past it.
+        var answers = new T[trained + beyond];
+        var asked = new bool[trained + beyond];
+        double[] values = ArimaEstimation.ToDoubles(detrended);
+        T level = NumOps.FromDouble(values.Average());
+        foreach (int position in positions)
         {
-            double mean = 0;
-            for (int i = 0; i < n; i++) mean += NumOps.ToDouble(trainingSeries[i]);
-            predictions[0] = GuardPrediction(NumOps.FromDouble(mean / n));
-            var observed = trainingSeries.ToArray();
-            for (int i = 1; i < n; i++)
-                predictions[i] = GuardPrediction(forecastNext(LookbackWindow(observed, i, window, extendShortHistory)));
-            return true;
+            if (position >= trained || asked[position]) continue;
+            asked[position] = true;
+            answers[position] = position == 0
+                ? level
+                : forecastNext(LookbackWindow(observed, position, window, extendShortHistory));
         }
-        if (forecastSteps != null)
+
+        if (beyond > 0 && forecastSteps != null)
         {
-            var steps = forecastSteps(trainingSeries, n);
-            for (int i = 0; i < n; i++) predictions[i] = GuardPrediction(steps[i]);
-            return true;
+            T[] steps = forecastSteps(detrended, beyond).ToArray();
+            Array.Copy(steps, 0, answers, trained, beyond);
         }
-        var history = trainingSeries.ToList();
-        for (int i = 0; i < n; i++)
+        else if (beyond > 0)
         {
-            var value = GuardPrediction(forecastNext(LookbackWindow(history, history.Count, window, extendShortHistory)));
-            predictions[i] = value;
-            history.Add(value);
+            var history = new List<T>(observed);
+            for (int h = 0; h < beyond; h++)
+            {
+                T value = GuardPrediction(forecastNext(LookbackWindow(history, history.Count, window, extendShortHistory)));
+                answers[trained + h] = value;
+                history.Add(value);
+            }
         }
+
+        var picked = new T[positions.Length];
+        var offsets = new double[positions.Length];
+        for (int i = 0; i < positions.Length; i++)
+        {
+            picked[i] = answers[positions[i]];
+            offsets[i] = TrendOffsetAt(positions[i]);
+        }
+
+        predictions = GuardPredictions(Engine.TensorAdd(
+            Tensor<T>.FromVector(new Vector<T>(picked)), Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(offsets))));
         return true;
+    }
+
+    /// <summary>
+    /// Values at the times <c>end - count</c> to <c>end - 1</c>, counted from the first training observation, less
+    /// the fitted trend and season of those times: what a model trained on
+    /// <see cref="FitBaselineAndKeepLevel"/>'s series is shown.
+    /// </summary>
+    private protected Vector<T> WithoutTrend(Vector<T> values, int end)
+    {
+        var offsets = new double[values.Length];
+        for (int i = 0; i < offsets.Length; i++) offsets[i] = TrendOffsetAt(end - offsets.Length + i);
+        return (Vector<T>)Engine.Subtract(values, ArimaEstimation.ToVector<T>(offsets));
+    }
+
+    /// <summary>
+    /// A forecast of the times <paramref name="start"/> onward in the model's own terms, with the fitted trend
+    /// and season of those times put back.
+    /// </summary>
+    private protected Vector<T> WithTrend(Vector<T> forecast, int start)
+    {
+        var offsets = new double[forecast.Length];
+        for (int i = 0; i < offsets.Length; i++) offsets[i] = TrendOffsetAt(start + i);
+        return (Vector<T>)Engine.Add(forecast, ArimaEstimation.ToVector<T>(offsets));
     }
 
     /// <summary>
