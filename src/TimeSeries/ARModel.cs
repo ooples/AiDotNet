@@ -84,12 +84,12 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _arCoefficients;
 
-    // Mean of the training series. The AR coefficients are fitted on the de-meaned series, so every
-    // prediction is mean + Σ φ_i (y[t-i] - mean) (statsmodels AutoReg / ARIMA with trend 'c').
+    // Intercept c of y[t] = c + Σ φ_i y[t-i], fitted jointly with the AR coefficients by least squares
+    // (statsmodels AutoReg with trend 'c'). The process mean is c / (1 - Σ φ_i).
     // InputSized = true registers the fitted intercept for generated state persistence and cloning
     // without adding a slot to the flat AR coefficient parameter vector.
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private T _seriesMean;
+    private T _intercept;
 
     /// <summary>
     /// The time series values from training, used for in-sample predictions via Predict(Matrix).
@@ -187,7 +187,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         _tolerance = options.Tolerance;
         _arCoefficients = Vector<T>.Empty();
         _trainedSeries = Vector<T>.Empty();
-        _seriesMean = NumOps.Zero;
+        _intercept = NumOps.Zero;
     }
 
     /// <summary>
@@ -363,23 +363,40 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     private T PredictAtIndex(Vector<T> y, int t)
     {
-        // VECTORIZED: Use dot product for AR prediction
-        // ŷ[t] = μ + Σ φ_i (y[t-i] - μ): the coefficients were fitted on the de-meaned series
+        // ŷ[t] = c + Σ φ_i y[t-i] (statsmodels AutoReg with trend 'c')
         int effectiveOrder = Math.Min(_arOrder, _arCoefficients.Length);
         int availableHistory = Math.Min(effectiveOrder, t);
-        if (availableHistory == 0)
+        if (availableHistory == effectiveOrder)
         {
-            return _seriesMean;
+            if (availableHistory == 0)
+            {
+                return _intercept;
+            }
+
+            Vector<T> lags = TimeSeriesEngineOps<T>.Reverse(y.GetSubVector(t - availableHistory, availableHistory));
+            Vector<T> coeffs = availableHistory < _arCoefficients.Length
+                ? _arCoefficients.Slice(0, availableHistory)
+                : _arCoefficients;
+            return NumOps.Add(_intercept, Engine.DotProduct(coeffs, lags));
         }
 
-        // Past deviations y[t-1] - μ, ..., y[t-availableHistory] - μ (most recent first)
-        Vector<T> pastVector = TimeSeriesEngineOps<T>.Reverse(y.GetSubVector(t - availableHistory, availableHistory));
-        Vector<T> pastDeviations = Engine.Subtract(pastVector, Engine.Fill(availableHistory, _seriesMean));
-        Vector<T> coeffSlice = availableHistory < _arCoefficients.Length
-            ? _arCoefficients.Slice(0, availableHistory)
+        // Too little history for every lag: stand the process mean μ = c / (1 - Σ φ_i) in for the
+        // missing lags. Training keeps Σ |φ_i| below 1, so μ is finite.
+        T mean = ProcessMean();
+        Vector<T> pastVector = Vector<T>.Concatenate(
+            TimeSeriesEngineOps<T>.Reverse(y.GetSubVector(t - availableHistory, availableHistory)),
+            Engine.Fill(effectiveOrder - availableHistory, mean));
+        Vector<T> coeffSlice = effectiveOrder < _arCoefficients.Length
+            ? _arCoefficients.Slice(0, effectiveOrder)
             : _arCoefficients;
 
-        return NumOps.Add(_seriesMean, Engine.DotProduct(coeffSlice, pastDeviations));
+        return NumOps.Add(_intercept, Engine.DotProduct(coeffSlice, pastVector));
+    }
+
+    private T ProcessMean()
+    {
+        T denominator = NumOps.Subtract(NumOps.One, _arCoefficients.Sum());
+        return NumOps.Equals(denominator, NumOps.Zero) ? _intercept : NumOps.Divide(_intercept, denominator);
     }
 
     /// <summary>
@@ -659,7 +676,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     {
         _arCoefficients = Vector<T>.Empty();
         _trainedSeries = Vector<T>.Empty();
-        _seriesMean = NumOps.Zero;
+        _intercept = NumOps.Zero;
     }
 
     /// <summary>
@@ -689,12 +706,55 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         // Store defensive copy of training series for in-sample predictions via Predict(Matrix<T>)
         _trainedSeries = y.Clone();
 
-        // Industry-standard AR estimation via OLS (Yule-Walker / least squares).
-        // Mean-center the data first since AR assumes zero-mean stationary data.
-        _seriesMean = StatisticsHelper<T>.CalculateMean(y);
-        var centered = Engine.Subtract(y, Engine.Fill(y.Length, _seriesMean));
+        // Conditional least squares with an intercept, as statsmodels AutoReg(lags=p, trend='c') does:
+        // regress y[t] on [1, y[t-1], ..., y[t-p]] for t = p..n-1. Fitting φ on the series centered by
+        // its full-sample mean and then adding that mean back (the previous approach) is a different
+        // estimator; on a trending series it pulls every forecast toward the training mean (#2762).
+        int p = _arOrder;
+        int rows = y.Length - p;
+        if (rows < p + 1)
+        {
+            // Under-determined: fall back to the centered estimate, intercept = mean · (1 - Σ φ).
+            T mean = StatisticsHelper<T>.CalculateMean(y);
+            var centered = Engine.Subtract(y, Engine.Fill(y.Length, mean));
+            _arCoefficients = TimeSeriesHelper<T>.EstimateARCoefficients(centered, p, MatrixDecompositionType.Qr);
+            _intercept = NumOps.Multiply(mean, NumOps.Subtract(NumOps.One, _arCoefficients.Sum()));
+        }
+        else
+        {
+            var lagColumns = Enumerable.Range(0, p).Select(j => y.GetSubVector(p - j - 1, rows)).ToList();
+            var design = Matrix<T>.FromColumnVectors(new[] { Engine.Fill(rows, NumOps.One) }.Concat(lagColumns));
+            var target = y.GetSubVector(p, rows);
 
-        _arCoefficients = TimeSeriesHelper<T>.EstimateARCoefficients(centered, _arOrder, MatrixDecompositionType.Qr);
+            Vector<T> solution;
+            try
+            {
+                solution = MatrixSolutionHelper.SolveLinearSystem(design, target, MatrixDecompositionType.Qr);
+            }
+            catch (AiDotNet.Exceptions.MatrixFactorizationException)
+            {
+                // Rank-deficient design (for example a constant series): take the minimum-norm
+                // least-squares solution, as statsmodels' pinv-based OLS does.
+                solution = new SvdDecomposition<T>(design).Solve(target);
+            }
+
+            _intercept = solution[0];
+            _arCoefficients = solution.GetSubVector(1, p);
+
+            // Keep the forecast recursion stable (#991): if Σ |φ| reaches 0.99, shrink φ to Σ |φ| = 0.95
+            // and refit the intercept for the shrunken φ (c = mean(target) - Σ φ_j mean(lag_j)).
+            double absSum = p == 0 ? 0.0 : NumOps.ToDouble(Engine.Abs(_arCoefficients).Sum());
+            bool nonFinite = double.IsNaN(absSum) || double.IsInfinity(absSum);
+            if (absSum >= 0.99 || nonFinite)
+            {
+                T scale = NumOps.FromDouble(nonFinite ? 0.0 : 0.95 / absSum);
+                _arCoefficients = Engine.Multiply(_arCoefficients, scale);
+                var lagMeans = new Vector<T>(lagColumns.Select(column => StatisticsHelper<T>.CalculateMean(column)));
+                _intercept = NumOps.Subtract(
+                    StatisticsHelper<T>.CalculateMean(target),
+                    Engine.DotProduct(_arCoefficients, lagMeans));
+            }
+        }
 
         // Store learned coefficients as ModelParameters for GetParameters() / serialization
         ModelParameters = _arCoefficients.GetSubVector(0, _arOrder);
