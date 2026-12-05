@@ -443,7 +443,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.SundialOptions<T>.UseFlashAttention",
             "AiDotNet.Models.Options.SymbolicRegressionOptions.ActiveCoefficientTolerance",
             "AiDotNet.Models.Options.SymbolicRegressionOptions.FitnessThreshold",
-            "AiDotNet.Models.Options.TBATSModelOptions<T>.TrendDampingFactor",
             "AiDotNet.Models.Options.TCNOptions<T>.BatchSize",
             "AiDotNet.Models.Options.TCNOptions<T>.Epochs",
             "AiDotNet.Models.Options.TSDiffOptions<T>.KernelSize",

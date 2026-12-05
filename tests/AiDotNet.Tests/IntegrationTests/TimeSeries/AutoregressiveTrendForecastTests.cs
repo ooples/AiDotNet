@@ -442,4 +442,30 @@ public class AutoregressiveTrendForecastTests
         // The input is not a time index, so a history of the output alone cannot say what the input will be.
         Assert.Throws<InvalidOperationException>(() => model.Forecast(y, 5));
     }
+
+    [Fact]
+    public void Tbats_ContinuesATrendWithTwoSeasonalPeriods()
+    {
+        // A line with a 12-step and a 30-step cycle: the forecast has to carry all three past the end.
+        const int train = 240, horizon = 24;
+        static double At(int t) => 10.0 + 0.3 * t + 4.0 * Math.Sin(2.0 * Math.PI * t / 12.0) + 2.0 * Math.Cos(2.0 * Math.PI * t / 30.0);
+        var x = new Matrix<double>(train, 1);
+        var y = new Vector<double>(train);
+        for (int t = 0; t < train; t++)
+        {
+            x[t, 0] = t;
+            y[t] = At(t);
+        }
+
+        var model = new TBATSModel<double>(new TBATSModelOptions<double> { SeasonalPeriods = new[] { 12, 30 } });
+        model.Train(x, y);
+        var forecast = model.Forecast(y, horizon);
+        for (int h = 0; h < horizon; h++) Assert.InRange(forecast[h], At(train + h) - 0.5, At(train + h) + 0.5);
+
+        // Predict answers for the times it is asked about, and agrees with the forecast past the end.
+        var future = new Matrix<double>(horizon, 1);
+        for (int h = 0; h < horizon; h++) future[h, 0] = train + h;
+        var predicted = model.Predict(future);
+        for (int h = 0; h < horizon; h++) Assert.Equal(forecast[h], predicted[h], 8);
+    }
 }

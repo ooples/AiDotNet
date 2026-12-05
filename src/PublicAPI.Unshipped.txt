@@ -27151,3 +27151,11 @@ override AiDotNet.TimeSeries.InterventionAnalysisModel<T>.Forecast(AiDotNet.Tens
 *REMOVED*AiDotNet.Models.Options.TransferFunctionOptions<T, TInput, TOutput>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>?
 *REMOVED*AiDotNet.Models.Options.TransferFunctionOptions<T, TInput, TOutput>.Optimizer.set -> void
 override AiDotNet.TimeSeries.TransferFunctionModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.StateSpaceModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.BoxCoxLambda.get -> int
+*REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.TrendDampingFactor.get -> int
+*REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.DecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
+*REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.DecompositionType.set -> void
+AiDotNet.Models.Options.TBATSModelOptions<T>.TrendDampingFactor.get -> double
+override AiDotNet.TimeSeries.TBATSModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.TBATSModelOptions<T>.BoxCoxLambda.get -> double

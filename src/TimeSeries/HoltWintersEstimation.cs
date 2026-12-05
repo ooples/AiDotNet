@@ -416,7 +416,10 @@ internal static class HoltWintersEstimation
     }
 
     // Nelder-Mead from `start` with the given first steps, restarted until a restart no longer improves.
-    internal static double[] Minimize(Func<double[], double> objective, double[] start, double[] steps)
+    // `maxIterations` caps the moves of each simplex and `tolerance` is the relative spread of its values at
+    // which it stops; left out, they are 400 moves per dimension and 1e-12.
+    internal static double[] Minimize(
+        Func<double[], double> objective, double[] start, double[] steps, int maxIterations = 0, double tolerance = 1e-12)
     {
         double[] best = start;
         double bestValue = objective(start);
@@ -427,7 +430,7 @@ internal static class HoltWintersEstimation
 
         for (int restart = 0; restart < 4; restart++)
         {
-            var (candidate, value) = Simplex(objective, best, steps);
+            var (candidate, value) = Simplex(objective, best, steps, maxIterations, tolerance);
             bool improved = value < bestValue - 1e-10 * (Math.Abs(bestValue) + 1e-300);
             if (value < bestValue)
             {
@@ -441,9 +444,12 @@ internal static class HoltWintersEstimation
         return best;
     }
 
-    private static (double[] Point, double Value) Simplex(Func<double[], double> objective, double[] start, double[] steps)
+    private static (double[] Point, double Value) Simplex(
+        Func<double[], double> objective, double[] start, double[] steps, int maxIterations, double tolerance)
     {
         int n = start.Length;
+        int moves = maxIterations > 0 ? maxIterations : 400 * n;
+        double spread = tolerance > 0.0 ? tolerance : 1e-12;
         var points = new double[n + 1][];
         var values = new double[n + 1];
         points[0] = (double[])start.Clone();
@@ -459,12 +465,12 @@ internal static class HoltWintersEstimation
 
         var order = new int[n + 1];
         var centroid = new double[n];
-        for (int iteration = 0; iteration < 400 * n; iteration++)
+        for (int iteration = 0; iteration < moves; iteration++)
         {
             for (int k = 0; k <= n; k++) order[k] = k;
             Array.Sort(order, (a, b) => values[a].CompareTo(values[b]));
             int low = order[0], high = order[n], second = order[n - 1];
-            if (Math.Abs(values[high] - values[low]) <= 1e-12 * (Math.Abs(values[low]) + 1e-300))
+            if (Math.Abs(values[high] - values[low]) <= spread * (Math.Abs(values[low]) + 1e-300))
             {
                 break;
             }
