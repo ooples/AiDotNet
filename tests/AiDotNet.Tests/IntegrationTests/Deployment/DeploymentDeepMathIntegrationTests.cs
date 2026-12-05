@@ -7,136 +7,22 @@ namespace AiDotNet.Tests.IntegrationTests.Deployment;
 
 /// <summary>
 /// Deep integration tests for Deployment configuration classes:
-/// QuantizationConfig factory methods, CompressionConfig defaults,
+/// quantizer configuration, CompressionConfig defaults,
 /// ABTestingConfig, CacheConfig TTL conversion, TelemetryConfig aliases,
 /// VersioningConfig aliases, ExportConfig defaults, and DeploymentConfiguration factory.
 /// </summary>
 public class DeploymentDeepMathIntegrationTests
 {
-    // ============================
-    // QuantizationConfig Default Tests
-    // ============================
 
-    [Fact(Timeout = 120000)]
-    public async Task QuantizationConfig_Defaults_CorrectValues()
-    {
-        var config = new QuantizationConfig();
 
-        Assert.Equal(QuantizationMode.None, config.Mode);
-        Assert.Equal(QuantizationStrategy.Dynamic, config.Strategy);
-        Assert.Equal(QuantizationGranularity.PerChannel, config.Granularity);
-        Assert.Equal(128, config.GroupSize);
-        Assert.Null(config.TargetBitWidth);
-        Assert.Equal(CalibrationMethod.MinMax, config.CalibrationMethod);
-        Assert.True(config.UseSymmetricQuantization);
-        Assert.Equal(100, config.CalibrationSamples);
-        Assert.False(config.QuantizeActivations);
-        Assert.False(config.UseQuantizationAwareTraining);
-        Assert.Equal(QATMethod.Standard, config.QATMethod);
-        Assert.Equal(1, config.QATWarmupEpochs);
-    }
 
-    // ============================
-    // QuantizationConfig Factory Method Tests
-    // ============================
 
-    [Fact(Timeout = 120000)]
-    public async Task ForGPTQ_Default_Correct4BitPerGroupConfig()
-    {
-        var config = QuantizationConfig.ForGPTQ();
 
-        Assert.Equal(QuantizationMode.Int8, config.Mode);
-        Assert.Equal(4, config.TargetBitWidth);
-        Assert.Equal(QuantizationStrategy.GPTQ, config.Strategy);
-        Assert.Equal(QuantizationGranularity.PerGroup, config.Granularity);
-        Assert.Equal(128, config.GroupSize);
-        Assert.Equal(CalibrationMethod.MinMax, config.CalibrationMethod);
-        Assert.True(config.UseSymmetricQuantization);
-    }
 
-    [Fact(Timeout = 120000)]
-    public async Task ForGPTQ_CustomGroupSize_ReflectedInConfig()
-    {
-        var config = QuantizationConfig.ForGPTQ(groupSize: 64);
 
-        Assert.Equal(64, config.GroupSize);
-        Assert.Equal(4, config.TargetBitWidth);
-        Assert.Equal(QuantizationStrategy.GPTQ, config.Strategy);
-    }
 
-    [Fact(Timeout = 120000)]
-    public async Task ForAWQ_Default_Correct4BitPerGroupConfig()
-    {
-        var config = QuantizationConfig.ForAWQ();
 
-        Assert.Equal(QuantizationMode.Int8, config.Mode);
-        Assert.Equal(4, config.TargetBitWidth);
-        Assert.Equal(QuantizationStrategy.AWQ, config.Strategy);
-        Assert.Equal(QuantizationGranularity.PerGroup, config.Granularity);
-        Assert.Equal(128, config.GroupSize);
-        Assert.Equal(CalibrationMethod.MinMax, config.CalibrationMethod);
-        Assert.True(config.UseSymmetricQuantization);
-    }
 
-    [Fact(Timeout = 120000)]
-    public async Task ForAWQ_CustomGroupSize_ReflectedInConfig()
-    {
-        var config = QuantizationConfig.ForAWQ(groupSize: 256);
-
-        Assert.Equal(256, config.GroupSize);
-        Assert.Equal(QuantizationStrategy.AWQ, config.Strategy);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task ForSmoothQuant_QuantizesActivations()
-    {
-        var config = QuantizationConfig.ForSmoothQuant();
-
-        Assert.Equal(QuantizationMode.Int8, config.Mode);
-        Assert.Equal(QuantizationStrategy.SmoothQuant, config.Strategy);
-        Assert.Equal(QuantizationGranularity.PerChannel, config.Granularity);
-        Assert.True(config.QuantizeActivations);
-        Assert.True(config.UseSymmetricQuantization);
-        Assert.Null(config.TargetBitWidth); // SmoothQuant uses default 8-bit
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task ForQAT_DefaultParams_EfficientQATMethod()
-    {
-        var config = QuantizationConfig.ForQAT();
-
-        Assert.Equal(QuantizationMode.Int8, config.Mode);
-        Assert.Equal(8, config.TargetBitWidth);
-        Assert.True(config.UseQuantizationAwareTraining);
-        Assert.Equal(QATMethod.EfficientQAT, config.QATMethod);
-        Assert.Equal(1, config.QATWarmupEpochs);
-        Assert.True(config.UseSymmetricQuantization);
-        Assert.True(config.QuantizeActivations);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task ForQAT_Custom4Bit_CorrectBitWidth()
-    {
-        var config = QuantizationConfig.ForQAT(targetBitWidth: 4, method: QATMethod.ZeroQAT);
-
-        Assert.Equal(4, config.TargetBitWidth);
-        Assert.Equal(QATMethod.ZeroQAT, config.QATMethod);
-        Assert.True(config.UseQuantizationAwareTraining);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task ForGPTQ_AndForAWQ_DifferOnlyInStrategy()
-    {
-        var gptq = QuantizationConfig.ForGPTQ();
-        var awq = QuantizationConfig.ForAWQ();
-
-        // Both share the same config except strategy
-        Assert.Equal(gptq.Mode, awq.Mode);
-        Assert.Equal(gptq.TargetBitWidth, awq.TargetBitWidth);
-        Assert.Equal(gptq.Granularity, awq.Granularity);
-        Assert.Equal(gptq.GroupSize, awq.GroupSize);
-        Assert.NotEqual(gptq.Strategy, awq.Strategy);
-    }
 
     // ============================
     // CompressionConfig Default Tests
@@ -463,75 +349,14 @@ public class DeploymentDeepMathIntegrationTests
         Assert.Null(config.Profiling);
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task DeploymentConfiguration_Create_WithAllConfigs_PreservesReferences()
-    {
-        var quant = new QuantizationConfig();
-        var cache = new CacheConfig();
-        var version = new VersioningConfig();
-        var abTest = new ABTestingConfig();
-        var telemetry = new TelemetryConfig();
-        var export = new ExportConfig();
-        var compression = new CompressionConfig();
-
-        var config = DeploymentConfiguration.Create(
-            quantization: quant,
-            caching: cache,
-            versioning: version,
-            abTesting: abTest,
-            telemetry: telemetry,
-            export: export,
-            gpuAcceleration: null,
-            compression: compression);
-
-        Assert.Same(quant, config.Quantization);
-        Assert.Same(cache, config.Caching);
-        Assert.Same(version, config.Versioning);
-        Assert.Same(abTest, config.ABTesting);
-        Assert.Same(telemetry, config.Telemetry);
-        Assert.Same(export, config.Export);
-        Assert.Same(compression, config.Compression);
-    }
 
     // ============================
     // Cross-Config Consistency Tests
     // ============================
 
-    [Fact(Timeout = 120000)]
-    public async Task QuantizationConfig_AllFactoryMethods_UseInt8Mode()
-    {
-        // All factory methods set Mode = Int8
-        Assert.Equal(QuantizationMode.Int8, QuantizationConfig.ForGPTQ().Mode);
-        Assert.Equal(QuantizationMode.Int8, QuantizationConfig.ForAWQ().Mode);
-        Assert.Equal(QuantizationMode.Int8, QuantizationConfig.ForSmoothQuant().Mode);
-        Assert.Equal(QuantizationMode.Int8, QuantizationConfig.ForQAT().Mode);
-    }
 
-    [Fact(Timeout = 120000)]
-    public async Task QuantizationConfig_AllFactoryMethods_UseSymmetricQuantization()
-    {
-        Assert.True(QuantizationConfig.ForGPTQ().UseSymmetricQuantization);
-        Assert.True(QuantizationConfig.ForAWQ().UseSymmetricQuantization);
-        Assert.True(QuantizationConfig.ForSmoothQuant().UseSymmetricQuantization);
-        Assert.True(QuantizationConfig.ForQAT().UseSymmetricQuantization);
-    }
 
-    [Fact(Timeout = 120000)]
-    public async Task QuantizationConfig_OnlySmoothQuantAndQAT_QuantizeActivations()
-    {
-        Assert.False(QuantizationConfig.ForGPTQ().QuantizeActivations);
-        Assert.False(QuantizationConfig.ForAWQ().QuantizeActivations);
-        Assert.True(QuantizationConfig.ForSmoothQuant().QuantizeActivations);
-        Assert.True(QuantizationConfig.ForQAT().QuantizeActivations);
-    }
 
-    [Fact(Timeout = 120000)]
-    public async Task QuantizationConfig_OnlyGPTQAndAWQ_UsePerGroupGranularity()
-    {
-        Assert.Equal(QuantizationGranularity.PerGroup, QuantizationConfig.ForGPTQ().Granularity);
-        Assert.Equal(QuantizationGranularity.PerGroup, QuantizationConfig.ForAWQ().Granularity);
-        Assert.Equal(QuantizationGranularity.PerChannel, QuantizationConfig.ForSmoothQuant().Granularity);
-    }
 
     // ============================
     // Compression Bit-Width Calculations

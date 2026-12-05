@@ -5861,10 +5861,27 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             selectedParameters,
             Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
 
-        return Training.TapeTrainingStep<T>
+        var layerOwned = Training.TapeTrainingStep<T>
             .CollectParameters(Layers, _layerStructureVersion)
             .Where(selectedSet.Contains)
-            .ToArray();
+            .ToList();
+
+        // Attached auxiliary training heads (multi-token prediction modules) are optimizer-owned layers like those in
+        // Layers: their tensors go to the configured optimizer's step (so it keeps state such as Adam moments for them)
+        // and into gradient clipping, not to the plain-SGD extras update.
+        if (_auxiliaryTrainingHeads is { Count: > 0 } heads)
+        {
+            var seen = new HashSet<Tensor<T>>(layerOwned, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+            var headParameters = new List<Tensor<T>>();
+            foreach (var head in heads)
+                Training.TapeTrainingStep<T>.CollectLayerParameters(head, headParameters, seen, materializedOnly: true);
+            foreach (var parameter in headParameters)
+            {
+                if (selectedSet.Contains(parameter)) layerOwned.Add(parameter);
+            }
+        }
+
+        return layerOwned;
     }
 
     /// <summary>Runs reverse-mode autodiff and atomically publishes parameter gradients.</summary>
@@ -12363,6 +12380,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (wasTraining) SetTrainingMode(false);
         try
         {
+            if (InferenceGraphBreakReason() is not null) return PredictEager(input);
             RefreshCompiledBindings();
             return _compileHost.Predict(input, _layerStructureVersion, () => PredictEager(input));
         }
@@ -12428,6 +12446,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (sampleInput is null)
             throw new ArgumentNullException(nameof(sampleInput));
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
+            return false;
+        // A layer that derives indices from the input's values on the host cannot be replayed from a trace.
+        if (InferenceGraphBreakReason() is not null)
             return false;
 
         // Trace in inference mode, as PredictCompiled replays it: the plan cached here is the one PredictCompiled
@@ -12660,6 +12681,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // compiled replay records as one opaque step, so higher derivatives through it would vanish.
         if (!InferenceAccelerationEngaged || AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>())
             return eagerForward();
+
+        // A layer that derives indices from the input's values on the host cannot be replayed from a trace.
+        if (InferenceGraphBreakReason() is not null) return eagerForward();
 
         RefreshCompiledBindings();
         return _inferenceGate.Run(
@@ -14366,10 +14390,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// Override-point for subclasses that own trainable layers outside
     /// <see cref="Layers"/> (e.g. a lazy patch-embedding conv kept in its
     /// own field) so those layers' tensors also flow through the weight
-    /// registry. Default implementation returns an empty enumerable.
+    /// registry. Default implementation returns the training-only auxiliary heads attached by knowledge distillation
+    /// (none unless multi-token prediction is configured), so overrides that fold in <c>base</c> keep them.
     /// </summary>
     protected virtual IEnumerable<LayerBase<T>?> GetExtraTrainableLayers()
-        => System.Linq.Enumerable.Empty<LayerBase<T>?>();
+        => AttachedAuxiliaryTrainingHeads;
 
     /// <summary>One generated, stable ownership group for layers held outside <see cref="Layers"/>.</summary>
     protected sealed class GeneratedAdditionalLayerGroup
@@ -17754,7 +17779,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // re-tests the threshold from scratch.
         bool optimizerRequiresFlatBuffer =
             resolvedOptimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { RequiresFlatParameterBuffer: true };
+        // Attached auxiliary heads are stepped by the optimizer but are not views of the flat buffer (it covers Layers
+        // only), so the step runs without the buffer while they are attached.
         if (!optimizerRequiresFlatBuffer
+            || _auxiliaryTrainingHeads is { Count: > 0 }
             || _distributedCoordinator is not null
             || IsWeightStreamingActive
             || (_skipParameterBuffer && _skipParameterBufferVersion == _layerStructureVersion))
@@ -19423,6 +19451,40 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         foreach (var declarer in _cachedGraphBreakDeclarers)
             if (declarer.CompiledTrainingGraphBreakReason is { } reason) return reason;
+        return null;
+    }
+
+    /// <summary>
+    /// Why this network's predictions cannot use a compiled (traced and replayed) inference plan: the first
+    /// <see cref="LayerBase{T}.CompiledInferenceGraphBreakReason"/> of any layer at any depth, or null.
+    /// </summary>
+    private protected string? InferenceGraphBreakReason()
+    {
+        int sv = _layerStructureVersion;
+        if (_cachedInferenceBreakStructureVersion == sv) return _cachedInferenceBreakReason;
+        var found = FirstLayerReason(static owner => owner.CompiledInferenceGraphBreakReason);
+        _cachedInferenceBreakReason = found;
+        _cachedInferenceBreakStructureVersion = sv;
+        return found;
+    }
+
+    private string? _cachedInferenceBreakReason;
+    private int _cachedInferenceBreakStructureVersion = -1;
+
+    // Depth-first walk over every layer (and sub-layer) returning the first non-null reason.
+    private string? FirstLayerReason(Func<LayerBase<T>, string?> reasonOf)
+    {
+        var pending = new Stack<ILayer<T>>(Layers);
+        var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
+        while (pending.Count > 0)
+        {
+            var layer = pending.Pop();
+            if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
+            if (reasonOf(owner) is { } reason) return reason;
+            var subLayers = owner.GetSubLayers();
+            if (subLayers is not null)
+                foreach (var child in subLayers) pending.Push(child);
+        }
         return null;
     }
 
@@ -23011,6 +23073,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var extraLayers = GetExtraTrainableLayers().ToList();
         ReconcileCanonicalNestedNetworkLayerViews();
         var groups = GetGeneratedAdditionalLayerGroups().ToList();
+        // Training-only auxiliary heads kept for export (multi-token prediction modules) are a replaceable group: a
+        // freshly constructed student has none attached, so loading rebuilds them from the saved geometry and
+        // re-attaches them instead of failing the non-replaceable "$runtime" count check.
+        groups.Add(new GeneratedAdditionalLayerGroup(
+            "$auxiliaryTrainingHeads",
+            () => AttachedAuxiliaryTrainingHeads,
+            ReplaceAuxiliaryTrainingHeads));
         var claimed = new List<object>();
         for (int i = 0; i < groups.Count; i++)
         {
@@ -23785,6 +23854,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // network's copy serialized to different bytes than its original, and a clone taken mid-
         // training silently switched dropout and batch statistics off. Deserialize itself is
         // unchanged: loading a model still starts it in inference mode.
+        // A copy owns long-lived weights, so none of its storage may come from, or be tracked by, an ambient
+        // per-step TensorArena. Under an active arena every parameter install also scanned the arena for the
+        // tensor it was given, which made cloning a large convolutional model inside a training scope take minutes.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var copy = DeepCopyRestoredInInferenceMode();
         if (copy is NeuralNetworkBase<T> network && network.IsTrainingMode != IsTrainingMode)
         {
@@ -24901,7 +24974,17 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             stream.Position = 0;
             using var reader = new System.IO.BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
             destination.Deserialize(reader);
-            return stream.Position == stream.Length;
+            if (stream.Position != stream.Length) return false;
+
+            // Layer persistence restores shapes, buffers and parameter values; constructor values were
+            // compared above. Configuration a layer takes AFTER construction (a flag that switches an
+            // existing gate's activation, a causal mask, a positional-encoding mode) is neither: it lives
+            // only in the layer's metadata, so an in-place restore silently kept the destination's
+            // setting while adopting the source's weights. Compare the full metadata now that the
+            // runtime-resolved state has been copied across, and refuse the reuse on any difference;
+            // every caller then keeps (or rebuilds) a layer constructed from the source's metadata,
+            // which the fresh deserialization and clone paths already configure completely.
+            return HasEquivalentLayerMetadata(source, destination);
         }
         catch (Exception ex) when (ex is ArgumentException
                                    or InvalidDataException
@@ -24918,6 +25001,57 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
             return false;
         }
+    }
+
+    /// <summary>
+    /// Whether two layers report identical persisted metadata, which covers post-construction
+    /// configuration that neither the construction manifest nor the parameter payload carries.
+    /// </summary>
+    private static bool HasEquivalentLayerMetadata(LayerBase<T> source, LayerBase<T> destination)
+    {
+        Dictionary<string, string> sourceMetadata;
+        Dictionary<string, string> destinationMetadata;
+        try
+        {
+            sourceMetadata = source.GetMetadata();
+            destinationMetadata = destination.GetMetadata();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            // A layer that cannot describe itself offers no metadata to disagree on.
+            return true;
+        }
+
+        if (sourceMetadata.Count != destinationMetadata.Count) return LogMetadataMismatch(source, sourceMetadata, destinationMetadata);
+        foreach (var pair in sourceMetadata)
+        {
+            if (!destinationMetadata.TryGetValue(pair.Key, out var value)
+                || !string.Equals(pair.Value, value, StringComparison.Ordinal))
+            {
+                return LogMetadataMismatch(source, sourceMetadata, destinationMetadata);
+            }
+        }
+
+        return true;
+    }
+
+    private static bool LogMetadataMismatch(
+        LayerBase<T> source,
+        Dictionary<string, string> sourceMetadata,
+        Dictionary<string, string> destinationMetadata)
+    {
+        if (IsCloneRejectionTracingEnabled())
+        {
+            static string Describe(Dictionary<string, string> metadata)
+                => string.Join(", ", metadata.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                    .Select(pair => pair.Key + "=" + pair.Value));
+
+            throw new InvalidOperationException(
+                $"Cannot restore {source.GetType().Name} in place because its post-construction configuration differs. " +
+                $"Source: [{Describe(sourceMetadata)}]. Destination: [{Describe(destinationMetadata)}].");
+        }
+
+        return false;
     }
 
     private static bool IsCloneRejectionTracingEnabled()
@@ -26920,6 +27054,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             Training.CompiledTapeTrainingStep<T>.Forget(this);
             Training.TapeTrainingStep<T>.InvalidateCache();
             _compileHost.Dispose();
+
+            // Auxiliary training heads (retained after distillation) live outside Layers; release them too.
+            DetachAuxiliaryTrainingHeads();
 
             // Cascade Dispose into every layer that owns releasable state
             // (pool-rented weight tensors, GPU handles, native buffers).

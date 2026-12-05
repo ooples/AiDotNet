@@ -42,7 +42,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContract
+public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContract, IAttentionSinkFreeGatedLayer
 {
     private readonly int _numHeads;
     private readonly int _numKVHeads;
@@ -111,6 +111,16 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         Condition = nameof(_useProjectionBias))]
     private Tensor<T> _valueBias;
     private readonly bool _useProjectionBias;
+
+    // Attention-sink-free output gate W_θ: [embDim, numHeads * headDim] (Qiu et al. 2025, G1). Zero-length while
+    // UseAttentionSinkFreeSigmoidGate is off, and the Condition keeps it out of the parameter set, so the default
+    // layout is unchanged. Declared after every other parameter so enabling it only appends to the layout.
+    [TrainableParameter(
+        Role = PersistentTensorRole.Weights,
+        Shape = "_embeddingDimension, _numHeads * _headDimension",
+        Condition = nameof(_useSinkFreeGate))]
+    private Tensor<T> _sinkFreeGateWeights;
+    private bool _useSinkFreeGate;
 
     // Attention-logit soft-cap (Gemma-2 attn_logit_softcapping): when > 0, each scaled QÂ·Káµ€ score is
     // passed through softcapÂ·tanh(score / softcap) before the softmax. 0 disables it (standard SDPA).
@@ -351,6 +361,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
             _queryBias = new Tensor<T>([0]);
             _keyBias = new Tensor<T>([0]);
             _valueBias = new Tensor<T>([0]);
+            _sinkFreeGateWeights = new Tensor<T>([0]);
         }
         else
         {
@@ -366,6 +377,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
             _queryBias = new Tensor<T>([useProjectionBias ? numHeads * _headDimension : 0]);
             _keyBias = new Tensor<T>([useProjectionBias ? numKVHeads * _headDimension : 0]);
             _valueBias = new Tensor<T>([useProjectionBias ? numKVHeads * _headDimension : 0]);
+            _sinkFreeGateWeights = new Tensor<T>([0]);
 
             InitializeParameters();
         }
@@ -409,6 +421,9 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
                         && WeightsAlreadyAllocated(_valueBias, _numKVHeads * _headDimension)));
             if (reboundWeightsAreMaterialized)
             {
+                // The gate is optional: a gate enabled while deferred (or restored projections without a gate tensor)
+                // gets only its own fresh W_theta. The restored Q/K/V/O must never be replaced and re-initialized.
+                AllocateSinkFreeGateWeights();
                 _weightsDeferred = false;
                 return;
             }
@@ -421,6 +436,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
             _queryBias = new Tensor<T>([_useProjectionBias ? _numHeads * _headDimension : 0]);
             _keyBias = new Tensor<T>([_useProjectionBias ? _numKVHeads * _headDimension : 0]);
             _valueBias = new Tensor<T>([_useProjectionBias ? _numKVHeads * _headDimension : 0]);
+            _sinkFreeGateWeights = new Tensor<T>([0]);
             InitializeParameters();
             // Flip the flag LAST (volatile release): a concurrent reader either sees true and
             // blocks on the lock above, or sees false with every tensor allocated + initialized â€”
@@ -498,6 +514,73 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         InitializeLayerWeights(_valueWeights, _valueWeights.Shape[0], _valueWeights.Shape[1]);
         InitializeLayerWeights(_outputWeights, _outputWeights.Shape[0], _outputWeights.Shape[1]);
         InitializeLayerBiases(_outputBias);
+        AllocateSinkFreeGateWeights();
+    }
+
+    /// <summary>
+    /// Gets or sets whether each head's attention read-out passes through the attention-sink-free sigmoid gate
+    /// before the output projection.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// When on, the layer computes <c>Y' = Y ⊙ sigmoid(X · W_θ)</c> on the concatenated per-head attention output Y
+    /// [N, numHeads·headDim], where X is the layer input and W_θ is a new trainable [embeddingDimension,
+    /// numHeads·headDim] weight - the elementwise, head-specific G1 gate of Qiu et al., "Gated Attention for Large
+    /// Language Models: Non-linearity, Sparsity, and Attention-Sink-Free", NeurIPS 2025 (arXiv:2505.06708). The
+    /// default is off, which leaves the outputs and the parameter layout exactly as they were.
+    /// </para>
+    /// <para>
+    /// The flag can be changed at any time. Turning it on allocates and initializes W_θ immediately (or, for a layer
+    /// built with <c>deferAllocation</c>, together with the other weights on first use); W_θ is appended after the
+    /// existing parameters. Turning it off discards W_θ. The flag is saved with the layer and restored on load and
+    /// clone. A gated layer is left as-is by the KV-cache and tensor-parallel rewrites, which cannot carry the gate.
+    /// </para>
+    /// <para><b>For Beginners:</b> This adds a learned "dimmer switch" between 0 and 1 for every value each attention
+    /// head produces, chosen from the current token. Heads can then switch off output they do not need instead of
+    /// parking attention on the first token.</para>
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// var gqa = new GroupedQueryAttentionLayer&lt;float&gt;(128, 64, numHeads: 8, numKVHeads: 2)
+    /// {
+    ///     UseAttentionSinkFreeSigmoidGate = true
+    /// };
+    /// </code>
+    /// </example>
+    public bool UseAttentionSinkFreeSigmoidGate
+    {
+        get => _useSinkFreeGate;
+        set
+        {
+            lock (_materializeLock)
+            {
+                if (value == _useSinkFreeGate) return;
+                _useSinkFreeGate = value;
+                if (value)
+                {
+                    // A deferred layer allocates the gate with the rest of its weights on first use.
+                    if (!_weightsDeferred) AllocateSinkFreeGateWeights();
+                }
+                else
+                {
+                    _sinkFreeGateWeights = new Tensor<T>([0]);
+                }
+            }
+
+            InvalidateDerivedParameterCaches();
+            BumpParameterEpoch();
+        }
+    }
+
+
+    /// <summary>Allocates and initializes W_θ when the gate is on and it is not already the right shape.</summary>
+    private void AllocateSinkFreeGateWeights()
+    {
+        if (!_useSinkFreeGate) return;
+        int width = _numHeads * _headDimension;
+        if (WeightsAlreadyAllocated(_sinkFreeGateWeights, _embeddingDimension, width)) return;
+        _sinkFreeGateWeights = new Tensor<T>([_embeddingDimension, width]);
+        InitializeLayerWeights(_sinkFreeGateWeights, _embeddingDimension, width);
     }
 
     /// <inheritdoc />
@@ -651,6 +734,12 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         var contextTransposed = Engine.Reshape(
             contextPermuted,
             new[] { batchSize * seqLen, _numHeads * _headDimension });
+
+        if (_useSinkFreeGate)
+        {
+            contextTransposed = AttentionSinkFreeOutputGate.Apply(
+                Engine, contextTransposed, input2D, _sinkFreeGateWeights);
+        }
 
         // Output projection
         var output = Engine.TensorMatMul(contextTransposed, _outputWeights);
@@ -876,6 +965,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         metadata["QueryPreAttentionScalar"] = _queryPreAttentionScalar.ToString("R", ci);
         metadata["RoPETheta"] = RoPETheta.ToString("R", ci);
         metadata["PositionalMaxSequenceLength"] = _positionalMaxSequenceLength.ToString(ci);
+        if (_useSinkFreeGate) metadata[AttentionSinkFreeOutputGate.MetadataKey] = bool.TrueString;
         return metadata;
     }
 

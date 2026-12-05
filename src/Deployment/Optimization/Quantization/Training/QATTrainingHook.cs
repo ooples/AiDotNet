@@ -1,3 +1,4 @@
+using AiDotNet.Deployment.Optimization.Quantization.Strategies;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.LinearAlgebra;
@@ -28,6 +29,19 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Training;
 /// <item><description><b>Learnable scale:</b> Optionally learn optimal quantization scales during training</description></item>
 /// </list>
 ///
+/// <para><b>Method-specific behaviour</b> (selected by <see cref="QuantizationConfiguration.QATMethod"/>):</para>
+/// <list type="bullet">
+/// <item><description><b>QuEST:</b> weights are rotated block-wise with an orthonormal Hadamard transform, clipped at
+/// the Gaussian-MSE-optimal multiple of their RMS for the bit width, quantized, and rotated back.
+/// <see cref="StraightThroughEstimator"/> then applies the trust estimator: in the rotated space, gradients of elements
+/// whose quantization error exceeds <c>QATTrustClipFactor</c> half-steps are masked (Panferov et al., 2025,
+/// arXiv:2502.05003).</description></item>
+/// <item><description><b>PVTuning:</b> each layer keeps integer codes and a scale. Every
+/// <c>PVTuningScaleStepInterval</c> calls the codes are re-assigned from the current weights (V-step) and the scale is
+/// refit in closed form for those codes (P-step); in between, the frozen codes and scale are used while the continuous
+/// weights keep training through the straight-through estimator (Malinovskii et al., NeurIPS 2024,
+/// arXiv:2405.14852).</description></item>
+/// </list>
 /// <para><b>Reference:</b> Jacob et al., "Quantization and Training of Neural Networks for
 /// Efficient Integer-Arithmetic-Only Inference" (2018)</para>
 /// </remarks>
@@ -38,6 +52,9 @@ public class QATTrainingHook<T>
 
     private readonly QuantizationConfiguration _config;
     private readonly Dictionary<string, QuantizationState> _layerStates = new();
+    private readonly Dictionary<string, PvTuningLayerState> _pvTuningStates = new();
+    private static readonly Dictionary<int, double> GaussianOptimalClipCache = new();
+    private static readonly object GaussianOptimalClipLock = new();
     private int _currentEpoch;
     private bool _quantizationEnabled;
 
@@ -90,6 +107,16 @@ public class QATTrainingHook<T>
             return weights; // During warmup, return original weights
         }
 
+        if (_config.QATMethod == QATMethod.QuEST)
+        {
+            return QuestFakeQuantize(weights, layerName);
+        }
+
+        if (_config.QATMethod == QATMethod.PVTuning)
+        {
+            return PvTuningFakeQuantize(weights, layerName);
+        }
+
         // Get or create state for this layer
         if (!_layerStates.TryGetValue(layerName, out var state))
         {
@@ -137,6 +164,12 @@ public class QATTrainingHook<T>
     /// <returns>Gradient to pass to previous layer</returns>
     public Vector<T> StraightThroughEstimator(Vector<T> gradOutput, Vector<T> quantizedWeights, Vector<T> originalWeights)
     {
+        if (_config.QATMethod == QATMethod.QuEST && _quantizationEnabled
+            && gradOutput.Length == originalWeights.Length && quantizedWeights.Length == originalWeights.Length)
+        {
+            return QuestTrustGradient(gradOutput, originalWeights);
+        }
+
         // STE: Pass gradient through unchanged
         // This is the key insight - the rounding operation is non-differentiable,
         // but we pretend it's the identity function for gradients
@@ -182,6 +215,7 @@ public class QATTrainingHook<T>
     public void Reset()
     {
         _layerStates.Clear();
+        _pvTuningStates.Clear();
         _currentEpoch = 0;
         _quantizationEnabled = _config.QATWarmupEpochs == 0;
     }
@@ -283,6 +317,253 @@ public class QATTrainingHook<T>
                 state.ZeroPoint = (int)Math.Round(-state.MinValue / state.Scale);
             }
         }
+    }
+
+    /// <summary>
+    /// Hadamard block size used by QuEST for a vector of the given length.
+    /// </summary>
+    private int QuestBlockSize(int length)
+    {
+        int group = TransformQuantizationHelper.NextPowerOfTwo(Math.Max(2, _config.GroupSize));
+        // Cap before rounding: rounding a length above 2^30 up to a power of two overflows int.
+        return Math.Max(2, length >= group ? group : Math.Min(group, TransformQuantizationHelper.NextPowerOfTwo(Math.Max(2, length))));
+    }
+
+    /// <summary>
+    /// Rotates a vector (zero-padded to a multiple of <paramref name="blockSize"/>) with the orthonormal block Hadamard
+    /// transform.
+    /// </summary>
+    private static double[] RotateBlocks(Vector<T> values, int blockSize)
+    {
+        var padded = TransformQuantizationHelper.ToPaddedRows(values, blockSize, out _);
+        TransformQuantizationHelper.OrthonormalHadamardBlocks(padded, blockSize);
+        return padded;
+    }
+
+    /// <summary>
+    /// QuEST quantization step for a rotated vector: Delta = alpha*(b) * RMS / qMax, where alpha*(b) is the
+    /// Gaussian-MSE-optimal clip multiplier for b bits. The rotation is orthonormal, so the RMS equals the RMS of the
+    /// original values.
+    /// </summary>
+    private double QuestStep(double[] rotated, int originalLength, out double qMax)
+    {
+        int bits = Math.Max(2, _config.EffectiveBitWidth);
+        qMax = TransformQuantizationHelper.SymmetricQMax(bits);
+        double sumSq = 0;
+        for (int i = 0; i < rotated.Length; i++) sumSq += rotated[i] * rotated[i];
+        double rms = Math.Sqrt(sumSq / Math.Max(1, originalLength));
+        double step = GaussianOptimalClip(bits) * rms / qMax;
+        return Math.Max(step, _config.MinScaleFactor);
+    }
+
+    /// <summary>QuEST forward: Hadamard rotate, Gaussian-optimal clip + round, rotate back.</summary>
+    private Vector<T> QuestFakeQuantize(Vector<T> weights, string layerName)
+    {
+        int n = weights.Length;
+        int block = QuestBlockSize(n);
+        var rotated = RotateBlocks(weights, block);
+        double step = QuestStep(rotated, n, out double qMax);
+
+        for (int i = 0; i < rotated.Length; i++)
+        {
+            double q = MathHelper.Clamp(Math.Round(rotated[i] / step), -qMax, qMax);
+            rotated[i] = q * step;
+        }
+
+        TransformQuantizationHelper.OrthonormalHadamardBlocks(rotated, block);
+
+        _layerStates[layerName] = new QuantizationState
+        {
+            LayerName = layerName,
+            Scale = step,
+            ZeroPoint = 0,
+            BitWidth = Math.Max(2, _config.EffectiveBitWidth),
+            MinValue = -qMax * step,
+            MaxValue = qMax * step,
+            QuantMin = -qMax,
+            QuantMax = qMax,
+            IsSymmetric = true,
+            SamplesObserved = 1
+        };
+
+        return TransformQuantizationHelper.FromPadded<T>(rotated, n);
+    }
+
+    /// <summary>
+    /// QuEST trust gradient estimator: in the Hadamard-rotated space, keep the gradient of an element only when its
+    /// quantization error is at most <c>QATTrustClipFactor</c> * Delta / 2, then rotate the masked gradient back.
+    /// </summary>
+    private Vector<T> QuestTrustGradient(Vector<T> gradOutput, Vector<T> originalWeights)
+    {
+        int n = originalWeights.Length;
+        int block = QuestBlockSize(n);
+        var rotatedOriginal = RotateBlocks(originalWeights, block);
+        var rotatedGrad = RotateBlocks(gradOutput, block);
+        double step = QuestStep(rotatedOriginal, n, out double qMax);
+        double bound = _config.QATTrustClipFactor * step / 2.0;
+        double tolerance = 1e-9 * Math.Max(bound, step);
+
+        for (int i = 0; i < rotatedGrad.Length; i++)
+        {
+            // Recompute the forward codes from the padded rotated coefficients (as QuestFakeQuantize does): rotating
+            // the truncated fake-quantized output would not reproduce them when n is not a multiple of the block.
+            double forwardCode = MathHelper.Clamp(Math.Round(rotatedOriginal[i] / step), -qMax, qMax) * step;
+            if (Math.Abs(forwardCode - rotatedOriginal[i]) > bound + tolerance)
+            {
+                rotatedGrad[i] = 0;
+            }
+        }
+
+        TransformQuantizationHelper.OrthonormalHadamardBlocks(rotatedGrad, block);
+        return TransformQuantizationHelper.FromPadded<T>(rotatedGrad, n);
+    }
+
+    /// <summary>
+    /// Clip multiplier alpha (in units of the standard deviation) minimizing E[(X - Q(X))^2] for X ~ N(0, 1) under a
+    /// symmetric uniform quantizer with levels -qMax..qMax and step alpha / qMax. Found by golden-section search on a
+    /// numerically integrated MSE and cached per bit width.
+    /// </summary>
+    internal static double GaussianOptimalClip(int bits)
+    {
+        bits = Math.Max(2, Math.Min(bits, 16));
+        lock (GaussianOptimalClipLock)
+        {
+            if (GaussianOptimalClipCache.TryGetValue(bits, out var cached))
+            {
+                return cached;
+            }
+        }
+
+        double qMax = TransformQuantizationHelper.SymmetricQMax(bits);
+        double lo = 0.25, hi = 12.0;
+        double phi = (Math.Sqrt(5.0) - 1.0) / 2.0;
+        double c = hi - phi * (hi - lo), d = lo + phi * (hi - lo);
+        double fc = GaussianQuantizationMse(c, qMax), fd = GaussianQuantizationMse(d, qMax);
+        for (int iter = 0; iter < 60; iter++)
+        {
+            if (fc < fd)
+            {
+                hi = d; d = c; fd = fc;
+                c = hi - phi * (hi - lo);
+                fc = GaussianQuantizationMse(c, qMax);
+            }
+            else
+            {
+                lo = c; c = d; fc = fd;
+                d = lo + phi * (hi - lo);
+                fd = GaussianQuantizationMse(d, qMax);
+            }
+        }
+
+        double alpha = (lo + hi) / 2.0;
+        lock (GaussianOptimalClipLock)
+        {
+            GaussianOptimalClipCache[bits] = alpha;
+        }
+        return alpha;
+    }
+
+    /// <summary>Numerically integrated E[(X - Q(X))^2] for X ~ N(0, 1), clip alpha, levels -qMax..qMax.</summary>
+    internal static double GaussianQuantizationMse(double alpha, double qMax)
+    {
+        const int points = 40001;
+        const double range = 10.0;
+        double step = alpha / qMax;
+        double dx = 2 * range / (points - 1);
+        double total = 0;
+        for (int i = 0; i < points; i++)
+        {
+            double x = -range + i * dx;
+            double q = Math.Max(-qMax, Math.Min(qMax, Math.Round(x / step))) * step;
+            double weight = (i == 0 || i == points - 1) ? 0.5 : 1.0;
+            total += weight * Math.Exp(-0.5 * x * x) * (x - q) * (x - q);
+        }
+        return total * dx / Math.Sqrt(2 * Math.PI);
+    }
+
+    /// <summary>
+    /// PV-Tuning forward: every <c>PVTuningScaleStepInterval</c> calls run a V-step (re-assign integer codes from the
+    /// current weights) followed by a P-step (closed-form least-squares scale for those codes); in between, the frozen
+    /// codes and scale are returned.
+    /// </summary>
+    private Vector<T> PvTuningFakeQuantize(Vector<T> weights, string layerName)
+    {
+        int n = weights.Length;
+        int bits = Math.Max(2, _config.EffectiveBitWidth);
+        double qMax = TransformQuantizationHelper.SymmetricQMax(bits);
+        int interval = Math.Max(1, _config.PVTuningScaleStepInterval);
+        var w = TransformQuantizationHelper.ToDoubles(weights);
+
+        if (!_pvTuningStates.TryGetValue(layerName, out var pv) || pv.Codes.Length != n)
+        {
+            double maxAbs = 0;
+            for (int i = 0; i < n; i++) maxAbs = Math.Max(maxAbs, Math.Abs(w[i]));
+            pv = new PvTuningLayerState(n, Math.Max(maxAbs / qMax, _config.MinScaleFactor));
+            _pvTuningStates[layerName] = pv;
+        }
+
+        if (pv.Step % interval == 0)
+        {
+            // V-step: discrete codes for the current continuous weights and scale.
+            for (int i = 0; i < n; i++)
+            {
+                pv.Codes[i] = (int)MathHelper.Clamp(Math.Round(w[i] / pv.Scale), -qMax, qMax);
+            }
+
+            // P-step: least-squares scale for fixed codes, s = <w, q> / <q, q>.
+            double wq = 0, qq = 0;
+            for (int i = 0; i < n; i++)
+            {
+                wq += w[i] * pv.Codes[i];
+                qq += (double)pv.Codes[i] * pv.Codes[i];
+            }
+            if (qq > 0 && wq > 0)
+            {
+                pv.Scale = Math.Max(wq / qq, _config.MinScaleFactor);
+            }
+            pv.Updates++;
+        }
+
+        pv.Step++;
+
+        _layerStates[layerName] = new QuantizationState
+        {
+            LayerName = layerName,
+            Scale = pv.Scale,
+            ZeroPoint = 0,
+            BitWidth = bits,
+            MinValue = -qMax * pv.Scale,
+            MaxValue = qMax * pv.Scale,
+            QuantMin = -qMax,
+            QuantMax = qMax,
+            IsSymmetric = true,
+            SamplesObserved = pv.Updates
+        };
+
+        var result = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            result[i] = pv.Codes[i] * pv.Scale;
+        }
+        return TransformQuantizationHelper.FromPadded<T>(result, n);
+    }
+
+    /// <summary>Per-layer PV-Tuning state: frozen integer codes, scale and step counters.</summary>
+    private sealed class PvTuningLayerState
+    {
+        internal PvTuningLayerState(int length, double scale)
+        {
+            Codes = new int[length];
+            Scale = scale;
+        }
+
+        internal int[] Codes { get; }
+
+        internal double Scale { get; set; }
+
+        internal long Step { get; set; }
+
+        internal long Updates { get; set; }
     }
 
     /// <summary>

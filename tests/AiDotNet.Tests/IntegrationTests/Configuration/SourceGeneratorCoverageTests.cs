@@ -474,8 +474,9 @@ programSynthesis:
     {
         var sections = YamlSchemaMetadata.Sections;
 
-        // The hand-written sections should be marked with IsHandWritten = true
-        var handWrittenNames = new[] { "Optimizer", "Quantization", "Compression", "Caching",
+        // The hand-written sections should be marked with IsHandWritten = true. Quantization is not one of them: it is
+        // a generated interface section that resolves an IQuantizer by type, like the other interface-typed sections.
+        var handWrittenNames = new[] { "Optimizer", "Compression", "Caching",
             "Versioning", "ABTesting", "Telemetry", "Export", "GpuAcceleration", "Profiling",
             "JitCompilation", "MixedPrecision", "Reasoning", "Benchmarking",
             "InferenceOptimizations", "Interpretability", "MemoryManagement" };

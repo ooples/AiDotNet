@@ -156,7 +156,7 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
         var quantResult = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(quantModel)
             .ConfigureDataLoader(loader)
-            .ConfigureQuantization(new QuantizationConfig())
+            .ConfigureQuantization(new AiDotNet.Deployment.Optimization.Quantization.Int8Quantizer<float, Tensor<float>, Tensor<float>>())
             .BuildAsync();
         double quantTime = TimeAction(() => quantResult.Predict(probe));
 

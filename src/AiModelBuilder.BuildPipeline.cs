@@ -651,6 +651,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (sparseTeacherForward is not null && (nnStudent is null || tensorGradOptimizer is null))
             throw new NotSupportedException(
                 "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
+        var multiTokenObjective = AttachMultiTokenPrediction(validatedKd, student, tensorGradOptimizer is not null);
         bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
         long optimizerSteps = 0L;
         double intervalLossSum = 0.0;
@@ -735,6 +736,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                         if (nnStudent is not null && tensorGradOptimizer is not null)
                         {
+                            if (multiTokenObjective is not null)
+                            {
+                                multiTokenObjective.BeginStep(inputBatch);
+                                lossAdapter.AuxiliaryObjective = multiTokenObjective;
+                            }
+
                             T stepLoss = nnStudent.TrainDistillationBatch(
                                 inputBatch,
                                 lossTeacherTarget,
@@ -819,7 +826,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         finally
         {
-            nnStudent?.EndDistillationTrainingSession();
+            // Detaching the auxiliary heads must happen even when ending the session throws; otherwise the returned
+            // student keeps the extra trainable heads (changing its parameter count and serialization).
+            try
+            {
+                nnStudent?.EndDistillationTrainingSession();
+            }
+            finally
+            {
+                if (lossAdapterSlot is not null) lossAdapterSlot.AuxiliaryObjective = null;
+                multiTokenObjective?.Finish(validatedKd.DiscardAuxiliaryHeadsOnExport);
+            }
         }
     }
 
@@ -2908,7 +2925,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (_creditRule is not null && _model is NeuralNetworks.NeuralNetworkBase<T> creditRuleNet)
         {
-            creditRuleNet.SetCreditRule(_creditRule, _creditRuleSeed);
+            creditRuleNet.SetCreditRule(_creditRule);
         }
     }
 
@@ -3984,7 +4001,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Create deployment configuration from individual configs
         var deploymentConfig = DeploymentConfiguration.Create(
-            _quantizationConfig,
+            _quantizer?.Configuration,
             _cacheConfig,
             _versioningConfig,
             _abTestingConfig,
@@ -6382,7 +6399,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Create deployment configuration from individual configs
         var deploymentConfig = DeploymentConfiguration.Create(
-            _quantizationConfig,
+            _quantizer?.Configuration,
             _cacheConfig,
             _versioningConfig,
             _abTestingConfig,
@@ -6424,13 +6441,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // QUANTIZATION (if configured)
         // Apply post-training quantization to reduce model size and improve inference speed
         QuantizationInfo? quantizationInfo = null;
-        if (_quantizationConfig != null && _quantizationConfig.Mode != QuantizationMode.None && optimizationResult.BestSolution != null)
+        if (_quantizer != null && optimizationResult.BestSolution != null)
         {
             try
             {
                 // Use preprocessed training data as calibration data for consistent quantization
                 // This ensures calibration sees the same data distribution as during training
-                int calibrationSampleCount = _quantizationConfig?.CalibrationSamples ?? 100;
+                int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
                 IEnumerable<TInput>? calibrationData = null;
                 if (XTrain is TInput[] xTrainArray)
                 {
@@ -6448,7 +6465,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 var (quantizedModel, quantizationInfoResult) = ApplyQuantizationIfConfigured(
                     optimizationResult.BestSolution,
-                    _quantizationConfig,
+                    _quantizer,
                     calibrationData);
 
                 if (quantizedModel != null && quantizationInfoResult != null)
@@ -6456,7 +6473,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // CRITICAL: Use the quantized model instead of the original
                     optimizationResult.BestSolution = quantizedModel;
                     quantizationInfo = quantizationInfoResult;
-                    var strategy = (_quantizationConfig?.Strategy).GetValueOrDefault(QuantizationStrategy.Dynamic);
+                    var strategy = _quantizer.Configuration.Strategy;
                     Console.WriteLine($"Quantization applied: {strategy} strategy, " +
                         $"{quantizationInfo.BitWidth}-bit, compression ratio: {quantizationInfo.CompressionRatio:F2}x");
                 }

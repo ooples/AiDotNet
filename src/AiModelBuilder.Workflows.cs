@@ -1416,9 +1416,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     // ============================================================================
 
     /// <inheritdoc/>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureQuantization(QuantizationConfig? config = null)
+    public IAiModelBuilder<T, TInput, TOutput> ConfigureQuantization(Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>? quantizer)
     {
-        _quantizationConfig = config;
+        _quantizer = quantizer;
         return this;
     }
 

@@ -152,6 +152,8 @@ public class OptimizerVectorUpdateStateSafetyTests
             })),
         ("Momentum", () => new MomentumOptimizer<double, Matrix<double>, Vector<double>>(
             null, new MomentumOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialLearningRate = 0.01 })),
+        ("Muon", () => new MuonOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new MuonOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialLearningRate = 0.01 })),
         ("NAG", () => new NesterovAcceleratedGradientOptimizer<double, Matrix<double>, Vector<double>>(
             null, new NesterovAcceleratedGradientOptimizerOptions<double, Matrix<double>, Vector<double>>
             {

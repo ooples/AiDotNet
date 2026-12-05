@@ -9,7 +9,7 @@ public class DeploymentConfiguration
     /// <summary>
     /// Gets or sets the quantization configuration (null = no quantization).
     /// </summary>
-    public QuantizationConfig? Quantization { get; set; }
+    public AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration? Quantization { get; set; }
 
     /// <summary>
     /// Gets or sets the caching configuration (null = use defaults).
@@ -66,7 +66,7 @@ public class DeploymentConfiguration
     /// Creates a deployment configuration from individual config objects.
     /// </summary>
     public static DeploymentConfiguration Create(
-        QuantizationConfig? quantization,
+        AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration? quantization,
         CacheConfig? caching,
         VersioningConfig? versioning,
         ABTestingConfig? abTesting,

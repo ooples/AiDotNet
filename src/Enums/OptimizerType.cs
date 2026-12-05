@@ -762,4 +762,19 @@ public enum OptimizerType
     /// </para>
     /// </remarks>
     TabuSearch,
+
+    /// <summary>
+    /// Muon — momentum orthogonalized by Newton-Schulz iterations for hidden weight matrices, with AdamW for
+    /// vectors, embeddings and the output head.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Instead of stepping each weight on its own, Muon looks at a whole weight matrix's
+    /// update and replaces it with the nearest "balanced" (orthogonal) matrix, so no single direction dominates
+    /// the step. Parameters where that does not make sense (biases, normalization gains, embedding tables and
+    /// the output layer) are updated with AdamW instead. References: Jordan et al. (2024); Liu et al.,
+    /// "Muon is Scalable for LLM Training", arXiv:2502.16982.
+    /// </para>
+    /// </remarks>
+    Muon,
 }

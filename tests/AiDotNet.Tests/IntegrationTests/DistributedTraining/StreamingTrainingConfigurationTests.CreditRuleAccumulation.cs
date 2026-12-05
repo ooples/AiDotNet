@@ -22,7 +22,7 @@ namespace AiDotNet.Tests.IntegrationTests.DistributedTraining;
 public sealed partial class StreamingTrainingConfigurationTests
 {
     private async Task<Vector<float>> TrainMlpStreaming(
-        Tensor<float>[] inputs, Tensor<float>[] targets, int batchSize, int accumulation, long steps, CreditRule? rule)
+        Tensor<float>[] inputs, Tensor<float>[] targets, int batchSize, int accumulation, long steps, ICreditRule<float>? rule)
     {
         var optimizer = CreateAdam();
         var model = CreateMlp(optimizer);
@@ -34,7 +34,7 @@ public sealed partial class StreamingTrainingConfigurationTests
             .ConfigureOptimizer(optimizer)
             .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize), options)
             .ConfigureGpuAcceleration(CpuOnlyConfig());
-        if (rule is { } r) builder = builder.ConfigureCreditRule(r, seed: 42);
+        if (rule is { } r) builder = builder.ConfigureCreditRule(r);
         await builder.BuildAsync();
         return model.GetParameters();
     }
@@ -45,8 +45,8 @@ public sealed partial class StreamingTrainingConfigurationTests
         var (inputs, targets) = CreateDataset(sampleCount: 24, seed: 701);
         const long steps = 3;
 
-        var accumulated = await TrainMlpStreaming(inputs, targets, batchSize: 4, accumulation: 2, steps, CreditRule.FeedbackAlignment);
-        var oneBatch = await TrainMlpStreaming(inputs, targets, batchSize: 8, accumulation: 1, steps, CreditRule.FeedbackAlignment);
+        var accumulated = await TrainMlpStreaming(inputs, targets, batchSize: 4, accumulation: 2, steps, CreditRules.FeedbackAlignment<float>(seed: 42));
+        var oneBatch = await TrainMlpStreaming(inputs, targets, batchSize: 8, accumulation: 1, steps, CreditRules.FeedbackAlignment<float>(seed: 42));
         var backprop = await TrainMlpStreaming(inputs, targets, batchSize: 8, accumulation: 1, steps, rule: null);
 
         double ruleVsBackprop = MaxAbsDiff(oneBatch, backprop);
