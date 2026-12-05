@@ -558,6 +558,42 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// </summary>
     private double _autoGuardThreshold = 1e15;
 
+    // The evenly spaced time index of the training rows (first value and step), when the first column of the
+    // training matrix was one, and the number of training observations.
+    private bool _timeAxisKnown;
+    private double _timeAxisStart;
+    private double _timeAxisStep;
+    private int _timeAxisLength;
+
+    /// <summary>The number of observations the model was last trained on.</summary>
+    private protected int TrainedSeriesLength => _timeAxisLength;
+
+    /// <summary>Whether the training rows were labelled with an evenly spaced time index in their first column.</summary>
+    private protected bool HasTimeAxis => _timeAxisKnown;
+
+    /// <summary>
+    /// How many steps past the end of training each row of <paramref name="input"/> asks about: 1 is the first
+    /// step after the last training observation, 0 and below are times inside training (0 the last observation).
+    /// When training was given a time index in its first column, a row's own time index says which step it is;
+    /// otherwise the rows are taken as the steps that follow training, in order.
+    /// </summary>
+    /// <exception cref="ArgumentException">A row's time index is before the start of training or is not a number.</exception>
+    private protected int[] StepsAhead(Matrix<T> input)
+    {
+        int rows = input.Rows;
+        var steps = new int[rows];
+        double[] column = _timeAxisKnown ? ArimaEstimation.FirstColumn(input) : Array.Empty<double>();
+        if (!_timeAxisKnown || column.Length != rows)
+        {
+            for (int i = 0; i < rows; i++) steps[i] = i + 1;
+            return steps;
+        }
+
+        int[] positions = ArimaEstimation.ResolvePositions(column, rows, true, _timeAxisStart, _timeAxisStep);
+        for (int i = 0; i < rows; i++) steps[i] = positions[i] - _timeAxisLength + 1;
+        return steps;
+    }
+
     // A negative, model-specific marker cannot be confused with a valid legacy LagOrder. Version 1
     // introduced the stable-ID checkpoint layout between the parameter values and metric records.
     private const int SerializationMagic = unchecked((int)0xA1D07E51);
@@ -589,6 +625,11 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
             maxAbsY = Math.Max(maxAbsY, NumOps.ToDouble(Engine.TensorMaxValue(finiteAbsY)));
         }
         _autoGuardThreshold = maxAbsY > 0 ? maxAbsY * 1000.0 : 1e15;
+
+        // The time index the rows were labelled with, if the first column is one, and how many observations the
+        // series held: what a later Predict needs to tell which times it is being asked about.
+        _timeAxisKnown = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out _timeAxisStart, out _timeAxisStep);
+        _timeAxisLength = y.Length;
 
         // Create a linked CancellationTokenSource that combines:
         // 1. The caller's token (for external cancellation)

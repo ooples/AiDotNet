@@ -165,4 +165,18 @@ public class ExponentialSmoothingOptions<T> : TimeSeriesRegressionOptions<T>
     /// (2008), section 5.2 (the average mean squared error criterion).</para>
     /// </remarks>
     public int? FitHorizon { get; set; }
+
+    /// <summary>
+    /// Gets or sets how the seasonal effect combines with the level when <see cref="UseSeasonal"/> is set.
+    /// </summary>
+    /// <value>
+    /// <see cref="AiDotNet.Enums.SeasonalComponent.Auto"/> by default: both forms are fitted where the series
+    /// stays above zero and the one with the smaller forecast error is kept; a series that touches zero or goes
+    /// below it is fitted with an additive effect.
+    /// </value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Leave this on Auto unless you know the pattern: a seasonal swing of a fixed
+    /// size is additive, one that grows with the series is multiplicative.</para>
+    /// </remarks>
+    public AiDotNet.Enums.SeasonalComponent Seasonality { get; set; } = AiDotNet.Enums.SeasonalComponent.Auto;
 }

@@ -38,11 +38,18 @@ internal static class HoltWintersEstimation
 
         /// <summary>The one-step-ahead prediction of every observation.</summary>
         internal double[] Fitted { get; set; } = Array.Empty<double>();
+
+        /// <summary>Whether the seasonal effect is added to the level (true) or multiplies it (false).</summary>
+        internal bool Additive { get; set; }
+
+        /// <summary>The mean squared forecast error the fit reached.</summary>
+        internal double Score { get; set; } = double.PositiveInfinity;
     }
 
     /// <summary>
     /// Walks the series once. Each observation is predicted from the state before it,
-    /// <c>(level + trend) * season</c>, and then updates the level, the trend and its season's factor.
+    /// <c>(level + trend) * season</c> (or <c>level + trend + season</c> for an additive season), and then updates
+    /// the level, the trend and its season's effect.
     /// </summary>
     /// <param name="seasonal">The seasonal factors by position in the season; updated in place. Empty for none.</param>
     /// <param name="horizon">
@@ -53,7 +60,7 @@ internal static class HoltWintersEstimation
     /// <returns>The mean squared forecast error, or infinity when the walk leaves the finite numbers.</returns>
     internal static double Run(
         double[] y, double alpha, double beta, double gamma, ref double level, ref double trend, double[] seasonal,
-        bool useTrend, double[]? fitted, int horizon = 1)
+        bool useTrend, double[]? fitted, int horizon = 1, bool additive = false)
     {
         int n = y.Length;
         int period = seasonal.Length;
@@ -65,8 +72,8 @@ internal static class HoltWintersEstimation
         for (int t = 0; t < n; t++)
         {
             double basis = level + trend;
-            double season = period > 0 ? seasonal[t % period] : 1.0;
-            double prediction = basis * season;
+            double season = period > 0 ? seasonal[t % period] : (additive ? 0.0 : 1.0);
+            double prediction = additive ? basis + season : basis * season;
             if (fitted is not null) fitted[t] = prediction;
             double error = y[t] - prediction;
             total += error * error;
@@ -77,15 +84,21 @@ internal static class HoltWintersEstimation
                 for (int h = 2; h <= horizon && t + h - 1 < n; h++)
                 {
                     int target = t + h - 1;
-                    double ahead = (level + h * trend) * (period > 0 ? seasonal[target % period] : 1.0);
+                    double aheadBasis = level + h * trend;
+                    double ahead = period <= 0 ? aheadBasis
+                        : additive ? aheadBasis + seasonal[target % period] : aheadBasis * seasonal[target % period];
                     total += (y[target] - ahead) * (y[target] - ahead);
                     scored++;
                 }
             }
 
-            double newLevel = alpha * (period > 0 ? Ratio(y[t], season) : y[t]) + (1.0 - alpha) * basis;
+            double deseasoned = period <= 0 ? y[t] : additive ? y[t] - season : Ratio(y[t], season);
+            double newLevel = alpha * deseasoned + (1.0 - alpha) * basis;
             if (useTrend) trend = beta * (newLevel - level) + (1.0 - beta) * trend;
-            if (period > 0) seasonal[t % period] = gamma * Ratio(y[t], basis) + (1.0 - gamma) * season;
+            if (period > 0)
+            {
+                seasonal[t % period] = gamma * (additive ? y[t] - basis : Ratio(y[t], basis)) + (1.0 - gamma) * season;
+            }
             level = newLevel;
         }
 
@@ -104,12 +117,13 @@ internal static class HoltWintersEstimation
     /// change between the first two seasons and each position's share of the mean; otherwise the straight line
     /// through the first observations. The state is the one before the first observation.
     /// </summary>
-    internal static (double Level, double Trend, double[] Seasonal) InitialState(double[] y, bool useTrend, int period)
+    internal static (double Level, double Trend, double[] Seasonal) InitialState(
+        double[] y, bool useTrend, int period, bool additive = false)
     {
         int n = y.Length;
         if (n == 0)
         {
-            return (0.0, 0.0, period > 0 ? Ones(period) : Array.Empty<double>());
+            return (0.0, 0.0, period > 0 ? (additive ? new double[period] : Ones(period)) : Array.Empty<double>());
         }
 
         if (period > 0)
@@ -133,7 +147,17 @@ internal static class HoltWintersEstimation
             double mean = total / (seasons * period);
             for (int k = 0; k < period; k++)
             {
-                seasonal[k] = Math.Abs(mean) < 1e-300 ? 1.0 : seasonal[k] / seasons / mean;
+                // An additive effect is the position's distance from the mean; a multiplicative one its share of it.
+                seasonal[k] = additive ? seasonal[k] / seasons - mean
+                    : Math.Abs(mean) < 1e-300 ? 1.0 : seasonal[k] / seasons / mean;
+            }
+
+            if (additive && useTrend && seasons >= 2)
+            {
+                // The positions' means carry the trend across the season; take it out so the effects sum to zero
+                // around the trend line rather than rising through the season.
+                double rise = (Mean(y, period, period) - Mean(y, 0, period)) / period;
+                for (int k = 0; k < period; k++) seasonal[k] -= rise * (k - (period - 1) / 2.0);
             }
 
             double first = Mean(y, 0, period);
@@ -170,7 +194,7 @@ internal static class HoltWintersEstimation
     /// <param name="horizon">How many steps ahead the fitted error looks; see <see cref="Run"/>.</param>
     internal static Fit Estimate(
         double[] y, bool useTrend, int period, double gridStep, double startAlpha, double startBeta, double startGamma,
-        int horizon)
+        int horizon, bool additive = false)
     {
         if (horizon < 1)
         {
@@ -183,13 +207,13 @@ internal static class HoltWintersEstimation
                 nameof(gridStep), gridStep, "The grid search step must be greater than 0 and at most 1.");
         }
 
-        var (level0, trend0, seasonal0) = InitialState(y, useTrend, period);
+        var (level0, trend0, seasonal0) = InitialState(y, useTrend, period, additive);
         bool seasonalActive = period > 0;
 
         double Score(double alpha, double beta, double gamma, double level, double trend, double[] seasonal)
         {
             double runLevel = level, runTrend = useTrend ? trend : 0.0;
-            return Run(y, alpha, beta, gamma, ref runLevel, ref runTrend, (double[])seasonal.Clone(), useTrend, null, horizon);
+            return Run(y, alpha, beta, gamma, ref runLevel, ref runTrend, (double[])seasonal.Clone(), useTrend, null, horizon, additive);
         }
 
         var grid = new List<double>();
@@ -232,7 +256,7 @@ internal static class HoltWintersEstimation
         steps[smoothing] = Math.Max(spread * 0.1, 1e-6);
         int seasonalStart = smoothing + 1 + (useTrend ? 1 : 0);
         if (useTrend) steps[smoothing + 1] = Math.Max(Math.Abs(trend0) * 0.5, Math.Max(spread * 0.01, 1e-6));
-        for (int k = 0; k < period; k++) steps[seasonalStart + k] = 0.05;
+        for (int k = 0; k < period; k++) steps[seasonalStart + k] = additive ? Math.Max(spread * 0.05, 1e-6) : 0.05;
 
         double Objective(double[] x)
         {
@@ -250,8 +274,8 @@ internal static class HoltWintersEstimation
             var seasonal = new double[period];
             for (int k = 0; k < period; k++)
             {
-                // A seasonal factor multiplies a level; zero or below has no meaning.
-                if (x[index + k] <= 0.0) return double.PositiveInfinity;
+                // A seasonal factor multiplies a level; zero or below has no meaning. An additive effect may be any size.
+                if (!additive && x[index + k] <= 0.0) return double.PositiveInfinity;
                 seasonal[k] = x[index + k];
             }
 
@@ -281,7 +305,11 @@ internal static class HoltWintersEstimation
             }
         }
 
-        var fit = new Fit { InitialLevel = level0, InitialTrend = useTrend ? trend0 : 0.0, InitialSeasonal = seasonal0 };
+        var fit = new Fit
+        {
+            InitialLevel = level0, InitialTrend = useTrend ? trend0 : 0.0, InitialSeasonal = seasonal0,
+            Additive = additive, Score = solutionScore,
+        };
         if (solution.Length == dimensions)
         {
             int position = 0;
@@ -320,22 +348,26 @@ internal static class HoltWintersEstimation
     /// </param>
     internal static Fit StateAfter(
         double[] history, double alpha, double beta, double gamma, bool useTrend, int period, double[] fittedSeasonal,
-        int horizon)
+        int horizon, bool additive = false)
     {
-        var (level0, trend0, seasonal0) = InitialState(history, useTrend, period);
+        var (level0, trend0, seasonal0) = InitialState(history, useTrend, period, additive);
         if (period > 0 && fittedSeasonal.Length == period)
         {
             seasonal0 = (double[])fittedSeasonal.Clone();
         }
 
-        var fit = new Fit { Alpha = alpha, Beta = beta, Gamma = gamma, InitialLevel = level0, InitialTrend = trend0, InitialSeasonal = seasonal0 };
+        var fit = new Fit
+        {
+            Alpha = alpha, Beta = beta, Gamma = gamma, InitialLevel = level0, InitialTrend = trend0,
+            InitialSeasonal = seasonal0, Additive = additive,
+        };
         int free = useTrend ? 2 : 1;
         if (history.Length > free)
         {
             double Objective(double[] x)
             {
                 double level = x[0], trend = useTrend ? x[1] : 0.0;
-                return Run(history, alpha, beta, gamma, ref level, ref trend, (double[])seasonal0.Clone(), useTrend, null, Math.Max(horizon, 1));
+                return Run(history, alpha, beta, gamma, ref level, ref trend, (double[])seasonal0.Clone(), useTrend, null, Math.Max(horizon, 1), additive);
             }
 
             double spread = Spread(history);
@@ -356,14 +388,16 @@ internal static class HoltWintersEstimation
     /// The forecast <paramref name="steps"/> ahead of a state reached after <paramref name="observed"/>
     /// observations: <c>(level + h * trend) * season</c>, the season being the one each step falls in.
     /// </summary>
-    internal static double[] Forecast(double level, double trend, double[] seasonal, int observed, int steps)
+    internal static double[] Forecast(
+        double level, double trend, double[] seasonal, int observed, int steps, bool additive = false)
     {
         var forecast = new double[Math.Max(steps, 0)];
         int period = seasonal.Length;
         for (int h = 1; h <= steps; h++)
         {
-            double season = period > 0 ? seasonal[(observed + h - 1) % period] : 1.0;
-            forecast[h - 1] = (level + h * trend) * season;
+            double basis = level + h * trend;
+            forecast[h - 1] = period <= 0 ? basis
+                : additive ? basis + seasonal[(observed + h - 1) % period] : basis * seasonal[(observed + h - 1) % period];
         }
 
         return forecast;
@@ -374,7 +408,7 @@ internal static class HoltWintersEstimation
         double level = fit.InitialLevel, trend = fit.InitialTrend;
         var seasonal = (double[])fit.InitialSeasonal.Clone();
         var fitted = new double[y.Length];
-        Run(y, fit.Alpha, fit.Beta, fit.Gamma, ref level, ref trend, seasonal, useTrend, fitted);
+        Run(y, fit.Alpha, fit.Beta, fit.Gamma, ref level, ref trend, seasonal, useTrend, fitted, 1, fit.Additive);
         fit.Level = level;
         fit.Trend = trend;
         fit.Seasonal = seasonal;

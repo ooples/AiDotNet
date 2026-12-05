@@ -188,6 +188,9 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     /// </summary>
     private int _trainingLength;
 
+    // Whether the fitted seasonal effect is added to the level (true) or multiplies it (false).
+    private bool _additiveSeasonal;
+
     /// <summary>
     /// Gets the typed options for this model, providing access to ExponentialSmoothing-specific settings.
     /// </summary>
@@ -253,22 +256,39 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        int steps = input.Rows;
-
-        // If predicting the same length as training data, return in-sample fitted values
-        if (_fittedValues.Length > 0 && steps == _fittedValues.Length)
-            return new Vector<T>(_fittedValues);
-
-        if (steps <= 0)
+        int rows = input.Rows;
+        if (rows <= 0)
         {
-            return new Vector<T>(Math.Max(steps, 0));
+            return new Vector<T>(Math.Max(rows, 0));
         }
 
-        // Otherwise, forecast forward from the trained state: (level + h * trend) * season, each step taking the
-        // factor of the season it falls in (the training series need not end on a season boundary).
+        // Without a time index to go by, as many rows as the training series had are the training series itself.
+        if (!HasTimeAxis && _fittedValues.Length > 0 && rows == _fittedValues.Length)
+        {
+            return new Vector<T>(_fittedValues);
+        }
+
+        // Each row asks about a time: its own time index when training was given one, otherwise the steps after
+        // training in order. A time inside training gets the one-step prediction made for it during the fit; a
+        // time past the end gets the forecast that many steps ahead of the trained state,
+        // (level + h * trend) combined with the effect of the season the step falls in.
+        int[] ahead = StepsAhead(input);
+        int furthest = 0;
+        foreach (int h in ahead) furthest = Math.Max(furthest, h);
         double[] state = ArimaEstimation.ToDoubles(new Vector<T>(new[] { _trainedLevel, EsOptions.UseTrend ? _trainedTrend : NumOps.Zero }));
-        return ArimaEstimation.ToVector<T>(HoltWintersEstimation.Forecast(
-            state[0], state[1], ArimaEstimation.ToDoubles(_trainedSeasonalFactors), _trainingLength, steps));
+        double[] forecast = HoltWintersEstimation.Forecast(
+            state[0], state[1], ArimaEstimation.ToDoubles(_trainedSeasonalFactors), _trainingLength, furthest, _additiveSeasonal);
+        double[] fitted = ArimaEstimation.ToDoubles(_fittedValues);
+        var values = new double[rows];
+        for (int i = 0; i < rows; i++)
+        {
+            int position = _trainingLength - 1 + ahead[i];
+            values[i] = ahead[i] >= 1 ? forecast[ahead[i] - 1]
+                : position >= 0 && position < fitted.Length ? fitted[position]
+                : double.NaN;
+        }
+
+        return ArimaEstimation.ToVector<T>(values);
     }
 
     /// <summary>
@@ -518,10 +538,44 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     {
         // The smoothing factors and the starting level, trend and seasonal factors are chosen together to
         // minimise the squared forecast error over the series.
-        var fit = HoltWintersEstimation.Estimate(
-            ArimaEstimation.ToDoubles(y), EsOptions.UseTrend, Math.Max(Options.SeasonalPeriod, 0),
+        double[] series = ArimaEstimation.ToDoubles(y);
+        int period = Math.Max(Options.SeasonalPeriod, 0);
+        HoltWintersEstimation.Fit FitWith(bool additive) => HoltWintersEstimation.Estimate(
+            series, EsOptions.UseTrend, period,
             EsOptions.GridSearchStep, EsOptions.InitialAlpha, EsOptions.InitialBeta, EsOptions.InitialGamma,
-            FitHorizon());
+            FitHorizon(), additive);
+
+        // A multiplicative season is a share of the level, which has no meaning on a series that reaches zero.
+        bool positive = series.Length > 0;
+        foreach (double value in series) positive &= value > 0.0;
+        HoltWintersEstimation.Fit fit;
+        switch (period > 0 ? EsOptions.Seasonality : AiDotNet.Enums.SeasonalComponent.Multiplicative)
+        {
+            case AiDotNet.Enums.SeasonalComponent.Additive:
+                fit = FitWith(true);
+                break;
+            case AiDotNet.Enums.SeasonalComponent.Multiplicative:
+                if (period > 0 && !positive)
+                {
+                    throw new InvalidOperationException(
+                        "A multiplicative seasonal effect needs a series that stays above zero; this one does not. " +
+                        "Use SeasonalComponent.Additive or SeasonalComponent.Auto.");
+                }
+
+                fit = FitWith(false);
+                break;
+            default:
+                fit = FitWith(true);
+                if (positive)
+                {
+                    var multiplicative = FitWith(false);
+                    if (multiplicative.Score < fit.Score) fit = multiplicative;
+                }
+
+                break;
+        }
+
+        _additiveSeasonal = fit.Additive;
 
         _alpha = NumOps.FromDouble(fit.Alpha);
         _beta = NumOps.FromDouble(fit.Beta);
@@ -616,8 +670,8 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
             ArimaEstimation.ToDoubles(history), factors[0], factors[1], factors[2], EsOptions.UseTrend,
             Math.Max(Options.SeasonalPeriod, 0),
             _initialValues.Length > 2 ? ArimaEstimation.ToDoubles(_initialValues.GetSubVector(2, _initialValues.Length - 2)) : Array.Empty<double>(),
-            FitHorizon());
+            FitHorizon(), _additiveSeasonal);
         return ArimaEstimation.ToVector<T>(
-            HoltWintersEstimation.Forecast(state.Level, state.Trend, state.Seasonal, history.Length, steps));
+            HoltWintersEstimation.Forecast(state.Level, state.Trend, state.Seasonal, history.Length, steps, _additiveSeasonal));
     }
 }
