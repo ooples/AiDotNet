@@ -62,7 +62,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
 [ResearchPaper("TimeBridge: Non-Stationarity Matters for Long-term Forecasting", "https://arxiv.org/abs/2410.04442")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.Adam, SearchedValues = [1e-3, 1e-4, 5e-4],
                 Provenance = RecipeProvenance.Searched,
                 Source = "Liu et al. 2024, Sec. 4: the Adam optimizer with a learning rate selected "

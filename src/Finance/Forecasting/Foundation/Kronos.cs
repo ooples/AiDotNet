@@ -63,7 +63,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
 [ResearchPaper("Kronos: A Foundation Model for the Language of Financial Markets", "https://arxiv.org/abs/2508.02739")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-4, ReferenceBatchSize = 256,
                 MinLearningRate = 0,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,

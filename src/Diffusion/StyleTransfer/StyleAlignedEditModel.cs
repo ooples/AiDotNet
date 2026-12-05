@@ -104,9 +104,14 @@ public partial class StyleAlignedEditModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "StyleAligned-Edit", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "StyleAligned-Edit",
+            Version = "1.0",
             Description = "Consistent multi-image editing via shared self-attention alignment",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "shared-attention-style-editing");
         m.SetProperty("base_model", "Stable Diffusion XL");
         m.SetProperty("text_encoder", "CLIP ViT-L/14 + OpenCLIP ViT-bigG/14");

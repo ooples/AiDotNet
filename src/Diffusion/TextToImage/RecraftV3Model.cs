@@ -89,7 +89,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 [ModelTask(ModelTask.TextToImage)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Recraft V3", "https://www.recraft.ai/blog/recraft-v3")]
+[ResearchPaper("Recraft V3", "https://www.recraft.ai/blog/recraft-v3")]
 public partial class RecraftV3Model<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />

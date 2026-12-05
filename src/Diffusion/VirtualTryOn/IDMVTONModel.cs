@@ -105,9 +105,14 @@ public partial class IDMVTONModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "IDM-VTON", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "IDM-VTON",
+            Version = "1.0",
             Description = "Dual U-Net virtual try-on with IP-Adapter garment encoding",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "dual-unet-virtual-tryon");
         m.SetProperty("base_model", "Stable Diffusion 1.5");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");

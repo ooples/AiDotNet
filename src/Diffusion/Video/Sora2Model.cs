@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.Video;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Sora 2", "https://openai.com/sora")]
+[ResearchPaper("Sora 2", "https://openai.com/sora")]
 public partial class Sora2Model<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />

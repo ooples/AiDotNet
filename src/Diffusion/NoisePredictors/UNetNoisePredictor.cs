@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Denoising Diffusion Probabilistic Models", "https://arxiv.org/abs/2006.11239")]
+[ResearchPaper("Denoising Diffusion Probabilistic Models", "https://arxiv.org/abs/2006.11239")]
 public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 {
 
@@ -583,40 +583,40 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         try
         {
 
-        // Compute timestep embedding (already cached per-timestep in the base class).
-        var timeEmbed = GetTimestepEmbedding(timestep);
-        timeEmbed = ProjectTimeEmbedding(timeEmbed);
-        if (addedTimeEmbedding is not null)
-            timeEmbed = AddToTimeEmbedding(timeEmbed, addedTimeEmbedding);
+            // Compute timestep embedding (already cached per-timestep in the base class).
+            var timeEmbed = GetTimestepEmbedding(timestep);
+            timeEmbed = ProjectTimeEmbedding(timeEmbed);
+            if (addedTimeEmbedding is not null)
+                timeEmbed = AddToTimeEmbedding(timeEmbed, addedTimeEmbedding);
 
-        Tensor<T> output;
-        // #1650/#638 speedup: when enabled and the active engine is a capture-capable CUDA
-        // DirectGpuTensorEngine, run the forward through the resident inference graph — it runs
-        // ForwardUNet on its own STABLE input copies (capture-address-stable across steps), captures
-        // the kernel stream once, then replays via cuGraphLaunch. Any non-capturable op disables it
-        // and falls back to eager, so correctness is never affected.
-        var captureEngine = DiffusionCudaGraphEnabled
-            ? AiDotNet.Tensors.Engines.AiDotNetEngine.Current as AiDotNet.Tensors.Engines.DirectGpuTensorEngine
-            : null;
-        if (captureEngine is not null && captureEngine.SupportsInferenceGraphCapture)
-        {
-            _residentGraph ??= new AiDotNet.Tensors.Engines.Gpu.ResidentInferenceGraph(captureEngine);
-            var capInputs = conditioning is not null
-                ? new[] { noisySample, timeEmbed, conditioning }
-                : new[] { noisySample, timeEmbed };
-            output = _residentGraph.Forward(capInputs, fwd =>
-                ForwardUNet(fwd[0], fwd[1], conditioning is not null ? fwd[2] : null));
-        }
-        else
-        {
-            // Compiled fast path — only when TensorCodecOptions.EnableCompilation is on.
-            // First call traces the eager ForwardUNet and compiles the plan; subsequent
-            // calls at the same shape replay the compiled plan.
-            output = PredictCompiledForward(noisySample, timeEmbed, conditioning);
-        }
+            Tensor<T> output;
+            // #1650/#638 speedup: when enabled and the active engine is a capture-capable CUDA
+            // DirectGpuTensorEngine, run the forward through the resident inference graph — it runs
+            // ForwardUNet on its own STABLE input copies (capture-address-stable across steps), captures
+            // the kernel stream once, then replays via cuGraphLaunch. Any non-capturable op disables it
+            // and falls back to eager, so correctness is never affected.
+            var captureEngine = DiffusionCudaGraphEnabled
+                ? AiDotNet.Tensors.Engines.AiDotNetEngine.Current as AiDotNet.Tensors.Engines.DirectGpuTensorEngine
+                : null;
+            if (captureEngine is not null && captureEngine.SupportsInferenceGraphCapture)
+            {
+                _residentGraph ??= new AiDotNet.Tensors.Engines.Gpu.ResidentInferenceGraph(captureEngine);
+                var capInputs = conditioning is not null
+                    ? new[] { noisySample, timeEmbed, conditioning }
+                    : new[] { noisySample, timeEmbed };
+                output = _residentGraph.Forward(capInputs, fwd =>
+                    ForwardUNet(fwd[0], fwd[1], conditioning is not null ? fwd[2] : null));
+            }
+            else
+            {
+                // Compiled fast path — only when TensorCodecOptions.EnableCompilation is on.
+                // First call traces the eager ForwardUNet and compiles the plan; subsequent
+                // calls at the same shape replay the compiled plan.
+                output = PredictCompiledForward(noisySample, timeEmbed, conditioning);
+            }
 
-        _lastOutput = output;
-        return streaming is null ? output : streaming.Complete(output);
+            _lastOutput = output;
+            return streaming is null ? output : streaming.Complete(output);
 
         }
         finally

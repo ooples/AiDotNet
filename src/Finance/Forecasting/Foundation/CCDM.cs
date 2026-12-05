@@ -66,7 +66,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
 [ResearchPaper("Channel-aware Contrastive Conditional Diffusion for Multivariate Probabilistic Time Series Forecasting", "https://arxiv.org/abs/2410.02168")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, WeightDecay = 1e-6, ReferenceBatchSize = 64,
                 Source = "Li, Chen and Xiong 2024 reference implementation (github.com/LSY-Cython/CCDM): "
                         + "optim.Adam(lr=init_lr, weight_decay=1e-6) with init_lr = 1e-3 and a training "

@@ -143,7 +143,10 @@ public partial class LuminaT2XModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001, BetaEnd = 1.0, BetaSchedule = BetaSchedule.Linear
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 1.0,
+                BetaSchedule = BetaSchedule.Linear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
             architecture)
@@ -225,9 +228,11 @@ public partial class LuminaT2XModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "Lumina-T2X", Version = "1.0",
+            Name = "Lumina-T2X",
+            Version = "1.0",
             Description = "Unified text-to-any framework with Flag-DiT for multi-modality generation",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "flag-dit-unified-multimodal");
         m.SetProperty("base_model", "Lumina-T2X");

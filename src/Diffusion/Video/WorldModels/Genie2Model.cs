@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.Video.WorldModels;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Genie 2: A Large-Scale Foundation World Model", "https://deepmind.google/discover/blog/genie-2-a-large-scale-foundation-world-model/")]
+[ResearchPaper("Genie 2: A Large-Scale Foundation World Model", "https://deepmind.google/discover/blog/genie-2-a-large-scale-foundation-world-model/")]
 public partial class Genie2Model<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />
