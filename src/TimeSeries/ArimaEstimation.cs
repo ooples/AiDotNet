@@ -734,13 +734,25 @@ internal static class ArimaEstimation
     /// BIC of an autoregression of order <paramref name="arOrder"/> on what each leaves.
     /// </summary>
     /// <param name="period">The seasonal period; below 2 for none.</param>
-    internal static (double Level, double Slope, double[] Seasonal) ChooseBaseline(
-        double[] series, AiDotNet.Enums.AutoRegressiveTrend trend, int period, int arOrder)
+    /// <param name="regressors">
+    /// Further columns the series is regressed on together with the baseline (intervention indicators, exogenous
+    /// inputs), each as long as the series; their coefficients are returned in the same order.
+    /// </param>
+    internal static (double Level, double Slope, double[] Seasonal, double[] Coefficients) ChooseBaseline(
+        double[] series, AiDotNet.Enums.AutoRegressiveTrend trend, int period, int arOrder, double[][]? regressors = null)
     {
         int n = series.Length;
-        if (trend == AiDotNet.Enums.AutoRegressiveTrend.None || n == 0)
+        regressors ??= Array.Empty<double[]>();
+        if (n == 0)
         {
-            return (0.0, 0.0, Array.Empty<double>());
+            return (0.0, 0.0, Array.Empty<double>(), new double[regressors.Length]);
+        }
+
+        if (trend == AiDotNet.Enums.AutoRegressiveTrend.None)
+        {
+            // No level or trend, but the regressors still explain what they explain.
+            double[] only = regressors.Length == 0 ? Array.Empty<double>() : LeastSquares(regressors, series);
+            return (0.0, 0.0, Array.Empty<double>(), only);
         }
 
         arOrder = Math.Max(1, arOrder);
@@ -754,14 +766,15 @@ internal static class ArimaEstimation
             _ => n >= 10 + arOrder ? new[] { false, true } : new[] { false },
         };
 
-        (double Level, double Slope, double[] Seasonal) best = (Mean(series), 0.0, Array.Empty<double>());
+        (double Level, double Slope, double[] Seasonal, double[] Coefficients) best =
+            (Mean(series), 0.0, Array.Empty<double>(), new double[regressors.Length]);
         double bestScore = double.PositiveInfinity;
         foreach (bool seasonal in seasonalPossible ? new[] { false, true } : new[] { false })
         {
             foreach (bool linear in trends)
             {
-                var candidate = FitBaseline(series, linear, seasonal ? period : 0);
-                double score = BaselineBic(series, candidate.Level, candidate.Slope, candidate.Seasonal, arOrder);
+                var candidate = FitBaseline(series, linear, seasonal ? period : 0, regressors);
+                double score = BaselineBic(series, candidate.Level, candidate.Slope, candidate.Seasonal, arOrder, regressors, candidate.Coefficients);
                 if (score < bestScore)
                 {
                     bestScore = score;
@@ -786,12 +799,13 @@ internal static class ArimaEstimation
     }
 
     // Least squares of the series on a constant, optionally time, optionally one dummy per phase after the first.
-    private static (double Level, double Slope, double[] Seasonal) FitBaseline(double[] series, bool trend, int period)
+    private static (double Level, double Slope, double[] Seasonal, double[] Coefficients) FitBaseline(
+        double[] series, bool trend, int period, double[][] regressors)
     {
         int n = series.Length;
-        if (!trend && period == 0)
+        if (!trend && period == 0 && regressors.Length == 0)
         {
-            return (Mean(series), 0.0, Array.Empty<double>());
+            return (Mean(series), 0.0, Array.Empty<double>(), Array.Empty<double>());
         }
 
         var columns = new List<double[]>();
@@ -812,20 +826,31 @@ internal static class ArimaEstimation
             columns.Add(dummy);
         }
 
+        int firstRegressor = columns.Count;
+        columns.AddRange(regressors);
+
         double[] beta = LeastSquares(columns.ToArray(), series);
         double slope = trend ? beta[1] : 0.0;
         var seasonal = new double[period];
         int firstDummy = trend ? 2 : 1;
         for (int phase = 1; phase < period; phase++) seasonal[phase] = beta[firstDummy + phase - 1];
-        return (beta[0], slope, seasonal);
+        var coefficients = new double[regressors.Length];
+        Array.Copy(beta, firstRegressor, coefficients, 0, regressors.Length);
+        return (beta[0], slope, seasonal, coefficients);
     }
 
     // BIC of the autoregression fitted on the series less this baseline, on the rows every candidate shares.
-    private static double BaselineBic(double[] series, double level, double slope, double[] seasonal, int arOrder)
+    private static double BaselineBic(
+        double[] series, double level, double slope, double[] seasonal, int arOrder, double[][] regressors, double[] coefficients)
     {
         int n = series.Length;
         var deviations = new double[n];
-        for (int t = 0; t < n; t++) deviations[t] = series[t] - BaselineAt(level, slope, seasonal, t);
+        for (int t = 0; t < n; t++)
+        {
+            double explained = BaselineAt(level, slope, seasonal, t);
+            for (int k = 0; k < regressors.Length; k++) explained += coefficients[k] * regressors[k][t];
+            deviations[t] = series[t] - explained;
+        }
 
         int rows = n - arOrder;
         if (rows <= 0)

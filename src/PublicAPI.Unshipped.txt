@@ -27145,3 +27145,6 @@ AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.get -> AiDotN
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.set -> void
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.get -> AiDotNet.Enums.AutoRegressiveTrend
 override AiDotNet.TimeSeries.GARCHModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.InterventionAnalysisModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.Models.Options.InterventionAnalysisOptions<T, TInput, TOutput>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>?
+*REMOVED*AiDotNet.Models.Options.InterventionAnalysisOptions<T, TInput, TOutput>.Optimizer.set -> void

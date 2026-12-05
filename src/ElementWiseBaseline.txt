@@ -2353,7 +2353,6 @@
 1	ADNELEM001|AiDotNet.TimeSeries.InformerNetwork<T>.Distil(AiDotNet.TimeSeries.InformerNetwork<T>.DistilLayer, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, bool)
 1	ADNELEM001|AiDotNet.TimeSeries.InformerNetwork<T>.LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource)
 2	ADNELEM001|AiDotNet.TimeSeries.InformerNetwork<T>.Positions(int)
-3	ADNELEM001|AiDotNet.TimeSeries.InterventionAnalysisModel<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>)
 6	ADNELEM001|AiDotNet.TimeSeries.MAModel<T>.CalculateNegativeLogLikelihood(AiDotNet.Tensors.LinearAlgebra.Vector<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>)
 6	ADNELEM001|AiDotNet.TimeSeries.MAModel<T>.CalculateRecentErrors(AiDotNet.Tensors.LinearAlgebra.Vector<T>)
 6	ADNELEM001|AiDotNet.TimeSeries.MAModel<T>.EstimateNoiseVariance(AiDotNet.Tensors.LinearAlgebra.Vector<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>)

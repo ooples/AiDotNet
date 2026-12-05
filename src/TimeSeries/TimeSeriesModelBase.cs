@@ -571,19 +571,40 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     private double _baselineSlope;
     private double[] _baselineSeasonal = Array.Empty<double>();
 
+    // The coefficients of the regressors fitted together with the baseline, in the order they were given.
+    private double[] _baselineCoefficients = Array.Empty<double>();
+
+    /// <summary>The coefficients of the regressors last fitted together with the baseline.</summary>
+    private protected double[] BaselineRegressorCoefficients => _baselineCoefficients;
+
     /// <summary>
     /// Fits the deterministic baseline <see cref="TimeSeriesRegressionOptions{T}.Trend"/> asks for (a level, a
     /// linear trend, and seasonal levels when the series has a period) and returns the series less that baseline:
     /// the stationary part a model of movement around a level is fitted to.
     /// </summary>
     /// <param name="arOrder">The autoregressive order the candidates are compared with.</param>
-    private protected double[] FitBaselineAndRemove(double[] series, int arOrder)
+    /// <param name="regressors">
+    /// Columns the series is regressed on together with the baseline, each as long as the series. Their fitted
+    /// effect is removed from the returned series too, and their coefficients are kept in
+    /// <see cref="BaselineRegressorCoefficients"/>.
+    /// </param>
+    private protected double[] FitBaselineAndRemove(double[] series, int arOrder, double[][]? regressors = null)
     {
         int period = Options.SeasonalPeriod >= 2
             ? Options.SeasonalPeriod
             : Options.Trend == AiDotNet.Enums.AutoRegressiveTrend.Auto ? ArimaEstimation.DetectSeasonalPeriod(series) : 0;
-        (_baselineLevel, _baselineSlope, _baselineSeasonal) = ArimaEstimation.ChooseBaseline(series, Options.Trend, period, arOrder);
-        return WithoutBaseline(series);
+        (_baselineLevel, _baselineSlope, _baselineSeasonal, _baselineCoefficients) =
+            ArimaEstimation.ChooseBaseline(series, Options.Trend, period, arOrder, regressors);
+        double[] deviations = WithoutBaseline(series);
+        if (regressors is not null)
+        {
+            for (int k = 0; k < regressors.Length; k++)
+            {
+                for (int t = 0; t < deviations.Length; t++) deviations[t] -= _baselineCoefficients[k] * regressors[k][t];
+            }
+        }
+
+        return deviations;
     }
 
     /// <summary>The fitted baseline at a time counted from the first training observation.</summary>
@@ -2495,6 +2516,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         _baselineLevel = 0.0;
         _baselineSlope = 0.0;
         _baselineSeasonal = Array.Empty<double>();
+        _baselineCoefficients = Array.Empty<double>();
 
         // Clear evaluation metrics
         LastEvaluationMetrics.Clear();

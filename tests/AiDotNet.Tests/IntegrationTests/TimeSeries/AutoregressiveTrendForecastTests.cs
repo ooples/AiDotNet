@@ -373,4 +373,39 @@ public class AutoregressiveTrendForecastTests
         var forecast = model.Forecast(history, 1);
         Assert.False(double.IsNaN(forecast[0]));
     }
+
+    // A level of 20 that steps up by 6 from time 60 on, with small deterministic wobble.
+    private static double[] SteppedSeries(int length)
+    {
+        var series = new double[length];
+        for (int t = 0; t < length; t++)
+        {
+            series[t] = 20.0 + (t >= 60 ? 6.0 : 0.0) + 0.3 * Math.Sin(t * 1.7) + 0.2 * Math.Cos(t * 0.9);
+        }
+
+        return series;
+    }
+
+    [Fact]
+    public void InterventionAnalysis_RecoversTheStepAndForecastsFromTheNewLevel()
+    {
+        var (x, y) = Indexed(SteppedSeries(100));
+        var model = new InterventionAnalysisModel<double>(new InterventionAnalysisOptions<double, Matrix<double>, Vector<double>>
+        {
+            Interventions = { new AiDotNet.Models.InterventionInfo { StartIndex = 60, Duration = 0 } },
+        });
+        model.Train(x, y);
+
+        double effect = model.GetInterventionEffects().Values.Single();
+        Assert.InRange(effect, 5.5, 6.5);
+
+        // The forecast stays at the level after the step, not at the average of the two levels.
+        var forecast = model.Forecast(y, 10);
+        Assert.All(forecast.ToArray(), value => Assert.InRange(value, 25.0, 27.0));
+
+        // A row asking for a time past training gets that time's forecast, not a training value.
+        var ahead = new Matrix<double>(1, 1);
+        ahead[0, 0] = 105;
+        Assert.InRange(model.Predict(ahead)[0], 25.0, 27.0);
+    }
 }
