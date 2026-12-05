@@ -198,6 +198,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
             {
                 MaxDepth = _options.MaxDepth,
                 MinSamplesSplit = _options.MinSamplesSplit,
+                MinSamplesLeaf = _options.MinSamplesLeaf,
                 MaxFeatures = _options.MaxFeatures,
                 SplitCriterion = _options.SplitCriterion,
                 Seed = Random.Next()

@@ -30,6 +30,22 @@ namespace AiDotNet.Models.Options;
 public class GradientBoostingRegressionOptions : DecisionTreeOptions
 {
     /// <summary>
+    /// Initializes the options with scikit-learn's <c>GradientBoostingRegressor</c> defaults.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Boosting relies on many shallow trees, so <see cref="DecisionTreeOptions.MaxDepth"/> defaults to 3
+    /// (scikit-learn's <c>max_depth=3</c>) here instead of the single-tree default of 10. Depth-10 trees fit
+    /// each round's residuals almost exactly, and on the Diabetes benchmark that dropped held-out R² from
+    /// scikit-learn's 0.45 to 0.28 (issue #2758).
+    /// </para>
+    /// </remarks>
+    public GradientBoostingRegressionOptions()
+    {
+        MaxDepth = 3;
+    }
+
+    /// <summary>
     /// Gets or sets the number of trees (estimators) in the ensemble.
     /// </summary>
     /// <value>The number of trees, defaulting to 100.</value>
