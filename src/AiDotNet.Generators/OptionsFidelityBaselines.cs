@@ -323,7 +323,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.ARIMAOptions<T>.LearningRate",
             "AiDotNet.Models.Options.ARIMAOptions<T>.MaxIterations",
             "AiDotNet.Models.Options.ARIMAOptions<T>.Tolerance",
-            "AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions<T>.UseAutomaticPriors",
             "AiDotNet.Models.Options.CSDIOptions<T>.SideInfoDim",
             "AiDotNet.Models.Options.CSDIOptions<T>.UseSideInfo",
             "AiDotNet.Models.Options.ClassifierOptions<T>.DecisionThreshold",

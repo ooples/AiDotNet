@@ -508,4 +508,49 @@ public class AutoregressiveTrendForecastTests
         var copied = copy.Predict(x);
         for (int t = 0; t < n; t++) Assert.Equal(original[t], copied[t]);
     }
+
+    [Fact]
+    public void BayesianStructural_ForecastsTrendSeasonAndRegressor()
+    {
+        // A line, a four-step season and twice a regressor that is not a function of time. The rows carry the
+        // time index and the regressor, and the rows past the training length are the ones to forecast.
+        const int train = 120, total = 132;
+        double[] season = { 1.5, -0.5, -2.0, 1.0 };
+        static double Regressor(int t) => Math.Sin(t * 0.83) + (t % 5 == 0 ? 1.0 : 0.0);
+        double At(int t) => 3.0 + 0.2 * t + season[t % 4] + 2.0 * Regressor(t);
+
+        var x = new Matrix<double>(train, 2);
+        var y = new Vector<double>(train);
+        for (int t = 0; t < train; t++)
+        {
+            x[t, 0] = t;
+            x[t, 1] = Regressor(t);
+            y[t] = At(t);
+        }
+
+        var model = new BayesianStructuralTimeSeriesModel<double>(new BayesianStructuralTimeSeriesOptions<double>
+        {
+            SeasonalPeriods = new List<int> { 4 }, IncludeRegression = true, RidgeParameter = 0.0,
+        });
+        model.Train(x, y);
+
+        var future = new Matrix<double>(total - train, 2);
+        for (int t = train; t < total; t++)
+        {
+            future[t - train, 0] = t;
+            future[t - train, 1] = Regressor(t);
+        }
+
+        var predicted = model.Predict(future);
+        for (int t = train; t < total; t++) Assert.InRange(predicted[t - train], At(t) - 0.2, At(t) + 0.2);
+
+        // Forecasting from the history takes the regressors of the future times, and agrees with Predict.
+        var regressors = new Matrix<double>(total - train, 1);
+        for (int t = train; t < total; t++) regressors[t - train, 0] = Regressor(t);
+        var forecast = model.Forecast(y, total - train, regressors);
+        for (int h = 0; h < total - train; h++) Assert.Equal(predicted[h], forecast[h], 8);
+
+        // A history of the series alone does not say what the regressor will be.
+        Assert.Throws<ArgumentException>(() => model.Forecast(y, 3));
+    }
 }

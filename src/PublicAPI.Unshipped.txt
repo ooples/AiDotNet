@@ -27167,3 +27167,6 @@ AiDotNet.Models.Options.TBATSModelOptions<T>.BoxCoxLambda.get -> double
 override AiDotNet.TimeSeries.NeuralNetworkARIMAModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.TrainingEpochs.set -> void
 AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.TrainingEpochs.get -> int
+*REMOVED*AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions<T>.RegressionDecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
+*REMOVED*AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions<T>.RegressionDecompositionType.set -> void
+override AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

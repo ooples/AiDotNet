@@ -2314,8 +2314,6 @@
 1	ADNELEM001|AiDotNet.TimeSeries.AutoformerModel<T>.DeserializeCore(System.IO.BinaryReader)
 1	ADNELEM001|AiDotNet.TimeSeries.AutoformerModel<T>.SerializeCore(System.IO.BinaryWriter)
 2	ADNELEM001|AiDotNet.TimeSeries.AutoformerNetwork<T>.Decompose(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
-1	ADNELEM001|AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<T>.RunKalmanFilterAndSmoother(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>)
-5	ADNELEM001|AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<T>.TrainCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>)
 1	ADNELEM001|AiDotNet.TimeSeries.ChronosFoundationModel<T>.DeserializeCore(System.IO.BinaryReader)
 1	ADNELEM001|AiDotNet.TimeSeries.ChronosFoundationModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>, int)
 1	ADNELEM001|AiDotNet.TimeSeries.ChronosFoundationModel<T>.ForecastWithQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>, double[], int)
