@@ -636,6 +636,9 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <summary>Whether the training rows were labelled with an evenly spaced time index in their first column.</summary>
     private protected bool HasTimeAxis => _timeAxisKnown;
 
+    /// <summary>The time index a position (counted from the first training observation) is labelled with.</summary>
+    private protected double TimeAxisValueAt(int position) => _timeAxisStart + _timeAxisStep * position;
+
     /// <summary>
     /// How many steps past the end of training each row of <paramref name="input"/> asks about: 1 is the first
     /// step after the last training observation, 0 and below are times inside training (0 the last observation).

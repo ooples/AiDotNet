@@ -416,7 +416,7 @@ internal static class HoltWintersEstimation
     }
 
     // Nelder-Mead from `start` with the given first steps, restarted until a restart no longer improves.
-    private static double[] Minimize(Func<double[], double> objective, double[] start, double[] steps)
+    internal static double[] Minimize(Func<double[], double> objective, double[] start, double[] steps)
     {
         double[] best = start;
         double bestValue = objective(start);

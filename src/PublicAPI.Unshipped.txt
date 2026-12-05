@@ -27148,3 +27148,6 @@ override AiDotNet.TimeSeries.GARCHModel<T>.Forecast(AiDotNet.Tensors.LinearAlgeb
 override AiDotNet.TimeSeries.InterventionAnalysisModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 *REMOVED*AiDotNet.Models.Options.InterventionAnalysisOptions<T, TInput, TOutput>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>?
 *REMOVED*AiDotNet.Models.Options.InterventionAnalysisOptions<T, TInput, TOutput>.Optimizer.set -> void
+*REMOVED*AiDotNet.Models.Options.TransferFunctionOptions<T, TInput, TOutput>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>?
+*REMOVED*AiDotNet.Models.Options.TransferFunctionOptions<T, TInput, TOutput>.Optimizer.set -> void
+override AiDotNet.TimeSeries.TransferFunctionModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

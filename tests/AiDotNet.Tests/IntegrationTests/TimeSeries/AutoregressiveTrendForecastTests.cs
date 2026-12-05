@@ -408,4 +408,38 @@ public class AutoregressiveTrendForecastTests
         ahead[0, 0] = 105;
         Assert.InRange(model.Predict(ahead)[0], 25.0, 27.0);
     }
+
+    [Fact]
+    public void TransferFunction_FollowsItsInputPastTheEndOfTraining()
+    {
+        // The output is 5 + 2 x[t] + x[t - 1] for an input that is not a time index, so the rows are taken in
+        // order from the start of training and the rows past the training length are the ones to forecast.
+        const int train = 100, total = 110;
+        var input = new double[total];
+        var output = new double[total];
+        for (int t = 0; t < total; t++) input[t] = Math.Sin(t * 0.37) + 0.5 * Math.Cos(t * 1.3) + (t % 7 == 0 ? 1.0 : 0.0);
+        for (int t = 0; t < total; t++) output[t] = 5.0 + 2.0 * input[t] + input[Math.Max(t - 1, 0)];
+
+        var x = new Matrix<double>(train, 1);
+        var y = new Vector<double>(train);
+        for (int t = 0; t < train; t++)
+        {
+            x[t, 0] = input[t];
+            y[t] = output[t];
+        }
+
+        var model = new TransferFunctionModel<double>(new TransferFunctionOptions<double, Matrix<double>, Vector<double>>
+        {
+            InputLagOrder = 2, OutputLagOrder = 0,
+        });
+        model.Train(x, y);
+
+        var all = new Matrix<double>(total, 1);
+        for (int t = 0; t < total; t++) all[t, 0] = input[t];
+        var predicted = model.Predict(all);
+        for (int t = train; t < total; t++) Assert.Equal(output[t], predicted[t], 6);
+
+        // The input is not a time index, so a history of the output alone cannot say what the input will be.
+        Assert.Throws<InvalidOperationException>(() => model.Forecast(y, 5));
+    }
 }
