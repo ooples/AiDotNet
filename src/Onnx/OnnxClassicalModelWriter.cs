@@ -379,11 +379,11 @@ internal static class OnnxClassicalModelWriter
     /// A sum of regression trees plus a base value, shaped <c>[batch, 1]</c>, as one
     /// <c>ai.onnx.ml.TreeEnsembleRegressor</c>.
     /// </summary>
-    internal static string TreeEnsemble(OnnxGraphBuilder builder, string input, int features, OnnxTreeEnsemble trees, float baseValue)
+    internal static string TreeEnsemble(OnnxGraphBuilder builder, string input, int features, OnnxTreeEnsemble trees, double baseValue)
     {
         if (trees.TreeCount == 0)
         {
-            return Constant(builder, input, features, baseValue);
+            return Constant(builder, input, features, (float)baseValue);
         }
 
         builder.RequireOpset(MlDomain, MlOpsetVersion);
@@ -393,7 +393,7 @@ internal static class OnnxClassicalModelWriter
         node.Attribute.Add(new AttributeProto { Name = "n_targets", Type = AttributeProto.Types.AttributeType.Int, I = 1 });
         node.Attribute.Add(Text("aggregate_function", "SUM"));
         node.Attribute.Add(Text("post_transform", "NONE"));
-        node.Attribute.Add(Floats("base_values", new[] { baseValue }));
+        node.Attribute.Add(Floats("base_values", new[] { (float)baseValue }));
         node.Attribute.Add(Ints("nodes_treeids", trees.NodeTreeIds));
         node.Attribute.Add(Ints("nodes_nodeids", trees.NodeIds));
         node.Attribute.Add(Ints("nodes_featureids", trees.NodeFeatureIds));
@@ -407,6 +407,7 @@ internal static class OnnxClassicalModelWriter
         node.Attribute.Add(Ints("target_nodeids", trees.TargetNodeIds));
         node.Attribute.Add(Ints("target_ids", new long[trees.TargetNodeIds.Count]));
         node.Attribute.Add(Floats("target_weights", trees.TargetWeights));
+        builder.TreeEnsembles[output] = new OnnxTreeEnsembleValues(trees, baseValue);
         return output;
     }
 
@@ -444,6 +445,15 @@ internal sealed class OnnxTreeEnsemble
     internal List<long> TargetNodeIds { get; } = new();
     internal List<float> TargetWeights { get; } = new();
 
+    /// <summary>
+    /// Each node's split value as the tree holds it, beside the float32 in <see cref="NodeValues"/>. A format whose
+    /// trees compare doubles (Core ML) is written from these.
+    /// </summary>
+    internal List<double> NodeSplitValues { get; } = new();
+
+    /// <summary>Each leaf's contribution in double precision, beside the float32 in <see cref="TargetWeights"/>.</summary>
+    internal List<double> TargetValues { get; } = new();
+
     /// <summary>Gets the number of trees added.</summary>
     internal int TreeCount { get; private set; }
 
@@ -471,19 +481,24 @@ internal sealed class OnnxTreeEnsemble
             {
                 NodeFeatureIds.Add(0);
                 NodeValues.Add(0f);
+                NodeSplitValues.Add(0.0);
                 NodeTrueIds.Add(0);
                 NodeFalseIds.Add(0);
                 TargetTreeIds.Add(tree);
                 TargetNodeIds.Add(id);
                 // A missing node predicts zero, as the tree walk does when it runs off the tree.
-                TargetWeights.Add(node is null ? 0f : (float)(ops.ToDouble(node.Prediction) * weight));
+                double value = node is null ? 0.0 : ops.ToDouble(node.Prediction) * weight;
+                TargetWeights.Add((float)value);
+                TargetValues.Add(value);
                 continue;
             }
 
             int left = nextId++;
             int right = nextId++;
             NodeFeatureIds.Add(node.FeatureIndex);
-            NodeValues.Add(ThresholdAtOrAbove(ops.ToDouble(node.SplitValue)));
+            double split = ops.ToDouble(node.SplitValue);
+            NodeValues.Add(ThresholdAtOrAbove(split));
+            NodeSplitValues.Add(split);
             NodeTrueIds.Add(left);
             NodeFalseIds.Add(right);
             pending.Push((node.Right, right));
@@ -509,4 +524,21 @@ internal sealed class OnnxTreeEnsemble
         bits += rounded > 0f ? 1 : -1;
         return BitConverter.ToSingle(BitConverter.GetBytes(bits), 0);
     }
+}
+
+/// <summary>
+/// A tree ensemble written into a graph, with the values float32 cannot hold: the ONNX operator carries float32
+/// split values and leaf values, and the trees themselves are double.
+/// </summary>
+internal sealed class OnnxTreeEnsembleValues
+{
+    internal OnnxTreeEnsembleValues(OnnxTreeEnsemble trees, double baseValue)
+    {
+        Trees = trees;
+        BaseValue = baseValue;
+    }
+
+    internal OnnxTreeEnsemble Trees { get; }
+
+    internal double BaseValue { get; }
 }

@@ -328,7 +328,7 @@ public class ClassicalModelOnnxExportTests
         Assert.Contains("training mode", error.Message);
     }
 
-    private static IFullModel<double, Matrix<double>, Vector<double>> Create(string name)
+    internal static IFullModel<double, Matrix<double>, Vector<double>> Create(string name)
     {
         switch (name)
         {
@@ -391,7 +391,7 @@ public class ClassicalModelOnnxExportTests
 
     // A smooth nonlinear signal on four features. Every value is a float32, the exported graph's element type, so
     // the comparison measures the graph and not the rounding of its inputs.
-    private static (Matrix<double> X, Vector<double> Y) Data(int samples, int seed)
+    internal static (Matrix<double> X, Vector<double> Y) Data(int samples, int seed)
     {
         var random = RandomHelper.CreateSeededRandom(seed);
         var x = new Matrix<double>(samples, Features);
@@ -405,7 +405,7 @@ public class ClassicalModelOnnxExportTests
         return (x, y);
     }
 
-    private static Matrix<double> Columns(Matrix<double> source, int[] columns)
+    internal static Matrix<double> Columns(Matrix<double> source, int[] columns)
     {
         var result = new Matrix<double>(source.Rows, columns.Length);
         for (int i = 0; i < source.Rows; i++)

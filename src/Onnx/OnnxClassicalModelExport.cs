@@ -22,6 +22,17 @@ internal static class OnnxClassicalModelExport
 
     internal static byte[] ToBytes(IOnnxExportableModel model, OnnxExportOptions? options, IReadOnlyList<int>? selectedFeatures)
     {
+        using var stream = new MemoryStream();
+        Build(model, options, selectedFeatures).WriteTo(stream);
+        return stream.ToArray();
+    }
+
+    /// <summary>
+    /// Builds the graph <see cref="ToBytes"/> writes and returns its builder, which also holds what the ONNX form
+    /// rounds (a tree ensemble's double split and leaf values) for an exporter to another format.
+    /// </summary>
+    internal static OnnxGraphBuilder Build(IOnnxExportableModel model, OnnxExportOptions? options, IReadOnlyList<int>? selectedFeatures)
+    {
         if (model is null) throw new ArgumentNullException(nameof(model));
         options ??= new OnnxExportOptions();
         int features = model.OnnxInputFeatureCount;
@@ -69,10 +80,7 @@ internal static class OnnxClassicalModelExport
         var outputName = options.OutputNames?.Count > 0 ? options.OutputNames[0] : "output";
         builder.AddOp("Identity", new[] { prediction }, new[] { outputName });
         builder.AddFloatOutput(outputName, new[] { -1, 1 });
-
-        using var stream = new MemoryStream();
-        builder.WriteTo(stream);
-        return stream.ToArray();
+        return builder;
     }
 
     /// <summary>

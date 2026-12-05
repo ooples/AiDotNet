@@ -24,6 +24,11 @@ public sealed class OnnxGraphBuilder
     // Operator sets beyond the default domain, in the order they were first required.
     private readonly List<KeyValuePair<string, long>> _extraOpsets = new();
 
+    /// <summary>
+    /// The tree ensembles written into this graph, by the name of the tensor each one produces, in double precision.
+    /// </summary>
+    internal Dictionary<string, OnnxTreeEnsembleValues> TreeEnsembles { get; } = new(StringComparer.Ordinal);
+
     public OnnxGraphBuilder(OnnxExportOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));

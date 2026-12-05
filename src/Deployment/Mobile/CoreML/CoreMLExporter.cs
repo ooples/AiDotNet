@@ -35,15 +35,26 @@ public class CoreMLExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput, T
         if (model == null)
             throw new ArgumentNullException(nameof(model));
 
-        // Step 1: Export to ONNX first
-        // The classical regressors export to ONNX with operators (tree ensembles, kernel expansions) the ONNX to
-        // CoreML conversion below does not translate, and its MatMul translation assumes a neural layer.
-        if (model is AiDotNet.Onnx.IOnnxExportableModel)
+        if (config == null)
+            throw new ArgumentNullException(nameof(config));
+
+        // A model that writes its own operators (the classical regressors): the Core ML model is written from the
+        // same graph the ONNX export writes, a neural network for most of them and a tree ensemble regressor for the
+        // tree models. Core ML trees compare doubles, so those take the trees' own split and leaf values.
+        if (model is AiDotNet.Onnx.IOnnxExportableModel selfDescribing)
         {
-            throw new NotSupportedException(
-                $"Model type {model.GetType().Name} is not supported for CoreML export yet. It exports to ONNX with ExportToOnnx.");
+            var builder = AiDotNet.Onnx.OnnxClassicalModelExport.Build(
+                selfDescribing,
+                new AiDotNet.Onnx.OnnxExportOptions
+                {
+                    OpsetVersion = Math.Max(config.OpsetVersion, AiDotNet.Onnx.OnnxClassicalModelExport.MinimumOpsetVersion),
+                    ModelDescription = config.ModelDescription,
+                },
+                config.SelectedFeatureIndices);
+            return OnnxToCoreMLConverter.Convert(builder.Build(), CoreMLConfigurationFor(config), builder.TreeEnsembles);
         }
 
+        // Any other model: export to ONNX first, then write that graph as a Core ML model.
         var onnxBytes = _onnxExporter.ExportToBytes(model, config);
 
         // Step 2: Convert ONNX to CoreML format
@@ -77,8 +88,14 @@ public class CoreMLExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput, T
         if (config == null)
             throw new ArgumentNullException(nameof(config));
 
-        // Try to retrieve preserved CoreML configuration from PlatformSpecificOptions
-        var coreMLConfig = config.PlatformSpecificOptions.TryGetValue("CoreMLConfiguration", out var configObj) &&
+        return OnnxToCoreMLConverter.Convert(onnxBytes, CoreMLConfigurationFor(config));
+    }
+
+    // The Core ML configuration ExportToCoreML preserved in PlatformSpecificOptions, or one made from the general
+    // export configuration.
+    private static CoreMLConfiguration CoreMLConfigurationFor(ExportConfiguration config)
+    {
+        return config.PlatformSpecificOptions.TryGetValue("CoreMLConfiguration", out var configObj) &&
             configObj is CoreMLConfiguration preservedConfig
             ? preservedConfig
             : new CoreMLConfiguration
@@ -93,11 +110,5 @@ public class CoreMLExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput, T
                     _ => 32
                 }
             };
-
-        // Perform ONNX→CoreML conversion using production-ready converter
-        var coreMLModel = OnnxToCoreMLConverter.ConvertOnnxToCoreML(onnxBytes, coreMLConfig);
-
-        // Serialize to Apple CoreML protobuf format
-        return CoreMLProto.CreateModelProto(coreMLModel);
     }
 }

@@ -58,7 +58,7 @@ public partial class DecisionTreeRegression<T> : IOnnxExportableModel
         if (inputs is null) throw new ArgumentNullException(nameof(inputs));
         var trees = new OnnxTreeEnsemble();
         trees.Add(Root, 1.0);
-        return new OnnxLayerOutputs(OnnxClassicalModelWriter.TreeEnsemble(builder, inputs.Primary, OnnxInputFeatureCount, trees, 0f));
+        return new OnnxLayerOutputs(OnnxClassicalModelWriter.TreeEnsemble(builder, inputs.Primary, OnnxInputFeatureCount, trees, 0.0));
     }
 }
 
@@ -76,7 +76,7 @@ public partial class RandomForestRegression<T> : IOnnxExportableModel
         // The forest predicts the mean of its trees: each leaf carries its share of that mean.
         var trees = new OnnxTreeEnsemble();
         foreach (var tree in _trees) trees.Add(tree.RootNode, 1.0 / _trees.Count);
-        return new OnnxLayerOutputs(OnnxClassicalModelWriter.TreeEnsemble(builder, inputs.Primary, OnnxInputFeatureCount, trees, 0f));
+        return new OnnxLayerOutputs(OnnxClassicalModelWriter.TreeEnsemble(builder, inputs.Primary, OnnxInputFeatureCount, trees, 0.0));
     }
 }
 
@@ -92,7 +92,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : IOnnxExportableMode
         if (inputs is null) throw new ArgumentNullException(nameof(inputs));
         var trees = new OnnxTreeEnsemble();
         foreach (var tree in _trees) trees.Add(tree.RootNode, 1.0 / _trees.Count);
-        return new OnnxLayerOutputs(OnnxClassicalModelWriter.TreeEnsemble(builder, inputs.Primary, OnnxInputFeatureCount, trees, 0f));
+        return new OnnxLayerOutputs(OnnxClassicalModelWriter.TreeEnsemble(builder, inputs.Primary, OnnxInputFeatureCount, trees, 0.0));
     }
 }
 
@@ -111,7 +111,7 @@ public partial class GradientBoostingRegression<T> : IOnnxExportableModel
         var trees = new OnnxTreeEnsemble();
         foreach (var tree in _trees) trees.Add(tree.RootNode, _options.LearningRate);
         return new OnnxLayerOutputs(OnnxClassicalModelWriter.TreeEnsemble(
-            builder, inputs.Primary, OnnxInputFeatureCount, trees, (float)NumOps.ToDouble(_initialPrediction)));
+            builder, inputs.Primary, OnnxInputFeatureCount, trees, NumOps.ToDouble(_initialPrediction)));
     }
 }
 
