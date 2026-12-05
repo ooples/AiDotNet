@@ -27170,3 +27170,4 @@ AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.TrainingEpochs.get -> int
 *REMOVED*AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions<T>.RegressionDecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
 *REMOVED*AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions<T>.RegressionDecompositionType.set -> void
 override AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.STLDecomposition<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
