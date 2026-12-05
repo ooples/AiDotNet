@@ -82,6 +82,20 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     public bool IncludeTrend { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets the deterministic part a stationary model fits around: none, a constant level, a level with a linear
+    /// trend, or (the default) whichever of the last two the data supports.
+    /// </summary>
+    /// <value>The trend, defaulting to <see cref="AiDotNet.Enums.AutoRegressiveTrend.Auto"/>.</value>
+    /// <remarks>
+    /// <para>Read by the models that describe a series as movement around a level: autoregressive, moving-average,
+    /// volatility and state-space models. Models with their own trend component do not use it.</para>
+    /// <para><b>For Beginners:</b> If your series keeps rising or falling, the model needs a trend to follow it;
+    /// otherwise its forecasts fall back toward the average of the past. Leave this on Auto and the model adds a
+    /// trend only when the data clearly has one.</para>
+    /// </remarks>
+    public AiDotNet.Enums.AutoRegressiveTrend Trend { get; set; } = AiDotNet.Enums.AutoRegressiveTrend.Auto;
+
+    /// <summary>
     /// Gets or sets the seasonal period of the time series data.
     /// </summary>
     /// <value>The seasonal period, defaulting to 0 (no seasonality).</value>
@@ -316,6 +330,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
         // Time-series settings.
         LagOrder = other.LagOrder;
         IncludeTrend = other.IncludeTrend;
+        Trend = other.Trend;
         SeasonalPeriod = other.SeasonalPeriod;
         AutocorrelationCorrection = other.AutocorrelationCorrection;
         ModelType = other.ModelType;

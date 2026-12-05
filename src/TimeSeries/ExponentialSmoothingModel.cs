@@ -272,7 +272,8 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         // training in order. A time inside training gets the one-step prediction made for it during the fit; a
         // time past the end gets the forecast that many steps ahead of the trained state,
         // (level + h * trend) combined with the effect of the season the step falls in.
-        int[] ahead = StepsAhead(input);
+        // Without a time index the rows are the steps that follow training, in order.
+        int[] ahead = HasTimeAxis ? StepsAhead(input) : Enumerable.Range(1, rows).ToArray();
         int furthest = 0;
         foreach (int h in ahead) furthest = Math.Max(furthest, h);
         double[] state = ArimaEstimation.ToDoubles(new Vector<T>(new[] { _trainedLevel, EsOptions.UseTrend ? _trainedTrend : NumOps.Zero }));

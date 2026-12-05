@@ -565,6 +565,50 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     private double _timeAxisStep;
     private int _timeAxisLength;
 
+    // The deterministic baseline a stationary model was fitted around: level + slope * t + seasonal[t mod period],
+    // t counted from the first training observation. All zero when the model fits none.
+    private double _baselineLevel;
+    private double _baselineSlope;
+    private double[] _baselineSeasonal = Array.Empty<double>();
+
+    /// <summary>
+    /// Fits the deterministic baseline <see cref="TimeSeriesRegressionOptions{T}.Trend"/> asks for (a level, a
+    /// linear trend, and seasonal levels when the series has a period) and returns the series less that baseline:
+    /// the stationary part a model of movement around a level is fitted to.
+    /// </summary>
+    /// <param name="arOrder">The autoregressive order the candidates are compared with.</param>
+    private protected double[] FitBaselineAndRemove(double[] series, int arOrder)
+    {
+        int period = Options.SeasonalPeriod >= 2
+            ? Options.SeasonalPeriod
+            : Options.Trend == AiDotNet.Enums.AutoRegressiveTrend.Auto ? ArimaEstimation.DetectSeasonalPeriod(series) : 0;
+        (_baselineLevel, _baselineSlope, _baselineSeasonal) = ArimaEstimation.ChooseBaseline(series, Options.Trend, period, arOrder);
+        return WithoutBaseline(series);
+    }
+
+    /// <summary>The fitted baseline at a time counted from the first training observation.</summary>
+    private protected double DeterministicBaselineAt(int time) =>
+        ArimaEstimation.BaselineAt(_baselineLevel, _baselineSlope, _baselineSeasonal, time);
+
+    /// <summary>A series that starts where training started, less the fitted baseline.</summary>
+    private protected double[] WithoutBaseline(double[] series)
+    {
+        var deviations = new double[series.Length];
+        for (int t = 0; t < series.Length; t++) deviations[t] = series[t] - DeterministicBaselineAt(t);
+        return deviations;
+    }
+
+    /// <summary>
+    /// The time each row of <paramref name="input"/> asks about, counted from the first training observation
+    /// (the number of training observations is the first step past them). See <see cref="StepsAhead"/>.
+    /// </summary>
+    private protected int[] TimePositions(Matrix<T> input)
+    {
+        int[] positions = StepsAhead(input);
+        for (int i = 0; i < positions.Length; i++) positions[i] += _timeAxisLength - 1;
+        return positions;
+    }
+
     /// <summary>The number of observations the model was last trained on.</summary>
     private protected int TrainedSeriesLength => _timeAxisLength;
 
@@ -575,7 +619,8 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// How many steps past the end of training each row of <paramref name="input"/> asks about: 1 is the first
     /// step after the last training observation, 0 and below are times inside training (0 the last observation).
     /// When training was given a time index in its first column, a row's own time index says which step it is;
-    /// otherwise the rows are taken as the steps that follow training, in order.
+    /// otherwise row <c>i</c> is the <c>i</c>-th time from the start of training, as it is for the autoregressive
+    /// models.
     /// </summary>
     /// <exception cref="ArgumentException">A row's time index is before the start of training or is not a number.</exception>
     private protected int[] StepsAhead(Matrix<T> input)
@@ -585,7 +630,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         double[] column = _timeAxisKnown ? ArimaEstimation.FirstColumn(input) : Array.Empty<double>();
         if (!_timeAxisKnown || column.Length != rows)
         {
-            for (int i = 0; i < rows; i++) steps[i] = i + 1;
+            for (int i = 0; i < rows; i++) steps[i] = i - _timeAxisLength + 1;
             return steps;
         }
 
@@ -2446,6 +2491,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
 
         // Reset trained flag
         IsTrained = false;
+
+        _baselineLevel = 0.0;
+        _baselineSlope = 0.0;
+        _baselineSeasonal = Array.Empty<double>();
 
         // Clear evaluation metrics
         LastEvaluationMetrics.Clear();

@@ -27120,9 +27120,7 @@ AiDotNet.Regression.GradientBoostingRegression<T>.OnnxInputFeatureCount.get -> i
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CanExportToTFLite() -> bool
 AiDotNet.Enums.AutoRegressiveTrend
 AiDotNet.Enums.AutoRegressiveTrend.Auto = 0 -> AiDotNet.Enums.AutoRegressiveTrend
-AiDotNet.Models.Options.ARModelOptions<T>.Trend.set -> void
 AiDotNet.Enums.AutoRegressiveTrend.Constant = 2 -> AiDotNet.Enums.AutoRegressiveTrend
-AiDotNet.Models.Options.ARModelOptions<T>.Trend.get -> AiDotNet.Enums.AutoRegressiveTrend
 AiDotNet.Models.Options.ARModelOptions<T>.AutoDetectSeasonality.set -> void
 AiDotNet.Models.Options.ARModelOptions<T>.AutoDetectSeasonality.get -> bool
 AiDotNet.Enums.AutoRegressiveTrend.None = 1 -> AiDotNet.Enums.AutoRegressiveTrend
@@ -27144,3 +27142,5 @@ AiDotNet.Enums.SeasonalComponent.Additive = 1 -> AiDotNet.Enums.SeasonalComponen
 AiDotNet.Enums.SeasonalComponent.Multiplicative = 2 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.set -> void
 AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.get -> AiDotNet.Enums.SeasonalComponent
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.set -> void
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.get -> AiDotNet.Enums.AutoRegressiveTrend

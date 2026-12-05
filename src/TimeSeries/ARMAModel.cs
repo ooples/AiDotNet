@@ -138,9 +138,6 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     private readonly double _learningRate;
 
-    /// <summary>Mean of the training series, used for centering predictions.</summary>
-    private T _seriesMean;
-
     /// <summary>
     /// The maximum number of iterations for the training algorithm.
     /// </summary>
@@ -209,112 +206,6 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
         _maCoefficients = Vector<T>.Empty();
         _trainedSeries = Vector<T>.Empty();
         _trainedResiduals = Vector<T>.Empty();
-        _seriesMean = NumOps.Zero;
-    }
-
-    /// <summary>
-    /// Calculates the residuals (prediction errors) for the current model.
-    /// </summary>
-    /// <param name="y">The time series values.</param>
-    /// <returns>A vector of residuals.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method calculates how far off the model's predictions are from the actual values.
-    /// These differences (called "residuals") are used for two purposes:
-    /// 
-    /// 1. To evaluate how well the current model is performing
-    /// 2. To improve the model by adjusting its coefficients
-    /// 
-    /// For each time point, the residual is calculated as:
-    ///    residual = actual value - predicted value
-    /// 
-    /// A positive residual means the model underpredicted (predicted too low).
-    /// A negative residual means the model overpredicted (predicted too high).
-    /// 
-    /// Ideally, residuals should be small and should not follow any pattern.
-    /// </remarks>
-    private Vector<T> CalculateResiduals(Vector<T> y)
-    {
-        Vector<T> residuals = new Vector<T>(y.Length);
-        for (int t = Math.Max(_arOrder, _maOrder); t < y.Length; t++)
-        {
-            T yHat = PredictAtIndex(y, t);
-            residuals[t] = NumOps.Subtract(y[t], yHat);
-        }
-
-        return residuals;
-    }
-
-    /// <summary>
-    /// Calculates the gradients for adjusting the AR and MA coefficients.
-    /// </summary>
-    /// <param name="y">The time series values.</param>
-    /// <param name="residuals">The current residuals (prediction errors).</param>
-    /// <returns>Gradients for the AR and MA coefficients.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method calculates how to adjust the model's coefficients to improve predictions.
-    /// 
-    /// The "gradient" is the direction and amount by which to change each coefficient to
-    /// reduce prediction errors. Think of it like a compass that points in the direction
-    /// that will improve the model the most.
-    /// 
-    /// For each coefficient:
-    /// - A positive gradient means decreasing the coefficient will improve the model
-    /// - A negative gradient means increasing the coefficient will improve the model
-    /// - A gradient near zero means the coefficient is already close to optimal
-    /// 
-    /// The method returns two sets of gradients:
-    /// - gradAR: For adjusting coefficients that determine how past values affect predictions
-    /// - gradMA: For adjusting coefficients that determine how past errors affect predictions
-    /// </remarks>
-    private (Vector<T>, Vector<T>) CalculateGradients(Vector<T> y, Vector<T> residuals)
-    {
-        // gradAR[i] = Σ_t r[t]·y[t-i-1] and gradMA[i] = Σ_t r[t]·r[t-i-1] over t >= max(p, q):
-        // transposed lag matrices times the residual tail.
-        int start = Math.Max(_arOrder, _maOrder);
-        int count = y.Length - start;
-        if (count <= 0)
-        {
-            return (new Vector<T>(_arOrder), new Vector<T>(_maOrder));
-        }
-
-        var tail = residuals.GetSubVector(start, count);
-        var gradAR = Engine.MatrixVectorMultiply(TimeSeriesEngineOps<T>.LagMatrix(y, _arOrder, start, count).Transpose(), tail);
-        var gradMA = Engine.MatrixVectorMultiply(TimeSeriesEngineOps<T>.LagMatrix(residuals, _maOrder, start, count).Transpose(), tail);
-        return (gradAR, gradMA);
-    }
-
-    /// <summary>
-    /// Checks if the training process has converged (reached a stable solution).
-    /// </summary>
-    /// <param name="gradAR">Current AR gradients.</param>
-    /// <param name="gradMA">Current MA gradients.</param>
-    /// <param name="prevGradAR">Previous AR gradients.</param>
-    /// <param name="prevGradMA">Previous MA gradients.</param>
-    /// <returns>True if the model has converged, false otherwise.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method determines when to stop training the model.
-    /// 
-    /// Training stops when the adjustments to the model become very small,
-    /// indicating that further training would only make minimal improvements.
-    /// 
-    /// The method compares current gradients to previous gradients to see
-    /// how much they've changed. When the change is smaller than the tolerance
-    /// value, training is considered complete.
-    /// 
-    /// This is like adjusting a microscope's focus - eventually, further adjustments
-    /// make such a small difference that it's not worth continuing.
-    /// </remarks>
-    private bool CheckConvergence(Vector<T> gradAR, Vector<T> gradMA, Vector<T> prevGradAR, Vector<T> prevGradMA)
-    {
-        var diffARVec = (Vector<T>)Engine.Subtract(gradAR, prevGradAR);
-        T diffAR = diffARVec.Norm();
-        var diffMAVec = (Vector<T>)Engine.Subtract(gradMA, prevGradMA);
-        T diffMA = diffMAVec.Norm();
-
-        return NumOps.LessThan(diffAR, NumOps.FromDouble(_tolerance)) && NumOps.LessThan(diffMA, NumOps.FromDouble(_tolerance));
     }
 
     /// <summary>
@@ -344,113 +235,20 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
                 "Model has not been trained. Call Train() before Predict().");
         }
 
-        // ARMA operates on mean-centered data. Center the stored series, predict
-        // in the centered space, then add mean back for the final predictions.
-        var series = _trainedSeries;
-        T mean = _seriesMean;
-        var residuals = _trainedResiduals.Length > 0
-            ? _trainedResiduals
-            : new Vector<T>(series.Length);
-        int horizon = input.Rows;
-        Vector<T> predictions = new Vector<T>(horizon);
-
-        for (int t = 0; t < horizon; t++)
+        if (input is null)
         {
-            T prediction = NumOps.Zero;
-
-            if (t < series.Length)
-            {
-                // In-sample: AR on centered values, MA on stored residuals
-                for (int i = 0; i < _arOrder && t - i - 1 >= 0; i++)
-                {
-                    T centeredLag = NumOps.Subtract(series[t - i - 1], mean);
-                    prediction = NumOps.Add(prediction, NumOps.Multiply(_arCoefficients[i], centeredLag));
-                }
-                for (int i = 0; i < _maOrder && t - i - 1 >= 0; i++)
-                {
-                    prediction = NumOps.Add(prediction, NumOps.Multiply(_maCoefficients[i], residuals[t - i - 1]));
-                }
-            }
-            else
-            {
-                // Out-of-sample: use recursive centered predictions
-                for (int i = 0; i < _arOrder; i++)
-                {
-                    int lagIdx = t - i - 1;
-                    T lagValue;
-                    if (lagIdx < series.Length)
-                    {
-                        lagValue = lagIdx >= 0 ? NumOps.Subtract(series[lagIdx], mean) : NumOps.Zero;
-                    }
-                    else
-                    {
-                        // Previous predictions were already de-meaned below, so re-center
-                        lagValue = NumOps.Subtract(predictions[lagIdx], mean);
-                    }
-                    prediction = NumOps.Add(prediction, NumOps.Multiply(_arCoefficients[i], lagValue));
-                }
-            }
-
-            // Add mean back to get prediction on original scale
-            predictions[t] = NumOps.Add(prediction, mean);
+            throw new ArgumentNullException(nameof(input));
         }
 
-        return predictions;
-    }
-
-    /// <summary>
-    /// Helper method that predicts a single value at a specific time point.
-    /// </summary>
-    /// <param name="y">Vector of time series values.</param>
-    /// <param name="t">The time index to predict.</param>
-    /// <returns>The predicted value.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method calculates a single prediction for a specific time point.
-    /// 
-    /// The prediction combines:
-    /// 1. AR component: The effect of past values
-    ///    - For example, if yesterday's temperature was high, today's might also be high
-    /// 
-    /// 2. MA component: The effect of past prediction errors
-    ///    - For example, if we've been consistently underpredicting, we might adjust upward
-    /// 
-    /// The method handles cases where we don't have enough history (e.g., at the beginning
-    /// of the series) by only using the available information.
-    /// 
-    /// This recursive approach allows the model to build up predictions one step at a time,
-    /// using both actual values and predictions as needed.
-    /// </remarks>
-    private T PredictAtIndex(Vector<T> y, int t)
-    {
-        T prediction = NumOps.Zero;
-
-        // VECTORIZED: AR component using dot product
-        int availableARHistory = Math.Min(_arOrder, t);
-        if (availableARHistory > 0)
-        {
-            T[] arPastValues = new T[availableARHistory];
-            for (int i = 0; i < availableARHistory; i++)
-            {
-                arPastValues[i] = y[t - i - 1];
-            }
-
-            Vector<T> arPastVector = new Vector<T>(arPastValues);
-            Vector<T> arCoeffSlice = availableARHistory < _arOrder
-                ? _arCoefficients.Slice(0, availableARHistory)
-                : _arCoefficients;
-
-            prediction = Engine.DotProduct(arCoeffSlice, arPastVector);
-        }
-
-        // MA component (recursive - keep as is for correctness)
-        for (int i = 0; i < _maOrder && t - i - 1 >= 0; i++)
-        {
-            T residual = NumOps.Subtract(y[t - i - 1], PredictAtIndex(y, t - i - 1));
-            prediction = NumOps.Add(prediction, NumOps.Multiply(_maCoefficients[i], residual));
-        }
-
-        return prediction;
+        // Each row asks about a time: its own time index when training was given one, otherwise its row number.
+        // A time inside training gets the one-step prediction from the observations before it; a time past the
+        // end gets the forecast that many steps ahead. Either is the fitted baseline at that time plus what the
+        // ARMA recursion makes of the deviations from it.
+        int[] positions = TimePositions(input);
+        double[] values = ArimaEstimation.PredictAt(
+            CurrentFit(), NoDifferencing, WithoutBaseline(ArimaEstimation.ToDoubles(_trainedSeries)), positions);
+        for (int i = 0; i < values.Length; i++) values[i] += DeterministicBaselineAt(positions[i]);
+        return ArimaEstimation.ToVector<T>(values);
     }
 
     /// <summary>
@@ -644,52 +442,25 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
             throw new ArgumentException("Forecast horizon must be greater than zero.", nameof(horizon));
         }
 
-        if (_arCoefficients.Length == 0 || _maCoefficients.Length == 0)
+        if (history is null)
+        {
+            throw new ArgumentNullException(nameof(history));
+        }
+
+        if (!IsTrained)
         {
             throw new InvalidOperationException("Model must be trained before making forecasts.");
         }
 
-        // Use stored residuals for initial MA values, assume 0 for future residuals
-        var storedResiduals = _trainedResiduals;
-
-        Vector<T> extendedHistory = new Vector<T>(history.Length + horizon);
-        Vector<T> extendedResiduals = new Vector<T>(history.Length + horizon);
-
-        for (int i = 0; i < history.Length; i++)
-        {
-            extendedHistory[i] = history[i];
-            if (i < storedResiduals.Length)
-            {
-                extendedResiduals[i] = storedResiduals[i];
-            }
-        }
-
-        // Generate forecasts iteratively
-        for (int t = history.Length; t < extendedHistory.Length; t++)
-        {
-            T prediction = NumOps.Zero;
-            // AR component
-            for (int i = 0; i < _arOrder && t - i - 1 >= 0; i++)
-            {
-                prediction = NumOps.Add(prediction, NumOps.Multiply(_arCoefficients[i], extendedHistory[t - i - 1]));
-            }
-            // MA component (future residuals are 0, only stored residuals contribute)
-            for (int i = 0; i < _maOrder && t - i - 1 >= 0; i++)
-            {
-                prediction = NumOps.Add(prediction, NumOps.Multiply(_maCoefficients[i], extendedResiduals[t - i - 1]));
-            }
-            extendedHistory[t] = prediction;
-            // Future residuals remain 0 (already initialized)
-        }
-
-        // Extract just the forecasted values
-        Vector<T> forecast = new Vector<T>(horizon);
-        for (int i = 0; i < horizon; i++)
-        {
-            forecast[i] = extendedHistory[history.Length + i];
-        }
-
-        return forecast;
+        // The history is taken to start where training started. Its deviations from the fitted baseline are
+        // carried forward by the ARMA recursion, with the innovations the history itself implies (the stored
+        // training innovations belong to the training series, and unknown future ones are zero), and the
+        // baseline at each future time is added back. This used to run the recursion on the raw history without
+        // removing the mean or adding it back, so every forecast decayed toward zero.
+        double[] deviations = WithoutBaseline(ArimaEstimation.ToDoubles(history));
+        double[] forecast = ArimaEstimation.ForecastSeries(CurrentFit(), NoDifferencing, deviations, ArimaEstimation.EnsureHorizon(horizon));
+        for (int h = 0; h < forecast.Length; h++) forecast[h] += DeterministicBaselineAt(history.Length + h);
+        return ArimaEstimation.ToVector<T>(forecast);
     }
 
     /// <summary>
@@ -761,13 +532,6 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        // Store a defensive copy of the training series for in-sample predictions
-        _trainedSeries = new Vector<T>(y.Length);
-        for (int i = 0; i < y.Length; i++)
-        {
-            _trainedSeries[i] = y[i];
-        }
-
         int startIdx = Math.Max(_arOrder, _maOrder);
         if (y.Length <= startIdx)
         {
@@ -776,46 +540,48 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
                 nameof(y));
         }
 
-        // Industry-standard ARMA estimation on mean-centered data:
-        // ARMA models assume zero-mean stationary data. Center the series first.
-        _seriesMean = StatisticsHelper<T>.CalculateMean(y);
-        T mean = _seriesMean;
-        var centered = new Vector<T>(y.Length);
-        for (int i = 0; i < y.Length; i++)
-            centered[i] = NumOps.Subtract(y[i], mean);
+        // The training series is kept for in-sample predictions.
+        _trainedSeries = y.Clone();
 
-        // Step 1: Estimate AR coefficients via OLS (Yule-Walker / least squares)
-        _arCoefficients = TimeSeriesHelper<T>.EstimateARCoefficients(centered, _arOrder, MatrixDecompositionType.Qr);
-
-        // Step 2: Compute AR residuals for MA estimation
-        Vector<T> arResiduals = TimeSeriesHelper<T>.CalculateARResiduals(centered, _arCoefficients);
-
-        // Step 3: Estimate MA coefficients from residual autocorrelations (innovations algorithm)
-        _maCoefficients = TimeSeriesHelper<T>.EstimateMACoefficients(arResiduals, _maOrder);
-
-        // Store final training residuals on centered data for use during prediction.
-        // Residuals = centered_y[t] - AR(centered_y) - MA(residuals)
-        _trainedResiduals = new Vector<T>(y.Length);
-        for (int t = startIdx; t < y.Length; t++)
-        {
-            T prediction = NumOps.Zero;
-            for (int i = 0; i < _arOrder && t - i - 1 >= 0; i++)
-            {
-                prediction = NumOps.Add(prediction, NumOps.Multiply(_arCoefficients[i], centered[t - i - 1]));
-            }
-            for (int i = 0; i < _maOrder && t - i - 1 >= 0; i++)
-            {
-                prediction = NumOps.Add(prediction, NumOps.Multiply(_maCoefficients[i], _trainedResiduals[t - i - 1]));
-            }
-            _trainedResiduals[t] = NumOps.Subtract(centered[t], prediction);
-        }
+        // An ARMA model describes movement around a level. The level, and a trend and seasonal levels when the
+        // data has them (TimeSeriesRegressionOptions.Trend), are fitted first and the autoregressive and
+        // moving-average coefficients together on what is left, by the Hannan-Rissanen regression. Fitting on
+        // the series less only its mean, as this did, leaves a trend in the "stationary" part: the coefficients
+        // then describe the trend and the forecast falls back to the mean.
+        double[] deviations = FitBaselineAndRemove(ArimaEstimation.ToDoubles(y), Math.Max(1, _arOrder));
+        var fit = ArimaEstimation.FitArma(
+            deviations, Enumerable.Range(1, _arOrder).ToArray(), Enumerable.Range(1, _maOrder).ToArray(), constant: false);
+        _arCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, _arOrder));
+        _maCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, _maOrder));
+        _trainedResiduals = ArimaEstimation.ToVector<T>(fit.Residuals);
 
         // Store learned coefficients as ModelParameters for GetParameters() / serialization
-        ModelParameters = new Vector<T>(_arOrder + _maOrder);
-        for (int i = 0; i < _arOrder; i++)
-            ModelParameters[i] = _arCoefficients[i];
-        for (int i = 0; i < _maOrder; i++)
-            ModelParameters[_arOrder + i] = _maCoefficients[i];
+        ModelParameters = Vector<T>.Concatenate(_arCoefficients, _maCoefficients);
+    }
+
+    // The differencing polynomial of a series that is not differenced.
+    private static readonly double[] NoDifferencing = { 1.0 };
+
+    // The fitted coefficients in the form the shared ARMA recursion takes them.
+    private ArmaFit CurrentFit() => new ArmaFit
+    {
+        ArLags = Enumerable.Range(1, _arCoefficients.Length).ToArray(),
+        Ar = ArimaEstimation.ToDoubles(_arCoefficients),
+        MaLags = Enumerable.Range(1, _maCoefficients.Length).ToArray(),
+        Ma = ArimaEstimation.ToDoubles(_maCoefficients),
+    };
+
+    // A fit that drops a lag it could not use returns fewer coefficients than the order; the rest are zero.
+    private static double[] PadTo(double[] values, int length)
+    {
+        if (values.Length == length)
+        {
+            return values;
+        }
+
+        var padded = new double[length];
+        Array.Copy(values, padded, Math.Min(values.Length, length));
+        return padded;
     }
 
     /// <summary>

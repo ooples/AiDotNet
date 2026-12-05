@@ -728,6 +728,122 @@ internal static class ArimaEstimation
     }
 
     /// <summary>
+    /// Chooses the deterministic part of a series, <c>level + slope * t + seasonal[t mod period]</c> with
+    /// <c>t</c> counted from the first observation: a level, a level with a linear trend, and either with one
+    /// level per phase of the season when the series holds two full seasons. The candidates are compared by the
+    /// BIC of an autoregression of order <paramref name="arOrder"/> on what each leaves.
+    /// </summary>
+    /// <param name="period">The seasonal period; below 2 for none.</param>
+    internal static (double Level, double Slope, double[] Seasonal) ChooseBaseline(
+        double[] series, AiDotNet.Enums.AutoRegressiveTrend trend, int period, int arOrder)
+    {
+        int n = series.Length;
+        if (trend == AiDotNet.Enums.AutoRegressiveTrend.None || n == 0)
+        {
+            return (0.0, 0.0, Array.Empty<double>());
+        }
+
+        arOrder = Math.Max(1, arOrder);
+        // A seasonal level per phase needs at least two full cycles to be more than a copy of the data.
+        bool seasonalPossible = period >= 2 && n >= 2L * period + arOrder + 2;
+        bool[] trends = trend switch
+        {
+            AiDotNet.Enums.AutoRegressiveTrend.Constant => new[] { false },
+            AiDotNet.Enums.AutoRegressiveTrend.ConstantAndLinear => new[] { true },
+            // A trend cannot be told from noise on a handful of points.
+            _ => n >= 10 + arOrder ? new[] { false, true } : new[] { false },
+        };
+
+        (double Level, double Slope, double[] Seasonal) best = (Mean(series), 0.0, Array.Empty<double>());
+        double bestScore = double.PositiveInfinity;
+        foreach (bool seasonal in seasonalPossible ? new[] { false, true } : new[] { false })
+        {
+            foreach (bool linear in trends)
+            {
+                var candidate = FitBaseline(series, linear, seasonal ? period : 0);
+                double score = BaselineBic(series, candidate.Level, candidate.Slope, candidate.Seasonal, arOrder);
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = candidate;
+                }
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>The value of a baseline from <see cref="ChooseBaseline"/> at time <paramref name="time"/>.</summary>
+    internal static double BaselineAt(double level, double slope, double[] seasonal, int time)
+    {
+        double value = level + slope * time;
+        if (seasonal.Length > 0)
+        {
+            value += seasonal[((time % seasonal.Length) + seasonal.Length) % seasonal.Length];
+        }
+
+        return value;
+    }
+
+    // Least squares of the series on a constant, optionally time, optionally one dummy per phase after the first.
+    private static (double Level, double Slope, double[] Seasonal) FitBaseline(double[] series, bool trend, int period)
+    {
+        int n = series.Length;
+        if (!trend && period == 0)
+        {
+            return (Mean(series), 0.0, Array.Empty<double>());
+        }
+
+        var columns = new List<double[]>();
+        var ones = new double[n];
+        for (int t = 0; t < n; t++) ones[t] = 1.0;
+        columns.Add(ones);
+        if (trend)
+        {
+            var time = new double[n];
+            for (int t = 0; t < n; t++) time[t] = t;
+            columns.Add(time);
+        }
+
+        for (int phase = 1; phase < period; phase++)
+        {
+            var dummy = new double[n];
+            for (int t = phase; t < n; t += period) dummy[t] = 1.0;
+            columns.Add(dummy);
+        }
+
+        double[] beta = LeastSquares(columns.ToArray(), series);
+        double slope = trend ? beta[1] : 0.0;
+        var seasonal = new double[period];
+        int firstDummy = trend ? 2 : 1;
+        for (int phase = 1; phase < period; phase++) seasonal[phase] = beta[firstDummy + phase - 1];
+        return (beta[0], slope, seasonal);
+    }
+
+    // BIC of the autoregression fitted on the series less this baseline, on the rows every candidate shares.
+    private static double BaselineBic(double[] series, double level, double slope, double[] seasonal, int arOrder)
+    {
+        int n = series.Length;
+        var deviations = new double[n];
+        for (int t = 0; t < n; t++) deviations[t] = series[t] - BaselineAt(level, slope, seasonal, t);
+
+        int rows = n - arOrder;
+        if (rows <= 0)
+        {
+            return double.PositiveInfinity;
+        }
+
+        var fit = FitArma(deviations, Enumerable.Range(1, arOrder).ToArray(), Array.Empty<int>(), constant: false);
+        double sumSquares = 0.0;
+        for (int t = arOrder; t < n; t++) sumSquares += fit.Residuals[t] * fit.Residuals[t];
+
+        int parameters = 1 + (slope != 0.0 ? 1 : 0) + Math.Max(0, seasonal.Length - 1) + arOrder;
+        // A perfect fit has no residual variance to compare; the floor leaves the choice to the parameter count.
+        double variance = Math.Max(sumSquares / rows, 1e-300);
+        return rows * Math.Log(variance) + parameters * Math.Log(rows);
+    }
+
+    /// <summary>
     /// Least squares by Householder QR with column pivoting. A column that adds nothing to the ones already used
     /// (a flat series differences to zeros; two dummies can coincide) gets a zero coefficient instead of failing.
     /// </summary>
