@@ -2360,7 +2360,6 @@
 2	ADNELEM001|AiDotNet.TimeSeries.NBEATSBlock<T>.ComputeBasisMatrix(int, int)
 6	ADNELEM001|AiDotNet.TimeSeries.NBEATSModel<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>)
 6	ADNELEM001|AiDotNet.TimeSeries.NBEATSModel<T>.TrainCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>)
-3	ADNELEM001|AiDotNet.TimeSeries.NeuralNetworkARIMAModel<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>)
 6	ADNELEM001|AiDotNet.TimeSeries.NHiTSModel<T>.TrainCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>)
 3	ADNELEM001|AiDotNet.TimeSeries.NHiTSModel<T>.ValidationMse(System.Collections.Generic.List<int>, AiDotNet.Tensors.LinearAlgebra.Vector<T>, int, int)
 2	ADNELEM001|AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.GetSeasonalComponent(AiDotNet.Tensors.LinearAlgebra.Vector<T>)

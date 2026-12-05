@@ -468,4 +468,44 @@ public class AutoregressiveTrendForecastTests
         var predicted = model.Predict(future);
         for (int h = 0; h < horizon; h++) Assert.Equal(forecast[h], predicted[h], 8);
     }
+
+    [Fact]
+    public void NeuralNetworkArima_NetworkLearnsWhatTheLinearPartLeaves()
+    {
+        // The logistic map: each value is a parabola of the one before it, which no AR coefficient describes
+        // (the lag-one correlation is close to zero). The network sees what the linear part leaves.
+        const int n = 400;
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        double value = 0.3;
+        for (int t = 0; t < n; t++)
+        {
+            x[t, 0] = t;
+            y[t] = value;
+            value = 3.9 * value * (1.0 - value);
+        }
+
+        double Error(int epochs, out NeuralNetworkARIMAModel<double> trained)
+        {
+            trained = new NeuralNetworkARIMAModel<double>(new NeuralNetworkARIMAOptions<double>
+            {
+                TrainingEpochs = epochs, Trend = AutoRegressiveTrend.Constant,
+            });
+            trained.Train(x, y);
+            var predicted = trained.Predict(x);
+            double total = 0.0;
+            for (int t = 10; t < n; t++) total += (predicted[t] - y[t]) * (predicted[t] - y[t]);
+            return Math.Sqrt(total / (n - 10));
+        }
+
+        double linearOnly = Error(0, out _);
+        double hybrid = Error(400, out var model);
+        Assert.True(hybrid < 0.8 * linearOnly, $"hybrid one-step error {hybrid} against the linear part's {linearOnly}");
+
+        // A copy carries the trained network with it.
+        var copy = model.Clone();
+        var original = model.Predict(x);
+        var copied = copy.Predict(x);
+        for (int t = 0; t < n; t++) Assert.Equal(original[t], copied[t]);
+    }
 }

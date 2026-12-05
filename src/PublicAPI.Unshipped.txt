@@ -27159,3 +27159,11 @@ override AiDotNet.TimeSeries.StateSpaceModel<T>.Forecast(AiDotNet.Tensors.Linear
 AiDotNet.Models.Options.TBATSModelOptions<T>.TrendDampingFactor.get -> double
 override AiDotNet.TimeSeries.TBATSModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Models.Options.TBATSModelOptions<T>.BoxCoxLambda.get -> double
+*REMOVED*AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.OptimizeParameters.get -> bool
+*REMOVED*AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.OptimizeParameters.set -> void
+*REMOVED*AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>?
+*REMOVED*AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.Optimizer.set -> void
+*REMOVED*AiDotNet.TimeSeries.NeuralNetworkARIMAModel<T>.IsOptimized.get -> bool
+override AiDotNet.TimeSeries.NeuralNetworkARIMAModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.TrainingEpochs.set -> void
+AiDotNet.Models.Options.NeuralNetworkARIMAOptions<T>.TrainingEpochs.get -> int
