@@ -33,15 +33,6 @@ public class TimeSeriesIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ARModel_Construction_WithCustomLearningRate_Succeeds()
-    {
-        var options = new ARModelOptions<double>();
-        var model = new ARModel<double>(options);
-
-        Assert.NotNull(model);
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task ARModel_Float_Construction_Succeeds()
     {
         var options = new ARModelOptions<float>();
