@@ -1221,6 +1221,75 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         return result;
     }
 
+    // The series a model that is fitted on rows of lookback windows was trained on, when training gave it a time
+    // index rather than windows; empty when it was given windows.
+    private Vector<T> _windowSeries = Vector<T>.Empty();
+
+    /// <summary>
+    /// The training rows of a model that is fitted on rows of lookback windows, each row the
+    /// <paramref name="window"/> values before its target. A matrix of windows is returned as it is. A one-column
+    /// input cannot be a window of more than one value: it is a time index (the public supervised calling
+    /// convention), and the windows are then cut from the series itself, less its fitted trend, row <c>t</c>
+    /// holding the values before observation <c>t</c> (extended to the left by repeating the first, as prediction
+    /// extends a short history).
+    /// </summary>
+    /// <remarks>
+    /// Without this the model regressed the series on its time index padded with zeros and was then asked to
+    /// continue a history of values, which it had never seen in that place.
+    /// </remarks>
+    private protected (Matrix<T> Windows, Vector<T> Targets) SeriesWindows(Matrix<T> x, Vector<T> y, int window)
+    {
+        if (x.Columns != 1 || window <= 1 || y.Length < 2)
+        {
+            _windowSeries = Vector<T>.Empty();
+            KeepSeriesAsIs();
+            return (x, y);
+        }
+
+        _windowSeries = y.Clone();
+        Vector<T> kept = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
+        T[] values = kept.ToArray();
+        var rows = new List<Vector<T>>(y.Length - 1);
+        for (int t = 1; t < y.Length; t++) rows.Add(LookbackWindow(values, t, window));
+        return (Matrix<T>.FromRowVectors(rows), kept.GetSubVector(1, y.Length - 1));
+    }
+
+    /// <summary>
+    /// Answers a time-index input for a model trained through <see cref="SeriesWindows"/> on its own series; see
+    /// <see cref="TryForecastTimeIndex"/>.
+    /// </summary>
+    /// <returns>False when the model was trained on a matrix of windows, or the input is one; the caller then reads the rows.</returns>
+    private protected bool TryForecastSeriesWindows(Matrix<T> input, int window, Func<Vector<T>, T> forecastNext, out Vector<T> predictions)
+    {
+        predictions = new Vector<T>(0);
+        return _windowSeries.Length > 0 && TryForecastTimeIndex(input, _windowSeries, window, forecastNext, out predictions);
+    }
+
+    /// <summary>
+    /// The <paramref name="steps"/> values after <paramref name="history"/> from a model that predicts the next value
+    /// from a lookback window: each forecast joins the history the next one reads. A history shorter than the window
+    /// is extended to the left by repeating its first value, and the fitted trend, when there is one, is taken out
+    /// of the history and put back into the forecast.
+    /// </summary>
+    private protected Vector<T> ForecastFromWindows(Vector<T> history, int steps, int window, Func<Vector<T>, T> forecastNext)
+    {
+        if (!IsTrained) throw new InvalidOperationException("The model must be trained before forecasting.");
+        if (history == null) throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        if (history.Length == 0) throw new ArgumentException("History cannot be empty.", nameof(history));
+        if (steps <= 0) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+
+        int end = EndOf(history.Length);
+        var extended = new List<T>(WithoutTrend(history, end).ToArray());
+        var forecast = new T[steps];
+        for (int h = 0; h < steps; h++)
+        {
+            forecast[h] = GuardPrediction(forecastNext(LookbackWindow(extended, extended.Count, window)));
+            extended.Add(forecast[h]);
+        }
+
+        return WithTrend(new Vector<T>(forecast), end);
+    }
+
     protected virtual void ValidatePredictionInput(Matrix<T> input)
     {
         if (input == null)
