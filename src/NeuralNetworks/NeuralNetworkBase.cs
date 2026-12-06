@@ -19349,26 +19349,26 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     // an exact norm — so it samples a deterministic stride instead of every element.
 
     private ITrainableLayer<T>[]? _cachedTrainableLayersInstance;
-    private int _cachedTrainableLayersStructureVersion = -1;
-    private int _cachedTrainableLayersSurfaceEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedTrainableLayersStructureVersion = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedTrainableLayersSurfaceEpoch = -1;
 
     private IReadOnlyList<Tensor<T>>? _cachedModelParametersInstance;
-    private int _cachedModelParametersStructureVersion = -1;
-    private int _cachedModelParametersSurfaceEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedModelParametersStructureVersion = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedModelParametersSurfaceEpoch = -1;
 
     private LayerBase<T>[]? _cachedGraphBreakDeclarers;
-    private int _cachedGraphBreakStructureVersion = -1;
-    private int _cachedGraphBreakSurfaceEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedGraphBreakStructureVersion = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedGraphBreakSurfaceEpoch = -1;
 
-    private bool _cachedHasLayerLearningRatePolicy;
-    private int _cachedLrPolicyStructureVersion = -1;
-    private int _cachedLrPolicySurfaceEpoch = -1;
-    private long _cachedLrPolicyEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private bool _cachedHasLayerLearningRatePolicy;
+    [AiDotNet.Attributes.Scratch] private int _cachedLrPolicyStructureVersion = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedLrPolicySurfaceEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private long _cachedLrPolicyEpoch = -1;
 
     private object? _cachedLocalObjectiveRule;
     private object? _cachedLocalObjectiveLoss;
-    private int _cachedLocalObjectiveStructureVersion = -1;
-    private int _cachedLocalObjectiveSurfaceEpoch = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedLocalObjectiveStructureVersion = -1;
+    [AiDotNet.Attributes.Scratch] private int _cachedLocalObjectiveSurfaceEpoch = -1;
     private Func<Tensor<T>, Tensor<T>>? _cachedCompiledLocalForward;
     private Func<Tensor<T>, Tensor<T>, Tensor<T>>? _cachedCompiledLocalLoss;
 
@@ -22523,7 +22523,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     public virtual byte[] Serialize()
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, SerializeInternalUnchecked());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
     }
 
     /// <summary>
@@ -22715,7 +22715,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         DeserializeInternalUnchecked(data);
-        _ = ModelStateEnvelope.ExtractAfterParameters(DeclaredState, data);
+        _ = ModelStateEnvelope.ExtractOwnedAfterParameters(DeclaredState, data);
         OnMutableConstructorConfigurationRestored();
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
     }
@@ -22735,7 +22735,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             throw new InvalidDataException($"Serialized network format version {version} is unsupported. Expected {SerializationVersion}.");
 
         // Declared state can change the live model. Check its payload version before installing any state.
-        byte[] inner = ModelStateEnvelope.ExtractBeforeParameters(DeclaredState, data);
+        byte[] inner = ModelStateEnvelope.ExtractOwnedBeforeParameters(DeclaredState, data);
         using var ms = new MemoryStream(inner) { Position = headerLength };
         using var reader = new BinaryReader(ms);
         var encoding = (SerializedParameterEncoding)reader.ReadByte();
@@ -22994,7 +22994,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <remarks>
     /// VIRTUAL, NOT ABSTRACT, AND EMPTY BY DEFAULT — for the same reason as the time series base.
     /// Declared state already round-trips without this method: <see cref="Serialize"/> returns
-    /// <c>ModelStateEnvelope.Append(DeclaredState, ...)</c> and <see cref="Deserialize"/> begins with
+    /// <c>ModelStateEnvelope.AppendOwned(DeclaredState, ...)</c> and <see cref="Deserialize"/> begins with
     /// the matching <c>Extract</c>, so every member a network declares — by hand in
     /// <c>RegisterState</c> or through the generated <c>RegisterGeneratedState</c> — is written and
     /// read by the base.
@@ -23034,7 +23034,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <remarks>
     /// Virtual and empty by default, for the reason given on
     /// <see cref="SerializeNetworkSpecificData"/>: declared state is restored by
-    /// <c>ModelStateEnvelope.Extract(DeclaredState, ...)</c> before this runs, so a network that
+    /// <c>ModelStateEnvelope.ExtractOwned(DeclaredState, ...)</c> before this runs, so a network that
     /// declares its members needs no body here at all. Override only for state that cannot be
     /// declared, and keep it in exact lockstep with its writing half.
     /// </remarks>
@@ -24093,7 +24093,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // the non-virtual body directly. Omitting the envelope made models whose hand-written
         // serializers were replaced by RegisterGeneratedState lose runtime topology (for example
         // AutoDiffTabGenerator._dataWidth) even though every layer tensor restored successfully.
-        byte[] serialized = ModelStateEnvelope.Append(DeclaredState, SerializeInternalUnchecked());
+        byte[] serialized = ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
         var copy = CreateNewInstance();
         if (copy is NeuralNetworkBase<T> copyBase)
         {
@@ -24113,7 +24113,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 copyBase._protectedCloneSourceLayers = null;
             }
             CopyGeneratedLayerAliasesTo(copyBase);
-            _ = ModelStateEnvelope.ExtractAfterParameters(copyBase.DeclaredState, serialized);
+            _ = ModelStateEnvelope.ExtractOwnedAfterParameters(copyBase.DeclaredState, serialized);
             copyBase.OnMutableConstructorConfigurationRestored();
             CopyGeneratedTrainableTensorsTo(copyBase);
             CopyRegisteredComponentValuesTo(copyBase);
@@ -25087,8 +25087,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     private byte[] CopyDeclaredStateBeforeParametersTo(NeuralNetworkBase<T> destination)
     {
-        byte[] envelope = ModelStateEnvelope.Append(DeclaredState, Array.Empty<byte>());
-        byte[] inner = ModelStateEnvelope.ExtractBeforeParameters(destination.DeclaredState, envelope);
+        byte[] envelope = ModelStateEnvelope.AppendOwned(DeclaredState, Array.Empty<byte>());
+        byte[] inner = ModelStateEnvelope.ExtractOwnedBeforeParameters(destination.DeclaredState, envelope);
         if (inner.Length != 0)
             throw new InvalidOperationException("Declared-state clone envelope retained an unexpected payload.");
         return envelope;
@@ -25099,7 +25099,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         NeuralNetworkBase<T> destination,
         byte[] envelope)
     {
-        byte[] inner = ModelStateEnvelope.ExtractAfterParameters(destination.DeclaredState, envelope);
+        byte[] inner = ModelStateEnvelope.ExtractOwnedAfterParameters(destination.DeclaredState, envelope);
         if (inner.Length != 0)
             throw new InvalidOperationException("Declared-state clone envelope retained an unexpected payload.");
         destination.OnMutableConstructorConfigurationRestored();

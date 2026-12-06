@@ -81,7 +81,9 @@ public class SEATSDecomposition<T> : TimeSeriesDecompositionBase<T>
             SeasonalPeriod = 0,
             SeasonalP = 0,
             SeasonalD = 0,
-            SeasonalQ = 0
+            SeasonalQ = 0,
+            // The caller said the series is not seasonal; the model must not go looking for a period.
+            AutoDetectSeasonality = false
         };
     }
 
@@ -654,7 +656,8 @@ public class SEATSDecomposition<T> : TimeSeriesDecompositionBase<T>
             SeasonalPeriod = 0, // The trend submodel has no seasonal component.
             SeasonalP = 0,
             SeasonalD = 0,
-            SeasonalQ = 0
+            SeasonalQ = 0,
+            AutoDetectSeasonality = false
         };
 
         var _trendModel = new SARIMAModel<T>(_trendOptions);

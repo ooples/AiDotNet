@@ -329,33 +329,6 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
-    /// Generates a random number from a standard normal distribution.
-    /// </summary>
-    /// <returns>A random value from a standard normal distribution (mean 0, variance 1).</returns>
-    /// <remarks>
-    /// <para>
-    /// This method uses the Box-Muller transform to generate a random number from a standard normal distribution.
-    /// The transform converts uniformly distributed random numbers to normally distributed ones.
-    /// </para>
-    /// <para><b>For Beginners:</b> This creates a random number that follows a bell curve pattern.
-    /// 
-    /// The standard normal distribution (also called a bell curve):
-    /// - Has most values clustered around zero
-    /// - Values farther from zero become increasingly rare
-    /// - About 68% of values fall between -1 and 1
-    /// - About 95% of values fall between -2 and 2
-    /// 
-    /// This random number generator is used to simulate realistic market movements,
-    /// where small changes are common but extreme changes occasionally happen.
-    /// </para>
-    /// </remarks>
-    private T GenerateStandardNormal()
-    {
-        Random random = RandomHelper.CreateSecureRandom();
-        return NumOps.FromDouble(random.NextGaussian());
-    }
-
-    /// <summary>
     /// Initializes the GARCH model parameters with reasonable starting values.
     /// </summary>
     /// <remarks>
@@ -1318,6 +1291,30 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
+    /// Forecasts the conditional mean <paramref name="steps"/> past the end of <paramref name="history"/>.
+    /// </summary>
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <returns>The mean model's forecast; the volatility model says how uncertain it is, not where it lies.</returns>
+    /// <exception cref="NotSupportedException">The mean model cannot forecast from a history.</exception>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        if (!IsTrained)
+        {
+            throw new InvalidOperationException("The model must be trained before forecasting.");
+        }
+
+        if (_meanModel is TimeSeriesModelBase<T> mean)
+        {
+            return mean.Forecast(history, steps);
+        }
+
+        throw new NotSupportedException(
+            $"The mean model ({_meanModel.GetType().Name}) cannot forecast from a history; " +
+            "use Predict with the times to forecast, or a mean model derived from TimeSeriesModelBase.");
+    }
+
+    /// <summary>
     /// Predicts a single value based on the input vector.
     /// </summary>
     /// <param name="input">The input vector containing features for the prediction.</param>
@@ -1354,14 +1351,9 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         // Get the mean prediction from the mean model
         T meanPrediction = _meanModel.PredictSingle(input);
 
-        // Get the last known conditional variance
-        T lastVariance = _conditionalVariances[_conditionalVariances.Length - 1];
-
-        // Generate a random residual based on the estimated variance
-        T standardNormal = GenerateStandardNormal();
-        T residual = NumOps.Multiply(NumOps.Sqrt(lastVariance), standardNormal);
-
-        // Combine the mean prediction with the residual
-        return NumOps.Add(meanPrediction, residual);
+        // The point prediction is the conditional mean, as in Predict. The conditional variance says how far an
+        // observation may fall from it; adding a random draw of that size here, as this did, made every call
+        // return a different number and Forecast, which feeds each prediction back, a random walk.
+        return meanPrediction;
     }
 }

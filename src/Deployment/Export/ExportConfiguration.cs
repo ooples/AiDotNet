@@ -12,6 +12,12 @@ namespace AiDotNet.Deployment.Export;
 public class ExportConfiguration
 {
     /// <summary>
+    /// The columns of the caller's input the model reads, when it was fitted on a subset of the features. Set by
+    /// the result that owns the model, so the exported graph takes the same input its Predict takes.
+    /// </summary>
+    internal IReadOnlyList<int>? SelectedFeatureIndices { get; set; }
+
+    /// <summary>
     /// Gets or sets the target ONNX opset version (default: 13).
     /// </summary>
     public int OpsetVersion { get; set; } = 13;

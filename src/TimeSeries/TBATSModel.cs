@@ -75,12 +75,6 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     private Vector<T> _trend;
 
     /// <summary>
-    /// The seasonal components of the time series, one for each seasonal period.
-    /// </summary>
-    [Buffer]
-    private List<Vector<T>> _seasonalComponents;
-
-    /// <summary>
     /// The autoregressive (AR) coefficients for the ARMA error model.
     /// </summary>
     [AiDotNet.Attributes.Buffer]
@@ -91,11 +85,6 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     /// </summary>
     [AiDotNet.Attributes.Buffer]
     private Vector<T> _maCoefficients;
-
-    /// <summary>
-    /// The Box-Cox transformation parameter for handling non-linearity.
-    /// </summary>
-    private T _boxCoxLambda;
 
     /// <summary>
     /// Initializes a new instance of the TBATSModel class with optional configuration options.
@@ -121,55 +110,8 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
 
         _level = new Vector<T>(1);
         _trend = new Vector<T>(1);
-        _seasonalComponents = new List<Vector<T>>();
-        foreach (int period in _tbatsOptions.SeasonalPeriods)
-        {
-            _seasonalComponents.Add(new Vector<T>(period));
-        }
         _arCoefficients = new Vector<T>(_tbatsOptions.ARMAOrder);
         _maCoefficients = new Vector<T>(_tbatsOptions.ARMAOrder);
-        _boxCoxLambda = NumOps.FromDouble(_tbatsOptions.BoxCoxLambda);
-    }
-
-    /// <summary>
-    /// Calculates the log-likelihood of the model given the observed data.
-    /// </summary>
-    /// <param name="y">The observed time series data.</param>
-    /// <returns>The log-likelihood value.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The log-likelihood measures how well the model explains the observed data.
-    /// A higher value means the model fits the data better.
-    /// 
-    /// This method:
-    /// 1. Makes predictions using the current model parameters
-    /// 2. Calculates the errors between predictions and actual values
-    /// 3. Computes the log-likelihood based on these errors
-    /// 4. Adds a penalty for model complexity to prevent overfitting
-    /// 
-    /// During training, the model tries to maximize this value, which means finding
-    /// parameters that explain the data well without being unnecessarily complex.
-    /// </para>
-    /// </remarks>
-    private T CalculateLogLikelihood(Vector<T> y)
-    {
-        Vector<T> predictions = Predict(new Matrix<T>(y.Length, 1)); // Create a dummy input matrix
-
-        // Assuming Gaussian errors, the log-likelihood is proportional to the negative sum of squared errors
-        T logLikelihood = NumOps.Zero;
-        if (y.Length > 0)
-        {
-            Vector<T> errors = Engine.Subtract(y, predictions.GetSubVector(0, y.Length));
-            logLikelihood = NumOps.Subtract(logLikelihood, Engine.Sum(Engine.Multiply(errors, errors)));
-        }
-
-        // Add a penalty term for model complexity
-        int totalParameters = 2 + _seasonalComponents.Count + 2 * _tbatsOptions.ARMAOrder;
-        T complexityPenalty = NumOps.Multiply(NumOps.FromDouble(totalParameters), NumOps.Log(NumOps.FromDouble(y.Length)));
-        logLikelihood = NumOps.Subtract(logLikelihood, complexityPenalty);
-
-        return logLikelihood;
     }
 
     /// <summary>
@@ -195,743 +137,306 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        int horizon = input.Rows;
-        int n = _level.Length;
-
-        // In-sample: return training values directly (fitted values approach)
-        int fitted = _trainingSeries.Length > 0 ? Math.Max(0, Math.Min(horizon, _trainingSeries.Length)) : 0;
-        Vector<T> predictions = _trainingSeries.GetSubVector(0, fitted);
-        if (horizon <= fitted)
+        if (!IsTrained || _seedState.Length == 0)
         {
-            return predictions;
+            throw new InvalidOperationException("The model must be trained before making predictions.");
         }
 
-        // In-sample but no stored training series: use decomposed components (level + trend)
-        int componentEnd = Math.Max(fitted, Math.Min(horizon, n));
-        Vector<T> components = Engine.Add(
-            _level.GetSubVector(fitted, componentEnd - fitted), _trend.GetSubVector(fitted, componentEnd - fitted));
-
-        // Out-of-sample: use last level + trend, extrapolate: level[n - 1] + trend[n - 1] · (t - n + 1)
-        if (horizon > componentEnd)
+        if (input is null)
         {
-            T lastLevel = _level[n - 1];
-            T trendSlope = _trend[n - 1];
-            var steps = Engine.TensorArange<T>(componentEnd - n + 1, horizon - n + 1, 1).ToVector();
-            components = Vector<T>.Concatenate(components,
-                Engine.Add(Engine.Fill(horizon - componentEnd, lastLevel), Engine.Multiply(steps, trendSlope)));
+            throw new ArgumentNullException(nameof(input));
         }
 
-        // Seasonal factor of each component at t % min(period, length), added or multiplied in order
-        for (int i = 0; i < _seasonalComponents.Count; i++)
+        if (input.Rows == 0)
         {
-            int cycle = Math.Min(_tbatsOptions.SeasonalPeriods[i], _seasonalComponents[i].Length);
-            if (cycle == 0)
+            return new Vector<T>(0);
+        }
+
+        // Each row asks about a time: its own time index when training was given one, otherwise its row number.
+        // A time inside training gets the one-step prediction from the observations before it (this returned
+        // the training values themselves); a time past the end gets the forecast that many steps ahead.
+        int[] positions = TimePositions(input);
+        double[] series = Transformed(ArimaEstimation.ToDoubles(_trainingSeries));
+        int n = series.Length;
+        var state = (double[])_seedState.Clone();
+        var fitted = new double[n];
+        var errors = new double[n];
+        Filter(series, _activePeriods, _harmonics, Damping, _smoothing, state, fitted, errors);
+        int beyond = Math.Max(positions.Max() - n + 1, 0);
+        double[] ahead = beyond > 0 ? Ahead(state, ArimaEstimation.EnsureHorizon(beyond)) : Array.Empty<double>();
+        double[] correction = ArimaEstimation.PredictAt(ErrorModel(), NoDifferencing, errors, positions);
+        var values = new double[positions.Length];
+        double lambda = Lambda;
+        for (int i = 0; i < values.Length; i++)
+        {
+            int position = positions[i];
+            values[i] = InverseBoxCox((position < n ? fitted[position] : ahead[position - n]) + correction[i], lambda);
+        }
+
+        return ArimaEstimation.ToVector<T>(values);
+    }
+
+    /// <summary>
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
+    /// start where the training series started.
+    /// </summary>
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        if (!IsTrained || _seedState.Length == 0)
+        {
+            throw new InvalidOperationException("The model must be trained before forecasting.");
+        }
+
+        if (history is null)
+        {
+            throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        }
+
+        if (steps <= 0)
+        {
+            throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        }
+
+        int horizon = ArimaEstimation.EnsureHorizon(steps);
+        double[] series = Transformed(ArimaEstimation.ToDoubles(history));
+        var state = (double[])_seedState.Clone();
+        var errors = new double[series.Length];
+        Filter(series, _activePeriods, _harmonics, Damping, _smoothing, state, null, errors);
+        double[] forecast = Ahead(state, horizon);
+        double[] correction = ArimaEstimation.ForecastSeries(ErrorModel(), NoDifferencing, errors, horizon);
+        double lambda = Lambda;
+        for (int h = 0; h < horizon; h++) forecast[h] = InverseBoxCox(forecast[h] + correction[h], lambda);
+        return ArimaEstimation.ToVector<T>(forecast);
+    }
+
+    // ----- The fitted model -----
+    // The seasonal periods the fit uses (those the training series completes twice), the harmonics each one
+    // has, the smoothing weights [alpha, beta, then gamma1 and gamma2 per period], and the state
+    // [level, trend, then s and s* per harmonic of each period] before the first training observation.
+    private int[] _activePeriods = Array.Empty<int>();
+    private int[] _harmonics = Array.Empty<int>();
+    private double[] _smoothing = Array.Empty<double>();
+    private double[] _seedState = Array.Empty<double>();
+
+    // The most harmonics one seasonal period is given.
+    private const int MaxHarmonics = 5;
+
+    // The differencing polynomial of a series that is not differenced.
+    private static readonly double[] NoDifferencing = { 1.0 };
+
+    private double Lambda => _tbatsOptions.BoxCoxLambda;
+
+    private double Damping => _tbatsOptions.TrendDampingFactor;
+
+    private static double BoxCox(double value, double lambda) =>
+        lambda == 1.0 ? value : lambda == 0.0 ? Math.Log(value) : (Math.Pow(value, lambda) - 1.0) / lambda;
+
+    private static double InverseBoxCox(double value, double lambda) =>
+        lambda == 1.0 ? value
+        : lambda == 0.0 ? Math.Exp(value)
+        : Math.Pow(Math.Max(lambda * value + 1.0, 0.0), 1.0 / lambda);
+
+    // The series on the scale the model works in.
+    private double[] Transformed(double[] series)
+    {
+        double lambda = Lambda;
+        if (lambda == 1.0)
+        {
+            return series;
+        }
+
+        var transformed = new double[series.Length];
+        for (int t = 0; t < series.Length; t++)
+        {
+            if (!(series[t] > 0.0))
             {
-                throw new DivideByZeroException(); // the season index t % cycle is undefined
+                throw new InvalidOperationException(
+                    $"A Box-Cox transformation with lambda {lambda} needs a series that stays above zero; " +
+                    $"the value at index {t} is {series[t]}. Use BoxCoxLambda = 1 for no transformation.");
             }
 
-            Vector<T> seasonal = TimeSeriesEngineOps<T>.RepeatPeriodic(_seasonalComponents[i].GetSubVector(0, cycle), horizon)
-                .GetSubVector(fitted, horizon - fitted);
-            components = _tbatsOptions.BoxCoxLambda == 1
-                ? Engine.Add(components, seasonal)
-                : Engine.Multiply(components, seasonal);
+            transformed[t] = BoxCox(series[t], lambda);
         }
 
-        return Vector<T>.Concatenate(predictions, components);
+        return transformed;
     }
 
-    /// <summary>
-    /// Initializes all components of the TBATS model using robust methods.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method creates initial estimates for all components of the model:
-    /// 
-    /// 1. Level: Estimated using a robust moving median to handle outliers
-    /// 2. Trend: Estimated using robust linear regression (Theil-Sen estimator)
-    /// 3. Seasonal components: Estimated for each seasonal period using robust methods
-    /// 4. ARMA coefficients: Estimated using robust autocorrelations
-    /// 
-    /// These initial estimates are important because they give the model a good starting point
-    /// for its iterative refinement process. Using robust methods means the initialization
-    /// won't be thrown off by outliers or unusual data points.
-    /// </para>
-    /// </remarks>
-    private void InitializeComponents(Vector<T> y)
+    // What the state says the next observation is: level + phi * trend + the first component of every harmonic.
+    private static double Observe(double[] state, double phi)
     {
-        int n = y.Length;
-
-        // Initialize level using a robust moving median of the last windowSize points
-        int windowSize = Math.Min(14, n); // Use two weeks' worth of data or less if not available
-        _level = new Vector<T>(Enumerable.Range(0, n)
-            .Select(i => StatisticsHelper<T>.CalculateMedian(y.Slice(Math.Max(0, i - windowSize + 1), i + 1 - Math.Max(0, i - windowSize + 1))))
-            .ToArray());
-
-        // Initialize trend using robust slope estimation over the preceding window
-        Vector<T> x = Vector<T>.Range(0, windowSize);
-        var slopeList = Enumerable.Range(windowSize, Math.Max(0, n - windowSize))
-            .Select(i => RobustLinearRegression(x, y.Slice(i - windowSize, windowSize)).GetSubVector(1, 1)) // Slope
-            .ToArray();
-        Vector<T> slopes = slopeList.Length > 0 ? Vector<T>.Concatenate(slopeList) : new Vector<T>(0);
-
-        // Extrapolate trend for the first windowSize points
-        _trend = Vector<T>.Concatenate(new Vector<T>(windowSize), slopes);
-        if (windowSize > 0 && windowSize < _trend.Length)
-        {
-            Engine.Fill(windowSize, _trend[windowSize]).CopyTo(_trend.AsWritableSpan());
-        }
-
-        // Initialize seasonal components using STL decomposition with robust fitting
-        for (int i = 0; i < _seasonalComponents.Count; i++)
-        {
-            int period = _tbatsOptions.SeasonalPeriods[i];
-            Vector<T> seasonalComponent = InitializeSeasonalComponentRobust(y, period);
-            _seasonalComponents[i] = seasonalComponent;
-        }
-
-        // Initialize ARMA coefficients using a robust method
-        InitializeARMACoefficientsRobust(y);
+        double value = state[0] + phi * state[1];
+        for (int k = 2; k < state.Length; k += 2) value += state[k];
+        return value;
     }
 
-    /// <summary>
-    /// Performs robust linear regression using the Theil-Sen estimator.
-    /// </summary>
-    /// <param name="x">The independent variable values.</param>
-    /// <param name="y">The dependent variable values.</param>
-    /// <returns>A vector containing the intercept and slope.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Robust linear regression is a way to fit a line to data that isn't easily thrown off by outliers.
-    /// 
-    /// The Theil-Sen estimator works by:
-    /// 1. Calculating the slope between every possible pair of points
-    /// 2. Taking the median of all these slopes as the final slope estimate
-    /// 3. Calculating the intercept using the median of x and y values
-    /// 
-    /// This approach is much more resistant to outliers than ordinary least squares regression.
-    /// For example, if one data point is way off due to a measurement error, the Theil-Sen
-    /// estimator will still find a line that fits the majority of the data well.
-    /// </para>
-    /// </remarks>
-    private Vector<T> RobustLinearRegression(Vector<T> x, Vector<T> y)
+    // Moves the state one step on, given the error of the prediction it made (zero when forecasting): the level
+    // takes the trend, the trend is damped, and every harmonic turns by its frequency.
+    private static void Advance(double[] state, int[] periods, int[] harmonics, double phi, double[] smoothing, double error)
     {
-        // Implement Theil-Sen estimator for robust linear regression:
-        // slopes (y[j] - y[i]) / (x[j] - x[i]) of every pair i < j, in row-major pair order
-        int n = x.Length;
-        Vector<T> slopes = new Vector<T>(0);
-        if (n > 1)
+        double level = state[0], trend = state[1];
+        state[0] = level + phi * trend + smoothing[0] * error;
+        state[1] = phi * trend + smoothing[1] * error;
+        int k = 2;
+        for (int i = 0; i < periods.Length; i++)
         {
-            var yRows = Engine.TensorBroadcastTo(Tensor<T>.FromVector(y, new[] { 1, n }), new[] { n, n });
-            var yColumns = Engine.TensorBroadcastTo(Tensor<T>.FromVector(y, new[] { n, 1 }), new[] { n, n });
-            var xRows = Engine.TensorBroadcastTo(Tensor<T>.FromVector(x, new[] { 1, n }), new[] { n, n });
-            var xColumns = Engine.TensorBroadcastTo(Tensor<T>.FromVector(x, new[] { n, 1 }), new[] { n, n });
-            // The unused diagonal gets a unit denominator so no 0 / 0 is ever evaluated.
-            var denominators = Engine.TensorAdd(Engine.TensorSubtract(xRows, xColumns), Tensor<T>.FromMatrix(Matrix<T>.CreateIdentity(n)));
-            var allSlopes = Engine.TensorDivide(Engine.TensorSubtract(yRows, yColumns), denominators);
-            var upperPairs = Enumerable.Range(0, n).SelectMany(i => Enumerable.Range(i + 1, n - i - 1).Select(j => i * n + j));
-            slopes = TimeSeriesEngineOps<T>.Gather(allSlopes.ToVector(), upperPairs);
-        }
-
-        T medianSlope = StatisticsHelper<T>.CalculateMedian(slopes);
-        T intercept = NumOps.Subtract(StatisticsHelper<T>.CalculateMedian(y),
-                                      NumOps.Multiply(medianSlope, StatisticsHelper<T>.CalculateMedian(x)));
-
-        return new Vector<T>(new T[] { intercept, medianSlope });
-    }
-
-    /// <summary>
-    /// Initializes a seasonal component using robust methods.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <param name="period">The seasonal period.</param>
-    /// <returns>A vector representing the seasonal component.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method extracts a seasonal pattern from the data using robust techniques that aren't
-    /// easily affected by outliers or unusual values.
-    /// 
-    /// It works by:
-    /// 1. Removing the trend from the data
-    /// 2. Grouping values by their position in the seasonal cycle (e.g., all Mondays together)
-    /// 3. Taking the median of each group to estimate the seasonal effect
-    /// 4. Normalizing the pattern so it represents multiplicative effects
-    /// 
-    /// For example, if analyzing weekly data, this might find that Saturdays typically have
-    /// sales 20% higher than average, while Tuesdays have sales 10% lower than average.
-    /// </para>
-    /// </remarks>
-    private Vector<T> InitializeSeasonalComponentRobust(Vector<T> y, int period)
-    {
-        int n = y.Length;
-
-        // Detrend the series: y[i] - (level[i] + trend[i] · i)
-        var positions = Engine.TensorArange<T>(0, n, 1).ToVector();
-        Vector<T> detrended = Engine.Subtract(y,
-            Engine.Add(_level.GetSubVector(0, n), Engine.Multiply(_trend.GetSubVector(0, n), positions)));
-
-        // Calculate seasonal indices using the median of each phase
-        Vector<T> seasonal = new Vector<T>(Enumerable.Range(0, period)
-            .Select(i => StatisticsHelper<T>.CalculateMedian(Engine.StridedGather(detrended, i, period)))
-            .ToArray());
-
-        // Normalize seasonal component
-        T seasonalMedian = StatisticsHelper<T>.CalculateMedian(seasonal);
-        return period > 0 && !NumOps.Equals(seasonalMedian, NumOps.Zero)
-            ? Engine.Divide(seasonal, seasonalMedian)
-            : seasonal;
-    }
-
-    /// <summary>
-    /// Initializes ARMA coefficients using robust methods.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method estimates the ARMA (AutoRegressive Moving Average) coefficients,
-    /// which capture patterns in the errors that aren't explained by the level, trend,
-    /// and seasonal components.
-    /// 
-    /// It uses robust methods to:
-    /// 1. Calculate autocorrelations that aren't easily affected by outliers
-    /// 2. Estimate AR coefficients using the Yule-Walker equations
-    /// 3. Estimate MA coefficients using the innovations algorithm
-    /// 
-    /// These coefficients help the model capture additional patterns like short-term
-    /// dependencies (e.g., if yesterday's sales were unexpectedly high, today's might
-    /// also be above the typical pattern).
-    /// </para>
-    /// </remarks>
-    private void InitializeARMACoefficientsRobust(Vector<T> y)
-    {
-        int p = _tbatsOptions.ARMAOrder;
-        int q = _tbatsOptions.ARMAOrder;
-
-        // Calculate robust autocorrelations
-        T[] autocorrelations = CalculateRobustAutocorrelations(y, Math.Max(p, q));
-
-        // Initialize AR coefficients using Yule-Walker method with robust autocorrelations
-        Matrix<T> R = new Matrix<T>(p, p);
-        Vector<T> r = new Vector<T>(p);
-
-        for (int i = 0; i < p; i++)
-        {
-            r[i] = autocorrelations[i + 1];
-            for (int j = 0; j < p; j++)
+            for (int j = 1; j <= harmonics[i]; j++)
             {
-                R[i, j] = autocorrelations[Math.Abs(i - j)];
+                double frequency = 2.0 * Math.PI * j / periods[i];
+                double cos = Math.Cos(frequency), sin = Math.Sin(frequency);
+                double first = state[k], second = state[k + 1];
+                state[k] = first * cos + second * sin + smoothing[2 + 2 * i] * error;
+                state[k + 1] = -first * sin + second * cos + smoothing[3 + 2 * i] * error;
+                k += 2;
             }
         }
+    }
 
-        _arCoefficients = MatrixSolutionHelper.SolveLinearSystem(R, r, _tbatsOptions.DecompositionType);
-
-        // Initialize MA coefficients using innovations algorithm with robust autocorrelations
-        Vector<T> residuals = CalculateRobustResiduals(y);
-        _maCoefficients = new Vector<T>(q);
-        Vector<T> v = new Vector<T>(q + 1);
-        v[0] = StatisticsHelper<T>.CalculateMedianAbsoluteDeviation(residuals);
-
-        if (NumOps.GreaterThan(v[0], NumOps.Zero))
+    // Walks a series from a state, which is advanced in place. Returns the sum of squared one-step errors, or
+    // infinity when the walk leaves the finite numbers.
+    private static double Filter(
+        double[] series, int[] periods, int[] harmonics, double phi, double[] smoothing, double[] state,
+        double[]? predictions, double[]? errors)
+    {
+        double total = 0.0;
+        for (int t = 0; t < series.Length; t++)
         {
-            for (int k = 1; k <= q; k++)
+            double prediction = Observe(state, phi);
+            double error = series[t] - prediction;
+            if (predictions is not null) predictions[t] = prediction;
+            if (errors is not null) errors[t] = error;
+            total += error * error;
+            Advance(state, periods, harmonics, phi, smoothing, error);
+        }
+
+        return double.IsNaN(total) || double.IsInfinity(total) ? double.PositiveInfinity : total;
+    }
+
+    // The state before the first observation, read off a regression of the series on a line and each harmonic's
+    // cosine and sine, and the residual sum of squares of that regression.
+    private static (double[] State, double Residual) SeedState(double[] series, int[] periods, int[] harmonics, double phi)
+    {
+        int n = series.Length;
+        var columns = new List<double[]>();
+        var ones = new double[n];
+        var time = new double[n];
+        for (int t = 0; t < n; t++)
+        {
+            ones[t] = 1.0;
+            time[t] = t;
+        }
+
+        columns.Add(ones);
+        columns.Add(time);
+        for (int i = 0; i < periods.Length; i++)
+        {
+            for (int j = 1; j <= harmonics[i]; j++)
             {
-                T sum = NumOps.Zero;
-                for (int j = 1; j < k; j++)
+                double frequency = 2.0 * Math.PI * j / periods[i];
+                var cos = new double[n];
+                var sin = new double[n];
+                for (int t = 0; t < n; t++)
                 {
-                    sum = NumOps.Add(sum, NumOps.Multiply(_maCoefficients[j - 1], v[k - j]));
+                    cos[t] = Math.Cos(frequency * t);
+                    sin[t] = Math.Sin(frequency * t);
                 }
-                _maCoefficients[k - 1] = NumOps.Divide(NumOps.Subtract(autocorrelations[k], sum), v[0]);
 
-                v[k] = NumOps.Multiply(NumOps.Subtract(NumOps.One, NumOps.Multiply(_maCoefficients[k - 1], _maCoefficients[k - 1])), v[k - 1]);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Calculates robust autocorrelations that are less sensitive to outliers.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <param name="maxLag">The maximum lag to calculate autocorrelations for.</param>
-    /// <returns>An array of autocorrelation values.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Autocorrelation measures how similar a time series is to a delayed version of itself.
-    /// For example, lag-1 autocorrelation shows how similar each value is to the previous value.
-    /// 
-    /// This method calculates robust autocorrelations by:
-    /// 1. Centering the data around its median (not mean)
-    /// 2. Scaling by the median absolute deviation (not standard deviation)
-    /// 3. Taking the median (not mean) of the products of lagged values
-    /// 
-    /// This approach is much less affected by outliers than traditional autocorrelation.
-    /// It helps the model identify true patterns in the data even when there are unusual
-    /// observations that might distort standard calculations.
-    /// </para>
-    /// </remarks>
-    private T[] CalculateRobustAutocorrelations(Vector<T> y, int maxLag)
-    {
-        T median = StatisticsHelper<T>.CalculateMedian(y);
-        T mad = StatisticsHelper<T>.CalculateMedianAbsoluteDeviation(y);
-
-        // Median of the products of the standardized values (y - median) / MAD at each lag;
-        // lags without any pair have the median of nothing (zero).
-        int computed = Math.Max(0, Math.Min(maxLag, y.Length - 1) + 1);
-        Vector<T> standardized = y.Length > 0 && NumOps.GreaterThan(mad, NumOps.Zero)
-            ? Engine.Divide(Engine.Subtract(y, Engine.Fill(y.Length, median)), mad)
-            : new Vector<T>(y.Length);
-        var robust = Enumerable.Range(0, computed)
-            .Select(lag => StatisticsHelper<T>.CalculateMedian(Engine.Multiply(
-                standardized.GetSubVector(0, y.Length - lag), standardized.GetSubVector(lag, y.Length - lag))));
-        return Vector<T>.Concatenate(new Vector<T>(robust.ToArray()), new Vector<T>(maxLag + 1 - computed)).ToArray();
-    }
-
-    /// <summary>
-    /// Calculates robust residuals using Huber's M-estimator.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <returns>A vector of robust residuals.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Residuals are the differences between the actual values and the model's predictions.
-    /// This method calculates residuals in a way that reduces the influence of outliers.
-    /// 
-    /// It works by:
-    /// 1. Calculating initial residuals (actual minus predicted)
-    /// 2. Applying Huber's M-estimator, which:
-    ///    - Keeps small residuals as they are
-    ///    - Shrinks large residuals to reduce their influence
-    /// 
-    /// This approach helps the model focus on the typical patterns in the data rather than
-    /// being distracted by unusual observations. It's like listening to the majority opinion
-    /// while not completely ignoring but tempering the extreme voices.
-    /// </para>
-    /// </remarks>
-    private Vector<T> CalculateRobustResiduals(Vector<T> y)
-    {
-        Vector<T> predictions = Predict(new Matrix<T>(y.Length, 1)); // Create a dummy input matrix
-        Vector<T> residuals = y.Length > 0 ? Engine.Subtract(y, predictions.GetSubVector(0, y.Length)) : new Vector<T>(0);
-
-        // Apply Huber's M-estimator to make residuals more robust
-        T median = StatisticsHelper<T>.CalculateMedian(residuals);
-        T mad = StatisticsHelper<T>.CalculateMedianAbsoluteDeviation(residuals);
-        T k = NumOps.Multiply(NumOps.FromDouble(1.345), mad); // Tuning constant for 95% efficiency
-        if (residuals.Length == 0)
-        {
-            return residuals;
-        }
-
-        if (!NumOps.GreaterThan(mad, NumOps.Zero))
-        {
-            return Engine.Fill(residuals.Length, median);
-        }
-
-        // |scaled| > k → median + sign(scaled) · k · MAD
-        var scaled = Tensor<T>.FromVector(Engine.Divide(Engine.Subtract(residuals, Engine.Fill(residuals.Length, median)), mad));
-        var signedK = Engine.TensorWhere(
-            Engine.TensorGreaterThan(scaled, NumOps.Zero),
-            Engine.TensorFullLike(scaled, NumOps.Multiply(NumOps.One, k)),
-            Engine.TensorFullLike(scaled, NumOps.Multiply(NumOps.FromDouble(-1), k)));
-        var clipped = Engine.TensorAdd(Engine.TensorFullLike(scaled, median), Engine.TensorMultiplyScalar(signedK, mad));
-        var outlier = Engine.TensorGreaterThan(Engine.TensorAbs(scaled), k);
-        return Engine.TensorWhere(outlier, clipped, Tensor<T>.FromVector(residuals)).ToVector();
-    }
-
-    /// <summary>
-    /// Initializes a seasonal component using standard (non-robust) methods.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <param name="period">The seasonal period.</param>
-    /// <returns>A vector representing the seasonal component.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method extracts a seasonal pattern from the data using standard averaging techniques.
-    /// 
-    /// It works by:
-    /// 1. Grouping values by their position in the seasonal cycle (e.g., all Mondays together)
-    /// 2. Taking the average of each group to estimate the seasonal effect
-    /// 3. Normalizing the pattern so the average seasonal effect is 1.0
-    /// 
-    /// This approach is simpler and faster than the robust method but may be more affected by outliers.
-    /// It's suitable for clean data without many unusual observations.
-    /// </para>
-    /// </remarks>
-    private Vector<T> InitializeSeasonalComponent(Vector<T> y, int period)
-    {
-        // Calculate seasonal indices: the mean of each phase
-        Vector<T> seasonal = new Vector<T>(Enumerable.Range(0, period)
-            .Select(i => StatisticsHelper<T>.CalculateMean(Engine.StridedGather(y, i, period)))
-            .ToArray());
-
-        // Normalize seasonal component
-        T seasonalMean = StatisticsHelper<T>.CalculateMean(seasonal);
-        // VECTORIZED: Use Engine division for normalization
-        if (period > 0 && !NumOps.Equals(seasonalMean, NumOps.Zero))
-        {
-            seasonal = (Vector<T>)Engine.Divide(seasonal, Engine.Fill(period, seasonalMean));
-        }
-
-        return seasonal;
-    }
-
-    /// <summary>
-    /// Initializes ARMA coefficients using standard (non-robust) methods.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method estimates the ARMA (AutoRegressive Moving Average) coefficients using
-    /// standard time series techniques.
-    /// 
-    /// It works by:
-    /// 1. Calculating standard autocorrelations
-    /// 2. Estimating AR coefficients using the Yule-Walker equations
-    /// 3. Estimating MA coefficients using the innovations algorithm
-    /// 
-    /// This approach is more traditional but may be affected by outliers in the data.
-    /// It's suitable for well-behaved time series without many unusual observations.
-    /// </para>
-    /// </remarks>
-    private void InitializeARMACoefficients(Vector<T> y)
-    {
-        int p = _tbatsOptions.ARMAOrder;
-        int q = _tbatsOptions.ARMAOrder;
-
-        // Initialize AR coefficients using Yule-Walker method
-        T[] autocorrelations = CalculateAutocorrelations(y, Math.Max(p, q));
-        Matrix<T> R = new Matrix<T>(p, p);
-        Vector<T> r = new Vector<T>(p);
-
-        for (int i = 0; i < p; i++)
-        {
-            r[i] = autocorrelations[i + 1];
-            for (int j = 0; j < p; j++)
-            {
-                R[i, j] = autocorrelations[Math.Abs(i - j)];
+                columns.Add(cos);
+                columns.Add(sin);
             }
         }
 
-        _arCoefficients = MatrixSolutionHelper.SolveLinearSystem(R, r, _tbatsOptions.DecompositionType);
-
-        // Initialize MA coefficients using innovations algorithm
-        Vector<T> residuals = CalculateRobustResiduals(y);
-        _maCoefficients = new Vector<T>(q);
-        Vector<T> v = new Vector<T>(q + 1);
-        v[0] = StatisticsHelper<T>.CalculateMedianAbsoluteDeviation(residuals);
-
-        if (NumOps.GreaterThan(v[0], NumOps.Zero))
+        double[] beta = ArimaEstimation.LeastSquares(columns.ToArray(), series);
+        double residual = 0.0;
+        for (int t = 0; t < n; t++)
         {
-            for (int k = 1; k <= q; k++)
+            double fitted = 0.0;
+            for (int c = 0; c < beta.Length; c++) fitted += beta[c] * columns[c][t];
+            residual += (series[t] - fitted) * (series[t] - fitted);
+        }
+
+        // The state predicts the next observation as level + phi * trend + the harmonics' first components, so
+        // the level sits one damped trend step behind the line's value at the first observation.
+        var state = (double[])beta.Clone();
+        state[0] = beta[0] - phi * beta[1];
+        return (state, residual);
+    }
+
+    // The harmonics of each period, each raised while the regression's AIC improves (De Livera, Hyndman and
+    // Snyder's selection).
+    private static int[] ChooseHarmonics(double[] series, int[] periods, double phi)
+    {
+        var harmonics = new int[periods.Length];
+        for (int i = 0; i < harmonics.Length; i++) harmonics[i] = 1;
+        int n = series.Length;
+        double Aic(int[] candidate)
+        {
+            int parameters = 2;
+            foreach (int count in candidate) parameters += 2 * count;
+            if (n <= parameters + 1) return double.PositiveInfinity;
+            double residual = SeedState(series, periods, candidate, phi).Residual;
+            return n * Math.Log(Math.Max(residual / n, 1e-300)) + 2.0 * parameters;
+        }
+
+        double best = Aic(harmonics);
+        for (int i = 0; i < periods.Length; i++)
+        {
+            int limit = Math.Min(MaxHarmonics, Math.Max(1, (periods[i] - 1) / 2));
+            while (harmonics[i] < limit)
             {
-                T sum = NumOps.Zero;
-                for (int j = 1; j < k; j++)
+                harmonics[i]++;
+                double score = Aic(harmonics);
+                if (score < best)
                 {
-                    sum = NumOps.Add(sum, NumOps.Multiply(_maCoefficients[j - 1], v[k - j]));
+                    best = score;
                 }
-                _maCoefficients[k - 1] = NumOps.Divide(NumOps.Subtract(autocorrelations[k], sum), v[0]);
-
-                v[k] = NumOps.Multiply(NumOps.Subtract(NumOps.One, NumOps.Multiply(_maCoefficients[k - 1], _maCoefficients[k - 1])), v[k - 1]);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Calculates residuals between the observed values and the model's predictions.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <returns>A vector of residuals.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Residuals are what's left over after the model has made its predictions.
-    /// They represent the part of the data that the model hasn't explained.
-    /// 
-    /// This method simply:
-    /// 1. Makes predictions using the current model parameters
-    /// 2. Subtracts these predictions from the actual observed values
-    /// 
-    /// Analyzing residuals is important because:
-    /// - If they look like random noise, the model has captured the patterns well
-    /// - If they show patterns, the model might be missing something important
-    /// - The size of residuals indicates how accurate the model's predictions are
-    /// </para>
-    /// </remarks>
-    private Vector<T> CalculateResiduals(Vector<T> y)
-    {
-        Vector<T> predictions = Predict(new Matrix<T>(y.Length, 1)); // Create a dummy input matrix
-        return y.Length > 0 ? Engine.Subtract(y, predictions.GetSubVector(0, y.Length)) : new Vector<T>(0);
-    }
-
-    /// <summary>
-    /// Updates the level, trend, and seasonal components based on the observed data.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method refines the model's components based on the observed data.
-    /// For each time point, it:
-    /// 
-    /// 1. Updates the level (base value) using a weighted average of:
-    ///    - The observation adjusted for seasonality
-    ///    - The previous level plus trend
-    /// 
-    /// 2. Updates the trend using a weighted average of:
-    ///    - The change in level
-    ///    - The previous trend
-    /// 
-    /// 3. Updates each seasonal component using a weighted average of:
-    ///    - The observation relative to the level
-    ///    - The previous seasonal value
-    /// 
-    /// The weights (0.1, 0.01, etc.) control how quickly the model adapts to changes.
-    /// Smaller weights mean the model changes more slowly and is more stable.
-    /// </para>
-    /// </remarks>
-    private void UpdateComponents(Vector<T> y)
-    {
-        for (int t = 1; t < y.Length; t++)
-        {
-            T observation = y[t];
-            T seasonalFactor = NumOps.One;
-
-            for (int i = 0; i < _seasonalComponents.Count; i++)
-            {
-                int period = _tbatsOptions.SeasonalPeriods[i];
-                seasonalFactor = NumOps.Multiply(seasonalFactor, _seasonalComponents[i][t % period]);
-            }
-
-            T newLevel = NumOps.Add(
-                NumOps.Multiply(NumOps.FromDouble(0.1), NumOps.Divide(observation, seasonalFactor)),
-                NumOps.Multiply(NumOps.FromDouble(0.9), NumOps.Add(_level[t - 1], _trend[t - 1]))
-            );
-
-            T newTrend = NumOps.Add(
-                NumOps.Multiply(NumOps.FromDouble(0.01), NumOps.Subtract(newLevel, _level[t - 1])),
-                NumOps.Multiply(NumOps.FromDouble(0.99), _trend[t - 1])
-            );
-
-            // VECTORIZED: Resize vectors by copying and appending
-            Vector<T> newLevelVector = new Vector<T>(_level.Length + 1);
-            Vector<T> newTrendVector = new Vector<T>(_trend.Length + 1);
-
-            // Copy existing values
-            for (int i = 0; i < _level.Length; i++)
-            {
-                newLevelVector[i] = _level[i];
-                newTrendVector[i] = _trend[i];
-            }
-
-            newLevelVector[_level.Length] = newLevel;
-            newTrendVector[_trend.Length] = newTrend;
-
-            _level = newLevelVector;
-            _trend = newTrendVector;
-
-            for (int i = 0; i < _seasonalComponents.Count; i++)
-            {
-                int period = _tbatsOptions.SeasonalPeriods[i];
-                T newSeasonal = NumOps.Add(
-                    NumOps.Multiply(NumOps.FromDouble(0.1), NumOps.Divide(observation, NumOps.Multiply(newLevel, seasonalFactor))),
-                    NumOps.Multiply(NumOps.FromDouble(0.9), _seasonalComponents[i][t % period])
-                );
-                _seasonalComponents[i][t % period] = newSeasonal;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Updates the ARMA coefficients based on the observed data.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method refines the ARMA (AutoRegressive Moving Average) coefficients,
-    /// which capture patterns in the errors not explained by the level, trend, and seasonal components.
-    /// 
-    /// It works by:
-    /// 1. Calculating autocorrelations in the data
-    /// 2. Using the Durbin-Levinson algorithm to estimate AR coefficients
-    /// 3. Using the innovations algorithm to estimate MA coefficients
-    /// 
-    /// These coefficients help the model capture additional patterns like:
-    /// - Short-term dependencies (today's value depends on yesterday's)
-    /// - Error persistence (if we underestimated yesterday, we might underestimate today too)
-    /// 
-    /// This improves the model's accuracy, especially for short-term forecasts.
-    /// </para>
-    /// </remarks>
-    private void UpdateARMACoefficients(Vector<T> y)
-    {
-        int p = _tbatsOptions.ARMAOrder; // AR order
-        int q = _tbatsOptions.ARMAOrder; // MA order
-
-        // Calculate autocorrelations
-        T[] autocorrelations = CalculateAutocorrelations(y, Math.Max(p, q));
-
-        // Update AR coefficients using Durbin-Levinson algorithm
-        Vector<T> arCoefficients = DurbinLevinsonAlgorithm(autocorrelations, p);
-
-        // Update MA coefficients using innovations algorithm
-        Vector<T> maCoefficients = InnovationsAlgorithm(autocorrelations, q);
-
-        // Update the model's coefficients
-        _arCoefficients = arCoefficients;
-        _maCoefficients = maCoefficients;
-    }
-
-    /// <summary>
-    /// Implements the Durbin-Levinson algorithm for estimating AR coefficients.
-    /// </summary>
-    /// <param name="autocorrelations">The autocorrelation values.</param>
-    /// <param name="p">The AR order.</param>
-    /// <returns>A vector of AR coefficients.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The Durbin-Levinson algorithm is a method for estimating autoregressive (AR) coefficients.
-    /// These coefficients capture how much each past value influences the current value.
-    /// 
-    /// The algorithm works recursively, starting with a simple model and gradually adding more
-    /// past values while adjusting all coefficients at each step.
-    /// 
-    /// For example, in a stock price model:
-    /// - A positive AR(1) coefficient means if yesterday's price was high, today's is likely high too
-    /// - A negative AR(2) coefficient might mean if the price two days ago was high, today's is likely lower
-    /// 
-    /// This helps the model capture complex patterns of dependency between observations at different times.
-    /// </para>
-    /// </remarks>
-    private Vector<T> DurbinLevinsonAlgorithm(T[] autocorrelations, int p)
-    {
-        Vector<T> phi = new Vector<T>(p);
-        Vector<T> prevPhi = new Vector<T>(p);
-        T v = autocorrelations[0];
-
-        for (int k = 1; k <= p; k++)
-        {
-            T alpha = autocorrelations[k];
-            for (int j = 1; j < k; j++)
-            {
-                alpha = NumOps.Subtract(alpha, NumOps.Multiply(prevPhi[j - 1], autocorrelations[k - j]));
-            }
-            alpha = NumOps.Divide(alpha, v);
-
-            phi[k - 1] = alpha;
-
-            // VECTORIZED: Update phi coefficients using Engine operations
-            if (k > 1)
-            {
-                var prevPhiSlice = prevPhi.Slice(0, k - 1);
-                var prevPhiReversed = new Vector<T>(k - 1);
-                for (int idx = 0; idx < k - 1; idx++)
+                else
                 {
-                    prevPhiReversed[idx] = prevPhi[k - 2 - idx];
-                }
-                var alphaScaled = (Vector<T>)Engine.Multiply(prevPhiReversed, alpha);
-                var phiSlice = (Vector<T>)Engine.Subtract(prevPhiSlice, alphaScaled);
-                for (int j = 0; j < k - 1; j++)
-                {
-                    phi[j] = phiSlice[j];
+                    harmonics[i]--;
+                    break;
                 }
             }
-
-            v = NumOps.Multiply(v, NumOps.Subtract(NumOps.One, NumOps.Multiply(alpha, alpha)));
-
-            // Copy phi to prevPhi for next iteration
-            for (int j = 0; j < k; j++)
-            {
-                prevPhi[j] = phi[j];
-            }
         }
 
-        return phi;
+        return harmonics;
     }
 
-    /// <summary>
-    /// Implements the innovations algorithm for estimating MA coefficients.
-    /// </summary>
-    /// <param name="autocorrelations">The autocorrelation values.</param>
-    /// <param name="q">The MA order.</param>
-    /// <returns>A vector of MA coefficients.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The innovations algorithm estimates moving average (MA) coefficients, which capture
-    /// how much each past error (or "innovation") influences the current value.
-    /// 
-    /// The algorithm works recursively, calculating each coefficient based on:
-    /// - The autocorrelation at that lag
-    /// - Previously calculated MA coefficients
-    /// - The variance of the innovations
-    /// 
-    /// For example, in a sales forecasting model:
-    /// - A positive MA(1) coefficient means if we underestimated yesterday's sales, we'll adjust today's forecast upward
-    /// - A negative MA(2) coefficient might mean if we overestimated sales two days ago, we'll adjust today's forecast upward
-    /// 
-    /// This helps the model correct for patterns in its own forecasting errors.
-    /// </para>
-    /// </remarks>
-    private Vector<T> InnovationsAlgorithm(T[] autocorrelations, int q)
+    // The fitted ARMA model of the state recursion's errors, in the form the shared recursion takes it.
+    private ArmaFit ErrorModel() => new ArmaFit
     {
-        Vector<T> theta = new Vector<T>(q);
-        Vector<T> v = new Vector<T>(q + 1);
-        v[0] = autocorrelations[0];
+        ArLags = Enumerable.Range(1, _arCoefficients.Length).ToArray(),
+        Ar = ArimaEstimation.ToDoubles(_arCoefficients),
+        MaLags = Enumerable.Range(1, _maCoefficients.Length).ToArray(),
+        Ma = ArimaEstimation.ToDoubles(_maCoefficients),
+    };
 
-        for (int k = 1; k <= q; k++)
+    // A fit that drops a lag it could not use returns fewer coefficients than the order; the rest are zero.
+    private static double[] PadTo(double[] values, int length)
+    {
+        if (values.Length == length)
         {
-            T sum = NumOps.Zero;
-            for (int j = 1; j < k; j++)
-            {
-                sum = NumOps.Add(sum, NumOps.Multiply(theta[j - 1], v[k - j]));
-            }
-            theta[k - 1] = NumOps.Divide(NumOps.Subtract(autocorrelations[k], sum), v[0]);
-
-            v[k] = NumOps.Multiply(
-                NumOps.Subtract(NumOps.One, NumOps.Multiply(theta[k - 1], theta[k - 1])),
-                v[k - 1]
-            );
+            return values;
         }
 
-        return theta;
+        var padded = new double[length];
+        Array.Copy(values, padded, Math.Min(values.Length, length));
+        return padded;
     }
 
-    /// <summary>
-    /// Calculates autocorrelations of the time series data.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <param name="maxLag">The maximum lag to calculate autocorrelations for.</param>
-    /// <returns>An array of autocorrelation values.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Autocorrelation measures how similar a time series is to a delayed version of itself.
-    /// It helps identify patterns and dependencies in the data.
-    /// 
-    /// For each lag (1, 2, 3, etc.), this method:
-    /// 1. Calculates how much each value correlates with the value that many steps before it
-    /// 2. Normalizes this correlation to be between -1 and 1
-    /// 
-    /// For example:
-    /// - A high lag-1 autocorrelation means consecutive values tend to be similar
-    /// - A high lag-7 autocorrelation in daily data suggests a weekly pattern
-    /// - A negative autocorrelation means values tend to alternate (high followed by low)
-    /// 
-    /// These autocorrelations help the model identify and capture repeating patterns in the data.
-    /// </para>
-    /// </remarks>
-    private T[] CalculateAutocorrelations(Vector<T> y, int maxLag)
+    // The forecasts 1 to `steps` ahead of a state, on the model's scale.
+    private double[] Ahead(double[] state, int steps)
     {
-        // ρ(lag) = Σ_t (y[t] - mean)(y[t + lag] - mean) / ((n - lag) · variance)
-        return TimeSeriesEngineOps<T>.Autocorrelations(y, maxLag).ToArray();
+        var working = (double[])state.Clone();
+        var forecast = new double[steps];
+        double phi = Damping;
+        for (int h = 0; h < steps; h++)
+        {
+            forecast[h] = Observe(working, phi);
+            Advance(working, _activePeriods, _harmonics, phi, _smoothing, 0.0);
+        }
+
+        return forecast;
     }
 
     /// <summary>
@@ -1039,18 +544,16 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     {
         base.Reset();
         _trainingSeries = Vector<T>.Empty();
+        _activePeriods = Array.Empty<int>();
+        _harmonics = Array.Empty<int>();
+        _smoothing = Array.Empty<double>();
+        _seedState = Array.Empty<double>();
         _level = new Vector<T>(1);
         _trend = new Vector<T>(1);
 
-        _seasonalComponents = new List<Vector<T>>();
-        foreach (int period in _tbatsOptions.SeasonalPeriods)
-        {
-            _seasonalComponents.Add(new Vector<T>(period));
-        }
 
         _arCoefficients = new Vector<T>(_tbatsOptions.ARMAOrder);
         _maCoefficients = new Vector<T>(_tbatsOptions.ARMAOrder);
-        _boxCoxLambda = NumOps.FromDouble(_tbatsOptions.BoxCoxLambda);
     }
 
     /// <summary>
@@ -1127,7 +630,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
                 // Include information about learned components
                 { "LevelSize", _level.Length },
                 { "TrendSize", _trend.Length },
-                { "SeasonalComponentsCount", _seasonalComponents.Count },
+                { "SeasonalComponentsCount", _activePeriods.Length },
                 { "LastLevel", _level.Length > 0 ? Convert.ToDouble(_level[_level.Length - 1]) : 0 },
                 { "LastTrend", _trend.Length > 0 ? Convert.ToDouble(_trend[_trend.Length - 1]) : 0 }
             },
@@ -1160,43 +663,88 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        // Store training series for in-sample predictions
-        _trainingSeries = y.Clone();
-
-        // Initialize components
-        InitializeComponents(y);
-
-        // Main training loop
-        for (int iteration = 0; iteration < _tbatsOptions.MaxIterations; iteration++)
+        double phi = Damping;
+        if (!(phi > 0.0 && phi <= 1.0))
         {
-            T oldLogLikelihood = CalculateLogLikelihood(y);
-
-            UpdateComponents(y);
-            UpdateARMACoefficients(y);
-
-            T newLogLikelihood = CalculateLogLikelihood(y);
-
-            // Check for convergence
-            if (HasConverged(oldLogLikelihood, newLogLikelihood))
-            {
-                // Model has converged
-                break;
-            }
+            throw new InvalidOperationException(
+                $"TrendDampingFactor must be above 0 and at most 1 (1 leaves the trend undamped); it is {phi}.");
         }
 
-        // Store learned state as ModelParameters for GetParameters(): [level, trend, AR..., MA...]
-        T lastLevel = _level.Length > 0 ? _level[_level.Length - 1] : NumOps.Zero;
-        T lastTrend = _trend.Length > 0 ? _trend[_trend.Length - 1] : NumOps.Zero;
-        ModelParameters = Vector<T>.Concatenate(
-            new Vector<T>(new[] { lastLevel, lastTrend }), _arCoefficients, _maCoefficients);
-    }
+        _trainingSeries = y.Clone();
+        double[] series = Transformed(ArimaEstimation.ToDoubles(y));
+        int n = series.Length;
+        if (n < 4)
+        {
+            throw new ArgumentException($"TBATS needs at least 4 observations; the series has {n}.", nameof(y));
+        }
 
-    /// <summary>Whether the log-likelihood changed by less than the configured tolerance.</summary>
-    private bool HasConverged(T oldLogLikelihood, T newLogLikelihood)
-    {
-        T improvement = NumOps.Abs(NumOps.Subtract(newLogLikelihood, oldLogLikelihood));
-        T tolerance = NumOps.FromDouble(_tbatsOptions.Tolerance);
-        return NumOps.LessThan(improvement, tolerance);
+        // De Livera, Hyndman and Snyder's model: a level and a damped trend, each seasonal period as a few
+        // harmonics that turn by their frequency every step, all corrected by a share of the one-step error, and
+        // ARMA errors. A period the series does not complete twice cannot be told from the trend and is left out.
+        // (The components were smoothed with fixed weights 0.1 and 0.01 whatever the data, on vectors that grew
+        // by a copy per observation, and predict returned the training values themselves.)
+        _activePeriods = _tbatsOptions.SeasonalPeriods.Where(period => period >= 2 && 2 * period <= n).Distinct().OrderBy(period => period).ToArray();
+        _harmonics = ChooseHarmonics(series, _activePeriods, phi);
+        _seedState = SeedState(series, _activePeriods, _harmonics, phi).State;
+
+        // The smoothing weights are the ones with the least one-step squared error from that starting state.
+        int[] periods = _activePeriods;
+        int[] harmonics = _harmonics;
+        double[] seed = _seedState;
+        double OneStepError(double[] weights)
+        {
+            if (!(weights[0] >= 0.0 && weights[0] <= 1.0 && weights[1] >= 0.0 && weights[1] <= 1.0))
+            {
+                return double.PositiveInfinity;
+            }
+
+            for (int k = 2; k < weights.Length; k++)
+            {
+                if (!(Math.Abs(weights[k]) <= 1.0)) return double.PositiveInfinity;
+            }
+
+            return Filter(series, periods, harmonics, phi, weights, (double[])seed.Clone(), null, null);
+        }
+
+        var start = new double[2 + 2 * periods.Length];
+        var steps = new double[start.Length];
+        start[0] = 0.1;
+        start[1] = 0.01;
+        steps[0] = 0.1;
+        steps[1] = 0.02;
+        for (int k = 2; k < start.Length; k++)
+        {
+            start[k] = 0.001;
+            steps[k] = 0.01;
+        }
+
+        _smoothing = HoltWintersEstimation.Minimize(
+            OneStepError, start, steps, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
+
+        var state = (double[])seed.Clone();
+        var errors = new double[n];
+        var levels = new double[n];
+        var trends = new double[n];
+        for (int t = 0; t < n; t++)
+        {
+            errors[t] = series[t] - Observe(state, phi);
+            Advance(state, periods, harmonics, phi, _smoothing, errors[t]);
+            levels[t] = state[0];
+            trends[t] = state[1];
+        }
+
+        _level = ArimaEstimation.ToVector<T>(levels);
+        _trend = ArimaEstimation.ToVector<T>(trends);
+
+        // What the state recursion leaves is described by an ARMA model of the configured order.
+        int order = Math.Max(0, _tbatsOptions.ARMAOrder);
+        var fit = ArimaEstimation.FitArma(errors, Enumerable.Range(1, order).ToArray(), Enumerable.Range(1, order).ToArray(), constant: false);
+        _arCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, order));
+        _maCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, order));
+
+        // Store learned state as ModelParameters for GetParameters(): [level, trend, AR..., MA...]
+        ModelParameters = Vector<T>.Concatenate(
+            new Vector<T>(new[] { _level[n - 1], _trend[n - 1] }), _arCoefficients, _maCoefficients);
     }
 
     /// <summary>
@@ -1239,27 +787,4 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         return predictions[0];
     }
 
-    /// <summary>
-    /// Calculates the average seasonal factor for JIT compilation approximation.
-    /// </summary>
-    private T CalculateAverageSeasonalFactor(Vector<T> seasonalComponent, int period)
-    {
-        int count = Math.Min(period, seasonalComponent.Length);
-        return count > 0
-            ? NumOps.Divide(Engine.Sum(seasonalComponent.GetSubVector(0, count)), NumOps.FromDouble(count))
-            : NumOps.One;
-    }
-
-    /// <summary>
-    /// Calculates a typical ARMA contribution for JIT approximation.
-    /// </summary>
-    private T CalculateTypicalARMAContribution()
-    {
-        // For JIT approximation, we compute an average ARMA effect
-        // This is a simplification - stateful JIT would track actual errors
-        // Average contribution assumes small typical errors: Σ φ_p · 0.01
-        return _arCoefficients.Length > 0
-            ? Engine.Sum(Engine.Multiply(_arCoefficients, NumOps.FromDouble(0.01)))
-            : NumOps.Zero;
-    }
 }

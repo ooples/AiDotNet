@@ -932,42 +932,47 @@ public class SumOfSquaresDoubleCallSiteTests
     }
 
     [Fact]
-    public void BSTS_UpdateModelParameters_Half_GivesFiniteLevelAndObservationVariances()
+    public void BSTS_Training_Half_EstimatesTheVariancesItEstimatesInDouble()
     {
-        // A level stepping by about 100 and observations about 100 above it: both sums of squares pass Half.MaxValue.
-        var states = new Matrix<Half>(Count, 1);
+        // The model used to estimate its variances from sums of squared smoothed-state steps (UpdateModelParameters),
+        // which passed Half.MaxValue on this series. It now estimates them by maximising the Kalman filter's
+        // likelihood, so the property is checked on training itself: the same series, with a level stepping by about
+        // 100 and observations about 100 above it, must give in Half the variances it gives in double.
         var y = new Half[Count];
         double levelSum = 0, observationSum = 0;
+        double previous = 0;
         for (int t = 0; t < Count; t++)
         {
-            states[t, 0] = (Half)((t % 2 == 0 ? 0.0 : 100.0) + 5.0 * Math.Sin(t));
-            y[t] = (Half)((double)states[t, 0] + 100.0 + 10.0 * Math.Sin(1.3 * t));
-            double error = (double)y[t] - (double)states[t, 0];
+            double level = (double)(Half)((t % 2 == 0 ? 0.0 : 100.0) + 5.0 * Math.Sin(t));
+            y[t] = (Half)(level + 100.0 + 10.0 * Math.Sin(1.3 * t));
+            double error = (double)y[t] - level;
             observationSum += error * error;
-            if (t > 0)
-            {
-                double step = (double)states[t, 0] - (double)states[t - 1, 0];
-                levelSum += step * step;
-            }
+            if (t > 0) levelSum += (level - previous) * (level - previous);
+            previous = level;
         }
 
         Assert.True(levelSum > (double)Half.MaxValue && observationSum > (double)Half.MaxValue);
-        var model = UninitializedHalfTimeSeries<AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<Half>>();
-        SetPrivate(model, "_bayesianOptions", new AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions<Half>
+        var half = new AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<Half>(
+            new AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions<Half> { IncludeTrend = false, IncludeRegression = false });
+        var reference = new AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<double>(
+            new AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions<double> { IncludeTrend = false, IncludeRegression = false });
+
+        half.Train(new Matrix<Half>(Count, 1), new Vector<Half>(y));
+        var x = new Matrix<double>(Count, 1);
+        reference.Train(x, new Vector<double>(y.Select(value => (double)value).ToArray()));
+
+        double[] expected = GetPrivate<double[]>(reference, "_variances");
+        double[] actual = GetPrivate<double[]>(half, "_variances");
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
         {
-            IncludeTrend = false,
-            IncludeRegression = false,
-        });
-        SetPrivate(model, "_seasonalComponents", new List<Vector<Half>>());
-        var covariance = new Matrix<Half>(1, 1);
-        SetPrivate(model, "_stateCovariance", covariance);
+            Assert.False(double.IsNaN(actual[i]) || double.IsInfinity(actual[i]), $"Variance {i} is {actual[i]}.");
+            AssertClose(expected[i], actual[i], HalfTolerance);
+        }
 
-        InvokeDeclared(typeof(AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<Half>), model, "UpdateModelParameters",
-            new Matrix<Half>(Count, 1), new Vector<Half>(y), states);
-
-        var updatedCovariance = GetPrivate<Matrix<Half>>(model, "_stateCovariance");
-        AssertClose(levelSum / (Count - 1), (double)updatedCovariance[0, 0], HalfTolerance);
-        AssertClose(observationSum / Count, (double)GetPrivate<Half>(model, "_observationVariance"), HalfTolerance);
+        Half observationVariance = GetPrivate<Half>(half, "_observationVariance");
+        Assert.False(Half.IsNaN(observationVariance) || Half.IsInfinity(observationVariance), $"The observation variance is {observationVariance}.");
+        Assert.True((double)observationVariance > 0.0);
     }
 
     [Fact]

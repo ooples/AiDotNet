@@ -33,6 +33,9 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
     /// </summary>
     private readonly T _alpha;
 
+    /// <summary>The scale of the negative part.</summary>
+    internal T Alpha => _alpha;
+
     /// <summary>
     /// Initializes a new instance of the CELUActivation class with the specified alpha parameter.
     /// </summary>

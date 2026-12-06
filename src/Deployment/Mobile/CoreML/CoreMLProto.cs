@@ -1,422 +1,165 @@
-using System.Collections.Generic;
 using Google.Protobuf;
 
 namespace AiDotNet.Deployment.Mobile.CoreML;
 
 /// <summary>
-/// CoreML protobuf message serialization for creating .mlmodel files.
-/// Based on Apple's CoreML spec: https://apple.github.io/coremltools/mlmodel/Format/Model.html
+/// One protobuf message of Apple's Core ML model format, written field by field. The field numbers used with it are
+/// those of the published specification (Model.proto, FeatureTypes.proto, NeuralNetwork.proto and
+/// TreeEnsemble.proto of coremltools 8.1).
 /// </summary>
-internal static class CoreMLProto
+internal sealed class CoreMLMessage
 {
-    public enum FeatureType
+    private readonly MemoryStream _stream = new();
+    private readonly CodedOutputStream _output;
+
+    internal CoreMLMessage()
     {
-        Double = 1,
-        Int64 = 2,
-        String = 3,
-        Image = 4,
-        MultiArray = 5,
-        Dictionary = 6,
-        Sequence = 7
+        _output = new CodedOutputStream(_stream, leaveOpen: true);
     }
 
-    public enum ArrayDataType
+    /// <summary>A signed integer field (int32, int64 or an enum).</summary>
+    internal CoreMLMessage Int(int field, long value)
+    {
+        _output.WriteTag(field, WireFormat.WireType.Varint);
+        _output.WriteInt64(value);
+        return this;
+    }
+
+    /// <summary>An unsigned integer field (uint64).</summary>
+    internal CoreMLMessage UInt(int field, ulong value)
+    {
+        _output.WriteTag(field, WireFormat.WireType.Varint);
+        _output.WriteUInt64(value);
+        return this;
+    }
+
+    internal CoreMLMessage Bool(int field, bool value)
+    {
+        _output.WriteTag(field, WireFormat.WireType.Varint);
+        _output.WriteBool(value);
+        return this;
+    }
+
+    internal CoreMLMessage Float(int field, float value)
+    {
+        _output.WriteTag(field, WireFormat.WireType.Fixed32);
+        _output.WriteFloat(value);
+        return this;
+    }
+
+    internal CoreMLMessage Double(int field, double value)
+    {
+        _output.WriteTag(field, WireFormat.WireType.Fixed64);
+        _output.WriteDouble(value);
+        return this;
+    }
+
+    internal CoreMLMessage Text(int field, string value)
+    {
+        _output.WriteTag(field, WireFormat.WireType.LengthDelimited);
+        _output.WriteString(value);
+        return this;
+    }
+
+    /// <summary>A nested message. An empty one is still written: its presence is what selects a oneof.</summary>
+    internal CoreMLMessage Message(int field, CoreMLMessage value)
+    {
+        _output.WriteTag(field, WireFormat.WireType.LengthDelimited);
+        _output.WriteBytes(ByteString.CopyFrom(value.ToArray()));
+        return this;
+    }
+
+    /// <summary>A packed repeated float field.</summary>
+    internal CoreMLMessage Floats(int field, float[] values)
+    {
+        _output.WriteTag(field, WireFormat.WireType.LengthDelimited);
+        _output.WriteLength(values.Length * sizeof(float));
+        foreach (float value in values) _output.WriteFloat(value);
+        return this;
+    }
+
+    /// <summary>A packed repeated double field.</summary>
+    internal CoreMLMessage Doubles(int field, double[] values)
+    {
+        _output.WriteTag(field, WireFormat.WireType.LengthDelimited);
+        _output.WriteLength(values.Length * sizeof(double));
+        foreach (double value in values) _output.WriteDouble(value);
+        return this;
+    }
+
+    /// <summary>A packed repeated signed integer field.</summary>
+    internal CoreMLMessage Ints(int field, IEnumerable<long> values)
+    {
+        using var packed = new MemoryStream();
+        using (var writer = new CodedOutputStream(packed, leaveOpen: true))
+        {
+            foreach (long value in values) writer.WriteInt64(value);
+            writer.Flush();
+        }
+
+        _output.WriteTag(field, WireFormat.WireType.LengthDelimited);
+        _output.WriteBytes(ByteString.CopyFrom(packed.ToArray()));
+        return this;
+    }
+
+    internal byte[] ToArray()
+    {
+        _output.Flush();
+        return _stream.ToArray();
+    }
+}
+
+/// <summary>The messages every Core ML model carries, whatever its type.</summary>
+internal static class CoreMLProto
+{
+    /// <summary>FeatureTypes.proto, ArrayFeatureType.ArrayDataType.</summary>
+    internal enum ArrayDataType
     {
         Float32 = 65568,
         Double = 65600,
-        Int32 = 131104,
-        Float16 = 65552
     }
+
+    // Model.proto, the Type oneof of Model.
+    internal const int TreeEnsembleRegressorField = 302;
+    internal const int NeuralNetworkField = 500;
 
     /// <summary>
-    /// Creates a CoreML Model protobuf from an ONNX graph.
+    /// A whole model: the specification version, the description of its inputs and outputs, and one model type.
     /// </summary>
-    public static byte[] CreateModelProto(CoreMLModel model)
+    internal static byte[] Model(int specificationVersion, CoreMLMessage description, int typeField, CoreMLMessage type) =>
+        new CoreMLMessage()
+            .Int(1, specificationVersion)
+            .Message(2, description)
+            .Message(typeField, type)
+            .ToArray();
+
+    /// <summary>ModelDescription: inputs, outputs, the predicted feature of a regressor, and the metadata.</summary>
+    internal static CoreMLMessage Description(
+        IEnumerable<CoreMLMessage> inputs, IEnumerable<CoreMLMessage> outputs, string? predictedFeatureName, CoreMLConfiguration config)
     {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
+        var description = new CoreMLMessage();
+        foreach (var input in inputs) description.Message(1, input);
+        foreach (var output in outputs) description.Message(10, output);
+        if (predictedFeatureName is not null && predictedFeatureName.Length > 0) description.Text(11, predictedFeatureName);
 
-        // Field 1: specificationVersion (required)
-        writer.WriteTag(1, WireFormat.WireType.Varint);
-        writer.WriteInt32(5); // CoreML spec version 5 (iOS 14+)
-
-        // Field 2: description
-        writer.WriteTag(2, WireFormat.WireType.LengthDelimited);
-        var descBytes = CreateModelDescription(model.Description);
-        writer.WriteBytes(ByteString.CopyFrom(descBytes));
-
-        // Field 200: neuralNetwork (oneof Type)
-        writer.WriteTag(200, WireFormat.WireType.LengthDelimited);
-        var nnBytes = CreateNeuralNetwork(model.Network);
-        writer.WriteBytes(ByteString.CopyFrom(nnBytes));
-
-        writer.Flush();
-        return stream.ToArray();
+        var metadata = new CoreMLMessage();
+        metadata.Text(1, config.ModelDescription ?? "Exported by AiDotNet");
+        metadata.Text(2, "1.0");
+        metadata.Text(3, config.ModelAuthor ?? "AiDotNet");
+        if (config.ModelLicense is not null && config.ModelLicense.Length > 0) metadata.Text(4, config.ModelLicense);
+        return description.Message(100, metadata);
     }
 
-    private static byte[] CreateModelDescription(CoreMLModelDescription desc)
+    /// <summary>A multi-array feature. With no shape the feature's shape is left to the model.</summary>
+    internal static CoreMLMessage ArrayFeature(string name, long[] shape, ArrayDataType dataType)
     {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Field 1: input (repeated)
-        foreach (var input in desc.Inputs)
-        {
-            writer.WriteTag(1, WireFormat.WireType.LengthDelimited);
-            writer.WriteBytes(ByteString.CopyFrom(CreateFeatureDescription(input)));
-        }
-
-        // Field 10: output (repeated)
-        foreach (var output in desc.Outputs)
-        {
-            writer.WriteTag(10, WireFormat.WireType.LengthDelimited);
-            writer.WriteBytes(ByteString.CopyFrom(CreateFeatureDescription(output)));
-        }
-
-        // Field 100: metadata
-        if (!string.IsNullOrEmpty(desc.Metadata.Author))
-        {
-            writer.WriteTag(100, WireFormat.WireType.LengthDelimited);
-            writer.WriteBytes(ByteString.CopyFrom(CreateMetadata(desc.Metadata)));
-        }
-
-        writer.Flush();
-        return stream.ToArray();
+        var array = new CoreMLMessage();
+        if (shape.Length > 0) array.Ints(1, shape);
+        array.Int(2, (long)dataType);
+        return new CoreMLMessage().Text(1, name).Message(3, new CoreMLMessage().Message(5, array));
     }
 
-    private static byte[] CreateFeatureDescription(CoreMLFeature feature)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Field 1: name
-        writer.WriteTag(1, WireFormat.WireType.LengthDelimited);
-        writer.WriteString(feature.Name);
-
-        // Field 2: shortDescription
-        if (!string.IsNullOrEmpty(feature.Description))
-        {
-            writer.WriteTag(2, WireFormat.WireType.LengthDelimited);
-            writer.WriteString(feature.Description);
-        }
-
-        // Field 3: type
-        writer.WriteTag(3, WireFormat.WireType.LengthDelimited);
-        writer.WriteBytes(ByteString.CopyFrom(CreateFeatureType(feature)));
-
-        writer.Flush();
-        return stream.ToArray();
-    }
-
-    private static byte[] CreateFeatureType(CoreMLFeature feature)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Field 5: multiArrayType (for tensors)
-        writer.WriteTag(5, WireFormat.WireType.LengthDelimited);
-        writer.WriteBytes(ByteString.CopyFrom(CreateMultiArrayType(feature.Shape, feature.DataType)));
-
-        writer.Flush();
-        return stream.ToArray();
-    }
-
-    private static byte[] CreateMultiArrayType(int[] shape, ArrayDataType dataType)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Field 1: shape (repeated)
-        foreach (var dim in shape)
-        {
-            writer.WriteTag(1, WireFormat.WireType.Varint);
-            writer.WriteInt64(dim);
-        }
-
-        // Field 2: dataType
-        writer.WriteTag(2, WireFormat.WireType.Varint);
-        writer.WriteInt32((int)dataType);
-
-        writer.Flush();
-        return stream.ToArray();
-    }
-
-    private static byte[] CreateMetadata(CoreMLMetadata metadata)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Field 1: shortDescription
-        if (!string.IsNullOrEmpty(metadata.Description))
-        {
-            writer.WriteTag(1, WireFormat.WireType.LengthDelimited);
-            writer.WriteString(metadata.Description);
-        }
-
-        // Field 3: author
-        if (!string.IsNullOrEmpty(metadata.Author))
-        {
-            writer.WriteTag(3, WireFormat.WireType.LengthDelimited);
-            writer.WriteString(metadata.Author);
-        }
-
-        // Field 4: license
-        if (!string.IsNullOrEmpty(metadata.License))
-        {
-            writer.WriteTag(4, WireFormat.WireType.LengthDelimited);
-            writer.WriteString(metadata.License);
-        }
-
-        // Field 6: versionString
-        if (!string.IsNullOrEmpty(metadata.Version))
-        {
-            writer.WriteTag(6, WireFormat.WireType.LengthDelimited);
-            writer.WriteString(metadata.Version);
-        }
-
-        writer.Flush();
-        return stream.ToArray();
-    }
-
-    private static byte[] CreateNeuralNetwork(CoreMLNeuralNetwork network)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Field 1: layers (repeated)
-        foreach (var layer in network.Layers)
-        {
-            writer.WriteTag(1, WireFormat.WireType.LengthDelimited);
-            writer.WriteBytes(ByteString.CopyFrom(CreateNeuralNetworkLayer(layer)));
-        }
-
-        // Field 10: preprocessing (repeated)
-        foreach (var input in network.Preprocessing)
-        {
-            writer.WriteTag(10, WireFormat.WireType.LengthDelimited);
-            writer.WriteBytes(ByteString.CopyFrom(CreatePreprocessing(input)));
-        }
-
-        writer.Flush();
-        return stream.ToArray();
-    }
-
-    private static byte[] CreateNeuralNetworkLayer(CoreMLLayer layer)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Field 1: name
-        writer.WriteTag(1, WireFormat.WireType.LengthDelimited);
-        writer.WriteString(layer.Name);
-
-        // Field 2: input (repeated)
-        foreach (var input in layer.Inputs)
-        {
-            writer.WriteTag(2, WireFormat.WireType.LengthDelimited);
-            writer.WriteString(input);
-        }
-
-        // Field 3: output (repeated)
-        foreach (var output in layer.Outputs)
-        {
-            writer.WriteTag(3, WireFormat.WireType.LengthDelimited);
-            writer.WriteString(output);
-        }
-
-        // Field 100+: layer type (oneof)
-        writer.WriteBytes(ByteString.CopyFrom(CreateLayerParams(layer)));
-
-        writer.Flush();
-        return stream.ToArray();
-    }
-
-    private static byte[] CreateLayerParams(CoreMLLayer layer)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        switch (layer.Type)
-        {
-            case "InnerProduct":
-                writer.WriteTag(100, WireFormat.WireType.LengthDelimited);
-                writer.WriteBytes(ByteString.CopyFrom(CreateInnerProductLayer(layer)));
-                break;
-            case "Activation":
-                writer.WriteTag(105, WireFormat.WireType.LengthDelimited);
-                writer.WriteBytes(ByteString.CopyFrom(CreateActivationLayer(layer)));
-                break;
-            case "Add":
-                writer.WriteTag(102, WireFormat.WireType.LengthDelimited);
-                writer.WriteBytes(ByteString.CopyFrom(CreateAddLayer()));
-                break;
-            default:
-                throw new NotSupportedException($"Layer type {layer.Type} not supported in CoreML conversion");
-        }
-
-        writer.Flush();
-        return stream.ToArray();
-    }
-
-    private static byte[] CreateInnerProductLayer(CoreMLLayer layer)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Validate layer sizes before casting to prevent negative values from wrapping to large unsigned values
-        if (layer.InputSize < 0 || layer.OutputSize < 0)
-            throw new ArgumentException(
-                $"Layer '{layer.Name}' has invalid size: InputSize={layer.InputSize}, OutputSize={layer.OutputSize}. " +
-                "Both must be non-negative for CoreML protobuf serialization.");
-
-        // Field 1: inputChannels
-        writer.WriteTag(1, WireFormat.WireType.Varint);
-        writer.WriteUInt64((ulong)layer.InputSize);
-
-        // Field 2: outputChannels
-        writer.WriteTag(2, WireFormat.WireType.Varint);
-        writer.WriteUInt64((ulong)layer.OutputSize);
-
-        // Field 3: hasBias
-        writer.WriteTag(3, WireFormat.WireType.Varint);
-        writer.WriteBool(layer.HasBias);
-
-        // Field 4: weights
-        if (layer.Weights != null)
-        {
-            writer.WriteTag(4, WireFormat.WireType.LengthDelimited);
-            writer.WriteBytes(ByteString.CopyFrom(CreateWeightParams(layer.Weights)));
-        }
-
-        // Field 5: bias
-        if (layer.Bias != null)
-        {
-            writer.WriteTag(5, WireFormat.WireType.LengthDelimited);
-            writer.WriteBytes(ByteString.CopyFrom(CreateWeightParams(layer.Bias)));
-        }
-
-        writer.Flush();
-        return stream.ToArray();
-    }
-
-    private static byte[] CreateActivationLayer(CoreMLLayer layer)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Field corresponding to activation type (e.g., ReLU = 10)
-        writer.WriteTag(10, WireFormat.WireType.LengthDelimited);
-        // ReLU has no parameters, write empty message
-        writer.WriteBytes(ByteString.Empty);
-
-        writer.Flush();
-        return stream.ToArray();
-    }
-
-    private static byte[] CreateAddLayer()
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Add layer has no parameters
-        writer.Flush();
-        return stream.ToArray();
-    }
-
-    private static byte[] CreateWeightParams(float[] weights)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Field 1: floatValue (repeated packed)
-        writer.WriteTag(1, WireFormat.WireType.LengthDelimited);
-        using (var dataStream = new MemoryStream())
-        using (var dataWriter = new BinaryWriter(dataStream))
-        {
-            foreach (var weight in weights)
-            {
-                dataWriter.Write(weight);
-            }
-            writer.WriteBytes(ByteString.CopyFrom(dataStream.ToArray()));
-        }
-
-        writer.Flush();
-        return stream.ToArray();
-    }
-
-    private static byte[] CreatePreprocessing(string inputName)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new CodedOutputStream(stream);
-
-        // Minimal preprocessing - just pass through
-        writer.Flush();
-        return stream.ToArray();
-    }
-}
-
-/// <summary>
-/// Represents a CoreML model structure.
-/// </summary>
-internal class CoreMLModel
-{
-    public CoreMLModelDescription Description { get; set; } = new();
-    public CoreMLNeuralNetwork Network { get; set; } = new();
-}
-
-/// <summary>
-/// Model description with inputs, outputs, and metadata.
-/// </summary>
-internal class CoreMLModelDescription
-{
-    public List<CoreMLFeature> Inputs { get; set; } = new();
-    public List<CoreMLFeature> Outputs { get; set; } = new();
-    public CoreMLMetadata Metadata { get; set; } = new();
-}
-
-/// <summary>
-/// Feature description for inputs/outputs.
-/// </summary>
-internal class CoreMLFeature
-{
-    public string Name { get; set; } = string.Empty;
-    public string Description { get; set; } = string.Empty;
-    public int[] Shape { get; set; } = Array.Empty<int>();
-    public CoreMLProto.ArrayDataType DataType { get; set; } = CoreMLProto.ArrayDataType.Float32;
-}
-
-/// <summary>
-/// Model metadata.
-/// </summary>
-internal class CoreMLMetadata
-{
-    public string Description { get; set; } = string.Empty;
-    public string Author { get; set; } = string.Empty;
-    public string License { get; set; } = string.Empty;
-    public string Version { get; set; } = string.Empty;
-}
-
-/// <summary>
-/// Neural network structure.
-/// </summary>
-internal class CoreMLNeuralNetwork
-{
-    public List<CoreMLLayer> Layers { get; set; } = new();
-    public List<string> Preprocessing { get; set; } = new();
-}
-
-/// <summary>
-/// Neural network layer.
-/// </summary>
-internal class CoreMLLayer
-{
-    public string Name { get; set; } = string.Empty;
-    public string Type { get; set; } = string.Empty;
-    public List<string> Inputs { get; set; } = new();
-    public List<string> Outputs { get; set; } = new();
-    public int InputSize { get; set; }
-    public int OutputSize { get; set; }
-    public bool HasBias { get; set; }
-    public float[]? Weights { get; set; }
-    public float[]? Bias { get; set; }
+    /// <summary>A feature holding one double.</summary>
+    internal static CoreMLMessage DoubleFeature(string name) =>
+        new CoreMLMessage().Text(1, name).Message(3, new CoreMLMessage().Message(2, new CoreMLMessage()));
 }
