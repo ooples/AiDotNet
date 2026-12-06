@@ -236,18 +236,31 @@ public class AutoregressiveTrendForecastTests
     }
 
     [Fact]
-    public void Ar_RowsWithoutATimeIndex_AreTakenInOrderFromTheStartOfTraining()
+    public void Ar_RowsWithoutATimeIndex_AreTheTrainingSeriesOrTheStepsAfterIt()
     {
+        // With no times to go by, a caller asks either about the series the model trained on (as many rows as
+        // training observations) or about what comes next (any other number of rows), the convention every
+        // forecaster in the library follows. Rows were first taken in order from the start of training whatever
+        // their number, so one row asked for the first training observation, and a model that feeds a forecaster
+        // one row per step (TimeSeriesRegression) got that observation's prediction for every step.
         var y = new Vector<double>(TrainLength);
         for (int i = 0; i < TrainLength; i++) y[i] = Airline[i];
         var model = new ARModel<double>();
         model.Train(new Matrix<double>(TrainLength, 1), y);
-
-        var predictions = model.Predict(new Matrix<double>(TrainLength + 3, 1));
         var forecast = model.Forecast(y, 3);
 
-        Assert.Equal(TrainLength + 3, predictions.Length);
-        for (int i = 0; i < 3; i++) Assert.Equal(forecast[i], predictions[TrainLength + i], 9);
+        var ahead = model.Predict(new Matrix<double>(3, 1));
+        var one = model.Predict(new Matrix<double>(1, 1));
+        var inSample = model.Predict(new Matrix<double>(TrainLength, 1));
+
+        Assert.Equal(3, ahead.Length);
+        for (int i = 0; i < 3; i++) Assert.Equal(forecast[i], ahead[i], 9);
+        Assert.Equal(forecast[0], one[0], 9);
+
+        // The training rows get one-step predictions that follow the series, not the forecast.
+        Assert.Equal(TrainLength, inSample.Length);
+        Assert.True(Math.Abs(inSample[TrainLength - 1] - Airline[TrainLength - 1]) < Math.Abs(forecast[2] - Airline[TrainLength - 1]) + 60.0);
+        Assert.NotEqual(forecast[0], inSample[0], 6);
     }
 
     private static (Matrix<double> X, Vector<double> Y) Indexed(double[] values, double start = 0.0, double step = 1.0)

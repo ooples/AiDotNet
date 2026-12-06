@@ -182,7 +182,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         var series = _trainedSeries;
         int n = series.Length;
         int[] positions = ArimaEstimation.ResolvePositions(
-            ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep);
+            ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, n);
 
         // One forecast path covers every row past the end of training.
         int furthest = positions.Length == 0 ? -1 : positions.Max();

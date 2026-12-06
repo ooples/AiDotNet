@@ -325,7 +325,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
         // inside training gets the one-step prediction from the observations before it; a time past the end gets
         // the forecast that many steps ahead.
         int[] positions = ArimaEstimation.ResolvePositions(
-            ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep);
+            ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, _trainingSeries.Length);
         return Guarded(ArimaEstimation.PredictAt(
             CurrentFit(), DifferencingPolynomial(), ArimaEstimation.ToDoubles(_trainingSeries), positions));
     }

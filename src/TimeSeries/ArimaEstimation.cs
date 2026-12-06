@@ -266,15 +266,24 @@ internal static class ArimaEstimation
     /// <summary>
     /// The position in time of each row to predict, counted from the first training observation (position
     /// <c>n</c> is the first step past the end of training). With a learned time index the positions come from the
-    /// values in the first column; without one, row <c>i</c> is position <c>i</c>.
+    /// values in the first column. Without one, as many rows as training observations are those observations, and
+    /// any other number of rows are the steps after them: a caller with no times to give asks either about the
+    /// series it trained on or about what comes next.
     /// </summary>
+    /// <param name="column">The first column of the input.</param>
+    /// <param name="rows">The number of rows to predict.</param>
+    /// <param name="known">Whether training learned a time index.</param>
+    /// <param name="start">The first training time.</param>
+    /// <param name="step">The time between observations.</param>
+    /// <param name="trained">The number of training observations.</param>
     /// <exception cref="ArgumentException">A row's time index is before the start of training or is not a number.</exception>
-    internal static int[] ResolvePositions(double[] column, int rows, bool known, double start, double step)
+    internal static int[] ResolvePositions(double[] column, int rows, bool known, double start, double step, int trained)
     {
         var positions = new int[rows];
         if (!known || column.Length != rows)
         {
-            for (int i = 0; i < rows; i++) positions[i] = i;
+            int first = rows == trained ? 0 : trained;
+            for (int i = 0; i < rows; i++) positions[i] = first + i;
             return positions;
         }
 

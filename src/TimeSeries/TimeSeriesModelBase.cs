@@ -724,7 +724,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
             return steps;
         }
 
-        int[] positions = ArimaEstimation.ResolvePositions(column, rows, true, _timeAxisStart, _timeAxisStep);
+        int[] positions = ArimaEstimation.ResolvePositions(column, rows, true, _timeAxisStart, _timeAxisStep, _timeAxisLength);
         for (int i = 0; i < rows; i++) steps[i] = positions[i] - _timeAxisLength + 1;
         return steps;
     }
