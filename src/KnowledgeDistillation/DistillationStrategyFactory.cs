@@ -56,7 +56,14 @@ public static class DistillationStrategyFactory<T>
         int sparseTopK,
         int sparseTopKMinimumClasses)
     {
-        if (strategy is not null) return strategy;
+        if (strategy is not null)
+        {
+            // Both the in-memory and streaming distillation paths resolve the configured strategy here once per run.
+            // A reused stateful-schedule strategy must start each run from its initial schedule, not where the
+            // previous build left it.
+            if (strategy is Strategies.TaidAdaptiveDistillationStrategy<T> taid) taid.ResetSchedule();
+            return strategy;
+        }
         if (sparseTopK > 0 && outputClasses >= sparseTopKMinimumClasses && sparseTopK < outputClasses)
             return CreateSparseTopKTailBucketStrategy(sparseTopK, temperature, alpha);
         return CreateResponseBasedStrategy(temperature, alpha);

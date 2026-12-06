@@ -716,6 +716,40 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
     /// </para>
     /// </remarks>
     /// <exception cref="NotSupportedException">If the wrapped optimizer is not gradient-based</exception>
+    /// <summary>
+    /// Returns <paramref name="savedParameters"/> (the pre-step snapshot) with every non-trainable slot (persistent
+    /// buffers and learned state, such as an MoE auxiliary-loss-free routing bias or batch-norm running statistics)
+    /// replaced by its current value in <paramref name="stepped"/>. A wrapper that discards a local optimizer step and
+    /// re-applies synchronized gradients from the snapshot must keep the state the step's training forward advanced:
+    /// that state is not gradient-driven, so re-applying gradients would never restore it. Models that do not describe
+    /// their parameter roles are returned unchanged.
+    /// </summary>
+    protected static Vector<T> CarryForwardNonTrainableState(Vector<T> savedParameters, IFullModel<T, TInput, TOutput> stepped)
+    {
+        if (stepped is not AiDotNet.Models.Parameters.IParameterChunkSource<T> source) return savedParameters;
+        var chunks = source.GetParameterStateChunks();
+
+        Vector<T>? current = null;
+        Vector<T>? merged = null;
+        int offset = 0;
+        foreach (var chunk in chunks)
+        {
+            int length = chunk.Tensor.Length;
+            if (length == 0) continue;
+            if (offset + length > savedParameters.Length) return savedParameters;
+            if (chunk.Role != AiDotNet.Models.Parameters.ParameterSlotRole.Trainable)
+            {
+                current ??= InterfaceGuard.Parameterizable(stepped).GetParameters();
+                if (current.Length != savedParameters.Length) return savedParameters;
+                merged ??= savedParameters.Clone();
+                current.AsSpan().Slice(offset, length).CopyTo(merged.AsWritableSpan().Slice(offset, length));
+            }
+            offset += length;
+        }
+
+        return offset == savedParameters.Length && merged is not null ? merged : savedParameters;
+    }
+
     public virtual IFullModel<T, TInput, TOutput> ApplyGradients(Vector<T> gradients, IFullModel<T, TInput, TOutput> model)
     {
         var gradientOptimizer = WrappedOptimizer as IGradientBasedOptimizer<T, TInput, TOutput>;

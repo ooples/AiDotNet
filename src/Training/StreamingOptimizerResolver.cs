@@ -29,6 +29,14 @@ internal static class StreamingOptimizerResolver<T>
                 or LevenbergMarquardtOptimizer<T, Tensor<T>, Tensor<T>>);
     }
 
+    /// <summary>
+    /// Whether the optimizer's update rule has no 8-bit streaming counterpart (for example Muon's Newton-Schulz
+    /// orthogonalized step), so streaming must always run its own tape step through the native adapter rather than
+    /// substituting the default 8-bit Adam.
+    /// </summary>
+    private static bool RequiresNativeStep(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+        => optimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { RequiresNativeStreamingStep: true };
+
     public static bool SupportsFullPrecision(
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
         bool useStreamingDefaults)
@@ -44,7 +52,9 @@ internal static class StreamingOptimizerResolver<T>
         double streamingWeightDecay,
         bool fullPrecision = false)
     {
-        if (fullPrecision && !useStreamingDefaults && SupportsMemoryBoundedNativeAdapter(optimizer)
+        if ((fullPrecision || RequiresNativeStep(optimizer))
+            && !useStreamingDefaults
+            && SupportsMemoryBoundedNativeAdapter(optimizer)
             && optimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gbo)
         {
             return "ADAPTER|" + (gbo.GetType().FullName ?? gbo.GetType().Name) + "|" + RuntimeHelpers.GetHashCode(gbo);
@@ -80,7 +90,8 @@ internal static class StreamingOptimizerResolver<T>
                 : new StreamingAdam8Bit<T>(lr, weightDecay: fallbackWeightDecay, decoupledWeightDecay: true);
         }
 
-        if (fullPrecision && SupportsMemoryBoundedNativeAdapter(optimizer)
+        if ((fullPrecision || RequiresNativeStep(optimizer))
+            && SupportsMemoryBoundedNativeAdapter(optimizer)
             && optimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientBased)
         {
             return gradientBased.CreateStreamingStepAdapter();

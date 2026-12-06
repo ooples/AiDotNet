@@ -420,8 +420,11 @@ Bumped 0.135.0 to 0.136.0 for AiDotNet.Tensors #1146: 0.135.0's stride-1 conv in
          op's trace-time run (the fused conv + max-pool step parity and DocBank's NaN loss) and #1702 removes
          the nondeterministic parallel paths WGANGP's identically seeded builds diverged on. Evolution stays at
          0.9.0, above the 0.7.0 that 0.150.0 depends on.
-         Bumped 0.154.0 to 0.155.0: 0.154.0's OpenCL GLA backward never zeroed dV, which failed LSTM kind 5
-         on OpenCL; 0.155.0 carries the fix. -->
+
+         Bumped 0.154.0 to 0.155.0: AiDotNet.Tensors #1890 replaces the OpenCL GLA scan backward. The 0.154.0 kernel
+         added into dV with atomics but its host code zeroed only dQ, dK and dG, so dV kept whatever the buffer held
+         (MinLSTMLayer's input-gate gradient: 1E+18..6E+36 on POCL in opencl-foundations). Evolution stays at 0.9.0,
+         the version 0.155.0 depends on. -->
     <PackageVersion Include="AiDotNet.Native.OneDNN" Version="0.148.0" />
     <PackageVersion Include="AiDotNet.Tensors" Version="0.155.0" />
     <PackageVersion Include="AiDotNet.Evolution" Version="0.9.0" />

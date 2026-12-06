@@ -999,6 +999,24 @@ internal static class DistillationTensorEngineBridge<T>
         return engine.Reshape(engine.TensorAdd(rowOffsets, topIndices2D), new[] { rows * k });
     }
 
+    /// <summary>
+    /// Mean hard-label cross-entropy of <paramref name="student2D"/> (temperature 1) against dense targets or one class
+    /// index per row, after the same label-layout validation the fused distillation losses apply.
+    /// </summary>
+    internal static Tensor<T> HardLabelCrossEntropy(
+        IEngine engine,
+        Tensor<T> student2D,
+        Tensor<T>? trueTargets,
+        Tensor<int>? trueTargetIndices,
+        int rows,
+        int cols)
+    {
+        if (engine is null) throw new ArgumentNullException(nameof(engine));
+        if (student2D is null) throw new ArgumentNullException(nameof(student2D));
+        ValidateLabelLayout(trueTargets, trueTargetIndices, rows, cols);
+        return ComputeHardCrossEntropyFallback(engine, student2D, trueTargets, trueTargetIndices, rows, cols);
+    }
+
     private static Tensor<T> ComputeHardCrossEntropyFallback(
         IEngine engine,
         Tensor<T> student2D,

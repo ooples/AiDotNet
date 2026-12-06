@@ -78,7 +78,7 @@ internal sealed class KolenPollackCreditRule<T> : CreditRuleBase<T>
                 throw new NotSupportedException(
                     $"KolenPollack requires consecutive trainable layers to chain (layer {j}'s input feature count " +
                     $"{teachingBelow.Columns} must equal layer {j - 1}'s output feature count {below.FlatFeatureSize}). " +
-                    "Use CreditRule.DirectKolenPollack for attention / non-chaining architectures.");
+                    "Use DirectKolenPollackCreditRule for attention / non-chaining architectures.");
             }
 
             below.TeachingSignal = ToTeachingSignal(teachingBelow, below.OutputShape);
@@ -146,7 +146,7 @@ internal sealed class KolenPollackCreditRule<T> : CreditRuleBase<T>
         {
             Matrix<T> current = layers[j].Weights ?? throw new NotSupportedException(
                 $"KolenPollack requires layer {j} to expose a single rank-2 forward weight matrix. " +
-                "Use CreditRule.DirectKolenPollack for attention, normalization, or composite layers.");
+                "Use DirectKolenPollackCreditRule for attention, normalization, or composite layers.");
             Matrix<T> b = (feedback[j] ?? throw new InvalidOperationException("feedback[j] is null where it is required."));
             Matrix<T>? previous = _previousForwardWeights[j];
 

@@ -1,14 +1,14 @@
 // AiDotNet — Model Quantization
 //
 // Post-training quantization through the AiModelBuilder facade:
-// ConfigureQuantization(new QuantizationConfig { Mode = ... }) quantizes the
+// ConfigureQuantization(new Int8Quantizer<...>()) (or any IQuantizer) quantizes the
 // model's weights during BuildAsync. The returned AiModelResult exposes a
 // QuantizationInfo (original vs quantized size, bit width) and predicts as usual
 // via result.Predict().
 
 using AiDotNet;
 using AiDotNet.Data.Loaders;
-using AiDotNet.Deployment.Configuration;   // QuantizationConfig
+using AiDotNet.Deployment.Optimization.Quantization;   // Int8Quantizer, Float16Quantizer
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -48,7 +48,9 @@ foreach (var mode in new[] { QuantizationMode.Int8, QuantizationMode.Float16 })
         var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(model)
             .ConfigureDataLoader(DataLoaders.FromTensors(trainX, trainY))
-            .ConfigureQuantization(new QuantizationConfig { Mode = mode })
+            .ConfigureQuantization(mode == QuantizationMode.Int8
+                ? new Int8Quantizer<double, Tensor<double>, Tensor<double>>()
+                : new Float16Quantizer<double, Tensor<double>, Tensor<double>>())
             .BuildAsync();
 
         // Inference still flows through the result object.

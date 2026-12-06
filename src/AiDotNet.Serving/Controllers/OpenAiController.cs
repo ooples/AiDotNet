@@ -11,6 +11,8 @@ using AiDotNet.Serving.Observability;
 using AiDotNet.Serving.Services;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Validation;
+using Microsoft.AspNetCore.Authorization;
+using AiDotNet.Serving.Security;
 using Microsoft.AspNetCore.Mvc;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -23,6 +25,7 @@ namespace AiDotNet.Serving.Controllers;
 /// Bridges the text-based OpenAI protocol to the token-ID-native generation engine via a per-model tokenizer.
 /// </summary>
 [ApiController]
+[Authorize(Policy = ServingAuthorizationPolicies.Inference)]
 [Produces("application/json")]
 public sealed class OpenAiController : ControllerBase
 {

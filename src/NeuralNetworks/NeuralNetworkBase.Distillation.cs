@@ -1,7 +1,9 @@
+using System.IO;
 using System;
 using System.Collections.Generic;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.NeuralNetworks;
@@ -9,6 +11,60 @@ namespace AiDotNet.NeuralNetworks;
 public abstract partial class NeuralNetworkBase<T>
 {
     private object? _activeDistillationObjectiveIdentity;
+    private List<LayerBase<T>>? _auxiliaryTrainingHeads;
+
+    /// <summary>
+    /// The training-only auxiliary heads (for example multi-token prediction modules) attached by knowledge
+    /// distillation. They are model-owned trainable layers outside <see cref="Layers"/>: their parameters receive
+    /// gradients on every tape step, are stepped by the configured optimizer (with its state, such as Adam moments)
+    /// and are part of the parameter vector while attached, but they never take part in <c>Predict</c>.
+    /// </summary>
+    internal IReadOnlyList<LayerBase<T>?> AttachedAuxiliaryTrainingHeads
+        => (IReadOnlyList<LayerBase<T>?>?)_auxiliaryTrainingHeads ?? Array.Empty<LayerBase<T>?>();
+
+    /// <summary>Attaches training-only auxiliary heads; see <see cref="AttachedAuxiliaryTrainingHeads"/>.</summary>
+    internal void AttachAuxiliaryTrainingHeads(IEnumerable<LayerBase<T>> heads)
+    {
+        if (heads is null) throw new ArgumentNullException(nameof(heads));
+        var list = _auxiliaryTrainingHeads ?? new List<LayerBase<T>>();
+        foreach (var head in heads)
+        {
+            if (head is null) throw new ArgumentException("Auxiliary heads cannot be null.", nameof(heads));
+            if (!list.Contains(head)) list.Add(head);
+        }
+
+        _auxiliaryTrainingHeads = list.Count > 0 ? list : null;
+        InvalidateParameterCountCache();
+    }
+
+    /// <summary>Replaces the attached auxiliary heads with restored ones (deserialization of a retained-head model).</summary>
+    private void ReplaceAuxiliaryTrainingHeads(IReadOnlyList<ILayer<T>> heads)
+    {
+        var restored = new List<LayerBase<T>>(heads.Count);
+        foreach (var head in heads)
+        {
+            restored.Add(head as LayerBase<T>
+                ?? throw new InvalidDataException($"Auxiliary head '{head?.GetType().Name}' is not a LayerBase<{typeof(T).Name}>."));
+        }
+        DetachAuxiliaryTrainingHeads();
+        if (restored.Count > 0) AttachAuxiliaryTrainingHeads(restored);
+    }
+
+    /// <summary>
+    /// Removes every attached auxiliary head, restoring the model's own parameter set, and disposes the heads: they are
+    /// owned by this model (outside <see cref="Layers"/>), so nothing else returns their pool-rented buffers.
+    /// </summary>
+    internal void DetachAuxiliaryTrainingHeads()
+    {
+        var heads = _auxiliaryTrainingHeads;
+        if (heads is null) return;
+        _auxiliaryTrainingHeads = null;
+        InvalidateParameterCountCache();
+        foreach (var head in heads)
+        {
+            (head as IDisposable)?.Dispose();
+        }
+    }
     private int _currentDistillationCompiledSteps;
     private int _currentDistillationEagerSteps;
 
@@ -201,6 +257,7 @@ public abstract partial class NeuralNetworkBase<T>
                     adapter.SetPreExtractedSparseTeacherTargets(ids, mb.OutputClasses);
                 else
                     adapter.ClearPreExtractedSparseTeacherTargets();
+                adapter.AuxiliaryObjective?.BeginStep(mb.Input);
             };
             TrainWithTapeAccumulated(pairs, optimizer: optimizer);
             RecordDistillationStepExecutionRoute(usedCompiledPlan: false);

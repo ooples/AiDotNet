@@ -56,7 +56,7 @@ public class ExportConfig
     /// <remarks>
     /// <para><b>For Beginners:</b> Quantization compresses the model.
     /// None = full precision, Float16 = half precision, Int8 = maximum compression.
-    /// See QuantizationConfig for more details.
+    /// See QuantizationConfiguration for more details.
     /// </para>
     /// </remarks>
     public QuantizationMode Quantization { get; set; } = QuantizationMode.None;

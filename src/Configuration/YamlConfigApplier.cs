@@ -68,11 +68,6 @@ internal static partial class YamlConfigApplier<T, TInput, TOutput>
         }
 
         // Deployment POCO configs
-        if (config.Quantization is not null)
-        {
-            builder.ConfigureQuantization(config.Quantization);
-        }
-
         if (config.Compression is not null)
         {
             builder.ConfigureCompression(config.Compression);
