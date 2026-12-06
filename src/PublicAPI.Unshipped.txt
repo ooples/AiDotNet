@@ -27496,3 +27496,4 @@ override AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.PartialFit(AiDotN
 AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.PredictClassProbabilities(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>
 override AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.PredictSingle(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> T
+override AiDotNet.TimeSeries.UnobservedComponentsModel<T, TInput, TOutput>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
