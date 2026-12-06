@@ -27480,3 +27480,19 @@ override AiDotNet.TimeSeries.DLinearModel<T>.Predict(AiDotNet.Tensors.LinearAlge
 override AiDotNet.TimeSeries.TiDEModel<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.NLinearModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.DLinearModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.Reset() -> void
+override AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.RegisterComponents() -> void
+AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.OnlineLinearClassifierBase(double learningRate, AiDotNet.OnlineLearning.LearningRateSchedule learningRateSchedule) -> void
+AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.GetClassWeights(int learner) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.GetFeatureImportance() -> System.Collections.Generic.Dictionary<string!, T>!
+override AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.WithParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.GetWeights() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.DecisionScores(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.GetClassBias(int learner) -> T
+override AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.GetBias() -> T
+AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.ClassLabels.get -> System.Collections.Generic.IReadOnlyList<T>!
+override AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.PartialFit(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x, T y) -> void
+AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.PredictClassProbabilities(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>
+override AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.PredictSingle(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> T
