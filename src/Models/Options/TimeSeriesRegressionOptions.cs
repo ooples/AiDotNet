@@ -93,6 +93,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// otherwise its forecasts fall back toward the average of the past. Leave this on Auto and the model adds a
     /// trend only when the data clearly has one.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The finance forecasters are neural networks trained by gradient steps on normalized windows; they fit no deterministic level or trend term for this option to select. It is read by the classical models built on TimeSeriesModelBase.", ModelType = typeof(AiDotNet.Finance.Base.ForecastingModelBase<>))]
     public AiDotNet.Enums.AutoRegressiveTrend Trend { get; set; } = AiDotNet.Enums.AutoRegressiveTrend.Auto;
 
     /// <summary>
