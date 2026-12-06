@@ -56,6 +56,9 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
     /// <inheritdoc/>
     public int BitWidth => _config.EffectiveBitWidth;
 
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
+
     /// <summary>
     /// Gets whether the quantizer has been calibrated.
     /// </summary>
@@ -154,8 +157,9 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
             weightStats[i] = Math.Abs(Convert.ToDouble(parameters[i])) + 1e-6;
         }
 
-        // Compute smoothing scales: s = (act_max)^α / (weight_max)^(1-α)
-        ComputeSmoothingScales(_activationMaxValues, weightStats);
+        // Compute smoothing scales: s = (act_max)^α / (weight_max)^(1-α), with the per-channel activation
+        // statistics floored relative to their median (ScaleFloorRatio) so never-firing channels do not underflow.
+        ComputeSmoothingScalesFromStatistics(_activationMaxValues, weightStats);
 
         _isCalibrated = true;
     }
@@ -182,7 +186,7 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
     /// <summary>
     /// Quantizes parameters using SmoothQuant with per-channel smoothing.
     /// </summary>
-    private Vector<T> QuantizeWithSmoothQuant(Vector<T> parameters, QuantizationConfiguration config)
+    internal Vector<T> QuantizeWithSmoothQuant(Vector<T> parameters, QuantizationConfiguration config)
     {
         int n = parameters.Length;
         int bitWidth = config.EffectiveBitWidth;
@@ -386,6 +390,18 @@ public class SmoothQuantQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TO
     /// <summary>
     /// Computes smoothing scales using the SmoothQuant formula.
     /// </summary>
+    /// <summary>
+    /// Floors the per-channel activation statistics at <see cref="QuantizationConfiguration.ScaleFloorRatio"/> times
+    /// their median, then computes the smoothing scales. Returns the floored activation statistics.
+    /// </summary>
+    internal double[] ComputeSmoothingScalesFromStatistics(double[] activationMax, double[] weightMax)
+    {
+        var floored = ActivationScaleFloor.Apply(activationMax, _config.ScaleFloorRatio);
+        _activationMaxValues = floored;
+        ComputeSmoothingScales(floored, weightMax);
+        return floored;
+    }
+
     private void ComputeSmoothingScales(double[] activationMax, double[] weightMax)
     {
         int n = Math.Min(activationMax.Length, weightMax.Length);

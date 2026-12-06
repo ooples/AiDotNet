@@ -254,7 +254,7 @@ public partial class LocalObjectiveCreditRuleTests
             var adam = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
                 new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.02, MaxIterations = 2, BatchSize = 32 });
             var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(net).ConfigureOptimizer(adam);
-            if (rule is not null) builder = builder.ConfigureCreditRule(rule, 5);
+            if (rule is not null) builder = builder.ConfigureCreditRule(rule);
             var result = await builder
                 .ConfigureLossFunction(new CategoricalCrossEntropyLoss<double>())
                 .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(trainX, trainY))
@@ -290,7 +290,7 @@ public partial class LocalObjectiveCreditRuleTests
             var adam = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
                 new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.02, MaxIterations = 2, BatchSize = 32 });
             var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(net).ConfigureOptimizer(adam);
-            if (rule is not null) builder = builder.ConfigureCreditRule(rule, 5);
+            if (rule is not null) builder = builder.ConfigureCreditRule(rule);
             var result = await builder
                 .ConfigureLossFunction(new CategoricalCrossEntropyLoss<double>())
                 .ConfigureDataLoader(loader, new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>> { Seed = 7 })

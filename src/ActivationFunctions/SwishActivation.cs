@@ -104,7 +104,24 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
     /// of the neural network based on the error of the predictions.
     /// </para>
     /// </remarks>
-    public override T Derivative(T x) => SigmoidGatedDerivative(x);
+    public override T Derivative(T x)
+    {
+        // At an infinite input the formula multiplies an infinity by a vanishing sigmoid term (inf * 0 = NaN);
+        // the derivative tends to the sigmoid itself there: 0 at negative infinity, 1 at positive infinity.
+        double xValue = NumOps.ToDouble(x);
+        if (double.IsInfinity(xValue)) return xValue > 0 ? NumOps.One : NumOps.Zero;
+        T sigX = Sigmoid(x);
+        return NumOps.Add(
+            sigX,
+            NumOps.Multiply(
+                x,
+                NumOps.Multiply(
+                    sigX,
+                    NumOps.Subtract(NumOps.One, sigX)
+                )
+            )
+        );
+    }
 
     /// <summary>
     /// Calculates the derivative of the Swish activation function for each element of an input vector.
@@ -131,7 +148,14 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
             return new Tensor<T>(input._shape);
         }
 
-        return SigmoidGatedDerivative(input);
+        var engine = Engine;
+        var sigmoid = engine.Sigmoid(input);
+        var oneMinusSigmoid = engine.TensorAddScalar(engine.TensorNegate(sigmoid), NumOps.One);
+        var derivative = engine.TensorAdd(
+            sigmoid, engine.TensorMultiply(input, engine.TensorMultiply(sigmoid, oneMinusSigmoid)));
+        // At an infinite input the product is inf * (a vanishing or clamped sigmoid term), which is NaN or an
+        // infinity; the derivative tends to the sigmoid itself there, as in the scalar overload. NaN stays NaN.
+        return engine.TensorWhere(engine.TensorIsFinite(input), derivative, sigmoid);
     }
 
     /// <summary>

@@ -2,12 +2,14 @@ using AiDotNet.ProgramSynthesis.Execution;
 using AiDotNet.Serving.ProgramSynthesis;
 using AiDotNet.Serving.Sandboxing.Sql;
 using AiDotNet.Serving.Security;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using AiDotNet.Validation;
 
 namespace AiDotNet.Serving.Controllers.ProgramSynthesis;
 
 [ApiController]
+[Authorize(Policy = ServingAuthorizationPolicies.Inference)]
 [Route("api/program-synthesis/sql")]
 [Produces("application/json")]
 public class SqlController : ControllerBase

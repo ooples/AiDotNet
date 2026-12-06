@@ -8,8 +8,8 @@ namespace AiDotNet.NeuralNetworks.CreditAssignment;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This is the instance-based counterpart to the <c>CreditRule</c> enum overload of <c>ConfigureCreditRule</c>.
-/// Use it when you want to configure a rule (e.g. fix its random seed) or pass a rule around as a value:
+/// Convenience factories for the built-in rules (equivalent to calling their constructors).
+/// Each takes the rule's optional settings (e.g. its random seed):
 /// <code>
 /// builder.ConfigureCreditRule(CreditRules.DirectFeedbackAlignment&lt;float&gt;(seed: 42));
 /// </code>

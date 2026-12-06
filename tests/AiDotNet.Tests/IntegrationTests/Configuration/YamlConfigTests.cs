@@ -1,5 +1,6 @@
 using Xunit;
 using AiDotNet.Configuration;
+using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Deployment.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.Factories;
@@ -66,19 +67,28 @@ caching:
     {
         var yaml = @"
 quantization:
-  mode: Int8
-  targetBitWidth: 4
-  useSymmetricQuantization: true
-  calibrationSamples: 200
+  type: Int8Quantizer
+  params:
+    config:
+      targetBitWidth: 4
+      useSymmetricQuantization: true
+      numCalibrationSamples: 200
 ";
 
         var config = YamlConfigLoader.LoadFromString(yaml);
 
         Assert.NotNull(config.Quantization);
-        Assert.Equal(QuantizationMode.Int8, config.Quantization.Mode);
-        Assert.Equal(4, config.Quantization.TargetBitWidth);
-        Assert.True(config.Quantization.UseSymmetricQuantization);
-        Assert.Equal(200, config.Quantization.CalibrationSamples);
+        Assert.Equal("Int8Quantizer", config.Quantization.Type);
+
+        // The section resolves to the named IQuantizer, with the nested mapping filling its options.
+        var quantizer = YamlTypeRegistry<double, Matrix<double>, Vector<double>>
+            .CreateInstance<AiDotNet.Deployment.Optimization.Quantization.IQuantizer<double, Matrix<double>, Vector<double>>>(
+                "Quantization", config.Quantization.Type, config.Quantization.Params);
+        Assert.IsType<AiDotNet.Deployment.Optimization.Quantization.Int8Quantizer<double, Matrix<double>, Vector<double>>>(quantizer);
+        Assert.Equal(QuantizationMode.Int8, quantizer.Configuration.Mode);
+        Assert.Equal(4, quantizer.Configuration.TargetBitWidth);
+        Assert.True(quantizer.Configuration.UseSymmetricQuantization);
+        Assert.Equal(200, quantizer.Configuration.NumCalibrationSamples);
     }
 
     // JitCompilation YAML test removed — per-layer JIT compiler system has been deleted
@@ -686,8 +696,7 @@ timeSeriesModel:
   type: SARIMA
 
 quantization:
-  mode: Int8
-  targetBitWidth: 8
+  type: Int8Quantizer
 
 compression:
   numClusters: 256
@@ -726,8 +735,7 @@ memoryManagement:
         Assert.Equal("SARIMA", config.TimeSeriesModel.Type);
 
         Assert.NotNull(config.Quantization);
-        Assert.Equal(QuantizationMode.Int8, config.Quantization.Mode);
-        Assert.Equal(8, config.Quantization.TargetBitWidth);
+        Assert.Equal("Int8Quantizer", config.Quantization.Type);
 
         Assert.NotNull(config.Compression);
         Assert.Equal(256, config.Compression.NumClusters);

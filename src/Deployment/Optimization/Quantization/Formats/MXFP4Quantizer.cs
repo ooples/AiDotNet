@@ -70,6 +70,9 @@ public class MXFP4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
     /// <inheritdoc/>
     public int BitWidth => 4;
 
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
+
     /// <summary>
     /// Gets whether the quantizer has been calibrated.
     /// </summary>

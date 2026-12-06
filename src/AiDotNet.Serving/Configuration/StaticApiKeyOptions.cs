@@ -43,6 +43,13 @@ public sealed class StaticApiKeyOptions
     public ServingTier Tier { get; set; } = ServingTier.Free;
 
     /// <summary>
+    /// Gets or sets the scopes the key grants, or <see langword="null"/> for the tier's default scopes. Tier defaults
+    /// never include <see cref="ApiKeyScopes.Admin"/>, so an administrator key must list it here, for example
+    /// <c>"All"</c> or <c>"Inference, Admin"</c>.
+    /// </summary>
+    public ApiKeyScopes? Scopes { get; set; }
+
+    /// <summary>
     /// Gets or sets when the key stops authenticating, or <see langword="null"/> for no expiry.
     /// </summary>
     public DateTimeOffset? ExpiresAt { get; set; }
@@ -76,6 +83,11 @@ public sealed class StaticApiKeyOptions
         if (!Enum.IsDefined(Tier))
         {
             throw new InvalidOperationException($"{configurationPath}:Tier '{Tier}' is not a defined tier.");
+        }
+
+        if (Scopes is ApiKeyScopes scopes && (scopes == ApiKeyScopes.None || (scopes & ~ApiKeyScopes.All) != 0))
+        {
+            throw new InvalidOperationException($"{configurationPath}:Scopes '{scopes}' must name one or more defined scopes.");
         }
 
         if (requireHmacId)

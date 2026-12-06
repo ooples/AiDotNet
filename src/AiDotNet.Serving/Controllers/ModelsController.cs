@@ -3,6 +3,7 @@ using AiDotNet.Serving.Models;
 using AiDotNet.Serving.Security;
 using AiDotNet.Serving.Security.Attestation;
 using AiDotNet.Serving.Services;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using AiDotNet.Validation;
@@ -73,6 +74,7 @@ public class ModelsController : ControllerBase
     /// <response code="200">Model loaded successfully</response>
     /// <response code="400">Invalid request or model file not found</response>
     /// <response code="409">A model with the same name already exists</response>
+    [Authorize(Policy = ServingAuthorizationPolicies.Admin)]
     [HttpPost]
     [ProducesResponseType(typeof(LoadModelResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -277,6 +279,7 @@ public class ModelsController : ControllerBase
     /// </summary>
     /// <returns>List of model information</returns>
     /// <response code="200">Returns the list of loaded models</response>
+    [Authorize(Policy = ServingAuthorizationPolicies.Inference)]
     [HttpGet]
     [ProducesResponseType(typeof(List<ModelInfo>), StatusCodes.Status200OK)]
     public ActionResult<List<ModelInfo>> GetModels()
@@ -294,6 +297,7 @@ public class ModelsController : ControllerBase
     /// <returns>Model information</returns>
     /// <response code="200">Returns the model information</response>
     /// <response code="404">Model not found</response>
+    [Authorize(Policy = ServingAuthorizationPolicies.Inference)]
     [HttpGet("{modelName}")]
     [ProducesResponseType(typeof(ModelInfo), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -318,6 +322,7 @@ public class ModelsController : ControllerBase
     /// <returns>Success status</returns>
     /// <response code="200">Model unloaded successfully</response>
     /// <response code="404">Model not found</response>
+    [Authorize(Policy = ServingAuthorizationPolicies.Admin)]
     [HttpDelete("{modelName}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -346,6 +351,7 @@ public class ModelsController : ControllerBase
     /// <b>For Beginners:</b> Option A (Free) keeps the model on the server. Higher tiers may download an artifact.
     /// Enterprise (Option C) receives an encrypted artifact and must request a decryption key using attestation.
     /// </remarks>
+    [Authorize(Policy = ServingAuthorizationPolicies.ArtifactDownload)]
     [HttpGet("{modelName}/artifact")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -389,6 +395,7 @@ public class ModelsController : ControllerBase
     /// <summary>
     /// Releases the decryption key for an encrypted model artifact (Enterprise / Option C) after attestation verification.
     /// </summary>
+    [Authorize(Policy = ServingAuthorizationPolicies.ArtifactKeyRelease)]
     [HttpPost("{modelName}/artifact/key")]
     [ProducesResponseType(typeof(ModelArtifactKeyResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]

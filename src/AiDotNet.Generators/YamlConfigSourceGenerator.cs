@@ -657,7 +657,7 @@ internal static class YamlParamsHelper
         // These sections are already hand-written in YamlModelConfig.cs — skip them.
         var existingSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "Optimizer", "Quantization", "Compression", "Caching", "Versioning",
+            "Optimizer", "Compression", "Caching", "Versioning",
             "ABTesting", "Telemetry", "Export", "GpuAcceleration", "Profiling",
             "JitCompilation", "MixedPrecision", "Reasoning", "Benchmarking",
             "InferenceOptimizations", "Interpretability", "MemoryManagement",
@@ -708,7 +708,7 @@ internal static class YamlParamsHelper
         // Same skip list as above — these are already hand-written.
         var existingSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "Optimizer", "Quantization", "Compression", "Caching", "Versioning",
+            "Optimizer", "Compression", "Caching", "Versioning",
             "ABTesting", "Telemetry", "Export", "GpuAcceleration", "Profiling",
             "JitCompilation", "MixedPrecision", "Reasoning", "Benchmarking",
             "InferenceOptimizations", "Interpretability", "MemoryManagement",
@@ -1183,6 +1183,21 @@ internal static class YamlParamsHelper
         sb.AppendLine("                        result = Enum.Parse(underlyingType, enumStr, ignoreCase: true);");
         sb.AppendLine("                        return true;");
         sb.AppendLine("                    }");
+        sb.AppendLine("                    // A nested YAML mapping fills an options object (e.g. a quantizer's QuantizationConfiguration):");
+        sb.AppendLine("                    // create it with its parameterless constructor and set its properties from the mapping.");
+        sb.AppendLine("                    if (kvp.Value is System.Collections.IDictionary nested && !underlyingType.IsPrimitive");
+        sb.AppendLine("                        && underlyingType != typeof(string) && underlyingType.GetConstructor(Type.EmptyTypes) is { } optionsCtor)");
+        sb.AppendLine("                    {");
+        sb.AppendLine("                        var nestedParams = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);");
+        sb.AppendLine("                        foreach (System.Collections.DictionaryEntry entry in nested)");
+        sb.AppendLine("                        {");
+        sb.AppendLine("                            if (entry.Key?.ToString() is { } nestedKey && entry.Value is not null) nestedParams[nestedKey] = entry.Value;");
+        sb.AppendLine("                        }");
+        sb.AppendLine("                        var options = optionsCtor.Invoke(Array.Empty<object>());");
+        sb.AppendLine("                        YamlParamsHelper.ApplyParams(options, nestedParams);");
+        sb.AppendLine("                        result = options;");
+        sb.AppendLine("                        return true;");
+        sb.AppendLine("                    }");
         sb.AppendLine("                    result = Convert.ChangeType(kvp.Value, underlyingType, System.Globalization.CultureInfo.InvariantCulture);");
         sb.AppendLine("                    return true;");
         sb.AppendLine("                }");
@@ -1269,7 +1284,7 @@ internal static class YamlParamsHelper
         // These sections are handled by hand in YamlModelConfig.cs
         var existingSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "Optimizer", "Quantization", "Compression", "Caching", "Versioning",
+            "Optimizer", "Compression", "Caching", "Versioning",
             "ABTesting", "Telemetry", "Export", "GpuAcceleration", "Profiling",
             "JitCompilation", "MixedPrecision", "Reasoning", "Benchmarking",
             "InferenceOptimizations", "Interpretability", "MemoryManagement",

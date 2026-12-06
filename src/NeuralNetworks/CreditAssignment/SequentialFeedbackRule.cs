@@ -102,7 +102,7 @@ internal sealed class SignSymmetricCreditRule<T> : SequentialFeedbackRule<T>
             throw new NotSupportedException(
                 $"SignSymmetric requires every trainable layer to be a single dense weight matrix that chains the " +
                 $"feature sizes; trainable layer {index + 1} is not (e.g. an attention/normalization block). Use " +
-                $"CreditRule.DirectFeedbackAlignment for Transformer / attention architectures.");
+                $"DirectFeedbackAlignmentCreditRule for Transformer / attention architectures.");
         }
 
         // weights: [outNext, inNext] = [M_{index+1}, M_index]; sign gives the sign-symmetric feedback.

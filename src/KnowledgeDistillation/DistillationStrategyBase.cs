@@ -145,22 +145,7 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
         if (studentBatchOutput is null) throw new ArgumentNullException(nameof(studentBatchOutput));
         if (teacherBatchOutput is null) throw new ArgumentNullException(nameof(teacherBatchOutput));
 
-        int cols = studentBatchOutput.Rank <= 1
-            ? Math.Max(1, studentBatchOutput.Length)
-            : Math.Max(1, studentBatchOutput.Shape[studentBatchOutput.Rank - 1]);
-        int rows = Math.Max(1, studentBatchOutput.Length / cols);
-
-        // The teacher must share the student's class axis and row count; equivalent layouts ([2,4,3] vs [8,3]) are fine.
-        int teacherCols = teacherBatchOutput.Rank <= 1
-            ? Math.Max(1, teacherBatchOutput.Length)
-            : Math.Max(1, teacherBatchOutput.Shape[teacherBatchOutput.Rank - 1]);
-        if (teacherCols != cols || teacherBatchOutput.Length != rows * cols)
-        {
-            throw new ArgumentException(
-                $"Teacher logits [{string.Join(",", teacherBatchOutput.Shape.ToArray())}] do not match the student's "
-                + $"{rows} rows of {cols} classes [{string.Join(",", studentBatchOutput.Shape.ToArray())}].",
-                nameof(teacherBatchOutput));
-        }
+        var (rows, cols) = ResolveLogitPairShape(studentBatchOutput, teacherBatchOutput);
 
         // Supplied labels are either dense [rows, cols] targets or one class index per row; anything else is rejected
         // rather than dropped, which would silently train against the teacher alone.
@@ -242,6 +227,119 @@ public abstract class DistillationStrategyBase<T> : ITensorDistillationStrategy<
         => tensor.Rank == 2 && tensor.Shape[0] == rows && tensor.Shape[1] == cols
             ? tensor.ToMatrix()
             : Engine.Reshape(tensor, new[] { rows, cols }).ToMatrix();
+
+    /// <summary>
+    /// Resolves the <c>[rows, classes]</c> layout shared by a student and teacher logit batch: the last axis is the class
+    /// axis and every leading axis is folded into rows, so equivalent layouts (<c>[2, 4, 3]</c> and <c>[8, 3]</c>) match.
+    /// </summary>
+    /// <exception cref="ArgumentException">The teacher does not have the student's class axis and row count.</exception>
+    private protected static (int Rows, int Cols) ResolveLogitPairShape(Tensor<T> studentBatchOutput, Tensor<T> teacherBatchOutput)
+    {
+        if (studentBatchOutput is null) throw new ArgumentNullException(nameof(studentBatchOutput));
+        if (teacherBatchOutput is null) throw new ArgumentNullException(nameof(teacherBatchOutput));
+
+        int cols = studentBatchOutput.Rank <= 1
+            ? Math.Max(1, studentBatchOutput.Length)
+            : Math.Max(1, studentBatchOutput.Shape[studentBatchOutput.Rank - 1]);
+        int rows = Math.Max(1, studentBatchOutput.Length / cols);
+
+        // The teacher must share the student's class axis and row count; equivalent layouts ([2,4,3] vs [8,3]) are fine.
+        int teacherCols = teacherBatchOutput.Rank <= 1
+            ? Math.Max(1, teacherBatchOutput.Length)
+            : Math.Max(1, teacherBatchOutput.Shape[teacherBatchOutput.Rank - 1]);
+        if (teacherCols != cols || teacherBatchOutput.Length != rows * cols)
+        {
+            throw new ArgumentException(
+                $"Teacher logits [{string.Join(",", teacherBatchOutput.Shape.ToArray())}] do not match the student's "
+                + $"{rows} rows of {cols} classes [{string.Join(",", studentBatchOutput.Shape.ToArray())}].",
+                nameof(teacherBatchOutput));
+        }
+
+        return (rows, cols);
+    }
+
+    /// <summary>Views <paramref name="tensor"/> as <c>[rows, cols]</c>, returning it unchanged when it already is.</summary>
+    private protected static Tensor<T> As2D(Tensor<T> tensor, int rows, int cols)
+        => tensor.Rank == 2 && tensor.Shape[0] == rows && tensor.Shape[1] == cols
+            ? tensor
+            : Engine.Reshape(tensor, new[] { rows, cols });
+
+    /// <summary>
+    /// Blends a soft distillation loss with the hard-label cross-entropy as <c>Alpha * CE + (1 - Alpha) * soft</c>,
+    /// returning the soft loss unchanged when no labels are supplied or <see cref="Alpha"/> is zero.
+    /// </summary>
+    /// <param name="softLoss">The scalar soft (teacher-matching) loss.</param>
+    /// <param name="student2D">The student logits as <c>[rows, cols]</c> (temperature 1 for the hard term).</param>
+    /// <param name="trueLabelsBatch">Dense <c>[rows, cols]</c> targets or one class index per row, or null.</param>
+    /// <param name="trueLabelIndices">One class index per row, or null.</param>
+    private protected Tensor<T> BlendWithHardLabels(
+        Tensor<T> softLoss,
+        Tensor<T> student2D,
+        Tensor<T>? trueLabelsBatch,
+        Tensor<int>? trueLabelIndices)
+    {
+        bool hasLabels = (trueLabelsBatch is not null && trueLabelsBatch.Length > 0)
+            || (trueLabelIndices is not null && trueLabelIndices.Length > 0);
+        if (!hasLabels || Alpha <= 0.0)
+            return softLoss;
+
+        int rows = student2D.Shape[0];
+        int cols = student2D.Shape[1];
+        var hard = DistillationTensorEngineBridge<T>.HardLabelCrossEntropy(
+            Engine, student2D, trueLabelsBatch, trueLabelIndices, rows, cols);
+        if (Alpha >= 1.0)
+            return hard;
+
+        return Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(hard, NumOps.FromDouble(Alpha)),
+            Engine.TensorMultiplyScalar(softLoss, NumOps.FromDouble(1.0 - Alpha)));
+    }
+
+    /// <summary>
+    /// Evaluates a tensor loss on matrix inputs with no gradient recording, for the matrix <c>ComputeLoss</c> surface.
+    /// </summary>
+    private protected T EvaluateTensorLoss(
+        Matrix<T> studentBatchOutput,
+        Matrix<T> teacherBatchOutput,
+        Matrix<T>? trueLabelsBatch,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>?, Tensor<T>> loss)
+    {
+        ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
+        ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
+
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var lossTensor = loss(
+            Tensor<T>.FromMatrix(studentBatchOutput),
+            Tensor<T>.FromMatrix(teacherBatchOutput),
+            trueLabelsBatch is null ? null : Tensor<T>.FromMatrix(trueLabelsBatch));
+        return lossTensor.Length > 0 ? lossTensor.GetFlat(0) : NumOps.Zero;
+    }
+
+    /// <summary>
+    /// Differentiates a tensor loss with respect to the student logits on a fresh gradient tape, for the matrix
+    /// <c>ComputeGradient</c> surface. The result is exactly the gradient the training tape applies.
+    /// </summary>
+    private protected Matrix<T> DifferentiateTensorLoss(
+        Matrix<T> studentBatchOutput,
+        Matrix<T> teacherBatchOutput,
+        Matrix<T>? trueLabelsBatch,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>?, Tensor<T>> loss)
+    {
+        ValidateOutputDimensions(studentBatchOutput, teacherBatchOutput);
+        ValidateLabelDimensions(studentBatchOutput, trueLabelsBatch);
+
+        var student = Tensor<T>.FromMatrix(studentBatchOutput);
+        var teacher = Tensor<T>.FromMatrix(teacherBatchOutput);
+        var labels = trueLabelsBatch is null ? null : Tensor<T>.FromMatrix(trueLabelsBatch);
+
+        using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>(
+            new AiDotNet.Tensors.Engines.Autodiff.GradientTapeOptions { Persistent = false });
+        var lossTensor = loss(student, teacher, labels);
+        var grads = tape.ComputeGradients(lossTensor, new[] { student });
+        return grads.TryGetValue(student, out var gradient)
+            ? As2D(gradient, studentBatchOutput.Rows, studentBatchOutput.Columns).ToMatrix()
+            : new Matrix<T>(studentBatchOutput.Rows, studentBatchOutput.Columns);
+    }
 
     /// <summary>
     /// Computes this strategy's distillation loss over a batch given as matrices.

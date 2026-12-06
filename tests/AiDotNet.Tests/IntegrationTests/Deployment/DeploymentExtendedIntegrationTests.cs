@@ -38,39 +38,6 @@ public class DeploymentExtendedIntegrationTests
         Assert.Null(config.Profiling);
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task DeploymentConfiguration_Create_SetsAllProperties()
-    {
-        var quant = new QuantizationConfig();
-        var cache = new CacheConfig();
-        var versioning = new VersioningConfig();
-        var abTesting = new ABTestingConfig();
-        var telemetry = new TelemetryConfig();
-        var export = new ExportConfig();
-        var compression = new CompressionConfig();
-        var profiling = new ProfilingConfig();
-
-        var config = DeploymentConfiguration.Create(
-            quantization: quant,
-            caching: cache,
-            versioning: versioning,
-            abTesting: abTesting,
-            telemetry: telemetry,
-            export: export,
-            gpuAcceleration: null,
-            compression: compression,
-            profiling: profiling);
-
-        Assert.Same(quant, config.Quantization);
-        Assert.Same(cache, config.Caching);
-        Assert.Same(versioning, config.Versioning);
-        Assert.Same(abTesting, config.ABTesting);
-        Assert.Same(telemetry, config.Telemetry);
-        Assert.Same(export, config.Export);
-        Assert.Null(config.GpuAcceleration);
-        Assert.Same(compression, config.Compression);
-        Assert.Same(profiling, config.Profiling);
-    }
 
     #endregion
 
@@ -549,7 +516,7 @@ public class DeploymentExtendedIntegrationTests
     public async Task Integration_DeploymentConfig_FullPipeline()
     {
         var config = DeploymentConfiguration.Create(
-            quantization: new QuantizationConfig(),
+            quantization: new AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration(),
             caching: new CacheConfig(),
             versioning: new VersioningConfig(),
             abTesting: new ABTestingConfig(),

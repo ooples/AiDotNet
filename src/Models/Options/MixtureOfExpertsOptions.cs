@@ -263,6 +263,59 @@ public class MixtureOfExpertsOptions<T> : ModelHyperparameterOptions
     public double LoadBalancingWeight { get; set; } = 0.01;
 
     /// <summary>
+    /// Gets or sets whether experts are balanced by a per-expert routing bias instead of an auxiliary loss.
+    /// </summary>
+    /// <value><c>false</c> by default, which keeps the auxiliary-loss balancing controlled by
+    /// <see cref="UseLoadBalancing"/>.</value>
+    /// <remarks>
+    /// <para>
+    /// The auxiliary-loss-free strategy of DeepSeek-V3 (DeepSeek-AI, "DeepSeek-V3 Technical Report",
+    /// arXiv:2412.19437, Section 2.1.2). Each expert i carries a bias b_i that is added to its routing score
+    /// <b>only</b> when choosing the top-K experts; the weights that combine the chosen experts' outputs still come
+    /// from the unbiased scores, so the bias steers which experts run without distorting how their outputs are
+    /// mixed. After every training step the bias moves by a fixed amount against the observed load:
+    /// <c>b_i ← b_i + RouterBiasUpdateRate · sign(meanLoad − load_i)</c>, so an overloaded expert becomes less likely
+    /// to be chosen and an underloaded one more likely.
+    /// </para>
+    /// <para>
+    /// When this is on, the Switch-style auxiliary load-balancing loss (<see cref="UseLoadBalancing"/>,
+    /// <see cref="LoadBalancingWeight"/>) is replaced by the paper's complementary sequence-wise balance loss
+    /// (Eqs. 17-20), <c>α · Σ_i f_i · P_i</c> per sequence, with the paper's extremely small α = 0.0001 (Section 4.2),
+    /// so balancing barely competes with the task loss for gradient while no single sequence collapses onto a few
+    /// experts. It is added to the training objective on both the in-memory and streaming training paths. For a
+    /// [batch, sequence, features] input each sequence is balanced separately; a [batch, features] input is treated
+    /// as one sequence. α can be changed per layer through <c>MixtureOfExpertsLayer.AuxiliaryLossWeight</c>.
+    /// </para>
+    /// <para>
+    /// The bias is not trained by the optimizer, but it does change which experts run at inference, so it is saved
+    /// and restored with the model as persistent (non-trainable) state, like batch-normalization running statistics.
+    /// It is updated once per training-mode forward pass of the layer, which is once per optimizer step in the usual
+    /// one-forward-per-step loop. It has no effect when every expert is used (no top-K selection).
+    /// </para>
+    /// <para><b>For Beginners:</b> Instead of adding a penalty to the loss when some experts are used much more than
+    /// others, the router keeps a small "handicap" per expert. Busy experts get a slightly worse handicap and idle
+    /// experts a slightly better one, so the work evens out on its own while training focuses on the actual task.
+    /// </para>
+    /// </remarks>
+    public bool UseAuxiliaryLossFreeLoadBalancing { get; set; }
+
+    /// <summary>
+    /// Gets or sets how far each expert's routing bias moves per training step under auxiliary-loss-free load
+    /// balancing.
+    /// </summary>
+    /// <value>The bias update speed γ, defaulting to 0.001 (DeepSeek-V3, arXiv:2412.19437).</value>
+    /// <remarks>
+    /// <para>
+    /// The γ of <c>b_i ← b_i ± γ</c> in DeepSeek-V3, Section 2.1.2; the report trains with γ = 0.001 for most of
+    /// pre-training. Only used when <see cref="UseAuxiliaryLossFreeLoadBalancing"/> is true. Must be finite and
+    /// non-negative; 0 freezes the bias.
+    /// </para>
+    /// <para><b>For Beginners:</b> Larger values rebalance experts faster but make routing jumpier; the default is
+    /// a small, steady nudge.</para>
+    /// </remarks>
+    public double RouterBiasUpdateRate { get; set; } = 0.001;
+
+    /// <summary>
     /// Validates that all option values are within acceptable ranges.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when any option value is invalid.</exception>
@@ -326,6 +379,12 @@ public class MixtureOfExpertsOptions<T> : ModelHyperparameterOptions
         {
             throw new ArgumentOutOfRangeException(nameof(LoadBalancingWeight),
                 $"LoadBalancingWeight must be non-negative, but got {LoadBalancingWeight}.");
+        }
+
+        if (double.IsNaN(RouterBiasUpdateRate) || double.IsInfinity(RouterBiasUpdateRate) || RouterBiasUpdateRate < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(RouterBiasUpdateRate),
+                $"RouterBiasUpdateRate must be finite and non-negative, but got {RouterBiasUpdateRate}.");
         }
     }
 }

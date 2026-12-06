@@ -192,7 +192,9 @@ public sealed class ApiKeyService : IApiKeyService
         {
             SubscriptionTier.Free => ApiKeyScopes.Inference | ApiKeyScopes.Federated,
             SubscriptionTier.Pro => ApiKeyScopes.Inference | ApiKeyScopes.Federated | ApiKeyScopes.ArtifactDownload | ApiKeyScopes.ArtifactKeyRelease,
-            _ => ApiKeyScopes.All
+            // Admin is never a tier default: it is granted only by asking for it explicitly (Scopes on the
+            // create request, or on a static key), so a customer tier never manages the server.
+            _ => ApiKeyScopes.All & ~ApiKeyScopes.Admin
         };
     }
 

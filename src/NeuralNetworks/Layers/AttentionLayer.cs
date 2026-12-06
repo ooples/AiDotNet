@@ -7,6 +7,7 @@ using AiDotNet.Tensors.Engines.DirectGpu;
 using AiDotNet.Tensors.Engines.Gpu;
 
 using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks.Attention;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
@@ -44,7 +45,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShapeContract
+public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShapeContract, IAttentionSinkFreeGatedLayer
 {
     /// <summary>
     /// The weight tensor for the query transformation.
@@ -103,6 +104,17 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
     /// </para>
     /// </remarks>
     private Tensor<T> _Wo;
+
+    /// <summary>
+    /// The attention-sink-free output gate weights W_θ, [inputSize, attentionSize], stored input-major so the gate
+    /// logits are X · W_θ. Zero-sized, and absent from the parameter set, unless
+    /// <see cref="UseAttentionSinkFreeSigmoidGate"/> is on.
+    /// </summary>
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Condition = nameof(_useSinkFreeGate))]
+    private Tensor<T> _Wg;
+
+    /// <summary>Backing flag for <see cref="UseAttentionSinkFreeSigmoidGate"/>.</summary>
+    private bool _useSinkFreeGate;
 
     /// <summary>
     /// The size of the input features.
@@ -215,6 +227,90 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
     public override bool SupportsTraining => true;
 
     /// <summary>
+    /// Gets or sets whether the attention read-out passes through the attention-sink-free sigmoid gate before the
+    /// output projection.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// When on, the layer computes <c>Y' = Y ⊙ sigmoid(X · W_θ)</c> on the attention output Y, where X is the layer's
+    /// input (the query-side input for cross-attention) and W_θ is a new trainable [inputSize, attentionSize] weight
+    /// - the G1 variant of Qiu et al., "Gated Attention for Large Language Models: Non-linearity, Sparsity, and
+    /// Attention-Sink-Free", NeurIPS 2025 (arXiv:2505.06708). The default is off, which leaves the outputs and the
+    /// parameter layout exactly as they were.
+    /// </para>
+    /// <para>
+    /// The flag can be changed at any time. Turning it on allocates and initializes W_θ immediately when the input
+    /// width is already known, and otherwise on the first forward pass; W_θ is appended after the existing weights,
+    /// so <see cref="LayerBase{T}.ParameterCount"/> grows by inputSize × attentionSize. Turning it off discards W_θ.
+    /// The flag is saved with the layer and restored on load and clone.
+    /// </para>
+    /// <para><b>For Beginners:</b> This adds a learned "dimmer switch" between 0 and 1 for every value the attention
+    /// produces, chosen from the current input. It lets the layer switch off attention output it does not need,
+    /// instead of dumping unneeded attention onto the first token.</para>
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// var attention = new AttentionLayer&lt;float&gt;(attentionSize: 64) { UseAttentionSinkFreeSigmoidGate = true };
+    /// </code>
+    /// </example>
+    public bool UseAttentionSinkFreeSigmoidGate
+    {
+        get => _useSinkFreeGate;
+        set
+        {
+            if (value == _useSinkFreeGate) return;
+            _useSinkFreeGate = value;
+            if (value)
+            {
+                EnsureSinkFreeGateAllocated();
+            }
+            else
+            {
+                UnregisterTrainableParameter(_Wg);
+                _Wg = new Tensor<T>([0, 0]);
+            }
+
+            InvalidateDerivedParameterCaches();
+            BumpParameterEpoch();
+        }
+    }
+
+    /// <summary>
+    /// Allocates, initializes and registers W_θ once the input width is known. Idempotent: weights a clone or a
+    /// restore already installed at the right shape are kept.
+    /// </summary>
+    private void EnsureSinkFreeGateAllocated()
+    {
+        if (!_useSinkFreeGate || _inputSize <= 0) return;
+        if (!WeightsAlreadyAllocated(_Wg, _inputSize, _attentionSize))
+        {
+            _Wg = AllocateLazyWeight([_inputSize, _attentionSize]);
+            InitializeLayerWeights(_Wg, _inputSize, _attentionSize);
+        }
+
+        RegisterTrainableParameter(_Wg, PersistentTensorRole.Weights);
+    }
+
+    /// <summary>Applies the output gate to a [batch, seq, attentionSize] read-out when it is enabled.</summary>
+    private Tensor<T> ApplySinkFreeGate(Tensor<T> attentionOutput, Tensor<T> queryInputFlat, int batchSize, int seqLen)
+    {
+        if (!_useSinkFreeGate) return attentionOutput;
+        EnsureSinkFreeGateAllocated();
+        var flat = Engine.Reshape(attentionOutput, [batchSize * seqLen, _attentionSize]);
+        var gated = AttentionSinkFreeOutputGate.Apply(Engine, flat, queryInputFlat, _Wg);
+        return Engine.Reshape(gated, [batchSize, seqLen, _attentionSize]);
+    }
+
+    /// <inheritdoc />
+    internal override Dictionary<string, string> GetMetadata()
+    {
+        var metadata = base.GetMetadata();
+        if (_useSinkFreeGate) metadata[AttentionSinkFreeOutputGate.MetadataKey] = bool.TrueString;
+        return metadata;
+    }
+
+
+    /// <summary>
     /// Initializes a new instance of the AttentionLayer class with scalar activation.
     /// </summary>
     /// <param name="inputSize">The size of the input features.</param>
@@ -248,6 +344,7 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         _Wk = new Tensor<T>([0, 0]);
         _Wv = new Tensor<T>([0, 0]);
         _Wo = new Tensor<T>([0, 0]);
+        _Wg = new Tensor<T>([0, 0]);
     }
 
     /// <summary>
@@ -277,6 +374,8 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
             RegisterTrainableParameter(_Wv, PersistentTensorRole.Weights);
             RegisterTrainableParameter(_Wo, PersistentTensorRole.Weights);
         }
+
+        if (_useSinkFreeGate) EnsureSinkFreeGateAllocated();
 
         // Output last dim = input last dim (passthrough via Wo projection)
         var inputShape = input.Shape.ToArray();
@@ -313,6 +412,7 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         _Wk = new Tensor<T>([0, 0]);
         _Wv = new Tensor<T>([0, 0]);
         _Wo = new Tensor<T>([0, 0]);
+        _Wg = new Tensor<T>([0, 0]);
     }
 
     /// <summary>
@@ -470,8 +570,9 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         Tensor<T> attentionOutput;
 
         // Check if we can use the optimized Engine.ScaledDotProductAttention
-        // (only when using default Softmax activation)
-        if (VectorActivation is SoftmaxActivation<T>)
+        // (only when using default Softmax activation). The IActivationFunction constructor stores its
+        // softmax default as the scalar activation, so both slots are checked.
+        if (VectorActivation is SoftmaxActivation<T> || (VectorActivation is null && ScalarActivation is SoftmaxActivation<T>))
         {
             // 2-5. Use Engine.ScaledDotProductAttention for optimized computation
             // Reshape to 4D by adding head dimension: [B, S, A] -> [B, 1, S, A]
@@ -521,17 +622,10 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         else
         {
             // Fallback to manual computation for custom activations
-            // 2. Compute Attention Scores: Q @ K.T (per-batch, Engine.BatchMatMul has issues)
+            // 2. Compute Attention Scores: Q @ K.T, batched on the engine so the tape records it (a per-batch
+            // copy into a rented buffer detached Q, K and V - and through them the input - from the gradient).
             var KT = Engine.TensorPermute(K, new[] { 0, 2, 1 });
-            var attentionScores = TensorAllocator.Rent<T>([batchSize, seqLen, seqLen]);
-            for (int b = 0; b < batchSize; b++)
-            {
-                var qB = Q.GetSliceAlongDimension(b, 0);
-                var ktB = KT.GetSliceAlongDimension(b, 0);
-                var scoresB = Engine.TensorMatMul(qB, ktB);
-                for (int i = 0; i < scoresB.Length; i++)
-                    attentionScores.SetFlat(b * seqLen * seqLen + i, scoresB.GetFlat(i));
-            }
+            var attentionScores = Engine.BatchMatMul(Q, KT);
 
             // 3. Scale
             T scaleValue = NumericalStabilityHelper.SafeDiv(NumOps.One, NumOps.Sqrt(NumOps.FromDouble(_attentionSize)));
@@ -542,17 +636,11 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
             var attnWeights = ApplyActivation(attentionScores);
             SaveForBackward(ref _lastAttentionWeights, attnWeights);
 
-            // 5. Output: Weights @ V (per-batch)
-            attentionOutput = TensorAllocator.Rent<T>([batchSize, seqLen, _attentionSize]);
-            for (int b = 0; b < batchSize; b++)
-            {
-                var wB = attnWeights.GetSliceAlongDimension(b, 0);
-                var vB = V.GetSliceAlongDimension(b, 0);
-                var outB = Engine.TensorMatMul(wB, vB);
-                for (int i = 0; i < outB.Length; i++)
-                    attentionOutput.SetFlat(b * seqLen * _attentionSize + i, outB.GetFlat(i));
-            }
+            // 5. Output: Weights @ V
+            attentionOutput = Engine.BatchMatMul(attnWeights, V);
         }
+
+        attentionOutput = ApplySinkFreeGate(attentionOutput, inputFlat, batchSize, seqLen);
 
         // 6. Output Projection: Apply Wo to project from attentionSize back to inputSize
         // Flatten for matmul: [B*S, A] @ [A, inputSize] -> [B*S, inputSize]
@@ -761,6 +849,7 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
 
         // 6. Output: Weights @ V
         var attentionOutput = Engine.BatchMatMul(attnWeights, V);
+        attentionOutput = ApplySinkFreeGate(attentionOutput, inputFlat, batchSize, seqLen);
 
         // 7. Output Projection: Apply Wo to project from attentionSize back to inputSize
         var attnFlat = Engine.Reshape(attentionOutput, [batchSize * seqLen, _attentionSize]);
@@ -860,6 +949,7 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
 
         // Output: Weights @ V -> [B, seqLenQ, attentionSize]
         var attentionOutput = Engine.BatchMatMul(attnWeights, V);
+        attentionOutput = ApplySinkFreeGate(attentionOutput, queryFlat, batchSize, seqLenQ);
 
         // Output Projection: Apply Wo to project from attentionSize back to inputSize
         var attnFlat = Engine.Reshape(attentionOutput, [batchSize * seqLenQ, _attentionSize]);
@@ -933,11 +1023,13 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
             return;
         }
 
-        int expectedLength = _Wq.Length + _Wk.Length + _Wv.Length + _Wo.Length;
+        if (_useSinkFreeGate) EnsureSinkFreeGateAllocated();
+        int gateLength = _useSinkFreeGate ? _Wg.Length : 0;
+        int expectedLength = _Wq.Length + _Wk.Length + _Wv.Length + _Wo.Length + gateLength;
         if (parameters.Length != expectedLength)
         {
             throw new ArgumentException(
-                $"Expected {expectedLength} parameters for AttentionLayer (Wq={_Wq.Length}, Wk={_Wk.Length}, Wv={_Wv.Length}, Wo={_Wo.Length}), but got {parameters.Length}.",
+                $"Expected {expectedLength} parameters for AttentionLayer (Wq={_Wq.Length}, Wk={_Wk.Length}, Wv={_Wv.Length}, Wo={_Wo.Length}, Wg={gateLength}), but got {parameters.Length}.",
                 nameof(parameters));
         }
 
@@ -973,6 +1065,14 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
             src.Slice(startIndex, _Wo.Length).CopyTo(_Wo.AsWritableSpan());
             _Wo.IncrementVersion();
             Engine.InvalidatePersistentTensor(_Wo);
+            startIndex += _Wo.Length;
+        }
+
+        if (gateLength > 0)
+        {
+            src.Slice(startIndex, gateLength).CopyTo(_Wg.AsWritableSpan());
+            _Wg.IncrementVersion();
+            Engine.InvalidatePersistentTensor(_Wg);
         }
 
         InvalidateDerivedParameterCaches();

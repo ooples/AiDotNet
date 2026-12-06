@@ -1768,43 +1768,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Applies quantization to the model if configured.
     /// </summary>
     /// <param name="model">The model to quantize.</param>
-    /// <param name="config">The quantization configuration.</param>
+    /// <param name="quantizer">The configured quantizer (carries its own configuration).</param>
     /// <param name="calibrationData">Optional calibration data for advanced quantization strategies.</param>
     /// <returns>A tuple containing the quantized model and QuantizationInfo, or (null, null) if quantization was not configured.</returns>
     private (IFullModel<T, TInput, TOutput>? QuantizedModel, QuantizationInfo? Info) ApplyQuantizationIfConfigured(
         IFullModel<T, TInput, TOutput> model,
-        QuantizationConfig? config,
+        Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>? quantizer,
         IEnumerable<TInput>? calibrationData = null)
     {
-        // Check if quantization is enabled (Mode != None indicates enabled)
-        if (config == null || config.Mode == QuantizationMode.None)
+        if (quantizer == null)
         {
             return (null, null);
         }
 
-        // Convert user-facing config to internal configuration
-        var internalConfig = config.ToQuantizationConfiguration();
-
-        // Create the appropriate quantizer based on strategy
-        Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput> quantizer = internalConfig.Strategy switch
+        // The quantizer carries its own configuration (its constructor's options, or industry-standard defaults), so
+        // calibration, quantization-aware training and reporting all follow the instance the caller configured.
+        var internalConfig = quantizer.Configuration;
+        if (internalConfig.Mode == QuantizationMode.None || internalConfig.Mode == QuantizationMode.Float32)
         {
-            QuantizationStrategy.GPTQ => new Deployment.Optimization.Quantization.Strategies.GPTQQuantizer<T, TInput, TOutput>(internalConfig),
-            QuantizationStrategy.AWQ => new Deployment.Optimization.Quantization.Strategies.AWQQuantizer<T, TInput, TOutput>(internalConfig),
-            QuantizationStrategy.SmoothQuant => new Deployment.Optimization.Quantization.Strategies.SmoothQuantQuantizer<T, TInput, TOutput>(internalConfig),
-            QuantizationStrategy.SpinQuant => new Deployment.Optimization.Quantization.Strategies.SpinQuantQuantizer<T, TInput, TOutput>(internalConfig),
-            QuantizationStrategy.QuIPSharp => new Deployment.Optimization.Quantization.Strategies.QuIPSharpQuantizer<T, TInput, TOutput>(internalConfig),
-            QuantizationStrategy.MinMax or QuantizationStrategy.Dynamic => internalConfig.Mode switch
-            {
-                QuantizationMode.Int8 => new Deployment.Optimization.Quantization.Int8Quantizer<T, TInput, TOutput>(),
-                QuantizationMode.Int4 => new Deployment.Optimization.Quantization.Int4Quantizer<T, TInput, TOutput>(),
-                QuantizationMode.Float16 => new Deployment.Optimization.Quantization.Float16Quantizer<T, TInput, TOutput>(),
-                QuantizationMode.Float32 => throw new NotSupportedException("Float32 mode represents no quantization. Use QuantizationMode.None instead."),
-                QuantizationMode.Mixed => throw new NotSupportedException("Mixed precision requires a specific strategy like GPTQ or AWQ."),
-                _ => throw new NotSupportedException($"Quantization mode {internalConfig.Mode} is not supported with {internalConfig.Strategy} strategy. " +
-                    "Use a specific strategy like GPTQ or AWQ for advanced quantization, or use Int8/Float16 mode.")
-            },
-            _ => new Deployment.Optimization.Quantization.Int8Quantizer<T, TInput, TOutput>()
-        };
+            return (null, null);
+        }
 
         // Get model parameters for size calculation
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
@@ -1906,7 +1889,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Calculate actual quantized size based on bit width
         // For sub-byte quantization (4-bit), we need to account for packing
-        long quantizedSizeBytes = ((long)quantizedParameters.Length * internalConfig.EffectiveBitWidth + 7) / 8;
+        // The quantizer reports the width it actually encodes (e.g. QTIP clamps to 1-4 bits per weight).
+        long quantizedSizeBytes = ((long)quantizedParameters.Length * quantizer.BitWidth + 7) / 8;
 
         // Build QuantizationInfo
         var info = new QuantizationInfo
@@ -1915,7 +1899,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             Mode = internalConfig.Mode,
             Strategy = internalConfig.Strategy,
             Granularity = internalConfig.Granularity,
-            BitWidth = internalConfig.EffectiveBitWidth,
+            BitWidth = quantizer.BitWidth,
             OriginalSizeBytes = originalSizeBytes,
             QuantizedSizeBytes = quantizedSizeBytes,
             TotalParameters = parameters.Length,

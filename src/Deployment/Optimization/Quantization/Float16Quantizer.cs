@@ -16,6 +16,22 @@ namespace AiDotNet.Deployment.Optimization.Quantization;
 /// </remarks>
 public class Float16Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
 {
+    private readonly QuantizationConfiguration _config;
+
+    /// <summary>
+    /// Creates the quantizer. <paramref name="config"/> is optional: when omitted, industry-standard Float16 defaults
+    /// are used. The mode is always Float16 for this quantizer.
+    /// </summary>
+    /// <param name="config">Optional configuration (calibration, granularity, quantization-aware training).</param>
+    public Float16Quantizer(QuantizationConfiguration? config = null)
+    {
+        _config = config ?? new QuantizationConfiguration();
+        _config.Mode = QuantizationMode.Float16;
+    }
+
+    /// <inheritdoc />
+    public QuantizationConfiguration Configuration => _config;
+
     /// <inheritdoc/>
     public QuantizationMode Mode => QuantizationMode.Float16;
 

@@ -3,6 +3,7 @@ using AiDotNet.Serving.Models.Federated;
 using AiDotNet.Serving.Security;
 using AiDotNet.Serving.Security.Attestation;
 using AiDotNet.Serving.Services.Federated;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using AiDotNet.Validation;
 
@@ -19,6 +20,7 @@ namespace AiDotNet.Serving.Controllers;
 /// - Aggregating a round
 /// </remarks>
 [ApiController]
+[Authorize(Policy = ServingAuthorizationPolicies.Federated)]
 [Route("api/federated")]
 [Produces("application/json")]
 public class FederatedController : ControllerBase
@@ -57,6 +59,10 @@ public class FederatedController : ControllerBase
         {
             return Ok(_coordinator.CreateRun(request));
         }
+        catch (UnauthorizedAccessException)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Access denied." });
+        }
         catch (FileNotFoundException)
         {
             return NotFound(new { error = "Model not found." });
@@ -76,6 +82,10 @@ public class FederatedController : ControllerBase
         try
         {
             return Ok(_coordinator.GetStatus(runId));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Access denied." });
         }
         catch (FileNotFoundException)
         {
@@ -145,6 +155,7 @@ public class FederatedController : ControllerBase
     /// <b>For Beginners:</b> Free tier (Option A) does not allow artifact download. Pro can download plaintext.
     /// Enterprise receives an encrypted artifact and must request a key with attestation.
     /// </remarks>
+    [Authorize(Policy = ServingAuthorizationPolicies.ArtifactDownload)]
     [HttpGet("runs/{runId}/artifact")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -179,6 +190,10 @@ public class FederatedController : ControllerBase
             _logger.LogWarning(ex, "Federated run artifact for {RunId} not found", LogSanitizer.Sanitize(runId));
             return NotFound(new { error = "Federated run artifact not found." });
         }
+        catch (UnauthorizedAccessException)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Access denied." });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to download federated run artifact for {RunId}", LogSanitizer.Sanitize(runId));
@@ -189,6 +204,7 @@ public class FederatedController : ControllerBase
     /// <summary>
     /// Releases the decryption key for an encrypted run artifact (Enterprise / Option C) after attestation verification.
     /// </summary>
+    [Authorize(Policy = ServingAuthorizationPolicies.ArtifactKeyRelease)]
     [HttpPost("runs/{runId}/artifact/key")]
     [ProducesResponseType(typeof(ModelArtifactKeyResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -234,6 +250,10 @@ public class FederatedController : ControllerBase
             _logger.LogWarning(ex, "Federated run artifact for {RunId} not found", LogSanitizer.Sanitize(runId));
             return NotFound(new { error = "Federated run artifact not found." });
         }
+        catch (UnauthorizedAccessException)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Access denied." });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to release federated run artifact key for {RunId}", LogSanitizer.Sanitize(runId));
@@ -274,6 +294,10 @@ public class FederatedController : ControllerBase
         try
         {
             return Ok(_coordinator.AggregateRound(runId));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Access denied." });
         }
         catch (FileNotFoundException)
         {

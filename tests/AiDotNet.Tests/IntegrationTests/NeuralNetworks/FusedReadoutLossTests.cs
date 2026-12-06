@@ -268,6 +268,116 @@ public class FusedReadoutLossTests
         Assert.True(maxDiff <= 1e-9 * Math.Max(1.0, maxAbs), $"fused vs decomposed gradient max diff {maxDiff:E3} (max |g| {maxAbs:E3})");
     }
 
+    private static BlockwiseAnchorLocalErrorCreditRule<double> SequentialRule()
+        => new(readoutLayerCount: 1, anchorStride: 2, streamBlocksSequentially: true, seed: 3);
+
+    // The verdict is cached per loss instance, so a training loop passes the same instance every step.
+    private static readonly CrossEntropyWithLogitsLoss<double> SharedLoss = new();
+
+    private static Vector<double> CountedSequentialGrad(NeuralNetwork<double> net, Tensor<double> x, Tensor<double> ids,
+        ref int probes, CrossEntropyWithLogitsLoss<double>? loss = null)
+    {
+        int count = 0;
+        LocalObjectiveGradientComputer<double>.FusedProbeObserver = () => count++;
+        try
+        {
+            return net.ComputeGradients(x, ids, loss ?? SharedLoss);
+        }
+        finally
+        {
+            LocalObjectiveGradientComputer<double>.FusedProbeObserver = null;
+            probes += count;
+        }
+    }
+
+    [Fact]
+    public void SequentialBlocks_FusedHeadVerdict_IsProbedOncePerLossAndShape()
+    {
+        // The sequential block path learns whether the fused head accepts the terminal loss by evaluating that loss on a
+        // detached hidden state and discarding the value. Repeated steps with the same loss instance and shapes reuse the
+        // first verdict, and the gradients match the probed step exactly.
+        var (x, ids) = Data(seed: 21);
+        var (net, head) = Build(seed: 4);
+        net.SetCreditRule(SequentialRule());
+        int probes = 0;
+        var first = CountedSequentialGrad(net, x, ids, ref probes);
+        Assert.Equal(1, probes);
+        Assert.True(head.FusedCalls > 0);
+        for (int step = 0; step < 4; step++)
+        {
+            var again = CountedSequentialGrad(net, x, ids, ref probes);
+            Assert.Equal(0.0, MaxDiff(first, again));
+        }
+        Assert.Equal(1, probes);
+    }
+
+    [Fact]
+    public void SequentialBlocks_FusedHeadVerdict_ReprobesWhenTargetShapeChanges()
+    {
+        var (x, ids) = Data(seed: 22);
+        var (net, _) = Build(seed: 4);
+        net.SetCreditRule(SequentialRule());
+        int probes = 0;
+        CountedSequentialGrad(net, x, ids, ref probes);
+        int half = Rows / 2;
+        var xHalf = new Tensor<double>(new[] { half, Dim });
+        var idsHalf = new Tensor<double>(new[] { half });
+        for (int i = 0; i < xHalf.Length; i++) xHalf.SetFlat(i, x.GetFlat(i));
+        for (int r = 0; r < half; r++) idsHalf.SetFlat(r, ids.GetFlat(r));
+        CountedSequentialGrad(net, xHalf, idsHalf, ref probes);
+        Assert.Equal(2, probes);
+        CountedSequentialGrad(net, xHalf, idsHalf, ref probes);
+        Assert.Equal(2, probes);
+    }
+
+    [Fact]
+    public void SequentialBlocks_FusedHeadDecliningAfterCachedVerdict_ReprobesNextStep()
+    {
+        // FusableHead's verdict depends on the target values (it declines out-of-range ids), not only on the shapes, so
+        // a decline at the terminal block drops the cached verdict and the next step probes again.
+        var (x, ids) = Data(seed: 23);
+        var (net, head) = Build(seed: 4);
+        net.SetCreditRule(SequentialRule());
+        int probes = 0;
+        CountedSequentialGrad(net, x, ids, ref probes);
+        Assert.Equal(1, probes);
+        head.Fuse = false;
+        CountedSequentialGrad(net, x, ids, ref probes);
+        Assert.Equal(1, probes);
+        head.Fuse = true;
+        CountedSequentialGrad(net, x, ids, ref probes);
+        Assert.Equal(2, probes);
+    }
+
+    [Fact]
+    public void SequentialBlocks_CachedVerdictThenTerminalDecline_MatchesTheUncachedStep()
+    {
+        // Step 2 of net A uses the cached verdict and its head then declines; step 2 of net B (same parameters and
+        // history) passes a new loss instance, so it probes, sees the decline and aligns the target. The gradients of
+        // the two steps must be identical.
+        var (x, ids) = Data(seed: 24);
+        var init = Build(seed: 4).net.GetParameters();
+        var (netA, headA) = Build(seed: 4);
+        var (netB, headB) = Build(seed: 4);
+        netA.SetParameters(init);
+        netB.SetParameters(init);
+        netA.SetCreditRule(SequentialRule());
+        netB.SetCreditRule(SequentialRule());
+        var lossA = new CrossEntropyWithLogitsLoss<double>();
+        int probesA = 0, probesB = 0;
+        var firstA = CountedSequentialGrad(netA, x, ids, ref probesA, lossA);
+        var firstB = CountedSequentialGrad(netB, x, ids, ref probesB, new CrossEntropyWithLogitsLoss<double>());
+        Assert.Equal(0.0, MaxDiff(firstA, firstB));
+
+        headA.Fuse = false;
+        headB.Fuse = false;
+        var cached = CountedSequentialGrad(netA, x, ids, ref probesA, lossA);
+        var uncached = CountedSequentialGrad(netB, x, ids, ref probesB, new CrossEntropyWithLogitsLoss<double>());
+        Assert.Equal(1, probesA);   // step 2 of A was served from the cache
+        Assert.Equal(2, probesB);
+        Assert.Equal(0.0, MaxDiff(cached, uncached));
+    }
+
     private static (Vector<double> after, int fusedCalls) TrainStep(bool fuse, bool customForward, Tensor<double> x,
         Tensor<double> ids, Vector<double> init)
     {
