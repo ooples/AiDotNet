@@ -196,11 +196,7 @@ public partial class RidgeClassifier<T> : LinearClassifierBase<T>
         int n = x.Rows, k = NumClasses;
         var shape = new[] { n, k };
 
-        // Y[i, c] = +1 when sample i belongs to class c, -1 otherwise.
-        var matches = engine.TensorEquals(
-            engine.TensorBroadcastTo(engine.Reshape(y.AsTensor(), new[] { n, 1 }), shape),
-            engine.TensorBroadcastTo(engine.Reshape(classLabels.AsTensor(), new[] { 1, k }), shape));
-        var targets = engine.TensorSubtractScalar(engine.TensorMultiplyScalar(matches, NumOps.FromDouble(2)), NumOps.One);
+        var targets = OneVsAllTargets(y, classLabels);
 
         var xCentered = x;
         Vector<T>? xMean = null;
@@ -259,6 +255,76 @@ public partial class RidgeClassifier<T> : LinearClassifierBase<T>
         var scores = MultiClassScores(input);
         return Engine.TensorTake(ClassLabels.AsTensor(),
             AiDotNet.Classification.TimeSeries.RidgeClassifierCv<T>.FirstArgMaxPerRow(scores)).ToVector();
+    }
+
+    /// <summary>Y[i, c] = +1 when sample i belongs to class c, -1 otherwise (rows: samples, columns: classes).</summary>
+    private Tensor<T> OneVsAllTargets(Vector<T> y, Vector<T> classLabels)
+    {
+        var engine = Engine;
+        var shape = new[] { y.Length, classLabels.Length };
+        var matches = engine.TensorEquals(
+            engine.TensorBroadcastTo(engine.Reshape(y.AsTensor(), new[] { y.Length, 1 }), shape),
+            engine.TensorBroadcastTo(engine.Reshape(classLabels.AsTensor(), new[] { 1, classLabels.Length }), shape));
+        return engine.TensorSubtractScalar(engine.TensorMultiplyScalar(matches, NumOps.FromDouble(2)), NumOps.One);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>With more than two classes: the gradient of the mean squared error of every class's one-vs-all
+    /// score against its +1/-1 target (the binary path's loss, per class), in <see cref="GetParameters"/> order -
+    /// the class weights row by row, then the intercepts when <c>FitIntercept</c> is set.</remarks>
+    public override Vector<T> ComputeGradients(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
+    {
+        if (!IsMultiClass)
+        {
+            return base.ComputeGradients(input, target, lossFunction);
+        }
+
+        int parameterCount = NumClasses * (NumFeatures + (Options.FitIntercept ? 1 : 0));
+        if (ClassLabels is null || _classWeights is null || _classIntercepts is null || input.Rows == 0)
+        {
+            return new Vector<T>(parameterCount);
+        }
+
+        if (target.Length != input.Rows)
+        {
+            throw new ArgumentException($"Expected {input.Rows} targets, got {target.Length}.", nameof(target));
+        }
+
+        var engine = Engine;
+        // errors[i, c] = score(i, c) - target(i, c); gradient = errors' X / n per class, mean(errors) per intercept.
+        var errors = engine.TensorSubtract(MultiClassScores(input), OneVsAllTargets(target, ClassLabels));
+        T invN = NumOps.FromDouble(1.0 / input.Rows);
+        var weightGradients = engine.TensorMultiplyScalar(
+            engine.TensorMatMul(engine.TensorTranspose(errors), Tensor<T>.FromMatrix(input)), invN);
+        var flat = engine.Reshape(weightGradients, new[] { NumClasses * NumFeatures }).ToVector();
+        return Options.FitIntercept
+            ? Vector<T>.Concatenate(flat, engine.ReduceMean(errors, new[] { 0 }, false).ToVector())
+            : flat;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>With more than two classes, <paramref name="gradients"/> is in <see cref="GetParameters"/> order (as
+    /// <see cref="ComputeGradients"/> returns it) and updates every class's weights and intercept.</remarks>
+    public override void ApplyGradients(Vector<T> gradients, T learningRate)
+    {
+        if (!IsMultiClass)
+        {
+            base.ApplyGradients(gradients, learningRate);
+            return;
+        }
+
+        if (_classWeights is null || _classIntercepts is null)
+        {
+            return;
+        }
+
+        var parameters = PackParameters();
+        if (gradients.Length != parameters.Length)
+        {
+            throw new ArgumentException($"Expected {parameters.Length} gradients, got {gradients.Length}.", nameof(gradients));
+        }
+
+        UnpackParameters(Engine.Subtract(parameters, Engine.Multiply(gradients, learningRate)));
     }
 
     /// <summary>

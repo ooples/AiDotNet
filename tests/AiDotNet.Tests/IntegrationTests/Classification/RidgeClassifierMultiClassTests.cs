@@ -181,6 +181,57 @@ public class RidgeClassifierMultiClassTests
 
     private static readonly double[] IrisTestY = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2 };
 
+    // Mean over samples and classes of half the squared error between each one-vs-all score and its +1/-1 target:
+    // the loss whose per-sample-mean gradient ComputeGradients returns (summed over classes).
+    private static double OneVsAllLoss(RidgeClassifier<double> model, Vector<double> parameters, Matrix<double> x, double[] y)
+    {
+        var p = parameters.ToArray();
+        int k = 3, f = x.Columns;
+        double loss = 0;
+        for (int i = 0; i < x.Rows; i++)
+            for (int c = 0; c < k; c++)
+            {
+                double score = p[k * f + c];
+                for (int j = 0; j < f; j++) score += p[c * f + j] * x[i, j];
+                double target = y[i] == c ? 1 : -1;
+                loss += 0.5 * (score - target) * (score - target);
+            }
+        return loss / x.Rows;
+    }
+
+    [Fact]
+    public void Iris_ThreeClasses_GradientsMatchFiniteDifferencesAndApplyMovesEveryParameter()
+    {
+        var model = CreateScikitLearnDefault();
+        var x = new Matrix<double>(IrisTrainX);
+        var y = new Vector<double>(IrisTrainY);
+        model.Train(x, y);
+        // Away from the ridge optimum, so the gradient is clearly non-zero.
+        var start = model.GetParameters();
+        var shifted = new Vector<double>(start.Length);
+        for (int i = 0; i < start.Length; i++) shifted[i] = start[i] + 0.1 * ((i % 5) - 2);
+        var moved = (RidgeClassifier<double>)model.WithParameters(shifted);
+
+        var gradients = moved.ComputeGradients(x, y);
+        Assert.Equal(shifted.Length, gradients.Length);
+        const double h = 1e-6;
+        for (int i = 0; i < shifted.Length; i++)
+        {
+            var plus = shifted.Clone(); plus[i] += h;
+            var minus = shifted.Clone(); minus[i] -= h;
+            double numeric = (OneVsAllLoss(moved, plus, x, IrisTrainY) - OneVsAllLoss(moved, minus, x, IrisTrainY)) / (2 * h);
+            Assert.True(System.Math.Abs(numeric - gradients[i]) < 1e-5, $"parameter {i}: analytic {gradients[i]}, numeric {numeric}");
+        }
+
+        double before = OneVsAllLoss(moved, shifted, x, IrisTrainY);
+        moved.ApplyGradients(gradients, 0.01);
+        var after = moved.GetParameters();
+        for (int i = 0; i < after.Length; i++)
+            Assert.Equal(shifted[i] - 0.01 * gradients[i], after[i], 12);
+        Assert.True(OneVsAllLoss(moved, after, x, IrisTrainY) < before, "a gradient step must lower the loss");
+        Assert.Throws<System.ArgumentException>(() => moved.ApplyGradients(new Vector<double>(3), 0.01));
+    }
+
     private static RidgeClassifier<double> CreateScikitLearnDefault()
         => new(new LinearClassifierOptions<double> { Alpha = 1.0, FitIntercept = true });
 
@@ -240,6 +291,15 @@ public class RidgeClassifierMultiClassTests
 
         var rebuilt = model.WithParameters(parameters);
         Assert.Equal(expected.ToArray(), rebuilt.Predict(testX).ToArray());
+
+        // Different parameters must take effect: zero weights and a positive last-class intercept predict class 2
+        // for every row, and the original model keeps its own parameters.
+        var changed = new Vector<double>(parameters.Length);
+        changed[changed.Length - 1] = 1.0;
+        var updated = model.WithParameters(changed);
+        Assert.Equal(changed.ToArray(), updated.GetParameters().ToArray());
+        Assert.All(updated.Predict(testX).ToArray(), label => Assert.Equal(2.0, label));
+        Assert.Equal(expected.ToArray(), model.Predict(testX).ToArray());
 
         var restored = new RidgeClassifier<double>();
         restored.Deserialize(model.Serialize());
