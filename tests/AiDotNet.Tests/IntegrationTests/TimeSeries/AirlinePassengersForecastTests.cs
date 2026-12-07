@@ -62,7 +62,7 @@ public class AirlinePassengersForecastTests
         for (int i = 0; i < Horizon; i++)
         {
             double actual = AirlinePassengers[TrainSize + i];
-            Assert.True(double.IsFinite(forecast[i]), $"forecast for month {TrainSize + i} is {forecast[i]}");
+            Assert.True(!double.IsNaN(forecast[i]) && !double.IsInfinity(forecast[i]), $"forecast for month {TrainSize + i} is {forecast[i]}");
             sum += Math.Abs((actual - forecast[i]) / actual);
         }
 

@@ -366,7 +366,7 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     private double DataScale(Vector<T> y)
     {
         double sd = y.Length > 1 ? NumOps.ToDouble(StatisticsHelper<T>.CalculateStandardDeviation(y)) : 0.0;
-        return sd > 0 && double.IsFinite(sd) ? sd : 1.0;
+        return sd > 0 && !double.IsNaN(sd) && !double.IsInfinity(sd) ? sd : 1.0;
     }
 
     /// <summary>
@@ -427,7 +427,7 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
             }
         }
 
-        return (level, trend, seasonal, double.IsFinite(sse) ? sse : double.MaxValue);
+        return (level, trend, seasonal, !double.IsNaN(sse) && !double.IsInfinity(sse) ? sse : double.MaxValue);
     }
 
     /// <summary>
