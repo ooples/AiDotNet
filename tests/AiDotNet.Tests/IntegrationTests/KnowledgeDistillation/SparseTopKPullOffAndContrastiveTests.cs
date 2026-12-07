@@ -50,7 +50,7 @@ public class SparseTopKPullOffAndContrastiveTests
     private static double Softmax(float[] row, int c) => Math.Exp(row[c]) / row.Sum(v => Math.Exp(v));
 
     // The gate the strategy documents: 1 up to the threshold, falling linearly to 0.1 at full confidence.
-    private static double Gate(double gold) => Math.Clamp(1.0 - 0.9 * Math.Max(0.0, gold - 0.5) / 0.5, 0.1, 1.0);
+    private static double Gate(double gold) => Math.Min(1.0, Math.Max(0.1, 1.0 - 0.9 * Math.Max(0.0, gold - 0.5) / 0.5));
 
     [Fact]
     public void EachRowsTeacherTerm_IsScaledByThatRowsOwnGate()
