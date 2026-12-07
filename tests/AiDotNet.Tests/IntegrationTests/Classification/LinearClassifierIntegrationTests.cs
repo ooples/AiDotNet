@@ -294,37 +294,31 @@ public class LinearClassifierIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task RidgeClassifier_TrainsOnMulticlass()
+    public async Task RidgeClassifier_Multiclass_PredictsEachClass()
     {
         // This test used to assert that three classes throw NotSupportedException. That refusal was the defect
         // reported in #2763: scikit-learn's RidgeClassifier fits multi-class data one-vs-all inside the model, and
         // RidgeClassifier now does the same (reference values in RidgeClassifierMultiClassTests).
         await Task.Yield();
-        // Arrange: 3-class data
+        // Arrange: 3-class data; the middle class sits apart on the second feature, so one-vs-all separates all three.
         var x = new Matrix<double>(6, 2);
         var y = new Vector<double>(6);
 
         for (int i = 0; i < 2; i++)
         {
             x[i, 0] = i; x[i, 1] = 0; y[i] = 0;
-            x[2 + i, 0] = 5 + i; x[2 + i, 1] = 0; y[2 + i] = 1;
+            x[2 + i, 0] = 5 + i; x[2 + i, 1] = 10; y[2 + i] = 1;
             x[4 + i, 0] = 10 + i; x[4 + i, 1] = 0; y[4 + i] = 2;
         }
 
         var ridge = new RidgeClassifier<double>();
 
-        // Act
+        // Act: one-vs-all ridge regression, argmax over the class scores (scikit-learn's approach)
         ridge.Train(x, y);
-        var predicted = ridge.Predict(x);
+        var predictions = ridge.Predict(x);
 
-        // Assert: the two outer classes are linearly separable from the rest on the first feature. The middle one
-        // is not (no line is high only in the middle), which is a property of one-vs-all least squares itself.
-        Assert.Equal(6, predicted.Length);
-        Assert.Equal(0.0, predicted[0]);
-        Assert.Equal(0.0, predicted[1]);
-        Assert.Equal(2.0, predicted[4]);
-        Assert.Equal(2.0, predicted[5]);
-        Assert.All(predicted.ToArray(), label => Assert.Contains(label, new[] { 0.0, 1.0, 2.0 }));
+        // Assert
+        Assert.Equal(y.ToArray(), predictions.ToArray());
         Assert.Equal(3, ridge.PredictProbabilities(x).Columns);
     }
 
