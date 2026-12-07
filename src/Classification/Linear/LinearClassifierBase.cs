@@ -309,7 +309,7 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     }
 
     /// <inheritdoc/>
-    public Vector<T> ComputeGradients(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
+    public virtual Vector<T> ComputeGradients(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
     {
         // Compute gradients for linear classifier
         if (Weights is null || input.Rows == 0)
@@ -331,7 +331,7 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     }
 
     /// <inheritdoc/>
-    public void ApplyGradients(Vector<T> gradients, T learningRate)
+    public virtual void ApplyGradients(Vector<T> gradients, T learningRate)
     {
         if (Weights is null || Weights.Length == 0) return;
 
