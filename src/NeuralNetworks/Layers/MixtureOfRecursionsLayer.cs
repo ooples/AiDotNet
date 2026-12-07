@@ -7,22 +7,25 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.NeuralNetworks.Layers;
 
 /// <summary>
-/// Mixture-of-Recursions (MoR): applies a lightweight token-level adaptive recursion router over a deterministic
-/// shared SwiGLU core block with step-conditioned input-anchor injection to decouple computational depth from
-/// static parameter count.
+/// Mixture-of-Recursions (MoR): applies one shared SwiGLU core block up to <c>maxDepth</c> times with
+/// step-conditioned input-anchor injection, and a per-token router that weights the outputs of every step, so
+/// effective depth grows without adding parameters.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Mixture-of-Recursions (MoR) shares a single feed-forward transformation across up to <c>maxDepth</c>
-/// recurrent refinement steps while a per-token linear router predicts a probability distribution over exit
-/// depths <c>w = softmax(h W_r + b_r) ∈ Δ^{maxDepth}</c>. At each step <c>r</c>, a learned scalar anchor
+/// Mixture-of-Recursions (MoR) shares a single feed-forward transformation across <c>maxDepth</c> recurrent
+/// refinement steps while a per-token linear router predicts a weight for each step's output
+/// <c>w = softmax(h W_r + b_r) ∈ Δ^{maxDepth}</c>. At each step <c>r</c>, a learned scalar anchor
 /// <c>σ(γ_r) · x_0</c> re-injects the block's input state to prevent representation collapse across deep loops,
-/// and the final output is the token-weighted depth mixture <c>Σ_r w_r · h^{(r)}</c>.
+/// and the final output is the token-weighted depth mixture <c>Σ_r w_r · h^{(r)}</c>. Every token runs all
+/// <c>maxDepth</c> steps; the router decides how much each step's output contributes, not how many steps run, so the
+/// compute per token is the same for every token.
 /// </para>
-/// <para><b>For Beginners:</b> Easy tokens need fewer thinking steps while hard tokens benefit from more loops.
-/// This layer reuses one shared block multiple times and lets every token choose how many loops to blend, giving
-/// deeper effective reasoning without multiplying parameter count.</para>
+/// <para><b>For Beginners:</b> This layer reuses one shared block several times in a row. Each token gets its own
+/// mix of the results after 1, 2, ... loops: a token that is already well represented can lean on an early loop,
+/// and a harder one on a later loop. All loops always run, so this adds depth without adding parameters, but it does
+/// not save compute.</para>
 /// <example>
 /// <code>
 /// var mor = new MixtureOfRecursionsLayer&lt;float&gt;(modelDimension: 64, feedForwardDimension: 128, maxDepth: 4);
@@ -137,8 +140,10 @@ public partial class MixtureOfRecursionsLayer<T> : LayerBase<T>
     {
         if (input is null)
             throw new ArgumentNullException(nameof(input));
-        if (input.Length % _modelDimension != 0)
-            throw new ArgumentException($"Input length {input.Length} must be divisible by modelDimension {_modelDimension}.", nameof(input));
+        if (input.Rank == 0 || input.Shape[input.Rank - 1] != _modelDimension)
+            throw new ArgumentException(
+                $"The last input dimension must equal modelDimension {_modelDimension}; got shape [{string.Join(", ", input.Shape.ToArray())}].",
+                nameof(input));
 
         int rows = input.Length / _modelDimension;
         var flat = Engine.Reshape(input, new[] { rows, _modelDimension });
@@ -167,8 +172,15 @@ public partial class MixtureOfRecursionsLayer<T> : LayerBase<T>
         return Engine.Reshape(weightedOut ?? cur, input.Shape.ToArray());
     }
 
+    /// <summary>
+    /// The forward retains no tensor between calls, so a predict can free its intermediates when it ends. Only this
+    /// exact type opts in; a derived layer that keeps state keeps the default.
+    /// </summary>
+    protected internal override bool KeepsResultsBetweenCalls => GetType() != typeof(MixtureOfRecursionsLayer<T>);
+
     /// <inheritdoc />
     public override void ResetState()
     {
+        // ForwardTraced retains no per-call state.
     }
 }
