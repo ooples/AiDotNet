@@ -209,7 +209,7 @@ jobs:
           fi
           # Refuse a value that is not JSON rather than embed a manifest no build can parse.
           for f in src/BuildKey/LicensePublicKey.json src/BuildKey/LicenseRevocation.json; do
-            if [ -f "$f" ] && ! python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$f"; then
+            if [ -f "$f" ] && ! python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=lambda c: sys.exit("not valid JSON: " + c))' "$f"; then
               echo "::error::$f is not valid JSON"
               exit 1
             fi

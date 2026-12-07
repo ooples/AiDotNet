@@ -849,10 +849,15 @@ internal static class PaperOptimizerFactory
                 + "no training batch was configured, so it is applied unscaled");
         }
 
+        // The caller's batch is the batch the model trains at, whether or not the rate is scaled to it.
+        if (batchSizeOverride > 0)
+        {
+            SetInt(options, "BatchSize", batchSizeOverride);
+        }
+
         if (scaleLearningRateToBatch && recipe.ReferenceBatchSize > 0 && !double.IsNaN(recipe.LearningRate)
             && batchSizeOverride > 0)
         {
-            SetInt(options, "BatchSize", batchSizeOverride);
             int batch = batchSizeOverride;
             int reference = EffectiveReferenceBatch(recipe);
             if (batch > 0 && batch != reference)
