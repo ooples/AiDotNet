@@ -425,11 +425,11 @@ public static class LayerCloning
         }
         try
         {
-            var src = source.GetReadOnlyDataArray();
+            var src = source.ReadFlattened().Span;
             var dst = destination.AsWritableSpan();
             if (src.Length >= source.Length && dst.Length >= source.Length)
             {
-                src.AsSpan(0, source.Length).CopyTo(dst);
+                src.Slice(0, source.Length).CopyTo(dst);
                 destination.IncrementVersion();
                 return;
             }

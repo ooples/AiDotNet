@@ -4757,7 +4757,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             }
         }
 
-        return tensor.GetFlattenedData();
+        return AiDotNet.Tensors.Helpers.ReadOnlyKernelArray.OfExact(tensor.ReadFlattened());
     }
 
     private static AiDotNet.Tensors.Engines.Gpu.GpuSyncPoint CreateGpuWriteSyncPoint(IDirectGpuBackend backend)
