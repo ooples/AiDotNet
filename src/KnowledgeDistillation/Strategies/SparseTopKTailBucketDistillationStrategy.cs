@@ -328,93 +328,181 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
             }
         }
 
-        var baseLoss = DistillationTensorEngineBridge<T>.SparseTopKTailDistillationLoss(
-            Engine,
-            studentBatchOutput,
-            topProbabilities,
-            topIndices,
-            trueTargets: trueLabelsBatch,
-            trueTargetIndices: trueLabelIndices,
-            temperature: Temperature,
-            alpha: Alpha,
-            precomputedFlatTopIndices: precomputedFlatTopIndices,
-            componentAccumulator: ComponentAccumulator);
-
-        if (!UsePullOffSafeGating && !UseContrastiveSkewKL)
-        {
-            return baseLoss;
-        }
-
+        bool hasLabels = (trueLabelsBatch is not null && trueLabelsBatch.Length > 0)
+            || (trueLabelIndices is not null && trueLabelIndices.Length > 0);
+        bool gated = UsePullOffSafeGating && hasLabels && Alpha < 1.0;
         var logits2D = Engine.Reshape(studentBatchOutput, new[] { rows, cols });
-        var result = baseLoss;
+        var topIdx2D = topIndices.Rank == 2 && topIndices.Shape[0] == rows && topIndices.Shape[1] == k
+            ? topIndices
+            : topIndices.Reshape(new[] { rows, k });
+        var qTop2D = Engine.Reshape(topProbabilities, new[] { rows, k });
+
+        Tensor<T> result;
+        if (!gated)
+        {
+            result = DistillationTensorEngineBridge<T>.SparseTopKTailDistillationLoss(
+                Engine,
+                studentBatchOutput,
+                topProbabilities,
+                topIndices,
+                trueTargets: trueLabelsBatch,
+                trueTargetIndices: trueLabelIndices,
+                temperature: Temperature,
+                alpha: Alpha,
+                precomputedFlatTopIndices: precomputedFlatTopIndices,
+                componentAccumulator: ComponentAccumulator);
+        }
+        else
+        {
+            // Pull-off-safe gating attenuates only the teacher term, row by row: Alpha * hard + (1 - Alpha) * mean_r(g_r s_r).
+            // The hard cross-entropy (the bridge at alpha = 1, which also reports the ungated KL / CE components) is
+            // never gated, and each row's soft KL is scaled by that row's own gate before the mean.
+            var gate = PullOffGate(logits2D, trueLabelsBatch, trueLabelIndices, rows, cols);
+            var gatedSoft = Engine.ReduceMean(
+                Engine.TensorMultiply(SoftTermPerRow(logits2D, qTop2D, topIdx2D, rows, cols, k), gate),
+                new[] { 0, 1 },
+                keepDims: false);
+            result = Engine.TensorMultiplyScalar(gatedSoft, NumOps.FromDouble(1.0 - Alpha));
+            if (Alpha > 0.0 || ComponentAccumulator is not null)
+            {
+                var hard = DistillationTensorEngineBridge<T>.SparseTopKTailDistillationLoss(
+                    Engine,
+                    studentBatchOutput,
+                    topProbabilities,
+                    topIndices,
+                    trueTargets: trueLabelsBatch,
+                    trueTargetIndices: trueLabelIndices,
+                    temperature: Temperature,
+                    alpha: 1.0,
+                    precomputedFlatTopIndices: precomputedFlatTopIndices,
+                    componentAccumulator: ComponentAccumulator);
+                if (Alpha > 0.0)
+                {
+                    result = Engine.TensorAdd(
+                        Engine.Reshape(result, hard.Shape.ToArray()),
+                        Engine.TensorMultiplyScalar(hard, NumOps.FromDouble(Alpha)));
+                }
+            }
+        }
 
         if (UseContrastiveSkewKL && _contrastivePenaltyBeta > 0.0)
         {
-            var invT = NumOps.FromDouble(1.0 / Temperature);
-            var studentProbs2D = Engine.TensorSoftmax(Engine.TensorMultiplyScalar(logits2D, invT), 1);
-            var probs2D = Engine.Reshape(topProbabilities, new[] { rows, k });
-            Tensor<int> flatTopIdx;
-            if (precomputedFlatTopIndices is not null)
-            {
-                flatTopIdx = precomputedFlatTopIndices;
-            }
-            else
-            {
-                var idxSpan = topIndices.AsSpan();
-                var flatArr = new int[rows * k];
-                for (int r = 0; r < rows; r++)
-                {
-                    int rowOff = r * cols;
-                    int dstOff = r * k;
-                    for (int j = 0; j < k; j++)
-                    {
-                        flatArr[dstOff + j] = rowOff + idxSpan[dstOff + j];
-                    }
-                }
-                flatTopIdx = new Tensor<int>(new[] { rows * k }, new Vector<int>(flatArr));
-            }
-
-            var gatheredFlat = Engine.TensorGather(Engine.Reshape(studentProbs2D, new[] { rows * cols }), flatTopIdx, axis: 0);
-            var gatheredStudent = Engine.Reshape(gatheredFlat, new[] { rows, k });
+            // DistiLLM-2 skew suppression: penalize the student's top-K probability in excess of the skewed target
+            // (1 - a) q + a p. The student's top-K probabilities are read along the teacher's indices inside the graph,
+            // so a compiled step reads each batch's own indices.
+            var studentProbs2D = Engine.TensorSoftmax(
+                Temperature == 1.0 ? logits2D : Engine.TensorMultiplyScalar(logits2D, NumOps.FromDouble(1.0 / Temperature)), 1);
+            var gatheredStudent = Engine.TensorTakeAlongDim(studentProbs2D, topIdx2D, 1);
             var skewTarget = Engine.TensorAdd(
-                Engine.TensorMultiplyScalar(probs2D, NumOps.FromDouble(1.0 - _contrastiveSkewAlpha)),
+                Engine.TensorMultiplyScalar(qTop2D, NumOps.FromDouble(1.0 - _contrastiveSkewAlpha)),
                 Engine.TensorMultiplyScalar(gatheredStudent, NumOps.FromDouble(_contrastiveSkewAlpha)));
             var excess = Engine.TensorMax(Engine.TensorSubtract(gatheredStudent, skewTarget), NumOps.Zero);
             var penalty = Engine.ReduceMean(Engine.TensorMultiply(excess, excess), new[] { 0, 1 }, keepDims: false);
-            result = Engine.TensorAdd(result, Engine.TensorMultiplyScalar(penalty, NumOps.FromDouble(_contrastivePenaltyBeta)));
-        }
-
-        if (UsePullOffSafeGating && (trueLabelsBatch is not null || trueLabelIndices is not null))
-        {
-            var studentProbs1 = Engine.TensorSoftmax(logits2D, 1);
-            Tensor<T> goldConfidence;
-            if (trueLabelIndices is not null)
-            {
-                var lblSpan = trueLabelIndices.AsSpan();
-                var flatGold = new int[rows];
-                for (int r = 0; r < rows; r++)
-                {
-                    flatGold[r] = r * cols + lblSpan[r];
-                }
-                var goldFlatIdx = new Tensor<int>(new[] { rows }, new Vector<int>(flatGold));
-                goldConfidence = Engine.ReduceMean(
-                    Engine.TensorGather(Engine.Reshape(studentProbs1, new[] { rows * cols }), goldFlatIdx, axis: 0),
-                    new[] { 0 },
-                    keepDims: false);
-            }
-            else
-            {
-                var labels2D = Engine.Reshape(trueLabelsBatch ?? studentProbs1, new[] { rows, cols });
-                goldConfidence = Engine.ReduceMean(Engine.ReduceSum(Engine.TensorMultiply(studentProbs1, labels2D), new[] { 1 }, keepDims: false), new[] { 0 }, keepDims: false);
-            }
-
-            var overTau = Engine.TensorMax(Engine.TensorAddScalar(goldConfidence, NumOps.FromDouble(-_pullOffConfidenceThreshold)), NumOps.Zero);
-            var invSpan = NumOps.FromDouble(-1.0 / Math.Max(1e-4, 1.0 - _pullOffConfidenceThreshold));
-            var gate = Engine.TensorClamp(Engine.TensorAddScalar(Engine.TensorMultiplyScalar(overTau, invSpan), NumOps.One), NumOps.FromDouble(0.10), NumOps.One);
-            result = Engine.TensorMultiply(result, gate);
+            result = Engine.TensorAdd(
+                result,
+                Engine.Reshape(Engine.TensorMultiplyScalar(penalty, NumOps.FromDouble(_contrastivePenaltyBeta)), result.Shape.ToArray()));
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Each row's pull-off-safe gate, <c>[rows, 1]</c>: <c>1</c> while the student's probability of the gold class is at
+    /// most <see cref="PullOffConfidenceThreshold"/>, falling linearly to <c>0.1</c> at full confidence. The gate is a
+    /// detached weight: were it differentiated, the student could lower the loss just by growing more confident.
+    /// </summary>
+    /// <remarks>
+    /// The gold probability is read inside the graph from the batch's own labels (class indices taken along the class
+    /// axis, one class index per row compared with the class ids, or one-hot / soft label rows), so a compiled step
+    /// gates each replayed batch with that batch's labels.
+    /// </remarks>
+    private Tensor<T> PullOffGate(Tensor<T> logits2D, Tensor<T>? trueLabelsBatch, Tensor<int>? trueLabelIndices, int rows, int cols)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var probs = Engine.TensorSoftmax(logits2D, 1);
+        Tensor<T> gold;
+        if (trueLabelIndices is not null && trueLabelIndices.Length > 0)
+        {
+            if (trueLabelIndices.Length != rows)
+                throw new ArgumentException($"Expected {rows} class indices, got {trueLabelIndices.Length}.", nameof(trueLabelIndices));
+            gold = Engine.TensorTakeAlongDim(probs, trueLabelIndices.Reshape(new[] { rows, 1 }), 1);
+        }
+        else if (trueLabelsBatch!.Length == rows && cols > 1)
+        {
+            // One class index per row (as floats): compared with the class ids, which selects the gold column.
+            var ids = new int[cols];
+            for (int c = 0; c < cols; c++) ids[c] = c;
+            var classIds = new Tensor<int>(new[] { 1, cols }, new Vector<int>(ids)).Cast<T>();
+            var oneHot = Engine.TensorEquals(
+                Engine.TensorBroadcastTo(Engine.Reshape(trueLabelsBatch, new[] { rows, 1 }), new[] { rows, cols }),
+                Engine.TensorBroadcastTo(classIds, new[] { rows, cols }));
+            gold = Engine.ReduceSum(Engine.TensorMultiply(probs, oneHot), new[] { 1 }, keepDims: true);
+        }
+        else
+        {
+            if (trueLabelsBatch.Length != rows * cols)
+                throw new ArgumentException(
+                    $"Labels must be {rows} class indices or {rows} x {cols} label rows; got {trueLabelsBatch.Length} values.",
+                    nameof(trueLabelsBatch));
+            gold = Engine.ReduceSum(
+                Engine.TensorMultiply(probs, Engine.Reshape(trueLabelsBatch, new[] { rows, cols })), new[] { 1 }, keepDims: true);
+        }
+
+        var overTau = Engine.TensorMax(Engine.TensorAddScalar(gold, NumOps.FromDouble(-_pullOffConfidenceThreshold)), NumOps.Zero);
+        var slope = NumOps.FromDouble(-0.9 / (1.0 - _pullOffConfidenceThreshold));
+        return Engine.TensorClamp(
+            Engine.TensorAddScalar(Engine.TensorMultiplyScalar(overTau, slope), NumOps.One), NumOps.FromDouble(0.10), NumOps.One);
+    }
+
+    /// <summary>
+    /// Each row's soft term, <c>[rows, 1]</c>: <c>T^2</c> times the KL from the teacher's top-K plus tail bucket to the
+    /// student's, as the sparse loss computes it before its mean over rows (the mean of this is the loss at alpha 0).
+    /// </summary>
+    private Tensor<T> SoftTermPerRow(Tensor<T> logits2D, Tensor<T> qTop2D, Tensor<int> topIdx2D, int rows, int cols, int k)
+    {
+        var engine = Engine;
+        var scaled = Temperature == 1.0 ? logits2D : engine.TensorMultiplyScalar(logits2D, NumOps.FromDouble(1.0 / Temperature));
+        var lsm = engine.TensorLogSoftmax(scaled, 1);
+        var stuTopLog = engine.TensorTakeAlongDim(lsm, topIdx2D, 1);
+        var zeroTop = new Tensor<T>(new[] { rows, k });
+        var oneTop = Tensor<T>.CreateDefault(new[] { rows, k }, NumOps.One);
+        var qTopSafe = engine.TensorWhere(engine.TensorGreaterThan(qTop2D, zeroTop), qTop2D, oneTop);
+        var kl = engine.ReduceSum(
+            engine.TensorMultiply(qTop2D, engine.TensorSubtract(engine.TensorLog(qTopSafe), stuTopLog)), new[] { 1 }, keepDims: true);
+
+        if (k < cols)
+        {
+            // The tail bucket: the teacher's remaining mass against the student's (a log-sum-exp over the classes outside
+            // the top K, shifted by its detached maximum so no selected entry overflows).
+            var zeroRow = new Tensor<T>(new[] { rows, 1 });
+            var oneRow = Tensor<T>.CreateDefault(new[] { rows, 1 }, NumOps.One);
+            var rawTail = engine.TensorAddScalar(engine.TensorNegate(engine.ReduceSum(qTop2D, new[] { 1 }, keepDims: true)), NumOps.One);
+            var tailPositive = engine.TensorGreaterThan(rawTail, zeroRow);
+            var qTail = engine.TensorWhere(tailPositive, rawTail, zeroRow);
+            var qTailSafe = engine.TensorWhere(tailPositive, qTail, oneRow);
+
+            Tensor<T> tailMask;
+            Tensor<T> maxTailLog;
+            using (new NoGradScope<T>())
+            {
+                tailMask = engine.TensorScatter(
+                    Tensor<T>.CreateDefault(new[] { rows, cols }, NumOps.One), topIdx2D, new Tensor<T>(new[] { rows, k }), 1);
+                var minLsm = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(lsm), new[] { 1 }, keepDims: true));
+                var belowMinK = engine.TensorBroadcastTo(engine.TensorAddScalar(minLsm, NumOps.FromDouble(-1.0)), new[] { rows, k });
+                var rawMaxTailLog = engine.ReduceMax(engine.TensorScatter(lsm, topIdx2D, belowMinK, 1), new[] { 1 }, keepDims: true);
+                double minFiniteTailShift = typeof(T) == typeof(float) ? -1e38 : -1e300;
+                maxTailLog = engine.TensorMax(
+                    rawMaxTailLog, Tensor<T>.CreateDefault(new[] { rows, 1 }, NumOps.FromDouble(minFiniteTailShift)));
+            }
+
+            var shiftedTail = engine.TensorMultiply(
+                engine.TensorSubtract(lsm, engine.TensorBroadcastTo(maxTailLog, new[] { rows, cols })), tailMask);
+            var tailExp = engine.TensorMultiply(engine.TensorExp(shiftedTail), tailMask);
+            var logTailStu = engine.TensorAdd(maxTailLog, engine.TensorLog(engine.ReduceSum(tailExp, new[] { 1 }, keepDims: true)));
+            kl = engine.TensorAdd(kl, engine.TensorMultiply(qTail, engine.TensorSubtract(engine.TensorLog(qTailSafe), logTailStu)));
+        }
+
+        return engine.TensorMultiplyScalar(kl, NumOps.FromDouble(Temperature * Temperature));
     }
 
     /// <inheritdoc />
@@ -542,6 +630,16 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
             validateContents: true);
     }
 
+    // The objective's adjustments, for the wide-precision strategy the matrix gradient delegates to.
+    private void CopyObjectiveOptionsTo(SparseTopKTailBucketDistillationStrategy<double> wide)
+    {
+        wide.UsePullOffSafeGating = UsePullOffSafeGating;
+        wide.PullOffConfidenceThreshold = _pullOffConfidenceThreshold;
+        wide.UseContrastiveSkewKL = UseContrastiveSkewKL;
+        wide.ContrastiveSkewAlpha = _contrastiveSkewAlpha;
+        wide.ContrastivePenaltyBeta = _contrastivePenaltyBeta;
+    }
+
     private Matrix<T> ComputeGradientFromSparseTargetsCore(
         Matrix<T> studentBatchOutput,
         Tensor<int> topIndices,
@@ -563,6 +661,7 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
         if (NeedsDoublePrecision || DistillationHelper<T>.TemperatureNeedsWidePrecision(Temperature))
         {
             var wideStrategy = new SparseTopKTailBucketDistillationStrategy<double>(_topK, Temperature, Alpha);
+            CopyObjectiveOptionsTo(wideStrategy);
             var wideGrad = wideStrategy.ComputeGradientFromSparseTargetsCore(
                 Tensor<T>.FromMatrix(studentBatchOutput).Cast<double>().ToMatrix(),
                 topIndices,
@@ -570,6 +669,23 @@ public class SparseTopKTailBucketDistillationStrategy<T> : DistillationStrategyB
                 trueLabelsBatch is null ? null : Tensor<T>.FromMatrix(trueLabelsBatch).Cast<double>().ToMatrix(),
                 validateContents: false);
             return Tensor<double>.FromMatrix(wideGrad).Cast<T>().ToMatrix();
+        }
+
+        if (UseContrastiveSkewKL || UsePullOffSafeGating)
+        {
+            // These adjust the objective beyond the closed form below: differentiate the tensor loss itself, so the matrix
+            // gradient is exactly the gradient of what ComputeLoss reports.
+            var student = Tensor<T>.FromMatrix(studentBatchOutput);
+            var labels = trueLabelsBatch is null ? null : Tensor<T>.FromMatrix(trueLabelsBatch);
+            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>(
+                new AiDotNet.Tensors.Engines.Autodiff.GradientTapeOptions { Persistent = false });
+            var loss = ComputeLossFromSparseTargetsTensorCore(
+                student, topProbabilities, topIndices, labels, trueLabelIndices: null, precomputedFlatTopIndices: null,
+                validateContents: false);
+            var grads = tape.ComputeGradients(loss, new[] { student });
+            return grads.TryGetValue(student, out var gradient)
+                ? Engine.Reshape(gradient, new[] { rows, cols }).ToMatrix()
+                : new Matrix<T>(rows, cols);
         }
 
         var studentTensor = Tensor<T>.FromMatrix(studentBatchOutput);

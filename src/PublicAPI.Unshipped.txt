@@ -27375,10 +27375,6 @@ AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrate
 AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.UseContrastiveSkewKL.set -> void
 AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.UsePullOffSafeGating.get -> bool
 AiDotNet.KnowledgeDistillation.Strategies.SparseTopKTailBucketDistillationStrategy<T>.UsePullOffSafeGating.set -> void
-AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointResumeIntervalSteps.get -> int
-AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointResumeIntervalSteps.set -> void
-AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointResumePath.get -> string?
-AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointResumePath.set -> void
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.EnableOnPolicyRollouts.get -> bool
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.EnableOnPolicyRollouts.set -> void
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OnPolicyRolloutInterval.get -> int
@@ -27386,7 +27382,6 @@ AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OnPolic
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OnPolicyRolloutTokens.get -> int
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OnPolicyRolloutTokens.set -> void
 AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>
-AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.ManifoldHyperConnectionLayer(int featureSize, int numStreams = 4, int sinkhornIterations = 4) -> void
 AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.NumStreams.get -> int
 AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.SinkhornIterations.get -> int
@@ -27424,3 +27419,39 @@ override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.WriteConstru
 override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.ZeroGrad() -> void
 virtual AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 virtual AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+override AiDotNet.NeuralNetworks.Layers.MixtureOfRecursionsLayer<T>.KeepsResultsBetweenCalls.get -> bool
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.IsDeclaredParameterFree.get -> bool
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.ManifoldHyperConnectionLayer(AiDotNet.Interfaces.ILayer<T>! block, int featureSize, int numStreams = 4, int sinkhornIterations = 20) -> void
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.SetTrainingMode(bool isTraining) -> void
+AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.NumStreams.get -> int
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.OnFirstForward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.IsDeclaredParameterFree.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.UpdateParameters(T learningRate) -> void
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.ClearGradients() -> void
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.OnFirstForward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.IsShapeResolved.get -> bool
+AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.HyperConnectionCollapseLayer(int numStreams = 4) -> void
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.Block.get -> AiDotNet.Interfaces.ILayer<T>!
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.OnFirstForward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
+AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>
+AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.NumStreams.get -> int
+override AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.HasCompleteConstructionObjectState.get -> bool
+AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>
+AiDotNet.NeuralNetworks.Layers.ManifoldHyperConnectionLayer<T>.FeatureSize.get -> int
+AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.HyperConnectionExpandLayer(int numStreams = 4) -> void
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.ResetState() -> void
+AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
