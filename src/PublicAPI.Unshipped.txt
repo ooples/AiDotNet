@@ -27455,3 +27455,13 @@ override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.SupportsTr
 override AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.ResetState() -> void
 AiDotNet.NeuralNetworks.Layers.HyperConnectionCollapseLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 AiDotNet.NeuralNetworks.Layers.HyperConnectionExpandLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.RegisterComponents() -> void
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.Classification.Linear.LinearClassifierBase<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*AiDotNet.Classification.Linear.LinearClassifierBase<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+virtual AiDotNet.Classification.Linear.LinearClassifierBase<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+virtual AiDotNet.Classification.Linear.LinearClassifierBase<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
