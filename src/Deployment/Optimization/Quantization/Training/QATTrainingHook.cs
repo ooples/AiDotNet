@@ -54,6 +54,14 @@ public class QATTrainingHook<T>
     private readonly Dictionary<string, QuantizationState> _layerStates = new();
     private readonly Dictionary<string, PvTuningLayerState> _pvTuningStates = new();
     private readonly Dictionary<string, TwoStageSteLayerState> _twoStageStates = new();
+
+    // Widths set for a layer by the caller (the builder conditions each layer at its allocated width), consulted
+    // before the configuration's name-based CustomLayerParams.
+    private readonly Dictionary<string, int> _layerBitWidths = new();
+
+    // The layer of the most recent weight forward pass, so the backward pass, which is not told the layer, uses that
+    // layer's width and cached scale rather than recomputing them from the global width.
+    private string? _lastWeightLayer;
     private static readonly Dictionary<int, double> GaussianOptimalClipCache = new();
     private static readonly object GaussianOptimalClipLock = new();
     private int _currentEpoch;
@@ -75,20 +83,35 @@ public class QATTrainingHook<T>
     /// <c>1</c> for scale-invariant multiplicative scale adaptation with frozen codes, or
     /// <c>2</c> for zero-state trust-region STE discrete-code co-adaptation.
     /// </summary>
-    public int CurrentStage => _currentStage;
+    internal int CurrentStage => _currentStage;
 
     /// <summary>
     /// Sets the active stage (1 or 2) for 2-stage scale-invariant multiplicative QAT + trust-region STE.
     /// </summary>
     /// <param name="stage">Stage 1 (multiplicative scales) or Stage 2 (trust-region STE).</param>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="stage"/> is not 1 or 2.</exception>
-    public void SetStage(int stage)
+    internal void SetStage(int stage)
     {
         if (stage != 1 && stage != 2)
         {
             throw new ArgumentOutOfRangeException(nameof(stage), stage, "Stage must be 1 (multiplicative scales) or 2 (trust-region STE).");
         }
         _currentStage = stage;
+    }
+
+    /// <summary>
+    /// Sets the bit width this hook quantizes <paramref name="layerName"/> at, ahead of the configuration's
+    /// name-based <see cref="QuantizationConfiguration.CustomLayerParams"/>.
+    /// </summary>
+    internal void SetLayerBitWidth(string layerName, int bitWidth)
+    {
+        Guard.NotNull(layerName);
+        if (bitWidth < 2 || bitWidth > 16)
+        {
+            throw new ArgumentOutOfRangeException(nameof(bitWidth), bitWidth, "A quantized layer takes 2 to 16 bits.");
+        }
+
+        _layerBitWidths[layerName] = bitWidth;
     }
 
     /// <summary>
@@ -130,6 +153,7 @@ public class QATTrainingHook<T>
             return weights; // During warmup, return original weights
         }
 
+        _lastWeightLayer = layerName;
         if (_config.EnableTwoStageScaleInvariantSte)
         {
             return TwoStageSteFakeQuantize(weights, layerName);
@@ -191,6 +215,14 @@ public class QATTrainingHook<T>
     /// <param name="originalWeights">Original weights before quantization</param>
     /// <returns>Gradient to pass to previous layer</returns>
     public Vector<T> StraightThroughEstimator(Vector<T> gradOutput, Vector<T> quantizedWeights, Vector<T> originalWeights)
+        => StraightThroughEstimator(gradOutput, quantizedWeights, originalWeights, _lastWeightLayer);
+
+    /// <summary>
+    /// The straight-through gradient for <paramref name="layerName"/>'s weights: its width and, in Stage 2, the scale
+    /// its forward pass used.
+    /// </summary>
+    internal Vector<T> StraightThroughEstimator(
+        Vector<T> gradOutput, Vector<T> quantizedWeights, Vector<T> originalWeights, string? layerName)
     {
         if (_config.EnableTwoStageScaleInvariantSte && _quantizationEnabled
             && gradOutput.Length == originalWeights.Length)
@@ -200,15 +232,24 @@ public class QATTrainingHook<T>
                 return TransformQuantizationHelper.FromPadded<T>(new double[gradOutput.Length], gradOutput.Length);
             }
 
-            // Stage 2: trust-region bounded STE gradient.
+            // Stage 2: trust-region bounded STE gradient, the bound a fraction of the scale the forward pass used
+            // (its width, its learned scale changes and its asymmetric range included).
             var grad = TransformQuantizationHelper.ToDoubles(gradOutput);
-            var orig = TransformQuantizationHelper.ToDoubles(originalWeights);
             int n = grad.Length;
-            double maxAbs = 0.0;
-            for (int i = 0; i < n; i++) maxAbs = Math.Max(maxAbs, Math.Abs(orig[i]));
-            double qMax = TransformQuantizationHelper.SymmetricQMax(Math.Max(2, _config.EffectiveBitWidth));
-            double scale = Math.Max(maxAbs / qMax, _config.MinScaleFactor);
-            double bound = Math.Max(_config.SteTrustRegionRadius * scale, _config.MinScaleFactor);
+            double scale;
+            if (layerName is not null && _twoStageStates.TryGetValue(layerName, out var forward) && forward.Codes.Length == n)
+            {
+                scale = forward.Scale;
+            }
+            else
+            {
+                var orig = TransformQuantizationHelper.ToDoubles(originalWeights);
+                double maxAbs = 0.0;
+                for (int i = 0; i < n; i++) maxAbs = Math.Max(maxAbs, Math.Abs(orig[i]));
+                scale = maxAbs / TransformQuantizationHelper.SymmetricQMax(ResolveLayerBitWidth(layerName));
+            }
+
+            double bound = _config.SteTrustRegionRadius * Math.Max(scale, _config.MinScaleFactor);
             var clipped = new double[n];
             for (int i = 0; i < n; i++)
             {
@@ -220,7 +261,7 @@ public class QATTrainingHook<T>
         if (_config.QATMethod == QATMethod.QuEST && _quantizationEnabled
             && gradOutput.Length == originalWeights.Length && quantizedWeights.Length == originalWeights.Length)
         {
-            return QuestTrustGradient(gradOutput, originalWeights);
+            return QuestTrustGradient(gradOutput, originalWeights, ResolveLayerBitWidth(layerName));
         }
 
         // STE: Pass gradient through unchanged
@@ -269,7 +310,7 @@ public class QATTrainingHook<T>
     /// <param name="layerName">Layer name.</param>
     /// <param name="gradOutput">Gradient of the loss with respect to dequantized weights.</param>
     /// <param name="learningRate">Learning rate for the log-scale multiplier.</param>
-    public void UpdateScaleMultiplier(string layerName, Vector<T> gradOutput, double learningRate = 0.01)
+    internal void UpdateScaleMultiplier(string layerName, Vector<T> gradOutput, double learningRate = 0.01)
     {
         Guard.NotNull(gradOutput);
         if (!_twoStageStates.TryGetValue(layerName, out var state) || state.Codes.Length == 0)
@@ -313,7 +354,7 @@ public class QATTrainingHook<T>
     /// <param name="layerName">Layer name.</param>
     /// <param name="learningRate">Step size.</param>
     /// <returns>Updated latent weights bounded by the local trust region.</returns>
-    public Vector<T> ApplyTrustRegionSteStep(
+    internal Vector<T> ApplyTrustRegionSteStep(
         Vector<T> latentWeights,
         Vector<T> gradOutput,
         string layerName,
@@ -339,11 +380,11 @@ public class QATTrainingHook<T>
         {
             double maxAbs = 0.0;
             for (int i = 0; i < n; i++) maxAbs = Math.Max(maxAbs, Math.Abs(w[i]));
-            double qMax = TransformQuantizationHelper.SymmetricQMax(Math.Max(2, _config.EffectiveBitWidth));
-            scale = Math.Max(maxAbs / qMax, _config.MinScaleFactor);
+            scale = maxAbs / TransformQuantizationHelper.SymmetricQMax(ResolveLayerBitWidth(layerName));
         }
 
-        double trustBound = Math.Max(_config.SteTrustRegionRadius * scale, _config.MinScaleFactor);
+        // The bound stays proportional to the scale: the scale is floored first, then scaled by the radius.
+        double trustBound = _config.SteTrustRegionRadius * Math.Max(scale, _config.MinScaleFactor);
         var updated = new double[n];
         for (int i = 0; i < n; i++)
         {
@@ -363,6 +404,7 @@ public class QATTrainingHook<T>
         _layerStates.Clear();
         _pvTuningStates.Clear();
         _twoStageStates.Clear();
+        _lastWeightLayer = null;
         _currentEpoch = 0;
         _currentStage = 1;
         _quantizationEnabled = _config.QATWarmupEpochs == 0;
@@ -376,7 +418,7 @@ public class QATTrainingHook<T>
     /// <param name="bitWidthOverride">Optional bit width override (for activations using ActivationBitWidth)</param>
     private QuantizationState InitializeLayerState(Vector<T> weights, string layerName, int? bitWidthOverride = null)
     {
-        int bitWidth = bitWidthOverride ?? _config.EffectiveBitWidth;
+        int bitWidth = bitWidthOverride ?? ResolveLayerBitWidth(layerName);
 
         // Compute initial scale from weights
         double minVal = double.MaxValue;
@@ -493,9 +535,8 @@ public class QATTrainingHook<T>
     /// Gaussian-MSE-optimal clip multiplier for b bits. The rotation is orthonormal, so the RMS equals the RMS of the
     /// original values.
     /// </summary>
-    private double QuestStep(double[] rotated, int originalLength, out double qMax)
+    private double QuestStep(double[] rotated, int originalLength, int bits, out double qMax)
     {
-        int bits = Math.Max(2, _config.EffectiveBitWidth);
         qMax = TransformQuantizationHelper.SymmetricQMax(bits);
         double sumSq = 0;
         for (int i = 0; i < rotated.Length; i++) sumSq += rotated[i] * rotated[i];
@@ -510,7 +551,8 @@ public class QATTrainingHook<T>
         int n = weights.Length;
         int block = QuestBlockSize(n);
         var rotated = RotateBlocks(weights, block);
-        double step = QuestStep(rotated, n, out double qMax);
+        int bits = ResolveLayerBitWidth(layerName);
+        double step = QuestStep(rotated, n, bits, out double qMax);
 
         for (int i = 0; i < rotated.Length; i++)
         {
@@ -525,7 +567,7 @@ public class QATTrainingHook<T>
             LayerName = layerName,
             Scale = step,
             ZeroPoint = 0,
-            BitWidth = Math.Max(2, _config.EffectiveBitWidth),
+            BitWidth = bits,
             MinValue = -qMax * step,
             MaxValue = qMax * step,
             QuantMin = -qMax,
@@ -541,13 +583,13 @@ public class QATTrainingHook<T>
     /// QuEST trust gradient estimator: in the Hadamard-rotated space, keep the gradient of an element only when its
     /// quantization error is at most <c>QATTrustClipFactor</c> * Delta / 2, then rotate the masked gradient back.
     /// </summary>
-    private Vector<T> QuestTrustGradient(Vector<T> gradOutput, Vector<T> originalWeights)
+    private Vector<T> QuestTrustGradient(Vector<T> gradOutput, Vector<T> originalWeights, int bits)
     {
         int n = originalWeights.Length;
         int block = QuestBlockSize(n);
         var rotatedOriginal = RotateBlocks(originalWeights, block);
         var rotatedGrad = RotateBlocks(gradOutput, block);
-        double step = QuestStep(rotatedOriginal, n, out double qMax);
+        double step = QuestStep(rotatedOriginal, n, bits, out double qMax);
         double bound = _config.QATTrustClipFactor * step / 2.0;
         double tolerance = 1e-9 * Math.Max(bound, step);
 
@@ -637,7 +679,7 @@ public class QATTrainingHook<T>
     private Vector<T> PvTuningFakeQuantize(Vector<T> weights, string layerName)
     {
         int n = weights.Length;
-        int bits = Math.Max(2, _config.EffectiveBitWidth);
+        int bits = ResolveLayerBitWidth(layerName);
         double qMax = TransformQuantizationHelper.SymmetricQMax(bits);
         int interval = Math.Max(1, _config.PVTuningScaleStepInterval);
         var w = TransformQuantizationHelper.ToDoubles(weights);
@@ -751,8 +793,12 @@ public class QATTrainingHook<T>
             }
             else
             {
-                initScale = MathHelper.Clamp((maxVal - minVal) / Math.Max(1.0, qMax), _config.MinScaleFactor, _config.MaxScaleFactor);
-                zp = (int)MathHelper.Clamp(Math.Round(-minVal / initScale), qMin, qMax);
+                // The range always holds zero: a constant [1, 1] would otherwise get a zero-width range, the minimum
+                // scale and a zero point of 0, and come back as qMax * 1e-6.
+                double low = Math.Min(minVal, 0.0);
+                double high = Math.Max(maxVal, 0.0);
+                initScale = MathHelper.Clamp((high - low) / Math.Max(1.0, qMax), _config.MinScaleFactor, _config.MaxScaleFactor);
+                zp = (int)MathHelper.Clamp(Math.Round(-low / initScale), qMin, qMax);
             }
 
             state = new TwoStageSteLayerState(n, initScale, zp);
@@ -829,8 +875,18 @@ public class QATTrainingHook<T>
         return TransformQuantizationHelper.FromPadded<T>(result, n);
     }
 
-    private int ResolveLayerBitWidth(string layerName)
+    private int ResolveLayerBitWidth(string? layerName)
     {
+        if (layerName is null)
+        {
+            return Math.Max(2, Math.Min(16, _config.EffectiveBitWidth));
+        }
+
+        if (_layerBitWidths.TryGetValue(layerName, out int set))
+        {
+            return set;
+        }
+
         if (_config.CustomLayerParams.TryGetValue(layerName, out var layerParams) &&
             layerParams.BitWidth.HasValue &&
             layerParams.BitWidth.Value >= 2)
@@ -904,12 +960,12 @@ public class QuantizationState
     /// <summary>
     /// Initial quantization scale factor captured before multiplicative log-scale adaptation.
     /// </summary>
-    public double InitialScale { get; set; } = 1.0;
+    internal double InitialScale { get; set; } = 1.0;
 
     /// <summary>
     /// Multiplicative log-scale parameter (<c>Scale = InitialScale * exp(LogScaleMultiplier)</c>).
     /// </summary>
-    public double LogScaleMultiplier { get; set; }
+    internal double LogScaleMultiplier { get; set; }
 
     /// <summary>
     /// Quantization scale factor.
@@ -959,10 +1015,10 @@ public class QuantizationState
     /// <summary>
     /// Number of Stage 2 forward steps observed for this layer.
     /// </summary>
-    public long StepCount { get; set; }
+    internal long StepCount { get; set; }
 
     /// <summary>
     /// Number of discrete code re-quantizations performed for this layer.
     /// </summary>
-    public long RequantizeCount { get; set; }
+    internal long RequantizeCount { get; set; }
 }

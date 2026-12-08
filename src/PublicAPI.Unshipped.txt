@@ -27466,28 +27466,6 @@ virtual AiDotNet.Classification.Linear.LinearClassifierBase<T>.ComputeGradients(
 override AiDotNet.Classification.Linear.RidgeClassifier<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
 override AiDotNet.Classification.Linear.RidgeClassifier<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>.AllocateBitWidths(System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore!>! scores, int targetBitWidth, int minBitWidth, int maxBitWidth) -> System.Collections.Generic.IReadOnlyDictionary<string!, int>!
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>.ApplyAllocation(AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration! config, System.Collections.Generic.IReadOnlyDictionary<string!, int>! allocation) -> void
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>.LayerSensitivityProfiler(AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration! config) -> void
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>.ProfileAndApply<TInput, TOutput>(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, System.Collections.Generic.IEnumerable<TInput>? calibrationData = null) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore!>!
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>.ProfileModel<TInput, TOutput>(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, System.Collections.Generic.IEnumerable<TInput>? calibrationData = null) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore!>!
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.AssignedBitWidth.get -> int
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.AssignedBitWidth.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.IsBookend.get -> bool
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.IsBookend.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.LayerIndex.get -> int
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.LayerIndex.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.LayerName.get -> string!
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.LayerName.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.LayerSensitivityScore() -> void
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.ParameterCount.get -> long
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.ParameterCount.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.ParameterOffset.get -> int
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.ParameterOffset.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.Sensitivity.get -> double
-AiDotNet.Deployment.Optimization.Quantization.Calibration.LayerSensitivityScore.Sensitivity.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableLayerSensitivityProfiling.get -> bool
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableLayerSensitivityProfiling.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableTwoStageScaleInvariantSte.get -> bool
@@ -27500,30 +27478,3 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequa
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequantizeInterval.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.get -> double
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.BlockQuantizationState.FrozenCodes.get -> int[]!
-AiDotNet.Deployment.Optimization.Quantization.Training.BlockQuantizationState.FrozenCodes.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.BlockQuantizationState.InitialBlockScales.get -> double[]!
-AiDotNet.Deployment.Optimization.Quantization.Training.BlockQuantizationState.InitialBlockScales.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.BlockQuantizationState.LogScaleMultipliers.get -> double[]!
-AiDotNet.Deployment.Optimization.Quantization.Training.BlockQuantizationState.LogScaleMultipliers.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.BlockQuantizationState.RequantizeCount.get -> int
-AiDotNet.Deployment.Optimization.Quantization.Training.BlockQuantizationState.RequantizeCount.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.BlockQuantizationState.StepCount.get -> int
-AiDotNet.Deployment.Optimization.Quantization.Training.BlockQuantizationState.StepCount.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>.ApplyTrustRegionSteStep(AiDotNet.Tensors.LinearAlgebra.Vector<T>! latentWeights, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradOutput, string! layerName, double learningRate = 0.01) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-AiDotNet.Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>.CurrentQatStage.get -> int
-AiDotNet.Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>.GetBlockState(string! layerName) -> AiDotNet.Deployment.Optimization.Quantization.Training.BlockQuantizationState?
-AiDotNet.Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>.SetQatStage(int stage) -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>.UpdateLogScaleMultipliers(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradOutput, string! layerName, double learningRate = 0.01) -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.QATTrainingHook<T>.ApplyTrustRegionSteStep(AiDotNet.Tensors.LinearAlgebra.Vector<T>! latentWeights, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradOutput, string! layerName, double learningRate = 0.01) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-AiDotNet.Deployment.Optimization.Quantization.Training.QATTrainingHook<T>.CurrentStage.get -> int
-AiDotNet.Deployment.Optimization.Quantization.Training.QATTrainingHook<T>.SetStage(int stage) -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.QATTrainingHook<T>.UpdateScaleMultiplier(string! layerName, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradOutput, double learningRate = 0.01) -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.QuantizationState.InitialScale.get -> double
-AiDotNet.Deployment.Optimization.Quantization.Training.QuantizationState.InitialScale.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.QuantizationState.LogScaleMultiplier.get -> double
-AiDotNet.Deployment.Optimization.Quantization.Training.QuantizationState.LogScaleMultiplier.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.QuantizationState.RequantizeCount.get -> long
-AiDotNet.Deployment.Optimization.Quantization.Training.QuantizationState.RequantizeCount.set -> void
-AiDotNet.Deployment.Optimization.Quantization.Training.QuantizationState.StepCount.get -> long
-AiDotNet.Deployment.Optimization.Quantization.Training.QuantizationState.StepCount.set -> void

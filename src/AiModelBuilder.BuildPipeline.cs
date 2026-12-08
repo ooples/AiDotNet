@@ -6435,6 +6435,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         QuantizationInfo? quantizationInfo = null;
         if (_quantizer != null && optimizationResult.BestSolution != null)
         {
+            ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
             try
             {
                 // Use preprocessed training data as calibration data for consistent quantization

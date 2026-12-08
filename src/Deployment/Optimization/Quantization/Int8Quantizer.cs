@@ -59,7 +59,7 @@ public class Int8Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
 
         // Quantize the parameters (honoring per-layer bit-width overrides when present on layered models)
-        var quantizedParams = config.CustomLayerParams.Count > 0 && model is ILayeredModel<T> layeredModel
+        var quantizedParams = config.HasPerLayerBitWidths && model is ILayeredModel<T> layeredModel
             ? Calibration.LayerSensitivityProfiler<T>.QuantizeByLayerBitWidths(parameters, layeredModel, config)
             : QuantizeParameters(parameters, config);
 

@@ -333,17 +333,18 @@ public class QuantizationConfiguration
 
     /// <summary>
     /// Gets or sets the maximum bit width allowed during sensitivity-guided non-uniform per-layer bit allocation
-    /// (default: 8). Must be between 2 and 32 inclusive.
+    /// (default: 8). Must be between 2 and 16 inclusive: past 16 bits integer codes buy nothing over the stored value,
+    /// and the quantizers leave such a layer in full precision.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">The value is outside [2, 32].</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The value is outside [2, 16].</exception>
     public int SensitivityMaxBitWidth
     {
         get => _sensitivityMaxBitWidth;
         set
         {
-            if (value < 2 || value > 32)
+            if (value < 2 || value > 16)
             {
-                throw new ArgumentOutOfRangeException(nameof(value), value, "SensitivityMaxBitWidth must be between 2 and 32.");
+                throw new ArgumentOutOfRangeException(nameof(value), value, "SensitivityMaxBitWidth must be between 2 and 16.");
             }
             _sensitivityMaxBitWidth = value;
         }
@@ -506,6 +507,16 @@ public class QuantizationConfiguration
     /// Gets or sets custom quantization parameters per layer (by layer name).
     /// </summary>
     public Dictionary<string, LayerQuantizationParams> CustomLayerParams { get; set; } = new();
+
+    /// <summary>
+    /// Bit widths assigned by sensitivity profiling, by layer index (<see cref="AiDotNet.Interfaces.LayerInfo{T}.Index"/>).
+    /// Kept apart from <see cref="CustomLayerParams"/>: layers of one type share a name, so only the index tells them
+    /// apart, and the caller's name-based overrides keep priority over the allocation.
+    /// </summary>
+    internal Dictionary<int, int> AllocatedLayerBitWidths { get; } = new();
+
+    /// <summary>Whether any layer has a width of its own, by name or by sensitivity allocation.</summary>
+    internal bool HasPerLayerBitWidths => CustomLayerParams.Count > 0 || AllocatedLayerBitWidths.Count > 0;
 
     /// <summary>
     /// Gets or sets per-category bit-width overrides for mixed-precision quantization.
@@ -768,6 +779,12 @@ public class QuantizationConfiguration
         if (SkipLayers.Contains(layerInfo.Name))
         {
             return GetFullPrecisionBitWidth();
+        }
+
+        // Then the width sensitivity profiling allocated to this layer.
+        if (AllocatedLayerBitWidths.TryGetValue(layerInfo.Index, out int allocated))
+        {
+            return allocated;
         }
 
         // Category-based override

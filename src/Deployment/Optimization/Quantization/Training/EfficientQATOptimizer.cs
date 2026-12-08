@@ -35,6 +35,10 @@ public class EfficientQATOptimizer<T>
     private readonly QuantizationConfiguration _config;
     private readonly QATTrainingHook<T> _qatHook;
     private readonly Dictionary<string, BlockQuantizationState> _blockStates = new();
+
+    // Widths set for a layer by the caller (the builder conditions each layer at its allocated width), consulted
+    // before the configuration's name-based CustomLayerParams.
+    private readonly Dictionary<string, int> _layerBitWidths = new();
     private int _currentEpoch;
     private readonly int _totalEpochs;
     private double _currentBitWidth;
@@ -55,14 +59,14 @@ public class EfficientQATOptimizer<T>
     /// <c>1</c> for Stage 1 (multiplicative log-scale updates with frozen discrete codes) or
     /// <c>2</c> for Stage 2 (zero-state trust-region STE discrete-code co-adaptation).
     /// </summary>
-    public int CurrentQatStage => _currentQatStage;
+    internal int CurrentQatStage => _currentQatStage;
 
     /// <summary>
     /// Sets the active stage (1 or 2) for 2-stage scale-invariant multiplicative QAT + trust-region STE.
     /// </summary>
     /// <param name="stage">The stage to activate: <c>1</c> (multiplicative scales) or <c>2</c> (trust-region STE).</param>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="stage"/> is not 1 or 2.</exception>
-    public void SetQatStage(int stage)
+    internal void SetQatStage(int stage)
     {
         if (stage != 1 && stage != 2)
         {
@@ -74,11 +78,21 @@ public class EfficientQATOptimizer<T>
     }
 
     /// <summary>
+    /// Sets the bit width <paramref name="layerName"/> is quantized at, here and in <see cref="QATHook"/>, ahead of
+    /// the configuration's name-based <see cref="QuantizationConfiguration.CustomLayerParams"/>.
+    /// </summary>
+    internal void SetLayerBitWidth(string layerName, int bitWidth)
+    {
+        _qatHook.SetLayerBitWidth(layerName, bitWidth);
+        _layerBitWidths[layerName] = bitWidth;
+    }
+
+    /// <summary>
     /// Gets the block quantization state for a layer, or <c>null</c> if the layer has not been initialized yet.
     /// </summary>
     /// <param name="layerName">Name of the layer.</param>
     /// <returns>The layer's <see cref="BlockQuantizationState"/> if present; otherwise <c>null</c>.</returns>
-    public BlockQuantizationState? GetBlockState(string layerName)
+    internal BlockQuantizationState? GetBlockState(string layerName)
     {
         return _blockStates.TryGetValue(layerName, out var state) ? state : null;
     }
@@ -107,9 +121,13 @@ public class EfficientQATOptimizer<T>
         }
         else
         {
-            scale = (maxVal - minVal) / ((1 << bitWidth) - 1);
+            // The range always holds zero: a constant block [1, 1] would otherwise get a zero-width range, the minimum
+            // scale and a zero point of 0, and come back as qMax * 1e-6.
+            double low = Math.Min(minVal, 0.0);
+            double high = Math.Max(maxVal, 0.0);
+            scale = (high - low) / ((1 << bitWidth) - 1);
             scale = Math.Max(scale, minScaleFactor);
-            zeroPoint = (int)MathHelper.Clamp(Math.Round(-minVal / scale), 0, qMax);
+            zeroPoint = (int)MathHelper.Clamp(Math.Round(-low / scale), 0, qMax);
         }
 
         // Ensure minimum scale factor
@@ -308,7 +326,7 @@ public class EfficientQATOptimizer<T>
     /// <param name="gradOutput">Gradient of the loss with respect to the dequantized weights.</param>
     /// <param name="layerName">Name of the layer.</param>
     /// <param name="learningRate">Learning rate applied to the log-scale multipliers.</param>
-    public void UpdateLogScaleMultipliers(Vector<T> gradOutput, string layerName, double learningRate = 0.01)
+    internal void UpdateLogScaleMultipliers(Vector<T> gradOutput, string layerName, double learningRate = 0.01)
     {
         Guard.NotNull(gradOutput);
         if (!_blockStates.TryGetValue(layerName, out var blockState) ||
@@ -363,7 +381,7 @@ public class EfficientQATOptimizer<T>
     /// <param name="layerName">Name of the layer.</param>
     /// <param name="learningRate">Step size for the latent weight update.</param>
     /// <returns>Updated latent weights bounded within the local trust region.</returns>
-    public Vector<T> ApplyTrustRegionSteStep(
+    internal Vector<T> ApplyTrustRegionSteStep(
         Vector<T> latentWeights,
         Vector<T> gradOutput,
         string layerName,
@@ -397,7 +415,8 @@ public class EfficientQATOptimizer<T>
         {
             int start = b * blockSize;
             int end = Math.Min(start + blockSize, n);
-            double trustBound = Math.Max(radius * blockState.BlockScales[b], _config.MinScaleFactor);
+            // Proportional to the local scale: the scale is floored first, then scaled by the radius.
+            double trustBound = radius * Math.Max(blockState.BlockScales[b], _config.MinScaleFactor);
 
             for (int i = start; i < end; i++)
             {
@@ -513,6 +532,11 @@ public class EfficientQATOptimizer<T>
 
     private int ResolveLayerBitWidth(string layerName)
     {
+        if (_layerBitWidths.TryGetValue(layerName, out int set))
+        {
+            return set;
+        }
+
         if (_config.CustomLayerParams.TryGetValue(layerName, out var layerParams) &&
             layerParams.BitWidth.HasValue &&
             layerParams.BitWidth.Value >= 2)
@@ -701,7 +725,8 @@ public class EfficientQATOptimizer<T>
         {
             int start = b * blockSize;
             int end = Math.Min(start + blockSize, n);
-            double trustBound = Math.Max(radius * blockState.BlockScales[b], _config.MinScaleFactor);
+            // Proportional to the local scale: the scale is floored first, then scaled by the radius.
+            double trustBound = radius * Math.Max(blockState.BlockScales[b], _config.MinScaleFactor);
 
             for (int i = start; i < end; i++)
             {
@@ -727,7 +752,7 @@ public class BlockQuantizationState
     /// <summary>
     /// Initial scale factors captured at initialization for scale-invariant multiplicative parameterization.
     /// </summary>
-    public double[] InitialBlockScales { get; set; } = Array.Empty<double>();
+    internal double[] InitialBlockScales { get; set; } = Array.Empty<double>();
 
     /// <summary>
     /// Scale factors for each block.
@@ -738,7 +763,7 @@ public class BlockQuantizationState
     /// Multiplicative log-scale parameters (<c>BlockScales[b] = InitialBlockScales[b] * exp(LogScaleMultipliers[b])</c>).
     /// Initialized to zero so step 0 is an exact identity.
     /// </summary>
-    public double[] LogScaleMultipliers { get; set; } = Array.Empty<double>();
+    internal double[] LogScaleMultipliers { get; set; } = Array.Empty<double>();
 
     /// <summary>
     /// Zero points for each block.
@@ -748,7 +773,7 @@ public class BlockQuantizationState
     /// <summary>
     /// Discrete integer codes kept frozen during Stage 1 and periodically refreshed during Stage 2.
     /// </summary>
-    public int[] FrozenCodes { get; set; } = Array.Empty<int>();
+    internal int[] FrozenCodes { get; set; } = Array.Empty<int>();
 
     /// <summary>
     /// Size of each block.
@@ -758,10 +783,10 @@ public class BlockQuantizationState
     /// <summary>
     /// Number of Stage 2 forward steps elapsed for this layer.
     /// </summary>
-    public int StepCount { get; set; }
+    internal int StepCount { get; set; }
 
     /// <summary>
     /// Number of discrete code re-quantizations performed during Stage 2 for this layer.
     /// </summary>
-    public int RequantizeCount { get; set; }
+    internal int RequantizeCount { get; set; }
 }

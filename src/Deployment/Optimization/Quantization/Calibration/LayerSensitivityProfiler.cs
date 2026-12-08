@@ -11,7 +11,7 @@ namespace AiDotNet.Deployment.Optimization.Quantization.Calibration;
 /// <summary>
 /// Sensitivity measurement and assigned bit width for a single model layer or parameter block.
 /// </summary>
-public class LayerSensitivityScore
+internal class LayerSensitivityScore
 {
     /// <summary>
     /// Gets or sets the name of the profiled layer.
@@ -48,6 +48,13 @@ public class LayerSensitivityScore
     /// Gets or sets the bit width assigned by the sensitivity-guided allocator.
     /// </summary>
     public int AssignedBitWidth { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the layer's width is fixed by the configuration (skipped, so left in full precision, or
+    /// given a width by name in <see cref="QuantizationConfiguration.CustomLayerParams"/>). Such a layer is measured
+    /// but takes no part in the allocation: it can neither give bits up nor receive them.
+    /// </summary>
+    public bool IsFixedByConfiguration { get; set; }
 }
 
 /// <summary>
@@ -60,9 +67,12 @@ public class LayerSensitivityScore
 /// at a time, measures how much the model's output shifts (via KL-Top divergence or MSE on calibration samples),
 /// and reallocates bits from low-sensitivity layers to high-sensitivity layers while keeping the weighted average
 /// bit width at or below <see cref="QuantizationConfiguration.EffectiveBitWidth"/>.</para>
+/// <para>Allocations are keyed by layer index, not name: ordinary layers of one type share a name, so a name could not
+/// tell two equally sized layers apart. They are stored in <see cref="QuantizationConfiguration.AllocatedLayerBitWidths"/>,
+/// apart from the caller's name-based <see cref="QuantizationConfiguration.CustomLayerParams"/>, which still win.</para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used by the model.</typeparam>
-public class LayerSensitivityProfiler<T>
+internal class LayerSensitivityProfiler<T>
 {
     private const int MaxSensitivitySamples = 16;
     private const double BookendPriorityMultiplier = 1.25;
@@ -133,9 +143,18 @@ public class LayerSensitivityProfiler<T>
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
                 {
-                    // Skip samples that cannot be evaluated on this model.
+                    // The sample is left out of the output-space measurement; with no sample left, sensitivity falls
+                    // back to the weight reconstruction error, so say why.
+                    System.Diagnostics.Trace.TraceWarning(
+                        $"Layer sensitivity profiling: the baseline prediction for a calibration sample failed ({ex.GetType().Name}): {ex.Message}. The sample is not used.");
                 }
             }
+        }
+
+        if (calibrationData is not null && samples.Count == 0)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "Layer sensitivity profiling: no calibration sample could be evaluated, so sensitivity is the relative weight reconstruction error instead of the output divergence.");
         }
 
         var scores = new List<LayerSensitivityScore>(slices.Count);
@@ -177,7 +196,8 @@ public class LayerSensitivityProfiler<T>
                 ParameterCount = slice.Count,
                 Sensitivity = Math.Max(0.0, sensitivity),
                 IsBookend = s == 0 || s == slices.Count - 1,
-                AssignedBitWidth = probeBits
+                AssignedBitWidth = probeBits,
+                IsFixedByConfiguration = slice.IsFixed
             });
         }
 
@@ -191,8 +211,12 @@ public class LayerSensitivityProfiler<T>
     /// <param name="targetBitWidth">Target average bit width (total allocated bits will not exceed <c>targetBitWidth * totalParams</c>).</param>
     /// <param name="minBitWidth">Minimum allowed bit width per layer.</param>
     /// <param name="maxBitWidth">Maximum allowed bit width per layer.</param>
-    /// <returns>A dictionary mapping each layer name to its allocated bit width.</returns>
-    public IReadOnlyDictionary<string, int> AllocateBitWidths(
+    /// <returns>A dictionary mapping each layer index to its allocated bit width.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">A bound is below 2, the maximum is below the minimum, or the target
+    /// is below the minimum (no allocation at or above the minimum can keep that budget). A target above the maximum
+    /// is allowed: every layer then gets the maximum, which stays within the budget.</exception>
+    /// <exception cref="ArgumentException">Two scores share a layer index.</exception>
+    public IReadOnlyDictionary<int, int> AllocateBitWidths(
         IReadOnlyList<LayerSensitivityScore> scores,
         int targetBitWidth,
         int minBitWidth,
@@ -207,18 +231,19 @@ public class LayerSensitivityProfiler<T>
         {
             throw new ArgumentOutOfRangeException(nameof(maxBitWidth), maxBitWidth, "maxBitWidth must be greater than or equal to minBitWidth.");
         }
-        if (targetBitWidth < 2)
+        if (targetBitWidth < minBitWidth)
         {
-            throw new ArgumentOutOfRangeException(nameof(targetBitWidth), targetBitWidth, "targetBitWidth must be at least 2.");
+            throw new ArgumentOutOfRangeException(nameof(targetBitWidth), targetBitWidth,
+                $"targetBitWidth must be at least minBitWidth ({minBitWidth}); a lower average cannot be met.");
         }
 
-        var result = new Dictionary<string, int>(scores.Count);
+        var result = new Dictionary<int, int>(scores.Count);
         if (scores.Count == 0)
         {
             return result;
         }
 
-        int clampedTarget = Math.Max(minBitWidth, Math.Min(maxBitWidth, targetBitWidth));
+        int clampedTarget = Math.Min(maxBitWidth, targetBitWidth);
         int n = scores.Count;
         var bits = new int[n];
         var counts = new long[n];
@@ -344,68 +369,100 @@ public class LayerSensitivityProfiler<T>
         for (int i = 0; i < n; i++)
         {
             scores[i].AssignedBitWidth = bits[i];
-            result[scores[i].LayerName] = bits[i];
+            if (result.ContainsKey(scores[i].LayerIndex))
+            {
+                throw new ArgumentException($"Two scores share layer index {scores[i].LayerIndex}.", nameof(scores));
+            }
+
+            result[scores[i].LayerIndex] = bits[i];
         }
 
         return result;
     }
 
     /// <summary>
-    /// Writes a per-layer bit-width allocation into <see cref="QuantizationConfiguration.CustomLayerParams"/>.
-    /// Existing <see cref="LayerQuantizationParams.Skip"/> flags are preserved.
+    /// Stores a per-layer bit-width allocation in <see cref="QuantizationConfiguration.AllocatedLayerBitWidths"/>,
+    /// replacing any earlier one. The caller's <see cref="QuantizationConfiguration.CustomLayerParams"/> are left
+    /// as they are and keep priority over the allocation.
     /// </summary>
     /// <param name="config">The target configuration to update.</param>
-    /// <param name="allocation">Per-layer bit widths produced by <see cref="AllocateBitWidths"/>.</param>
-    public void ApplyAllocation(QuantizationConfiguration config, IReadOnlyDictionary<string, int> allocation)
+    /// <param name="allocation">Per-layer bit widths by layer index, as <see cref="AllocateBitWidths"/> produces.</param>
+    public void ApplyAllocation(QuantizationConfiguration config, IReadOnlyDictionary<int, int> allocation)
     {
         Guard.NotNull(config);
         Guard.NotNull(allocation);
 
+        config.AllocatedLayerBitWidths.Clear();
         foreach (var kvp in allocation)
         {
-            if (config.CustomLayerParams.TryGetValue(kvp.Key, out var existing))
-            {
-                if (!existing.Skip)
-                {
-                    existing.BitWidth = kvp.Value;
-                }
-            }
-            else
-            {
-                config.CustomLayerParams[kvp.Key] = new LayerQuantizationParams
-                {
-                    BitWidth = kvp.Value
-                };
-            }
+            config.AllocatedLayerBitWidths[kvp.Key] = kvp.Value;
         }
     }
 
     /// <summary>
     /// Profiles <paramref name="model"/>, computes a budget-preserving non-uniform bit-width allocation using the
-    /// configured bounds, and applies it to the configuration's <see cref="QuantizationConfiguration.CustomLayerParams"/>.
+    /// configured bounds, and applies it to the configuration's <see cref="QuantizationConfiguration.AllocatedLayerBitWidths"/>,
+    /// by layer index. Layers fixed by the configuration (skipped, or given a width by name) are not allocated.
     /// </summary>
     /// <typeparam name="TInput">The model input type.</typeparam>
     /// <typeparam name="TOutput">The model output type.</typeparam>
     /// <param name="model">The trained model to profile.</param>
     /// <param name="calibrationData">Optional calibration data for output-space sensitivity measurement.</param>
     /// <returns>The profiled layer scores with <see cref="LayerSensitivityScore.AssignedBitWidth"/> populated.</returns>
+    /// <exception cref="NotSupportedException">The model is not an <see cref="ILayeredModel{T}"/>: the quantizers apply
+    /// per-layer widths only to layered models, so an allocation over parameter blocks would never be used.</exception>
+    /// <exception cref="InvalidOperationException">The configured bounds contradict each other or the target.</exception>
     public IReadOnlyList<LayerSensitivityScore> ProfileAndApply<TInput, TOutput>(
         IFullModel<T, TInput, TOutput> model,
         IEnumerable<TInput>? calibrationData = null)
     {
+        ValidateApplicable(model);
+        int minBits = _config.SensitivityMinBitWidth;
+        int maxBits = _config.SensitivityMaxBitWidth;
         var scores = ProfileModel(model, calibrationData);
-        if (scores.Count == 0)
+
+        // Skipped layers stay in full precision and name-pinned layers at their width, so neither can fund another
+        // layer's upgrade or take one; the budget is the average over the layers the allocation decides.
+        var allocatable = scores.Where(score => !score.IsFixedByConfiguration).ToList();
+        if (allocatable.Count == 0)
         {
+            _config.AllocatedLayerBitWidths.Clear();
             return scores;
         }
 
-        int minBits = _config.SensitivityMinBitWidth;
-        int maxBits = Math.Max(minBits, _config.SensitivityMaxBitWidth);
-        int targetBits = Math.Max(minBits, Math.Min(maxBits, _config.EffectiveBitWidth));
-
-        var allocation = AllocateBitWidths(scores, targetBits, minBits, maxBits);
+        var allocation = AllocateBitWidths(allocatable, _config.EffectiveBitWidth, minBits, maxBits);
         ApplyAllocation(_config, allocation);
         return scores;
+    }
+
+    /// <summary>
+    /// Checks, before any measurement, that an allocation for <paramref name="model"/> under this configuration
+    /// can be met and will be used.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The model is not an <see cref="ILayeredModel{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException">The bounds contradict each other or the target.</exception>
+    public void ValidateApplicable<TInput, TOutput>(IFullModel<T, TInput, TOutput> model)
+    {
+        Guard.NotNull(model);
+        if (model is not ILayeredModel<T>)
+        {
+            throw new NotSupportedException(
+                $"Layer sensitivity profiling assigns bit widths per layer, which the quantizers apply only to layered models; {model.GetType().Name} is not an ILayeredModel<T>. Turn EnableLayerSensitivityProfiling off for this model.");
+        }
+
+        int minBits = _config.SensitivityMinBitWidth;
+        int maxBits = _config.SensitivityMaxBitWidth;
+        if (maxBits < minBits)
+        {
+            throw new InvalidOperationException(
+                $"SensitivityMaxBitWidth ({maxBits}) is below SensitivityMinBitWidth ({minBits}).");
+        }
+
+        if (_config.EffectiveBitWidth < minBits)
+        {
+            throw new InvalidOperationException(
+                $"The {_config.EffectiveBitWidth}-bit budget is below SensitivityMinBitWidth ({minBits}), so no allocation can keep it.");
+        }
     }
 
     /// <summary>
@@ -436,7 +493,18 @@ public class LayerSensitivityProfiler<T>
             int count = (int)Math.Min(info.ParameterCount, totalParams - offset);
             if (count <= 0) continue;
 
-            int bits = Math.Max(2, Math.Min(16, config.GetBitWidthForLayer(info)));
+            int bits = config.GetBitWidthForLayer(info);
+            if (bits < 2)
+            {
+                throw new InvalidOperationException($"Layer {info.Index} ('{info.Name}') resolved to {bits} bits; at least 2 are needed.");
+            }
+
+            // Past 16 bits integer codes buy nothing over the stored value: the layer stays in full precision.
+            if (bits > 16)
+            {
+                continue;
+            }
+
             QuantizeSliceInPlace(values, offset, count, bits, config.UseSymmetricQuantization, config.MinScaleFactor);
         }
 
@@ -460,7 +528,9 @@ public class LayerSensitivityProfiler<T>
                 string name = string.IsNullOrWhiteSpace(info.Name)
                     ? $"layer_{info.Index}"
                     : info.Name;
-                slices.Add(new LayerSlice(name, info.Index, offset, count));
+                bool isFixed = _config.SkipLayers.Contains(info.Name)
+                    || (_config.CustomLayerParams.TryGetValue(info.Name, out var custom) && (custom.Skip || custom.BitWidth.HasValue));
+                slices.Add(new LayerSlice(name, info.Index, offset, count, isFixed));
             }
         }
 
@@ -469,7 +539,7 @@ public class LayerSensitivityProfiler<T>
             int blockSize = Math.Max(1, _config.GroupSize);
             if (totalParams <= blockSize)
             {
-                slices.Add(new LayerSlice("model_weights", 0, 0, totalParams));
+                slices.Add(new LayerSlice("model_weights", 0, 0, totalParams, isFixed: false));
             }
             else
             {
@@ -477,7 +547,7 @@ public class LayerSensitivityProfiler<T>
                 for (int offset = 0; offset < totalParams; offset += blockSize)
                 {
                     int count = Math.Min(blockSize, totalParams - offset);
-                    slices.Add(new LayerSlice($"block_{idx}", idx, offset, count));
+                    slices.Add(new LayerSlice($"block_{idx}", idx, offset, count, isFixed: false));
                     idx++;
                 }
             }
@@ -524,10 +594,14 @@ public class LayerSensitivityProfiler<T>
         }
         else
         {
+            // The range always holds zero (as PyTorch's observers do): a constant block [1, 1] would otherwise get a
+            // range of width 0, the minimum scale and a zero point of 0, and saturate to qMax * 1e-6.
+            double low = Math.Min(minVal, 0.0);
+            double high = Math.Max(maxVal, 0.0);
             qMin = 0.0;
             qMax = (1 << Math.Min(bitWidth, 16)) - 1;
-            scale = Math.Max((maxVal - minVal) / Math.Max(1.0, qMax), minScaleFactor);
-            zeroPoint = (int)MathHelper.Clamp(Math.Round(-minVal / scale), qMin, qMax);
+            scale = Math.Max((high - low) / Math.Max(1.0, qMax), minScaleFactor);
+            zeroPoint = (int)MathHelper.Clamp(Math.Round(-low / scale), qMin, qMax);
         }
 
         double errSq = 0.0;
@@ -551,17 +625,21 @@ public class LayerSensitivityProfiler<T>
         List<double[]> baselineOutputs,
         int topK)
     {
+        IFullModel<T, TInput, TOutput>? swappedModel = null;
         try
         {
             var candidateParams = TransformQuantizationHelper.FromPadded<T>(candidateDoubles, candidateDoubles.Length);
-            IFullModel<T, TInput, TOutput> swappedModel;
+            var copy = model.DeepCopy();
             try
             {
-                swappedModel = model.DeepCopy();
-                InterfaceGuard.Parameterizable(swappedModel).SetParameters(candidateParams);
+                InterfaceGuard.Parameterizable(copy).SetParameters(candidateParams);
+                swappedModel = copy;
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
             {
+                (copy as IDisposable)?.Dispose();
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Layer sensitivity profiling: setting the quantized parameters on a copy failed ({ex.GetType().Name}): {ex.Message}. Rebuilding the model from them instead.");
                 swappedModel = InterfaceGuard.Parameterizable(model).WithParameters(candidateParams);
             }
 
@@ -582,23 +660,31 @@ public class LayerSensitivityProfiler<T>
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
         {
+            System.Diagnostics.Trace.TraceWarning(
+                $"Layer sensitivity profiling: measuring the quantized layer's output divergence failed ({ex.GetType().Name}): {ex.Message}. Its weight reconstruction error is used instead.");
             return double.NaN;
+        }
+        finally
+        {
+            (swappedModel as IDisposable)?.Dispose();
         }
     }
 
     private readonly struct LayerSlice
     {
-        internal LayerSlice(string name, int index, int offset, int count)
+        internal LayerSlice(string name, int index, int offset, int count, bool isFixed)
         {
             Name = name;
             Index = index;
             Offset = offset;
             Count = count;
+            IsFixed = isFixed;
         }
 
         internal string Name { get; }
         internal int Index { get; }
         internal int Offset { get; }
         internal int Count { get; }
+        internal bool IsFixed { get; }
     }
 }

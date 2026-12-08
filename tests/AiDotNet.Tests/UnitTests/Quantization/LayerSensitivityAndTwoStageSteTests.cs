@@ -2,6 +2,8 @@ using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.Deployment.Optimization.Quantization.Calibration;
 using AiDotNet.Deployment.Optimization.Quantization.Training;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -23,7 +25,7 @@ public class LayerSensitivityAndTwoStageSteTests
         Assert.Throws<ArgumentOutOfRangeException>(() => config.SensitivityMinBitWidth = 1);
         Assert.Throws<ArgumentOutOfRangeException>(() => config.SensitivityMinBitWidth = 17);
         Assert.Throws<ArgumentOutOfRangeException>(() => config.SensitivityMaxBitWidth = 1);
-        Assert.Throws<ArgumentOutOfRangeException>(() => config.SensitivityMaxBitWidth = 33);
+        Assert.Throws<ArgumentOutOfRangeException>(() => config.SensitivityMaxBitWidth = 17);
         Assert.Throws<ArgumentOutOfRangeException>(() => config.SteRequantizeInterval = 0);
         Assert.Throws<ArgumentOutOfRangeException>(() => config.SteTrustRegionRadius = 0.0);
         Assert.Throws<ArgumentOutOfRangeException>(() => config.SteTrustRegionRadius = -0.5);
@@ -53,12 +55,12 @@ public class LayerSensitivityAndTwoStageSteTests
         var allocation = profiler.AllocateBitWidths(scores, targetBitWidth: 4, minBitWidth: 2, maxBitWidth: 8);
 
         long totalParams = scores.Sum(s => s.ParameterCount);
-        long totalBits = scores.Sum(s => (long)allocation[s.LayerName] * s.ParameterCount);
+        long totalBits = scores.Sum(s => (long)allocation[s.LayerIndex] * s.ParameterCount);
         Assert.True(totalBits <= 4L * totalParams, $"Budget exceeded: {totalBits} > {4L * totalParams}");
 
         // Sensitive bookend layers must receive strictly higher bit widths than tolerant middle layers.
-        Assert.True(allocation["embed_first"] > allocation["mid_2"]);
-        Assert.True(allocation["head_last"] > allocation["mid_2"]);
+        Assert.True(allocation[0] > allocation[2]);
+        Assert.True(allocation[4] > allocation[2]);
 
         // All bit widths must remain within [2, 8].
         foreach (var kvp in allocation)
@@ -68,7 +70,7 @@ public class LayerSensitivityAndTwoStageSteTests
 
         // Non-uniform allocation must strictly reduce weighted distortion proxy vs uniform 4-bit.
         double uniformDistortion = scores.Sum(s => s.Sensitivity * Math.Pow(4.0, -4));
-        double allocatedDistortion = scores.Sum(s => s.Sensitivity * Math.Pow(4.0, -allocation[s.LayerName]));
+        double allocatedDistortion = scores.Sum(s => s.Sensitivity * Math.Pow(4.0, -allocation[s.LayerIndex]));
         Assert.True(allocatedDistortion < uniformDistortion,
             $"Expected allocated distortion ({allocatedDistortion}) < uniform ({uniformDistortion})");
     }
@@ -89,13 +91,189 @@ public class LayerSensitivityAndTwoStageSteTests
         var allocation = profiler.AllocateBitWidths(scores, targetBitWidth: 4, minBitWidth: 2, maxBitWidth: 8);
 
         long totalParams = scores.Sum(s => s.ParameterCount);
-        long totalBits = scores.Sum(s => (long)allocation[s.LayerName] * s.ParameterCount);
+        long totalBits = scores.Sum(s => (long)allocation[s.LayerIndex] * s.ParameterCount);
         Assert.True(totalBits <= 4L * totalParams, $"Budget exceeded: {totalBits} > {4L * totalParams}");
-        Assert.True(allocation["small_sensitive"] > allocation["large_tolerant"]);
+        Assert.True(allocation[0] > allocation[1]);
 
         profiler.ApplyAllocation(config, allocation);
-        Assert.Equal(3, config.CustomLayerParams.Count);
-        Assert.Equal(allocation["small_sensitive"], config.CustomLayerParams["small_sensitive"].BitWidth);
+        Assert.Empty(config.CustomLayerParams);
+        Assert.Equal(3, config.AllocatedLayerBitWidths.Count);
+        Assert.Equal(allocation[0], config.AllocatedLayerBitWidths[0]);
+        Assert.Equal(allocation[1], config.AllocatedLayerBitWidths[1]);
+    }
+
+    [Fact]
+    public void LayerSensitivityProfiler_AllocateBitWidths_LayersSharingANameGetTheirOwnWidths()
+    {
+        var profiler = new LayerSensitivityProfiler<double>(new QuantizationConfiguration { TargetBitWidth = 4 });
+
+        // Layers of one type share a name; only the index tells them apart.
+        var scores = new List<LayerSensitivityScore>
+        {
+            new() { LayerName = "DenseLayer", LayerIndex = 0, ParameterOffset = 0, ParameterCount = 100, Sensitivity = 40.0, IsBookend = true },
+            new() { LayerName = "DenseLayer", LayerIndex = 1, ParameterOffset = 100, ParameterCount = 100, Sensitivity = 0.01 },
+            new() { LayerName = "DenseLayer", LayerIndex = 2, ParameterOffset = 200, ParameterCount = 100, Sensitivity = 0.01 }
+        };
+
+        var allocation = profiler.AllocateBitWidths(scores, targetBitWidth: 4, minBitWidth: 2, maxBitWidth: 8);
+
+        Assert.Equal(3, allocation.Count);
+        Assert.True(allocation[0] > allocation[1], $"Sensitive layer 0 got {allocation[0]} bits, tolerant layer 1 got {allocation[1]}.");
+        Assert.True(scores.Sum(s => (long)allocation[s.LayerIndex] * s.ParameterCount) <= 4L * 300);
+    }
+
+    [Fact]
+    public void LayerSensitivityProfiler_AllocateBitWidths_RejectsUnmeetableTargetAndDuplicateIndices()
+    {
+        var profiler = new LayerSensitivityProfiler<double>(new QuantizationConfiguration());
+        var one = new List<LayerSensitivityScore>
+        {
+            new() { LayerName = "a", LayerIndex = 0, ParameterCount = 10, Sensitivity = 1.0 }
+        };
+
+        // A 2-bit average cannot be met when every layer needs at least 3 bits.
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            profiler.AllocateBitWidths(one, targetBitWidth: 2, minBitWidth: 3, maxBitWidth: 8));
+
+        // A target above the maximum is met by giving every layer the maximum.
+        var capped = profiler.AllocateBitWidths(one, targetBitWidth: 12, minBitWidth: 2, maxBitWidth: 8);
+        Assert.Equal(8, capped[0]);
+
+        var duplicate = new List<LayerSensitivityScore>
+        {
+            new() { LayerName = "a", LayerIndex = 3, ParameterCount = 10, Sensitivity = 1.0 },
+            new() { LayerName = "b", LayerIndex = 3, ParameterOffset = 10, ParameterCount = 10, Sensitivity = 2.0 }
+        };
+        Assert.Throws<ArgumentException>(() =>
+            profiler.AllocateBitWidths(duplicate, targetBitWidth: 4, minBitWidth: 2, maxBitWidth: 8));
+    }
+
+    [Fact]
+    public void QuantizationConfiguration_GetBitWidthForLayer_NameOverrideThenSkipThenAllocationThenCategory()
+    {
+        var config = new QuantizationConfiguration { TargetBitWidth = 4 };
+        var layer = new DenseLayer<double>(outputSize: 2);
+        var first = new LayerInfo<double> { Index = 0, Name = "DenseLayer", Category = LayerCategory.Dense, Layer = layer };
+        var second = new LayerInfo<double> { Index = 1, Name = "DenseLayer", Category = LayerCategory.Dense, Layer = layer };
+        int categoryDefault = config.GetBitWidthForLayer(second);
+
+        config.AllocatedLayerBitWidths[0] = 6;
+        Assert.Equal(6, config.GetBitWidthForLayer(first));
+        Assert.Equal(categoryDefault, config.GetBitWidthForLayer(second));
+
+        config.SkipLayers.Add("DenseLayer");
+        Assert.Equal(32, config.GetBitWidthForLayer(first));
+
+        config.CustomLayerParams["DenseLayer"] = new LayerQuantizationParams { BitWidth = 3 };
+        Assert.Equal(3, config.GetBitWidthForLayer(first));
+        Assert.Equal(3, config.GetBitWidthForLayer(second));
+    }
+
+    [Fact]
+    public void AsymmetricQuantization_ConstantWeights_RoundTripBecauseTheRangeHoldsZero()
+    {
+        var ones = new Vector<double>(new[] { 1.0, 1.0, 1.0, 1.0 });
+
+        var hookConfig = new QuantizationConfiguration
+        {
+            TargetBitWidth = 4,
+            UseSymmetricQuantization = false,
+            UseQuantizationAwareTraining = true,
+            EnableTwoStageScaleInvariantSte = true,
+            QATWarmupEpochs = 0
+        };
+        var hook = new QATTrainingHook<double>(hookConfig);
+        var fromHook = hook.ApplyFakeQuantization(ones, "constant");
+        for (int i = 0; i < ones.Length; i++)
+        {
+            Assert.Equal(1.0, fromHook[i], precision: 9);
+        }
+
+        var qatConfig = new QuantizationConfiguration
+        {
+            TargetBitWidth = 4,
+            GroupSize = 4,
+            UseSymmetricQuantization = false,
+            UseQuantizationAwareTraining = true,
+            QATMethod = QATMethod.EfficientQAT,
+            QATWarmupEpochs = 0
+        };
+        var fromBlocks = new EfficientQATOptimizer<double>(qatConfig).ApplyBlockWiseQuantization(ones, "constant");
+        for (int i = 0; i < ones.Length; i++)
+        {
+            Assert.Equal(1.0, fromBlocks[i], precision: 9);
+        }
+    }
+
+    [Fact]
+    public void TrustRegionSteStep_ZeroWeights_BoundIsRadiusTimesTheMinimumScale()
+    {
+        var config = new QuantizationConfiguration
+        {
+            TargetBitWidth = 4,
+            GroupSize = 4,
+            UseSymmetricQuantization = true,
+            UseQuantizationAwareTraining = true,
+            QATMethod = QATMethod.EfficientQAT,
+            EnableTwoStageScaleInvariantSte = true,
+            SteTrustRegionRadius = 0.1,
+            QATWarmupEpochs = 0
+        };
+        double bound = config.SteTrustRegionRadius * config.MinScaleFactor; // 1e-7, not the 1e-6 floor itself
+        var zeros = new Vector<double>(new double[4]);
+        var hugeGrad = new Vector<double>(new[] { 1e6, -1e6, 1e6, -1e6 });
+
+        var hook = new QATTrainingHook<double>(config);
+        hook.SetStage(2);
+        var hookStep = hook.ApplyTrustRegionSteStep(zeros, hugeGrad, "zero", learningRate: 1.0);
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.InRange(Math.Abs(hookStep[i]), 0.0, bound * (1 + 1e-9));
+        }
+
+        var opt = new EfficientQATOptimizer<double>(config);
+        opt.SetQatStage(1);
+        opt.ApplyBlockWiseQuantization(zeros, "zero");
+        opt.SetQatStage(2);
+        var blockStep = opt.ApplyTrustRegionSteStep(zeros, hugeGrad, "zero", learningRate: 1.0);
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.InRange(Math.Abs(blockStep[i]), 0.0, bound * (1 + 1e-9));
+        }
+    }
+
+    [Fact]
+    public void QATTrainingHook_Stage2Ste_ClipsToTheScaleAndWidthItsForwardPassUsed()
+    {
+        var config = new QuantizationConfiguration
+        {
+            TargetBitWidth = 4,
+            UseSymmetricQuantization = true,
+            UseQuantizationAwareTraining = true,
+            EnableTwoStageScaleInvariantSte = true,
+            SteTrustRegionRadius = 0.2,
+            QATWarmupEpochs = 0
+        };
+        var hook = new QATTrainingHook<double>(config);
+        // This layer runs at 8 bits, so its scale is about maxAbs / 127 rather than the global 4-bit maxAbs / 7.
+        hook.SetLayerBitWidth("wide", 8);
+
+        var weights = new Vector<double>(new[] { -1.0, -0.4, 0.3, 0.9 });
+        hook.ApplyFakeQuantization(weights, "wide");
+        hook.SetStage(2);
+        var quantized = hook.ApplyFakeQuantization(weights, "wide");
+        var state = hook.GetLayerState("wide");
+        Assert.NotNull(state);
+        Assert.Equal(8, state.BitWidth);
+        Assert.True(state.Scale < 1.0 / 7.0 / 2.0, $"Expected an 8-bit scale, got {state.Scale}.");
+
+        var hugeGrad = new Vector<double>(new[] { 1e6, -1e6, 1e6, -1e6 });
+        var clipped = hook.StraightThroughEstimator(hugeGrad, quantized, weights);
+        double expected = config.SteTrustRegionRadius * Math.Max(state.Scale, config.MinScaleFactor);
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.Equal(expected, Math.Abs(clipped[i]), precision: 12);
+        }
     }
 
     [Fact]
@@ -115,7 +293,8 @@ public class LayerSensitivityAndTwoStageSteTests
         var optA = new EfficientQATOptimizer<double>(config);
         var optB = new EfficientQATOptimizer<double>(config);
 
-        var wA = new Vector<double>(new[] { -1.4, -0.7, -0.2, 0.0, 0.3, 0.8, 1.1, 1.4 });
+        // No weight rounds to code 0, so every output position carries the scale and is checked below.
+        var wA = new Vector<double>(new[] { -1.4, -0.7, -0.2, 0.25, 0.3, 0.8, 1.1, 1.4 });
         var gA = new Vector<double>(new[] { 0.1, -0.2, 0.05, 0.0, -0.1, 0.15, -0.25, 0.3 });
 
         // Scale weights by 100x and gradients by 1/100x to verify scale invariance of log-multiplier updates.
@@ -163,10 +342,8 @@ public class LayerSensitivityAndTwoStageSteTests
         double expectedRatio = Math.Exp(stateA.LogScaleMultipliers[0]);
         for (int i = 0; i < qA0.Length; i++)
         {
-            if (Math.Abs(qA0[i]) > 1e-9)
-            {
-                Assert.Equal(qA0[i] * expectedRatio, qA1[i], precision: 9);
-            }
+            Assert.NotEqual(0.0, qA0[i]);
+            Assert.Equal(qA0[i] * expectedRatio, qA1[i], precision: 9);
         }
     }
 
@@ -211,7 +388,7 @@ public class LayerSensitivityAndTwoStageSteTests
             var prevLatent = latent;
             var state = opt.GetBlockState("fc1");
             Assert.NotNull(state);
-            double maxAllowedStep = Math.Max(config.SteTrustRegionRadius * state.BlockScales[0], config.MinScaleFactor);
+            double maxAllowedStep = config.SteTrustRegionRadius * Math.Max(state.BlockScales[0], config.MinScaleFactor);
 
             latent = opt.ApplyTrustRegionSteStep(latent, new Vector<double>(grad), "fc1", learningRate: 0.5);
 

@@ -1763,6 +1763,66 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return injectedCount;
     }
 
+    /// <summary>
+    /// Fake-quantizes the parameters layer by layer at the width each layer resolves to (a caller override by name, a
+    /// sensitivity allocation by index, or the category default), leaving skipped and full-precision layers as they
+    /// are. A model without layers is conditioned as one block at the configured width.
+    /// </summary>
+    private static Vector<T> ConditionPerLayer(
+        IFullModel<T, TInput, TOutput> model,
+        Vector<T> parameters,
+        Deployment.Optimization.Quantization.QuantizationConfiguration config,
+        Action<string, int> setLayerBitWidth,
+        Func<Vector<T>, string, Vector<T>> quantize)
+    {
+        if (model is not ILayeredModel<T> layered)
+        {
+            return quantize(parameters, "model_weights");
+        }
+
+        var values = parameters.ToArray();
+        foreach (var info in layered.GetAllLayerInfo())
+        {
+            if (info.ParameterCount <= 0) continue;
+            if (config.SkipLayers.Contains(info.Name)) continue;
+            if (config.CustomLayerParams.TryGetValue(info.Name, out var custom) && custom.Skip) continue;
+
+            int offset = Math.Max(0, info.ParameterOffset);
+            int count = (int)Math.Min(info.ParameterCount, values.Length - (long)offset);
+            if (count <= 0) continue;
+
+            int bits = config.GetBitWidthForLayer(info);
+            // Past 16 bits the quantizers leave the layer in full precision, so conditioning does too.
+            if (bits > 16) continue;
+
+            // Keyed by index: layers of one type share a name, and each needs its own scale state.
+            string key = $"layer_{info.Index}";
+            setLayerBitWidth(key, bits);
+            var conditioned = quantize(parameters.GetSubVector(offset, count), key);
+            Array.Copy(conditioned.ToArray(), 0, values, offset, count);
+        }
+
+        return new Vector<T>(values);
+    }
+
+    /// <summary>
+    /// Refuses a quantization configuration that cannot work for <paramref name="model"/>, so the caller sees the
+    /// error rather than a silently unquantized model: sensitivity profiling on a model without layers, or with
+    /// bounds that contradict each other or the target width.
+    /// </summary>
+    private static void ValidateQuantizationConfiguration(
+        IFullModel<T, TInput, TOutput> model,
+        Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput> quantizer)
+    {
+        var config = quantizer.Configuration;
+        if (config.Mode == QuantizationMode.None || config.Mode == QuantizationMode.Float32
+            || !config.EnableLayerSensitivityProfiling)
+        {
+            return;
+        }
+
+        new Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>(config).ValidateApplicable(model);
+    }
 
     /// <summary>
     /// Applies quantization to the model if configured.
@@ -1818,13 +1878,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        // Per-layer quantization sensitivity profiling: when enabled, measure swap-in layer sensitivity
-        // and populate budget-preserving non-uniform per-layer bit widths in internalConfig.CustomLayerParams.
+        // Per-layer quantization sensitivity profiling: when enabled, measure swap-in layer sensitivity and store a
+        // budget-preserving non-uniform per-layer allocation in internalConfig.AllocatedLayerBitWidths (by layer index).
+        // The callers refuse a configuration the allocation cannot meet, or a model it cannot apply to, beforehand
+        // (ValidateQuantizationConfiguration), so a failure here is a measurement failure.
         if (internalConfig.EnableLayerSensitivityProfiling)
         {
+            var profiler = new Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>(internalConfig);
             try
             {
-                var profiler = new Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>(internalConfig);
                 profiler.ProfileAndApply(model, calibrationData);
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
@@ -1851,12 +1913,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     var efficientQat = new Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>(internalConfig);
                     efficientQat.OnEpochStart(internalConfig.QATWarmupEpochs);
 
-                    // Stage 1: initialize scale-invariant multiplicative scales (exact identity at step 0)
-                    // with frozen discrete codes, then transition to Stage 2 zero-state trust-region STE.
-                    efficientQat.SetQatStage(1);
-                    var stage1Params = efficientQat.ApplyBlockWiseQuantization(currentParams, "model_weights");
-                    efficientQat.SetQatStage(2);
-                    qatConditionedParams = efficientQat.ApplyBlockWiseQuantization(stage1Params, "model_weights");
+                    // Two forward passes, no training: Stage 1's first pass sets each block's codes and scale (the
+                    // multiplicative log-scale is 0, so it reproduces plain block quantization), and Stage 2's first
+                    // pass re-quantizes those codes and refits each block's scale by least squares. The trust-region
+                    // updates (UpdateLogScaleMultipliers, ApplyTrustRegionSteStep) belong to a training loop and do not
+                    // run here.
+                    qatConditionedParams = ConditionPerLayer(model, currentParams, internalConfig,
+                        efficientQat.SetLayerBitWidth,
+                        (slice, layer) =>
+                        {
+                            efficientQat.SetQatStage(1);
+                            var stage1 = efficientQat.ApplyBlockWiseQuantization(slice, layer);
+                            efficientQat.SetQatStage(2);
+                            return efficientQat.ApplyBlockWiseQuantization(stage1, layer);
+                        });
                 }
                 else
                 {
@@ -1867,7 +1937,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                     // Apply fake quantization to model parameters to condition them for quantization
                     // This simulates what would happen during QAT training iterations
-                    qatConditionedParams = qatHook.ApplyFakeQuantization(currentParams, "model_weights");
+                    qatConditionedParams = ConditionPerLayer(model, currentParams, internalConfig,
+                        qatHook.SetLayerBitWidth, qatHook.ApplyFakeQuantization);
                 }
 
                 // Create a new model with QAT-conditioned parameters
