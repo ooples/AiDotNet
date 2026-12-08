@@ -84,12 +84,12 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _arCoefficients;
 
-    // Mean of the training series. The AR coefficients are fitted on the de-meaned series, so every
-    // prediction is mean + Σ φ_i (y[t-i] - mean) (statsmodels AutoReg / ARIMA with trend 'c').
+    // Intercept c of y[t] = c + δ·t + s[t mod m] + Σ φ_i y[t-i], fitted jointly with the AR coefficients by
+    // least squares (statsmodels AutoReg with trend 'c' / 'ct' and seasonal dummies).
     // InputSized = true registers the fitted intercept for generated state persistence and cloning
     // without adding a slot to the flat AR coefficient parameter vector.
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private T _seriesMean;
+    private T _intercept;
 
     /// <summary>
     /// The time series values from training, used for in-sample predictions via Predict(Matrix).
@@ -97,8 +97,8 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     [Buffer]
     private Vector<T> _trainedSeries;
 
-    // The deterministic baseline is _seriesMean + _trendSlope * t + _seasonalEffects[t mod period], with t counted
-    // from the first training observation. With no trend and no seasonal pattern it is the series mean alone.
+    // The deterministic terms of the regression, δ (_trendSlope) and s (_seasonalEffects, s[0] = 0), with t counted
+    // from the first training observation. With no trend and no seasonal pattern the intercept is the only one.
     private double _trendSlope;
     private double[] _seasonalEffects = Array.Empty<double>();
 
@@ -145,7 +145,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         _arOrder = options.AROrder;
         _arCoefficients = Vector<T>.Empty();
         _trainedSeries = Vector<T>.Empty();
-        _seriesMean = NumOps.Zero;
+        _intercept = NumOps.Zero;
     }
 
     /// <summary>
@@ -224,50 +224,97 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     private T PredictAtIndex(Vector<T> y, int t, int timeOffset)
     {
-        // VECTORIZED: Use dot product for AR prediction
-        // ŷ[t] = μ(t) + Σ φ_i (y[t-i] - μ(t-i)): the coefficients were fitted on the series less its baseline
+        // ŷ[t] = c + δ·t + s[t mod m] + Σ φ_i y[t-i] (statsmodels AutoReg). A lag before the start of the history
+        // takes the process mean at that time, so with no history at all the prediction is the mean itself.
         int effectiveOrder = Math.Min(_arOrder, _arCoefficients.Length);
         int availableHistory = Math.Min(effectiveOrder, t);
-        T baseline = BaselineAt(t + timeOffset);
-        if (availableHistory == 0)
+        int time = t + timeOffset;
+        T prediction = NumOps.FromDouble(DeterministicAt(time));
+        if (availableHistory > 0)
         {
-            return baseline;
+            // Past values y[t-1], ..., y[t-availableHistory] (most recent first)
+            Vector<T> pastVector = TimeSeriesEngineOps<T>.Reverse(y.GetSubVector(t - availableHistory, availableHistory));
+            Vector<T> coeffSlice = availableHistory < _arCoefficients.Length
+                ? _arCoefficients.Slice(0, availableHistory)
+                : _arCoefficients;
+            prediction = NumOps.Add(prediction, Engine.DotProduct(coeffSlice, pastVector));
         }
 
-        // Past deviations y[t-1] - μ, ..., y[t-availableHistory] - μ (most recent first)
-        Vector<T> pastVector = TimeSeriesEngineOps<T>.Reverse(y.GetSubVector(t - availableHistory, availableHistory));
-        Vector<T> pastDeviations = Engine.Subtract(pastVector, Engine.Fill(availableHistory, _seriesMean));
-        if (HasTimeVaryingBaseline)
+        if (availableHistory < effectiveOrder)
         {
-            var offsets = new double[availableHistory];
-            for (int i = 0; i < availableHistory; i++) offsets[i] = BaselineOffsetAt(t - 1 - i + timeOffset);
-            pastDeviations = Engine.Subtract(pastDeviations, ArimaEstimation.ToVector<T>(offsets));
+            double[] phi = ArimaEstimation.ToDoubles(_arCoefficients);
+            var mean = MeanPath(_intercept, _trendSlope, _seasonalEffects, phi);
+            double missing = 0.0;
+            for (int i = availableHistory + 1; i <= effectiveOrder; i++) missing += phi[i - 1] * TermsAt(mean, time - i);
+            prediction = NumOps.Add(prediction, NumOps.FromDouble(missing));
         }
 
-        Vector<T> coeffSlice = availableHistory < _arCoefficients.Length
-            ? _arCoefficients.Slice(0, availableHistory)
-            : _arCoefficients;
-
-        return NumOps.Add(baseline, Engine.DotProduct(coeffSlice, pastDeviations));
+        return prediction;
     }
 
-    private bool HasTimeVaryingBaseline => _trendSlope != 0.0 || _seasonalEffects.Length > 0;
+    // The deterministic part of the regression, c + δ·t + s[t mod m], at absolute time t.
+    private double DeterministicAt(int time) =>
+        TermsAt((NumOps.ToDouble(_intercept), _trendSlope, _seasonalEffects), time);
 
-    // The part of the baseline that changes with time: trend plus seasonal effect at absolute time `time`.
-    private double BaselineOffsetAt(int time)
+    private static double TermsAt((double Level, double Slope, double[] Seasonal) terms, int time)
     {
-        double offset = _trendSlope * time;
-        if (_seasonalEffects.Length > 0)
-        {
-            int phase = ((time % _seasonalEffects.Length) + _seasonalEffects.Length) % _seasonalEffects.Length;
-            offset += _seasonalEffects[phase];
-        }
-
-        return offset;
+        double value = terms.Level + terms.Slope * time;
+        int period = terms.Seasonal.Length;
+        if (period > 0) value += terms.Seasonal[((time % period) + period) % period];
+        return value;
     }
 
-    private T BaselineAt(int time) =>
-        HasTimeVaryingBaseline ? NumOps.Add(_seriesMean, NumOps.FromDouble(BaselineOffsetAt(time))) : _seriesMean;
+    // The process mean m(t) = a + b·t + q[t mod m] of y[t] = d(t) + Σ φ_i y[t-i]: the solution of
+    // m(t) - Σ φ_i m(t-i) = d(t), found by least squares over enough times to fix every term.
+    private (double Level, double Slope, double[] Seasonal) MeanPath(
+        T intercept, double slope, double[] seasonal, double[] phi)
+    {
+        var regression = (NumOps.ToDouble(intercept), slope, seasonal);
+        return FitTerms(seasonal.Length, slope != 0.0, phi, t => TermsAt(regression, t));
+    }
+
+    // Least squares of f(t) on the deterministic terms (constant, optionally t, a dummy per phase after the first),
+    // each passed through the AR filter g(t) - Σ φ_i g(t-i) when φ is given.
+    private static (double Level, double Slope, double[] Seasonal) FitTerms(
+        int period, bool trend, double[] phi, Func<int, double> target)
+    {
+        int count = Math.Max(2 * Math.Max(period, 1), 2) + phi.Length + 2;
+        var times = Enumerable.Range(0, count).ToArray();
+        double[][] columns = TermColumns(times, true, trend, period, phi);
+        double[] beta = ArimaEstimation.LeastSquares(columns, times.Select(target).ToArray());
+        return Terms(beta, true, trend, period);
+    }
+
+    // The deterministic regressors at the given times, optionally filtered by φ.
+    private static double[][] TermColumns(int[] times, bool level, bool trend, int period, double[] phi)
+    {
+        var bases = new List<Func<int, double>>();
+        if (level) bases.Add(_ => 1.0);
+        if (trend) bases.Add(t => t);
+        for (int phase = 1; phase < period; phase++)
+        {
+            int k = phase;
+            bases.Add(t => ((t % period) + period) % period == k ? 1.0 : 0.0);
+        }
+
+        return bases.Select(basis => times.Select(t =>
+        {
+            double value = basis(t);
+            for (int i = 1; i <= phi.Length; i++) value -= phi[i - 1] * basis(t - i);
+            return value;
+        }).ToArray()).ToArray();
+    }
+
+    // Reads (constant, slope, seasonal) back out of a coefficient vector laid out as TermColumns lays it out.
+    private static (double Level, double Slope, double[] Seasonal) Terms(double[] beta, bool level, bool trend, int period)
+    {
+        int index = 0;
+        double constant = level ? beta[index++] : 0.0;
+        double slope = trend ? beta[index++] : 0.0;
+        var seasonal = new double[period];
+        for (int phase = 1; phase < period; phase++) seasonal[phase] = beta[index++];
+        return (constant, slope, seasonal);
+    }
 
     // A history as long as the training series (or longer) starts where training started. A shorter one is taken
     // to be the most recent observations, ending where training ended. Only a trend or a seasonal pattern makes
@@ -549,7 +596,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     {
         _arCoefficients = Vector<T>.Empty();
         _trainedSeries = Vector<T>.Empty();
-        _seriesMean = NumOps.Zero;
+        _intercept = NumOps.Zero;
         _trendSlope = 0.0;
         _seasonalEffects = Array.Empty<double>();
         _timeIndexKnown = false;
@@ -585,51 +632,32 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         _trainedSeries = y.Clone();
         _timeIndexKnown = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out _timeIndexStart, out _timeIndexStep);
 
-        // The baseline the lags are measured from: a level, optionally with a linear trend and a seasonal pattern.
+        // y[t] = c + δ·t + s[t mod m] + Σ φ_i y[t-i], all terms fitted together by least squares as statsmodels
+        // AutoReg does; which deterministic terms enter is chosen by ChooseFit.
         var arOptions = (ARModelOptions<T>)Options;
         double[] series = ArimaEstimation.ToDoubles(y);
-        var baseline = ChooseBaseline(series, arOptions);
-        _trendSlope = baseline.Slope;
-        _seasonalEffects = baseline.Seasonal;
-
-        Vector<T> centered;
-        if (!baseline.HasLevel)
-        {
-            _seriesMean = NumOps.Zero;
-            centered = y;
-        }
-        else if (!HasTimeVaryingBaseline)
-        {
-            // Industry-standard AR estimation via OLS (Yule-Walker / least squares).
-            // Mean-center the data first since AR assumes zero-mean stationary data.
-            _seriesMean = StatisticsHelper<T>.CalculateMean(y);
-            centered = Engine.Subtract(y, Engine.Fill(y.Length, _seriesMean));
-        }
-        else
-        {
-            _seriesMean = NumOps.FromDouble(baseline.Level);
-            var fitted = new double[series.Length];
-            for (int t = 0; t < fitted.Length; t++) fitted[t] = baseline.Level + BaselineOffsetAt(t);
-            centered = Engine.Subtract(y, ArimaEstimation.ToVector<T>(fitted));
-        }
-
-        _arCoefficients = TimeSeriesHelper<T>.EstimateARCoefficients(centered, _arOrder, MatrixDecompositionType.Qr);
+        var fit = ChooseFit(series, arOptions);
+        _intercept = NumOps.FromDouble(fit.Terms.Level);
+        _trendSlope = fit.Terms.Slope;
+        _seasonalEffects = fit.Terms.Seasonal;
+        _arCoefficients = ArimaEstimation.ToVector<T>(fit.Phi);
 
         // Store learned coefficients as ModelParameters for GetParameters() / serialization
         ModelParameters = _arCoefficients.GetSubVector(0, _arOrder);
     }
 
     /// <summary>
-    /// Chooses and fits the baseline. A configured trend is used as given; on Auto, and for the seasonal pattern,
-    /// each candidate is fitted with its autoregression and the one with the lowest BIC is kept, so a trend or a
-    /// seasonal level is added only when it explains more than it costs.
+    /// Chooses the deterministic terms and fits them with the autoregression. A configured trend is used as given;
+    /// on Auto, and for the seasonal pattern, each candidate is fitted and the one with the lowest BIC is kept, so a
+    /// trend or a seasonal level is added only when it explains more than it costs.
     /// </summary>
-    private (bool HasLevel, double Level, double Slope, double[] Seasonal) ChooseBaseline(double[] series, ARModelOptions<T> options)
+    private ((double Level, double Slope, double[] Seasonal) Terms, double[] Phi) ChooseFit(
+        double[] series, ARModelOptions<T> options)
     {
         int n = series.Length;
         if (options.Trend == AutoRegressiveTrend.None)
         {
-            return (false, 0.0, 0.0, Array.Empty<double>());
+            return JointFit(series, false, false, 0).Fit;
         }
 
         int period = options.SeasonalPeriod >= 2
@@ -646,18 +674,17 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
             _ => n >= 10 + _arOrder ? new[] { false, true } : new[] { false },
         };
 
-        (bool HasLevel, double Level, double Slope, double[] Seasonal) best = (true, ArimaEstimation.Mean(series), 0.0, Array.Empty<double>());
-        double bestScore = double.PositiveInfinity;
+        ((double Level, double Slope, double[] Seasonal) Terms, double[] Phi) best = default;
+        double bestScore = double.NaN;
         foreach (bool seasonal in seasonalPossible ? new[] { false, true } : new[] { false })
         {
             foreach (bool trend in trends)
             {
-                var candidate = FitBaseline(series, trend, seasonal ? period : 0);
-                double score = BaselineBic(series, candidate.Level, candidate.Slope, candidate.Seasonal);
-                if (score < bestScore)
+                var candidate = JointFit(series, true, trend, seasonal ? period : 0);
+                if (double.IsNaN(bestScore) || candidate.Bic < bestScore)
                 {
-                    bestScore = score;
-                    best = (true, candidate.Level, candidate.Slope, candidate.Seasonal);
+                    bestScore = candidate.Bic;
+                    best = candidate.Fit;
                 }
             }
         }
@@ -665,66 +692,125 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         return best;
     }
 
-    // Least squares of the series on a constant, optionally time, optionally one dummy per phase after the first.
-    private static (double Level, double Slope, double[] Seasonal) FitBaseline(double[] series, bool trend, int period)
+    /// <summary>
+    /// Conditional least squares of y[t] on the deterministic terms and y[t-1..t-p] for t = p..n-1, as
+    /// statsmodels AutoReg fits. A rank-deficient design (a constant series) takes the minimum-norm solution, as
+    /// statsmodels' pinv does. A non-stationary fit (a root of the AR polynomial on or inside the unit circle) is
+    /// shrunk to an absolute coefficient sum of 0.95 to keep the forecast recursion stable (#991), and the
+    /// deterministic terms are refitted for the shrunken coefficients. Too few rows
+    /// for the regression fall back to fitting the terms first and the autoregression on what they leave.
+    /// </summary>
+    private (((double Level, double Slope, double[] Seasonal) Terms, double[] Phi) Fit, double Bic) JointFit(
+        double[] series, bool level, bool trend, int period)
     {
         int n = series.Length;
-        if (!trend && period == 0)
+        int p = _arOrder;
+        int rows = n - p;
+        int termCount = (level ? 1 : 0) + (trend ? 1 : 0) + Math.Max(0, period - 1);
+        if (rows < termCount + p)
         {
-            return (ArimaEstimation.Mean(series), 0.0, Array.Empty<double>());
+            return (TwoStepFit(series, level, trend, period), double.PositiveInfinity);
         }
 
-        var columns = new List<double[]>();
-        var ones = new double[n];
-        for (int t = 0; t < n; t++) ones[t] = 1.0;
-        columns.Add(ones);
-        if (trend)
+        var times = Enumerable.Range(p, rows).ToArray();
+        var columns = TermColumns(times, level, trend, period, Array.Empty<double>()).ToList();
+        for (int i = 1; i <= p; i++)
         {
-            var time = new double[n];
-            for (int t = 0; t < n; t++) time[t] = t;
-            columns.Add(time);
+            int lag = i;
+            columns.Add(times.Select(t => series[t - lag]).ToArray());
         }
 
-        for (int phase = 1; phase < period; phase++)
+        double[] target = times.Select(t => series[t]).ToArray();
+        double[] beta = SolveMinimumNorm(columns, target);
+        double[] phi = beta.Skip(termCount).ToArray();
+        var terms = Terms(beta, level, trend, period);
+
+        double absSum = phi.Sum(value => Math.Abs(value));
+        bool nonFinite = double.IsNaN(absSum) || double.IsInfinity(absSum);
+        if (nonFinite || !IsStationary(phi))
         {
-            var dummy = new double[n];
-            for (int t = phase; t < n; t += period) dummy[t] = 1.0;
-            columns.Add(dummy);
+            double scale = nonFinite ? 0.0 : 0.95 / absSum;
+            for (int i = 0; i < p; i++) phi[i] *= scale;
+            var filtered = times.Select(t =>
+            {
+                double value = series[t];
+                for (int i = 1; i <= p; i++) value -= phi[i - 1] * series[t - i];
+                return value;
+            }).ToArray();
+            terms = termCount == 0
+                ? (0.0, 0.0, new double[period])
+                : Terms(ArimaEstimation.LeastSquares(columns.Take(termCount).ToArray(), filtered), level, trend, period);
         }
 
-        double[] beta = ArimaEstimation.LeastSquares(columns.ToArray(), series);
-        double slope = trend ? beta[1] : 0.0;
-        var seasonal = new double[period];
-        int firstDummy = trend ? 2 : 1;
-        for (int phase = 1; phase < period; phase++) seasonal[phase] = beta[firstDummy + phase - 1];
-        return (beta[0], slope, seasonal);
-    }
-
-    // BIC of the autoregression fitted on the series less this baseline, on the rows every candidate shares.
-    private double BaselineBic(double[] series, double level, double slope, double[] seasonal)
-    {
-        int n = series.Length;
-        var deviations = new double[n];
-        for (int t = 0; t < n; t++)
-        {
-            deviations[t] = series[t] - level - slope * t - (seasonal.Length > 0 ? seasonal[t % seasonal.Length] : 0.0);
-        }
-
-        int rows = n - _arOrder;
-        if (rows <= 0)
-        {
-            return double.PositiveInfinity;
-        }
-
-        var lags = Enumerable.Range(1, _arOrder).ToArray();
-        var fit = ArimaEstimation.FitArma(deviations, lags, Array.Empty<int>(), constant: false);
         double sumSquares = 0.0;
-        for (int t = _arOrder; t < n; t++) sumSquares += fit.Residuals[t] * fit.Residuals[t];
+        foreach (int t in times)
+        {
+            double fitted = TermsAt(terms, t);
+            for (int i = 1; i <= p; i++) fitted += phi[i - 1] * series[t - i];
+            sumSquares += (series[t] - fitted) * (series[t] - fitted);
+        }
 
-        int parameters = 1 + (slope != 0.0 ? 1 : 0) + Math.Max(0, seasonal.Length - 1) + _arOrder;
         // A perfect fit has no residual variance to compare; the floor leaves the choice to the parameter count.
         double variance = Math.Max(sumSquares / rows, 1e-300);
-        return rows * Math.Log(variance) + parameters * Math.Log(rows);
+        return ((terms, phi), rows * Math.Log(variance) + (termCount + p) * Math.Log(rows));
+    }
+
+    // Stationary when every reflection coefficient of the step-down (reverse Levinson-Durbin) recursion lies
+    // strictly inside (-1, 1), i.e. every root of 1 - Σ φ_i z^i lies outside the unit circle.
+    private static bool IsStationary(double[] phi)
+    {
+        var a = (double[])phi.Clone();
+        for (int k = a.Length; k >= 1; k--)
+        {
+            double kappa = a[k - 1];
+            if (!(Math.Abs(kappa) < 1.0)) return false;
+            double denominator = 1.0 - kappa * kappa;
+            var next = new double[k - 1];
+            for (int j = 0; j < k - 1; j++) next[j] = (a[j] + kappa * a[k - 2 - j]) / denominator;
+            a = next;
+        }
+
+        return true;
+    }
+
+    // Least squares by QR, or the minimum-norm solution by SVD when the design is rank deficient.
+    private static double[] SolveMinimumNorm(List<double[]> columns, double[] target)
+    {
+        var design = Matrix<double>.FromColumnVectors(columns.Select(column => new Vector<double>(column)));
+        var rhs = new Vector<double>(target);
+        try
+        {
+            return MatrixSolutionHelper.SolveLinearSystem(design, rhs, MatrixDecompositionType.Qr).ToArray();
+        }
+        catch (AiDotNet.Exceptions.MatrixFactorizationException)
+        {
+            return new SvdDecomposition<double>(design).Solve(rhs).ToArray();
+        }
+    }
+
+    // Terms by least squares on the whole series, the autoregression on the deviations from them, then the
+    // terms rewritten in regression form, d(t) = m(t) - Σ φ_i m(t-i).
+    private ((double Level, double Slope, double[] Seasonal) Terms, double[] Phi) TwoStepFit(
+        double[] series, bool level, bool trend, int period)
+    {
+        int n = series.Length;
+        var allTimes = Enumerable.Range(0, n).ToArray();
+        var mean = level || trend || period > 1
+            ? Terms(ArimaEstimation.LeastSquares(TermColumns(allTimes, level, trend, period, Array.Empty<double>()), series), level, trend, period)
+            : (0.0, 0.0, new double[period]);
+        var deviations = ArimaEstimation.ToVector<T>(allTimes.Select(t => series[t] - TermsAt(mean, t)).ToArray());
+        double[] phi = ArimaEstimation.ToDoubles(TimeSeriesHelper<T>.EstimateARCoefficients(deviations, _arOrder, MatrixDecompositionType.Qr));
+        if (!level && !trend && period <= 1)
+        {
+            return ((0.0, 0.0, new double[period]), phi);
+        }
+
+        return (FitTerms(period, trend, Array.Empty<double>(), t =>
+        {
+            double value = TermsAt(mean, t);
+            for (int i = 1; i <= phi.Length; i++) value -= phi[i - 1] * TermsAt(mean, t - i);
+            return value;
+        }), phi);
     }
 
     /// <summary>

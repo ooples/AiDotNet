@@ -403,6 +403,22 @@ internal static class HoltWintersEstimation
         return forecast;
     }
 
+    /// <summary>
+    /// The state the given starting state reaches after <paramref name="history"/>, with no re-estimation.
+    /// </summary>
+    internal static Fit StateFrom(
+        double[] history, double alpha, double beta, double gamma, bool useTrend, double initialLevel,
+        double initialTrend, double[] initialSeasonal, bool additive = false)
+    {
+        var fit = new Fit
+        {
+            Alpha = alpha, Beta = beta, Gamma = gamma, InitialLevel = initialLevel, InitialTrend = initialTrend,
+            InitialSeasonal = (double[])initialSeasonal.Clone(), Additive = additive,
+        };
+        Replay(fit, history, useTrend);
+        return fit;
+    }
+
     private static void Replay(Fit fit, double[] y, bool useTrend)
     {
         double level = fit.InitialLevel, trend = fit.InitialTrend;

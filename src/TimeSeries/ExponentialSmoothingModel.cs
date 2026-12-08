@@ -666,12 +666,19 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         // leaves, whether or not it is the series the model was fitted on. The forecast then extends that state:
         // the level moves by the trend each step. (Feeding each forecast back as if it had been observed, as this
         // did, lets the trend drift away from the fitted one.)
+        // A history as long as the training series starts where training started, so it starts from the fitted
+        // initial state (on the training series itself this is the trained state, and the forecast equals Predict
+        // on the steps after training). Any other history has its starting level and trend estimated afresh.
         double[] factors = ArimaEstimation.ToDoubles(new Vector<T>(new[] { _alpha, _beta, _gamma }));
-        var state = HoltWintersEstimation.StateAfter(
-            ArimaEstimation.ToDoubles(history), factors[0], factors[1], factors[2], EsOptions.UseTrend,
-            Math.Max(Options.SeasonalPeriod, 0),
-            _initialValues.Length > 2 ? ArimaEstimation.ToDoubles(_initialValues.GetSubVector(2, _initialValues.Length - 2)) : Array.Empty<double>(),
-            FitHorizon(), _additiveSeasonal);
+        double[] initial = ArimaEstimation.ToDoubles(_initialValues);
+        double[] fittedSeasonal = initial.Length > 2 ? initial.Skip(2).ToArray() : Array.Empty<double>();
+        var state = history.Length == _trainingLength && initial.Length >= 2
+            ? HoltWintersEstimation.StateFrom(
+                ArimaEstimation.ToDoubles(history), factors[0], factors[1], factors[2], EsOptions.UseTrend,
+                initial[0], initial[1], fittedSeasonal, _additiveSeasonal)
+            : HoltWintersEstimation.StateAfter(
+                ArimaEstimation.ToDoubles(history), factors[0], factors[1], factors[2], EsOptions.UseTrend,
+                Math.Max(Options.SeasonalPeriod, 0), fittedSeasonal, FitHorizon(), _additiveSeasonal);
         return ArimaEstimation.ToVector<T>(
             HoltWintersEstimation.Forecast(state.Level, state.Trend, state.Seasonal, history.Length, steps, _additiveSeasonal));
     }
