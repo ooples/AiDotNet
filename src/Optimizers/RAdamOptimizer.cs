@@ -367,6 +367,9 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
         bool gpuState = typeof(T) == typeof(float)
             && Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine;
+        var gpuEngine = gpuState ? Engine as AiDotNet.Tensors.Engines.DirectGpuTensorEngine : null;
+        using var gpuOp = gpuEngine?.EnterGpuOp();
+
         foreach (var param in context.Parameters)
         {
             if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, param, Engine, out var grad))
@@ -374,6 +377,8 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
             var m = GetOrCreateShapedOptimizerStateTensor(_tapeM, param, gpuState);
             var v = GetOrCreateShapedOptimizerStateTensor(_tapeV, param, gpuState);
+
+            using var scope = TensorScope.Begin();
 
             // m = beta1 * m + (1 - beta1) * grad
             Engine.TensorCopy(

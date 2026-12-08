@@ -1208,6 +1208,58 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         return norm.Length > 0 ? norm.AsSpan()[0] : NumOps.Zero;
     }
 
+    private static readonly int[] s_allAxesRank1 = [0];
+    private static readonly int[] s_allAxesRank2 = [0, 1];
+    private static readonly int[] s_allAxesRank3 = [0, 1, 2];
+    private static readonly int[] s_allAxesRank4 = [0, 1, 2, 3];
+
+    internal static int[] GetAllAxes(int rank)
+    {
+        return rank switch
+        {
+            1 => s_allAxesRank1,
+            2 => s_allAxesRank2,
+            3 => s_allAxesRank3,
+            4 => s_allAxesRank4,
+            _ => BuildAllAxes(rank)
+        };
+    }
+
+    private static int[] BuildAllAxes(int rank)
+    {
+        var axes = new int[rank];
+        for (int i = 0; i < rank; i++)
+        {
+            axes[i] = i;
+        }
+        return axes;
+    }
+
+    /// <summary>
+    /// Computes the sum of squared elements of <paramref name="tensor"/> entirely on-device,
+    /// returning a singleton tensor of shape <c>[1, ..., 1]</c> matching <paramref name="tensor"/>'s rank
+    /// with zero host synchronization.
+    /// </summary>
+    internal static Tensor<T> ComputeOnDeviceSumOfSquares(IEngine engine, Tensor<T> tensor)
+    {
+        var squared = engine.TensorMultiply(tensor, tensor);
+        if (tensor.Rank == 0)
+        {
+            return squared;
+        }
+        return engine.ReduceSum(squared, GetAllAxes(tensor.Rank), keepDims: true);
+    }
+
+    /// <summary>
+    /// Computes the L2 norm of <paramref name="tensor"/> entirely on-device,
+    /// returning a singleton tensor of shape <c>[1, ..., 1]</c> matching <paramref name="tensor"/>'s rank
+    /// with zero host synchronization.
+    /// </summary>
+    internal static Tensor<T> ComputeOnDeviceL2Norm(IEngine engine, Tensor<T> tensor)
+    {
+        return engine.TensorSqrt(ComputeOnDeviceSumOfSquares(engine, tensor));
+    }
+
     /// <summary>
     /// The current step (batch) number for scheduler tracking.
     /// </summary>
