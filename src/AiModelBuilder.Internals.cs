@@ -1818,6 +1818,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
+        // Per-layer quantization sensitivity profiling: when enabled, measure swap-in layer sensitivity
+        // and populate budget-preserving non-uniform per-layer bit widths in internalConfig.CustomLayerParams.
+        if (internalConfig.EnableLayerSensitivityProfiling)
+        {
+            try
+            {
+                var profiler = new Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>(internalConfig);
+                profiler.ProfileAndApply(model, calibrationData);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Warning: Layer sensitivity profiling failed ({ex.GetType().Name}): {ex.Message}. Proceeding with uniform bit widths.");
+            }
+        }
+
         // QAT SIMULATION (Post-Training): If QAT is enabled, apply fake quantization once
         // to condition parameters. NOTE: This is a simplified post-training simulation, not true QAT.
         // Real QAT integrates fake quantization into the training loop across multiple epochs,
@@ -1828,15 +1843,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             try
             {
-                var qatHook = new Deployment.Optimization.Quantization.Training.QATTrainingHook<T>(internalConfig);
-
-                // Simulate warmup completion by setting epoch to warmup value
-                qatHook.OnEpochStart(internalConfig.QATWarmupEpochs);
-
-                // Apply fake quantization to model parameters to condition them for quantization
-                // This simulates what would happen during QAT training iterations
                 var currentParams = InterfaceGuard.Parameterizable(model).GetParameters();
-                var qatConditionedParams = qatHook.ApplyFakeQuantization(currentParams, "model_weights");
+                Vector<T> qatConditionedParams;
+
+                if (internalConfig.EnableTwoStageScaleInvariantSte)
+                {
+                    var efficientQat = new Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>(internalConfig);
+                    efficientQat.OnEpochStart(internalConfig.QATWarmupEpochs);
+
+                    // Stage 1: initialize scale-invariant multiplicative scales (exact identity at step 0)
+                    // with frozen discrete codes, then transition to Stage 2 zero-state trust-region STE.
+                    efficientQat.SetQatStage(1);
+                    var stage1Params = efficientQat.ApplyBlockWiseQuantization(currentParams, "model_weights");
+                    efficientQat.SetQatStage(2);
+                    qatConditionedParams = efficientQat.ApplyBlockWiseQuantization(stage1Params, "model_weights");
+                }
+                else
+                {
+                    var qatHook = new Deployment.Optimization.Quantization.Training.QATTrainingHook<T>(internalConfig);
+
+                    // Simulate warmup completion by setting epoch to warmup value
+                    qatHook.OnEpochStart(internalConfig.QATWarmupEpochs);
+
+                    // Apply fake quantization to model parameters to condition them for quantization
+                    // This simulates what would happen during QAT training iterations
+                    qatConditionedParams = qatHook.ApplyFakeQuantization(currentParams, "model_weights");
+                }
 
                 // Create a new model with QAT-conditioned parameters
                 model = InterfaceGuard.Parameterizable(model).WithParameters(qatConditionedParams);
