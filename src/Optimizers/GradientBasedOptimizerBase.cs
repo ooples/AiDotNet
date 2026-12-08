@@ -316,6 +316,19 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     internal void AttachFusedOptimizerState(FusedOptimizerStateLink link)
         => _fusedStateLink = link ?? throw new ArgumentNullException(nameof(link));
 
+    /// <summary>
+    /// Hands the live fused plan's state (moments, step count, schedule position) to the next plan: it becomes the
+    /// pending state the next configured plan imports, exactly as a restored checkpoint's is. For a caller about to drop
+    /// the plan for a re-trace that must keep the optimizer, such as a distillation batch whose labels change layout
+    /// (an on-policy rollout batch has none); dropping it without this restarted Adam from zero moments.
+    /// </summary>
+    internal void CarryLiveFusedStateToNextPlan()
+    {
+        if (_fusedStateLink?.Export() is not { } live) return;
+        _pendingFusedPlanState = live;
+        _fusedStateLink = null;
+    }
+
     /// <summary>The fused-plan state restored from a checkpoint and not yet installed, if any.</summary>
     internal FusedPlanStateBuffer? PeekPendingFusedOptimizerState() => _pendingFusedPlanState;
 
