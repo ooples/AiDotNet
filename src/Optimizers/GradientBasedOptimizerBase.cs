@@ -6283,7 +6283,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             }
         }
 
-        return tensor.GetFlattenedData();
+        // Exactly Length long, without the copy-on-write write guard: the caller uploads it and never writes it.
+        return AiDotNet.Tensors.Helpers.ReadOnlyKernelArray.OfExact(tensor.ReadRealized());
     }
 
     private static AiDotNet.Tensors.Engines.Gpu.GpuSyncPoint CreateGpuWriteSyncPoint(IDirectGpuBackend backend)

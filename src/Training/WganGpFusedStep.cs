@@ -171,7 +171,8 @@ public sealed class WganGpFusedStep<T> : IDisposable
             if (_plan is null)
             {
                 using var arenaSuspend = TensorArena.Suspend();
-                using var scope = GraphMode.Enable();
+                // A training trace: EnableTraining privatizes copy-on-write parameters before the graph captures them.
+                using var scope = GraphMode.EnableTraining(_cachedParameters!);
                 var loss = BuildWganGpLoss(discForward, gradientPenaltyWeight);
                 _plan = scope.CompileTraining(_cachedParameters, loss);
             }

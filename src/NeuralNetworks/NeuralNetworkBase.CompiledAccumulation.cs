@@ -235,7 +235,8 @@ public abstract partial class NeuralNetworkBase<T>
         int[] alignedShape;
         using var stepRandom = Training.CompiledStepRandom<T>.BeginRecording();
         using (TensorArena.Suspend())
-        using (var scope = GraphMode.Enable())
+        // A training trace: EnableTraining privatizes copy-on-write parameters before the graph can capture their storage.
+        using (var scope = GraphMode.EnableTraining(parameters))
         {
             var (lossTensor, aligned) = ComputeAccumulationMicroBatchObjective(inputSlot, targetSlot, loss);
             alignedShape = (int[])aligned._shape.Clone();
