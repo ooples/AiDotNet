@@ -18861,6 +18861,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int? MeasuredTransientRecoveryBudget => 50;");
         }
 
+        // BiMVFI's start-up transient on the fixture's sample, MEASURED in float32 on Linux x64 (untrained 0.580459; the
+        // release's six-term loss): step 1 0.578132, 2 0.582677, 5 0.580868, 10 0.580468, 20 0.582081, then below
+        // untrained and falling, 30 0.574228, 50 0.570378, 80 0.560545. Ten steps judged it mid-transient, above
+        // untrained on Linux and below on Windows. Fifty steps clear it with margin; the invariant itself is unchanged.
+        if (model.ClassName == "BiMVFI" && model.TypeParameterCount == 1)
+        {
+            sb.AppendLine("    protected override int? MeasuredTransientRecoveryBudget => 50;");
+        }
+
         // Non-Attentive Tacotron's fixture replaces the paper's 4000-step linear warm-up with constant 1e-3 Adam;
         // step 1's un-warmed sign jump into the BatchNorm post-net spikes above untrained (2.9350) before descending
         // monotonically (measured float32: step 6 3.1003, step 20 2.9548; 12-step memorization probe passes). Fifty
