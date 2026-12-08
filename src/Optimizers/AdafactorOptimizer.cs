@@ -213,8 +213,7 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         if (clip > 0.0)
         {
             // Scale by min(1, clip / rms(update)) = 1 / max(1, rms(update) / clip) on-device.
-            var updateRms = engine.TensorSqrt(
-                engine.TensorDivideScalar(ComputeOnDeviceSumOfSquares(engine, update), NumOps.FromDouble(length)));
+            var updateRms = OverflowSafeRms(engine, update, length);
             var clipDivisor = engine.TensorMax(engine.TensorDivideScalar(updateRms, NumOps.FromDouble(clip)), NumOps.One);
             update = engine.TensorDivide(update, clipDivisor);
         }
@@ -231,8 +230,7 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         Tensor<T>? alphaTensor = null;
         if (scaleByParameters)
         {
-            var paramRms = engine.TensorSqrt(
-                engine.TensorDivideScalar(ComputeOnDeviceSumOfSquares(engine, parameter), NumOps.FromDouble(length)));
+            var paramRms = OverflowSafeRms(engine, parameter, length);
             var paramScale = engine.TensorMax(paramRms, NumOps.FromDouble(_options.ParameterScaleFloor));
             alphaTensor = engine.TensorMultiplyScalar(paramScale, NumOps.FromDouble(rate));
             update = engine.TensorMultiply(update, alphaTensor);
@@ -443,5 +441,25 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         var parameterized = InterfaceGuard.Parameterizable(currentSolution);
         var updated = UpdateParameters(parameterized.GetParameters(), gradient);
         return parameterized.WithParameters(updated);
+    }
+
+    /// <summary>
+    /// The root mean square of <paramref name="tensor"/> on the device. Squaring in <typeparamref name="T"/> overflows
+    /// to infinity past sqrt(MaxValue), about 1.8e19 for float, though the RMS itself is finite. Where that happens the
+    /// RMS is taken of the tensor scaled by its largest magnitude, max|x| * rms(x / max|x|), which cannot overflow; a
+    /// tensor whose squares fit keeps the direct value exactly.
+    /// </summary>
+    private Tensor<T> OverflowSafeRms(IEngine engine, Tensor<T> tensor, int length)
+    {
+        var count = NumOps.FromDouble(length);
+        var direct = engine.TensorSqrt(engine.TensorDivideScalar(ComputeOnDeviceSumOfSquares(engine, tensor), count));
+        var magnitude = engine.TensorAbs(tensor);
+        var peak = tensor.Rank == 0 ? magnitude : engine.ReduceMax(magnitude, Enumerable.Range(0, tensor.Rank).ToArray(), keepDims: true);
+        // A tensor this small never overflows, so its direct RMS is kept; the floor only avoids 0 / 0 in the unused branch.
+        var divisor = engine.TensorMax(peak, NumOps.FromDouble(1e-30));
+        var unit = engine.TensorDivide(tensor, divisor);
+        var scaled = engine.TensorMultiply(
+            engine.TensorSqrt(engine.TensorDivideScalar(ComputeOnDeviceSumOfSquares(engine, unit), count)), peak);
+        return engine.TensorWhere(engine.TensorIsFinite(direct), direct, scaled);
     }
 }

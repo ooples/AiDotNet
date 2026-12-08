@@ -6524,6 +6524,14 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             return false;
         }
 
+        // The kernel works in float. A beta just below one (0.999999999 passes validation) arrives here as exactly
+        // 1f, where the bias correction 1 - beta^t is 0 and the step is 0 / 0. The callers' tensor paths keep the
+        // betas in double, so they take that configuration.
+        if (!(beta1 < 1f) || !(beta2 < 1f))
+        {
+            return false;
+        }
+
         if (pf.Length == 0)
         {
             return true;
