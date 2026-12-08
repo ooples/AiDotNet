@@ -12031,6 +12031,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                         new AiDotNet.Tensors.Engines.Autodiff.GradientTapeOptions { Persistent = false, SuppressArenaScope = true }))
                     {
                         var reInputDetached = eng.StopGradient(reInput);
+                        // Layer statistics (Kronecker-factored optimizers) pair layers across the segment boundary.
+                        AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>.RegisterAlias(reInputDetached, reInput);
                         var reOutput = reInputDetached;
                         Tensor<T>? reAuxiliary;
                         using (AiDotNet.Training.Memory.GradientCheckpointingContext.EnterRecompute(segmentState))
@@ -12039,6 +12041,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                                 reOutput = capturedFunctions[i](reOutput);
                             reAuxiliary = ConsumeAuxiliaryTapeLoss();
                         }
+                        if (!ReferenceEquals(reOutput, reInputDetached))
+                            AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>.RegisterAlias(reOutput, output);
                         if ((reAuxiliary is not null) != capturedHasAuxiliary)
                             throw new InvalidOperationException(
                                 $"Checkpoint segment {capturedStart}..{capturedEnd - 1} of {GetType().Name} produced an "
@@ -23714,9 +23718,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         long distinctCount = distinct.Length;
         var ascendingRank = engine.TensorSearchSorted(distinct, keyed, false).Cast<long>();
         var descendingRank = engine.TensorAddScalar(engine.TensorNegate(ascendingRank), distinctCount - 1);
+        // Positions 0..n-1 as a host vector: the device engines keep 64-bit integers off the device (a float buffer is
+        // exact only to 2^24), so TensorArange<long> on a GPU engine is a declined fallback on every evaluation.
+        var positions = new long[n];
+        for (int i = 0; i < n; i++) positions[i] = i;
         var key = engine.TensorAdd(
             engine.TensorMultiplyScalar(descendingRank, (long)n),
-            engine.TensorArange<long>(0, n, 1));
+            new Tensor<long>(positions, new[] { n }));
         return engine.TensorArgsort(key, 0, false).ToArray();
     }
 

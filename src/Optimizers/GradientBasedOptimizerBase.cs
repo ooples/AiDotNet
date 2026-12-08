@@ -4246,6 +4246,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _clippedAheadPreClipNormSq = null;
         _lastStepGradientNormSq = null;
         context = WithSparseLeavesAsValueViews(context);
+        if (RequiresLayerStatistics) AttachLayerStatistics(context);
         var learningRateGroups = CaptureLearningRateGroups(context);
         _stepNoGrad = new NoGradScope<T>();
         // GPU setup (batch scope, scalar upload) runs inside the protected region: if it throws, the finally still
@@ -4310,12 +4311,74 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 GradientsClippedAhead = false;
                 _stepNoGrad?.Dispose();
                 _stepNoGrad = null;
+                if (_layerStatistics is not null)
+                {
+                    // Close this step's capture and open the next one (fresh row samples, per-step requests).
+                    _layerStatistics.EndStep();
+                    _layerStatistics.BeginStep();
+                    OnLayerStatisticsStepBegin(_layerStatistics);
+                }
             }
         }
         finally
         {
             gpuStepBatch.Dispose();
         }
+    }
+
+    private LayerStatisticsCapture<T>? _layerStatistics;
+    private readonly HashSet<Tensor<T>> _layerStatisticsCandidates = new(TensorReferenceComparer<Tensor<T>>.Instance);
+
+    /// <summary>
+    /// Whether this optimizer reads per-layer statistics (sampled layer inputs, pre-activations and pre-activation
+    /// gradients of every linear map) from <see cref="TapeStepContext{T}.LayerStatistics"/>. Off by default: when false
+    /// nothing is captured and backward pays a single counter check per linear op.
+    /// </summary>
+    /// <remarks>
+    /// The capture is attached in <see cref="Step(TapeStepContext{T})"/>, the one entry point of the in-memory, streaming,
+    /// accumulation and distributed training loops, so every loop delivers statistics without wiring of its own. The
+    /// statistics describe the backward that produced the step's gradients; the first step, which runs before any weight
+    /// is watched, has none.
+    /// </remarks>
+    protected virtual bool RequiresLayerStatistics => false;
+
+    /// <summary>Creates the capture used when <see cref="RequiresLayerStatistics"/> is true (called once).</summary>
+    protected virtual LayerStatisticsCapture<T> CreateLayerStatisticsCapture() => new(0.125, 1, 12345);
+
+    /// <summary>
+    /// Called after each step once the capture for the next step is open: request per-step extras here, such as
+    /// <see cref="LayerStatisticsCapture{T}.RequestOutputGram"/>.
+    /// </summary>
+    /// <param name="capture">The capture that will record the next step.</param>
+    protected virtual void OnLayerStatisticsStepBegin(LayerStatisticsCapture<T> capture)
+    {
+    }
+
+    private void AttachLayerStatistics(TapeStepContext<T> context)
+    {
+        var capture = _layerStatistics ??= CreateLayerStatisticsCapture();
+        foreach (var p in context.Parameters)
+        {
+            // Matrix parameters are the candidate linear-map weights; one no linear op consumes is simply never captured.
+            if (p.Rank != 2 || !_layerStatisticsCandidates.Add(p)) continue;
+            try
+            {
+                capture.Watch(p);
+            }
+            catch (InvalidOperationException)
+            {
+                // Watched by another optimizer's capture (two optimizers over shared weights): that one owns it.
+            }
+        }
+        context.LayerStatistics ??= capture;
+    }
+
+    /// <summary>Stops capturing layer statistics and forgets the watched weights.</summary>
+    protected void ResetLayerStatistics()
+    {
+        _layerStatistics?.Dispose();
+        _layerStatistics = null;
+        _layerStatisticsCandidates.Clear();
     }
 
     /// <summary>Whether this optimizer explicitly reports every accepted or rejected native update for output handoffs.</summary>
