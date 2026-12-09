@@ -463,17 +463,27 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
         // NOTE: the CUDA lars_update kernel uses a different trust-ratio /
         // weight-decay convention than this CPU implementation (parity harness
-        // showed maxDiff ~3e-2 at step 1), so the GPU-resident path is NOT wired
-        // for LARS — it would silently change training dynamics. Reconcile the
-        // kernel with this formula before enabling. CPU path only for now.
+        // showed maxDiff ~3e-2 at step 1), so the fused kernel is NOT wired
+        // for LARS — it would silently change training dynamics. Instead, keep
+        // velocity GPU-resident and compute norms/local LR on-device with zero
+        // per-parameter D2H synchronization stalls.
+        bool gpuResident = typeof(T) == typeof(float)
+            && AiDotNetEngine.Current is DirectGpuTensorEngine;
+        var gpuEngine = gpuResident ? AiDotNetEngine.Current as DirectGpuTensorEngine : null;
+        using var gpuOp = gpuEngine?.EnterGpuOp();
+
+        T safeDenomFloor = NumOps.FromDouble(Math.Max(_options.Epsilon, 1e-30));
         double baseLrValue = NumOps.ToDouble(baseLr);
         foreach (var param in context.Parameters)
         {
+            if (param.Length == 0)
+                continue;
+
             // True sparse fast path: ‖p‖₂ via full-param read; ‖g‖₂² over touched values
             // (= dense ‖g‖₂² since untouched g = 0); scatter velocity + param updates.
             if (SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param))
             {
-                if (!_tapeVelocity.TryGetValue(param, out var velSp)) { velSp = new Tensor<T>(param._shape); _tapeVelocity[param] = velSp; }
+                var velSp = _tapeVelocity.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
                 if (SparseEmbeddingOptimizerHelpers.TryApplyLarsSparse(
                         param, velSp,
                         baseLrValue,
@@ -487,15 +497,28 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, param, Engine, out var grad))
                 continue;
 
-            if (!_tapeVelocity.TryGetValue(param, out var vel)) { vel = new Tensor<T>(param._shape); _tapeVelocity[param] = vel; }
+            var vel = _tapeVelocity.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
 
-            // LARS scaling: localLr = baseLr * trustCoeff * ||param|| / (||grad|| + weightDecay * ||param|| + eps)
-            T localLr = LarsLocalLearningRate(baseLr, TensorL2Norm(param), TensorL2Norm(grad),
-                weightDecay, trustCoeff, epsilon);
+            using var scope = TensorScope.Begin();
+
+            // LARS scaling: localLr = baseLr * trustCoeff * ||param|| / (||grad|| + weightDecay * ||param|| + eps),
+            // falling back to baseLr when either norm < eps. Computed 100% on-device.
+            var paramNorm = ComputeOnDeviceL2Norm(Engine, param);
+            var gradNorm = ComputeOnDeviceL2Norm(Engine, grad);
+            var denom = Engine.TensorAddScalar(
+                Engine.TensorAdd(gradNorm, Engine.TensorMultiplyScalar(paramNorm, weightDecay)),
+                epsilon);
+            var safeDenom = Engine.TensorMax(denom, safeDenomFloor);
+            var larsScale = Engine.TensorDivide(Engine.TensorMultiplyScalar(paramNorm, trustCoeff), safeDenom);
+            var ones = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(paramNorm, NumOps.Zero), NumOps.One);
+            var paramSmall = Engine.TensorLessThan(paramNorm, epsilon);
+            var gradSmall = Engine.TensorLessThan(gradNorm, epsilon);
+            var trustRatio = Engine.TensorWhere(paramSmall, ones, Engine.TensorWhere(gradSmall, ones, larsScale));
+            var localLr = Engine.TensorMultiplyScalar(trustRatio, baseLr);
 
             // grad_with_decay = grad + weightDecay * param
             var gradWithDecay = Engine.TensorAdd(grad, Engine.TensorMultiplyScalar(param, weightDecay));
-            var scaledGrad = Engine.TensorMultiplyScalar(gradWithDecay, localLr);
+            var scaledGrad = Engine.TensorMultiply(gradWithDecay, localLr);
 
             // velocity = momentum * velocity + scaledGrad
             var velNew = Engine.TensorAdd(Engine.TensorMultiplyScalar(vel, momentum), scaledGrad);

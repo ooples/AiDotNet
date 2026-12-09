@@ -184,7 +184,16 @@ internal static class RidgeClassifierCv<T>
         var engine = AiDotNetEngine.Current;
         int count = rows.Shape[0], width = rows.Shape[1];
         var shape = new[] { count, width };
-        var rowMax = engine.TensorBroadcastTo(engine.ReduceMax(rows, new[] { 1 }, true), shape);
+
+        // The largest value of each row is read back out of the row at an arg-max position, not taken from a
+        // reduction: an engine that reduces in a narrower type than T (a device computing in float32 on doubles)
+        // returns a maximum equal to none of the row's values, the equality below then matches nothing, and every
+        // row came out as the first class.
+        var anyLargest = engine.TensorArgMax(rows, 1);
+        var flatPositions = engine.TensorAdd(
+            engine.TensorMultiplyScalar(engine.TensorArange<int>(0, count), width), engine.Reshape(anyLargest, new[] { count }));
+        var largest = engine.TensorGather(engine.Reshape(rows, new[] { count * width }), flatPositions, 0);
+        var rowMax = engine.TensorBroadcastTo(engine.Reshape(largest, new[] { count, 1 }), shape);
         return engine.TensorArgMax(engine.TensorMultiply(engine.TensorEquals(rows, rowMax), DescendingWeights(width, count)), 1);
     }
 

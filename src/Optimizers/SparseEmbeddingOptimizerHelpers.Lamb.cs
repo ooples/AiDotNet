@@ -49,14 +49,14 @@ internal static partial class SparseEmbeddingOptimizerHelpers
         {
             ApplyLambSparseDouble(param, m, v, sparseList, embeddingDim,
                 lr, b1, b2, oneMinusB1, oneMinusB2, bc1, bc2, eps, weightDecay);
-            return true;
+            return MarkWritten(param, m, v);
         }
         if (typeof(T) == typeof(float))
         {
             ApplyLambSparseFloat(param, m, v, sparseList, embeddingDim,
                 (float)lr, (float)b1, (float)b2, (float)oneMinusB1, (float)oneMinusB2,
                 (float)bc1, (float)bc2, (float)eps, (float)weightDecay);
-            return true;
+            return MarkWritten(param, m, v);
         }
 
         // Generic NumOps fallback.
@@ -119,6 +119,17 @@ internal static partial class SparseEmbeddingOptimizerHelpers
             int p = positions[i];
             param[p] = ops.Subtract(param[p], ops.Multiply(effLr, updates[i]));
         }
+        return MarkWritten(param, m, v);
+    }
+
+    // The sparse step writes the parameter and both moments through their host memory, which does not advance the
+    // versions device copies are keyed on. Marking them makes the next dense step upload the new values instead of
+    // reading moments (or a parameter) left over from before this step.
+    private static bool MarkWritten<T>(Tensor<T> param, Tensor<T> m, Tensor<T> v)
+    {
+        param.MarkModified();
+        m.MarkModified();
+        v.MarkModified();
         return true;
     }
 

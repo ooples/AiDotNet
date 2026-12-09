@@ -310,7 +310,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         var modelMetadata = GetModelMetadata();
         modelMetadata.ModelData = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(modelData));
 
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(modelMetadata)));
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(modelMetadata)));
     }
 
     /// <inheritdoc/>
@@ -318,8 +318,8 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
-        modelData = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, modelData);
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         var jsonString = Encoding.UTF8.GetString(modelData);
         var modelMetadata = JsonConvert.DeserializeObject<ModelMetadata<T>>(jsonString);
 

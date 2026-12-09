@@ -130,7 +130,11 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
                 if (windows <= 0)
                     throw new ArgumentException(
                         $"Training series must contain at least WindowSize + ForecastHorizon ({w + horizon}) values; got {y.Length}.", nameof(y));
-                samples = Engine.TensorUnfold(Tensor<T>.FromVector(y), 0, w + horizon, 1);
+                // The predictor is trained on the series less its fitted trend
+                // (TimeSeriesRegressionOptions.Trend; None leaves the series as it is): it is scaled to the range
+                // it was trained on, and could not follow a series past that range.
+                var detrended = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
+                samples = Engine.TensorUnfold(Tensor<T>.FromVector(detrended), 0, w + horizon, 1);
             }
             else
             {
@@ -240,7 +244,7 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (TryForecastTimeIndex(input, _trainingSeries, _options.WindowSize, PredictSingle, out var forecasts))
+        if (TryForecastTimeIndex(input, _trainingSeries, _options.WindowSize, NextStep, out var forecasts))
             return forecasts;
         return TimeSeriesEngineOps<T>.PredictRows(input, PredictSingle);
     }
@@ -248,8 +252,17 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
     /// <summary>The predicted value after a window of WindowSize raw values.</summary>
     public override T PredictSingle(Vector<T> input)
     {
+        // A window on its own ends where training ended (or where it ends itself, when it is longer).
         if (input is null) throw new ArgumentNullException(nameof(input));
-        var prediction = UnscaleAll(ScaledForecast(Tensor<T>.FromVector(input, new[] { 1, input.Length })));
+        int end = Math.Max(_trainingSeries.Length, input.Length);
+        return WithTrend(new Vector<T>(new[] { NextStep(WithoutTrend(input, end)) }), end)[0];
+    }
+
+    // The predicted value after a window that is already in the predictor's own terms (the fitted trend and
+    // season taken out), in the same terms.
+    private T NextStep(Vector<T> window)
+    {
+        var prediction = UnscaleAll(ScaledForecast(Tensor<T>.FromVector(window, new[] { 1, window.Length })));
         return Engine.TensorSlice(prediction, new[] { 0, 0 }, new[] { 1, 1 }).ToVector()[0];
     }
 
@@ -265,17 +278,19 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
         if (steps <= 0) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
         int w = _options.WindowSize;
         // The last WindowSize values, extended to the left by repeating the first; each forecast then shifts in.
-        var window = TimeSeriesEngineOps<T>.Gather(history,
+        // The history ends where training ended, or runs past it when it is longer: the trend of its times comes
+        // out, and that of the forecast times goes back on at the end.
+        var window = TimeSeriesEngineOps<T>.Gather(WithoutTrend(history, EndOf(history.Length)),
             Enumerable.Range(history.Length - w, w).Select(t => Math.Max(0, t)));
         var forecasts = new List<T>(steps);
         for (int s = 0; s < steps; s++)
         {
-            var next = PredictSingle(window);
+            var next = NextStep(window);
             forecasts.Add(next);
             var shifted = new Vector<T>(new[] { next });
             window = w == 1 ? shifted : Vector<T>.Concatenate(window.GetSubVector(1, w - 1), shifted);
         }
-        return new Vector<T>(forecasts);
+        return WithTrend(new Vector<T>(forecasts), EndOf(history.Length));
     }
 
     /// <summary>
@@ -289,7 +304,10 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
         if (data.Length <= w)
             throw new ArgumentException($"Data length must be greater than WindowSize ({w}).", nameof(data));
         int count = data.Length - w;
-        var series = Tensor<T>.FromVector(data);
+
+        // The data ends where training ended, or runs past it when it is longer; the predictor sees it less the
+        // fitted trend, and the observation it is compared with is taken the same way.
+        var series = Tensor<T>.FromVector(WithoutTrend(data, EndOf(data.Length)));
         var windows = Engine.TensorSlice(Engine.TensorUnfold(series, 0, w, 1), new[] { 0, 0 }, new[] { count, w });
         var predicted = Engine.TensorSlice(ScaledForecast(windows), new[] { 0, 0 }, new[] { count, 1 });
         var actual = ScaleAll(Engine.Reshape(Engine.TensorSlice(series, new[] { w }, new[] { count }), new[] { count, 1 }));

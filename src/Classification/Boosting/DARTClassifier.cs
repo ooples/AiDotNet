@@ -140,6 +140,13 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
         _treeWeights.Clear();
         Estimators.Clear();
 
+        if (NumClasses > 2)
+        {
+            TrainMultiClass(x, y);
+            CalculateFeatureImportances(x.Columns);
+            return;
+        }
+
         var engine = Engine;
 
         // Convert to binary labels (for binary classification)
@@ -230,11 +237,199 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
         CalculateFeatureImportances(x.Columns);
     }
 
+    // More than two classes, as XGBoost's DART booster fits them: every round adds one tree per class, each fitted
+    // to that class's softmax gradient (its indicator minus its probability), and dropout removes whole rounds. The
+    // trees are stored round by round, class by class, so tree t belongs to class t % NumClasses; the margins start
+    // at zero for every class.
+    private void TrainMultiClass(Matrix<T> x, Vector<T> y)
+    {
+        var labels = ClassLabels ?? throw new InvalidOperationException("Class labels have not been initialized.");
+        int n = x.Rows;
+        int classes = NumClasses;
+        _initPrediction = NumOps.Zero;
+        double learningRate = _options.LearningRate;
+
+        // indicator[i * classes + c] is 1 where row i belongs to class c.
+        double[] indicator = Engine.TensorEquals(
+            Engine.TensorBroadcastTo(y.AsTensor().Reshape(n, 1), new[] { n, classes }),
+            Engine.TensorBroadcastTo(labels.AsTensor().Reshape(1, classes), new[] { n, classes }))
+            .Contiguous().Cast<double>().ToArray();
+
+        var margins = new double[n * classes];
+        var roundWeights = new List<double>();
+        double bestLoss = double.MaxValue;
+        int roundsWithoutImprovement = 0;
+        for (int iter = 0; iter < _options.NumberOfIterations; iter++)
+        {
+            // Rounds to drop, and what they contribute to the margins at their current weights.
+            var dropped = new List<int>();
+            int rounds = roundWeights.Count;
+            if (rounds > 0)
+            {
+                int numToDrop = Math.Min(SelectNumDropout(rounds), rounds);
+                var candidates = Enumerable.Range(0, rounds).ToList();
+                for (int d = 0; d < numToDrop; d++)
+                {
+                    int pick = _random.Next(candidates.Count);
+                    dropped.Add(candidates[pick]);
+                    candidates.RemoveAt(pick);
+                }
+            }
+
+            var droppedOutputs = new Dictionary<int, double[]>();
+            var kept = (double[])margins.Clone();
+            foreach (int round in dropped)
+            {
+                double[] outputs = RoundOutputs(round, x);
+                droppedOutputs[round] = outputs;
+                double scale = roundWeights[round] * learningRate;
+                for (int i = 0; i < kept.Length; i++) kept[i] -= scale * outputs[i];
+            }
+
+            // One tree per class on the softmax gradient of the kept margins.
+            double[] probabilities = SoftmaxRows(kept, n, classes);
+            var newOutputs = new double[n * classes];
+            for (int c = 0; c < classes; c++)
+            {
+                var residual = new double[n];
+                for (int i = 0; i < n; i++) residual[i] = indicator[i * classes + c] - probabilities[i * classes + c];
+                var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
+                {
+                    MaxDepth = _options.MaxDepth,
+                    MinSamplesSplit = _options.MinSamplesSplit,
+                    MaxFeatures = _options.MaxFeatures,
+                    SplitCriterion = _options.SplitCriterion,
+                    Seed = _random.Next()
+                });
+                tree.Train(x, ToVector(residual));
+                _trees.Add(tree);
+                double[] fitted = ToDoubles(tree.Predict(x));
+                for (int i = 0; i < n; i++) newOutputs[i * classes + c] = fitted[i];
+            }
+
+            // DART normalization: the new round gets 1 / (k + 1), each dropped round is scaled by k / (k + 1).
+            int k = dropped.Count;
+            double newWeight = 1.0 / (k + 1);
+            foreach (int round in dropped) roundWeights[round] *= (double)k / (k + 1);
+            roundWeights.Add(newWeight);
+
+            margins = kept;
+            for (int i = 0; i < margins.Length; i++) margins[i] += newWeight * learningRate * newOutputs[i];
+            foreach (int round in dropped)
+            {
+                double scale = roundWeights[round] * learningRate;
+                double[] outputs = droppedOutputs[round];
+                for (int i = 0; i < margins.Length; i++) margins[i] += scale * outputs[i];
+            }
+
+            if (_options.EarlyStoppingRounds.HasValue)
+            {
+                double[] fit = SoftmaxRows(margins, n, classes);
+                double loss = 0.0;
+                for (int i = 0; i < fit.Length; i++)
+                {
+                    if (indicator[i] > 0.5) loss -= Math.Log(Math.Max(fit[i], 1e-15));
+                }
+
+                loss /= Math.Max(1, n);
+                if (loss < bestLoss)
+                {
+                    bestLoss = loss;
+                    roundsWithoutImprovement = 0;
+                }
+                else if (++roundsWithoutImprovement >= _options.EarlyStoppingRounds.Value)
+                {
+                    break;
+                }
+            }
+        }
+
+        // One weight per tree, as the binary fit keeps them: every tree of a round carries the round's weight.
+        var perTree = new double[roundWeights.Count * classes];
+        for (int t = 0; t < perTree.Length; t++) perTree[t] = roundWeights[t / classes];
+        _treeWeights.Clear();
+        _treeWeights.AddRange(ToVector(perTree).ToArray());
+    }
+
+    // What the trees of one round output for every row, laid out [row * classes + class].
+    private double[] RoundOutputs(int round, Matrix<T> x)
+    {
+        int n = x.Rows;
+        int classes = NumClasses;
+        var outputs = new double[n * classes];
+        for (int c = 0; c < classes; c++)
+        {
+            double[] fitted = ToDoubles(_trees[round * classes + c].Predict(x));
+            for (int i = 0; i < n; i++) outputs[i * classes + c] = fitted[i];
+        }
+
+        return outputs;
+    }
+
+    // The margin of every class for every row: the weighted sum of that class's trees.
+    private double[] MultiClassMargins(Matrix<T> input)
+    {
+        int n = input.Rows;
+        int classes = NumClasses;
+        double learningRate = _options.LearningRate;
+        double[] weights = ToDoubles(Vector<T>.FromList(_treeWeights));
+        var margins = new double[n * classes];
+        for (int t = 0; t < _trees.Count && t < weights.Length; t++)
+        {
+            int c = t % classes;
+            double scale = weights[t] * learningRate;
+            double[] fitted = ToDoubles(_trees[t].Predict(input));
+            for (int i = 0; i < n; i++) margins[i * classes + c] += scale * fitted[i];
+        }
+
+        return margins;
+    }
+
+    private static double[] SoftmaxRows(double[] margins, int rows, int classes)
+    {
+        var probabilities = new double[margins.Length];
+        for (int i = 0; i < rows; i++)
+        {
+            double largest = double.NegativeInfinity;
+            for (int c = 0; c < classes; c++) largest = Math.Max(largest, margins[i * classes + c]);
+            double total = 0.0;
+            for (int c = 0; c < classes; c++)
+            {
+                double e = Math.Exp(margins[i * classes + c] - largest);
+                probabilities[i * classes + c] = e;
+                total += e;
+            }
+
+            for (int c = 0; c < classes; c++) probabilities[i * classes + c] /= total;
+        }
+
+        return probabilities;
+    }
+
+    private static double[] ToDoubles(Vector<T> values) =>
+        values.Length == 0 ? Array.Empty<double>() : values.AsTensor().Contiguous().Cast<double>().ToArray();
+
+    private static Vector<T> ToVector(double[] values) =>
+        values.Length == 0 ? new Vector<T>(0) : new Vector<double>(values).AsTensor().Cast<T>().ToVector();
+
     /// <summary>
     /// Predicts class labels for input samples.
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
+        if (NumClasses > 2)
+        {
+            var labels = ClassLabels ?? throw new InvalidOperationException("Model has not been trained.");
+            if (input.Rows == 0)
+            {
+                return new Vector<T>(0);
+            }
+
+            // The class with the largest probability; the first one on a tie.
+            var winners = ArgMaxRows(PredictProbabilities(input));
+            return Engine.TensorGather(labels.AsTensor(), winners.Reshape(winners.Length), 0).AsVector();
+        }
+
         // Binary classification: P(positive) >= 0.5 selects the last label, otherwise the first.
         return PredictBinaryLabels(PredictProbabilities(input));
     }
@@ -244,10 +439,16 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
     /// </summary>
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
-        if (NumClasses != 2)
+        if (NumClasses > 2)
         {
-            throw new NotSupportedException(
-                $"DART classifier currently supports binary classification only (NumClasses={NumClasses}).");
+            int rows = input.Rows;
+            if (rows == 0)
+            {
+                return new Matrix<T>(0, NumClasses);
+            }
+
+            double[] probabilities = SoftmaxRows(MultiClassMargins(input), rows, NumClasses);
+            return new Vector<double>(probabilities).AsTensor().Cast<T>().Reshape(rows, NumClasses).ToMatrix();
         }
 
         int n = input.Rows;

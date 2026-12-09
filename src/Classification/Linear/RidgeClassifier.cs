@@ -19,13 +19,12 @@ namespace AiDotNet.Classification.Linear;
 /// Ridge Classifier treats classification as a regression problem:
 ///
 /// How it works:
-/// 1. Convert class labels to numbers (-1 and +1 for binary)
+/// 1. Convert class labels to numbers (-1 and +1 for two classes; with more, one -1/+1 column per class)
 /// 2. Fit a ridge regression to these numbers
-/// 3. For prediction, output whichever class the regression is closest to
+/// 3. For prediction, output whichever class the regression scores highest
 ///
-/// With more than two classes it fits one ridge regression per class (that class is +1,
-/// every other class is -1) and predicts the class whose regression scores highest, the
-/// same one-vs-all scheme scikit-learn's RidgeClassifier uses.
+/// Any number of classes works: with more than two, each class gets its own set of weights ("one versus
+/// all"), all solved together, which is what scikit-learn's RidgeClassifier does.
 ///
 /// Why use Ridge Classifier:
 /// - Very fast training (closed-form solution)
@@ -70,32 +69,6 @@ namespace AiDotNet.Classification.Linear;
 public partial class RidgeClassifier<T> : LinearClassifierBase<T>
 {
     /// <summary>
-    /// One row of weights per class when there are more than two classes; null for binary models,
-    /// which keep their single weight vector in <see cref="LinearClassifierBase{T}.Weights"/>.
-    /// </summary>
-    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private Matrix<T>? _classWeights;
-
-    /// <summary>
-    /// One intercept per class when there are more than two classes; null for binary models.
-    /// </summary>
-    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private Vector<T>? _classIntercepts;
-
-    private bool IsMultiClass => NumClasses > 2;
-
-    /// <inheritdoc />
-    /// <remarks>Binary models pack the weight vector followed by the intercept, exactly as
-    /// <see cref="LinearClassifierBase{T}"/> does. Multi-class models pack the per-class weight rows
-    /// (class-major) followed by the per-class intercepts.</remarks>
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(new VariableLengthParameterSource<T>(
-            () => PackParameters().Length,
-            PackParameters,
-            UnpackParameters));
-    }
-    /// <summary>
     /// Initializes a new instance of the RidgeClassifier class.
     /// </summary>
     /// <param name="options">Configuration options for the classifier.</param>
@@ -123,17 +96,17 @@ public partial class RidgeClassifier<T> : LinearClassifierBase<T>
 
         if (NumClasses < 2)
         {
-            throw new ArgumentException("RidgeClassifier needs at least two classes in y.", nameof(y));
-        }
-
-        if (NumClasses > 2)
-        {
-            TrainMultiClass(x, y);
-            return;
+            throw new ArgumentException(
+                $"RidgeClassifier needs at least two classes to separate; the labels hold {NumClasses}.", nameof(y));
         }
 
         _classWeights = null;
         _classIntercepts = null;
+        if (NumClasses > 2)
+        {
+            TrainOneVsAll(x, y);
+            return;
+        }
 
         // Convert labels to +1/-1 for binary classification
         var yRegression = SignedBinaryTargets(y);
@@ -186,234 +159,45 @@ public partial class RidgeClassifier<T> : LinearClassifierBase<T>
     }
 
     /// <summary>
-    /// Fits one ridge regression per class on +1/-1 one-vs-all targets, sharing the regularized Gram
-    /// matrix across classes (scikit-learn's multi-target ridge).
+    /// Fits more than two classes as scikit-learn's RidgeClassifier does: each class becomes a +1/-1 target and all
+    /// of them are solved against the same regularized system, W = (X'X + alpha I)^-1 X'Y, factored once.
     /// </summary>
-    private void TrainMultiClass(Matrix<T> x, Vector<T> y)
+    private void TrainOneVsAll(Matrix<T> x, Vector<T> y)
     {
-        var classLabels = ClassLabels ?? throw new InvalidOperationException("Class labels were not extracted.");
         var engine = Engine;
-        int n = x.Rows, k = NumClasses;
-        var shape = new[] { n, k };
+        int classes = NumClasses;
 
-        var targets = OneVsAllTargets(y, classLabels);
+        // +1 where a row belongs to the class, -1 elsewhere: [rows, classes].
+        var targets = engine.TensorSubtractScalar(engine.TensorMultiplyScalar(ClassMembership(y), NumOps.FromDouble(2)), NumOps.One);
 
-        var xCentered = x;
-        Vector<T>? xMean = null;
+        var xTensor = Tensor<T>.FromMatrix(x);
+        Tensor<T>? xMean = null;
         Tensor<T>? yMean = null;
         if (Options.FitIntercept)
         {
-            xMean = ComputeMean(x);
-            xCentered = CenterMatrix(x, xMean);
+            xMean = engine.ReduceMean(xTensor, new[] { 0 }, true);
             yMean = engine.ReduceMean(targets, new[] { 0 }, true);
-            targets = engine.TensorSubtract(targets, engine.TensorBroadcastTo(yMean, shape));
+            xTensor = engine.TensorSubtract(xTensor, xMean);
+            targets = engine.TensorSubtract(targets, yMean);
         }
 
-        // W = (X'X + alpha*I)^(-1) X'Y, one column of X'Y per class.
-        T alpha = NumOps.FromDouble(Options.Alpha);
-        var xTensor = Tensor<T>.FromMatrix(xCentered);
         var xTranspose = xTensor.Transpose([1, 0]);
-        var xtx = engine.TensorAdd(engine.TensorMatMul(xTranspose, xTensor),
-            engine.TensorMultiplyScalar(engine.TensorEye<T>(NumFeatures), alpha)).ToMatrix();
-        var xty = engine.TensorMatMul(xTranspose, targets).ToMatrix();
+        var gram = engine.TensorAdd(engine.TensorMatMul(xTranspose, xTensor),
+            engine.TensorMultiplyScalar(engine.TensorEye<T>(NumFeatures), NumOps.FromDouble(Options.Alpha))).ToMatrix();
 
-        var weights = new Matrix<T>(k, NumFeatures);
-        for (int c = 0; c < k; c++)
-        {
-            weights.SetRow(c, SolveLinearSystem(xtx, xty.GetColumn(c)));
-        }
+        // [features, classes] = (X'X + alpha I)^-1 X'Y
+        var solution = engine.TensorMatMul(Tensor<T>.FromMatrix(InvertMatrix(gram)), engine.TensorMatMul(xTranspose, targets));
+        var weights = solution.Transpose([1, 0]);
+        _classWeights = weights.ToMatrix();
 
-        // intercept_c = mean(Y[:, c]) - w_c . mean(X)
+        // intercept_c = mean(y_c) - w_c . mean(x)
         _classIntercepts = xMean is not null && yMean is not null
-            ? engine.Subtract(engine.Reshape(yMean, new[] { k }).ToVector(), engine.MatrixVectorMultiply(weights, xMean))
-            : new Vector<T>(k);
-        _classWeights = weights;
+            ? engine.TensorSubtract(yMean.Reshape(classes), engine.TensorMatMul(weights, xMean.Reshape(NumFeatures, 1)).Reshape(classes)).ToVector()
+            : new Vector<T>(classes);
+
+        // The single weight vector belongs to the binary fit.
         Weights = null;
         Intercept = NumOps.Zero;
-    }
-
-    /// <inheritdoc/>
-    /// <remarks>With more than two classes, predicts the class whose one-vs-all regression scores
-    /// highest; ties go to the first such class, as in scikit-learn.</remarks>
-    public override Vector<T> Predict(Matrix<T> input)
-    {
-        if (!IsMultiClass)
-        {
-            return base.Predict(input);
-        }
-
-        if (ClassLabels is null || _classWeights is null || _classIntercepts is null)
-        {
-            throw new InvalidOperationException("Model has not been trained.");
-        }
-
-        if (input.Rows == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        var scores = MultiClassScores(input);
-        return Engine.TensorTake(ClassLabels.AsTensor(),
-            AiDotNet.Classification.TimeSeries.RidgeClassifierCv<T>.FirstArgMaxPerRow(scores)).ToVector();
-    }
-
-    /// <summary>Y[i, c] = +1 when sample i belongs to class c, -1 otherwise (rows: samples, columns: classes).</summary>
-    private Tensor<T> OneVsAllTargets(Vector<T> y, Vector<T> classLabels)
-    {
-        var engine = Engine;
-        var shape = new[] { y.Length, classLabels.Length };
-        var matches = engine.TensorEquals(
-            engine.TensorBroadcastTo(engine.Reshape(y.AsTensor(), new[] { y.Length, 1 }), shape),
-            engine.TensorBroadcastTo(engine.Reshape(classLabels.AsTensor(), new[] { 1, classLabels.Length }), shape));
-        return engine.TensorSubtractScalar(engine.TensorMultiplyScalar(matches, NumOps.FromDouble(2)), NumOps.One);
-    }
-
-    /// <inheritdoc/>
-    /// <remarks>With more than two classes: the gradient of the mean squared error of every class's one-vs-all
-    /// score against its +1/-1 target (the binary path's loss, per class), in <see cref="GetParameters"/> order -
-    /// the class weights row by row, then the intercepts when <c>FitIntercept</c> is set.</remarks>
-    public override Vector<T> ComputeGradients(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
-    {
-        if (!IsMultiClass)
-        {
-            return base.ComputeGradients(input, target, lossFunction);
-        }
-
-        int parameterCount = NumClasses * (NumFeatures + (Options.FitIntercept ? 1 : 0));
-        if (ClassLabels is null || _classWeights is null || _classIntercepts is null || input.Rows == 0)
-        {
-            return new Vector<T>(parameterCount);
-        }
-
-        if (target.Length != input.Rows)
-        {
-            throw new ArgumentException($"Expected {input.Rows} targets, got {target.Length}.", nameof(target));
-        }
-
-        var engine = Engine;
-        // errors[i, c] = score(i, c) - target(i, c); gradient = errors' X / n per class, mean(errors) per intercept.
-        var errors = engine.TensorSubtract(MultiClassScores(input), OneVsAllTargets(target, ClassLabels));
-        T invN = NumOps.FromDouble(1.0 / input.Rows);
-        var weightGradients = engine.TensorMultiplyScalar(
-            engine.TensorMatMul(engine.TensorTranspose(errors), Tensor<T>.FromMatrix(input)), invN);
-        var flat = engine.Reshape(weightGradients, new[] { NumClasses * NumFeatures }).ToVector();
-        return Options.FitIntercept
-            ? Vector<T>.Concatenate(flat, engine.ReduceMean(errors, new[] { 0 }, false).ToVector())
-            : flat;
-    }
-
-    /// <inheritdoc/>
-    /// <remarks>With more than two classes, <paramref name="gradients"/> is in <see cref="GetParameters"/> order (as
-    /// <see cref="ComputeGradients"/> returns it) and updates every class's weights and intercept.</remarks>
-    public override void ApplyGradients(Vector<T> gradients, T learningRate)
-    {
-        if (!IsMultiClass)
-        {
-            base.ApplyGradients(gradients, learningRate);
-            return;
-        }
-
-        if (_classWeights is null || _classIntercepts is null)
-        {
-            return;
-        }
-
-        var parameters = PackParameters();
-        if (gradients.Length != parameters.Length)
-        {
-            throw new ArgumentException($"Expected {parameters.Length} gradients, got {gradients.Length}.", nameof(gradients));
-        }
-
-        UnpackParameters(Engine.Subtract(parameters, Engine.Multiply(gradients, learningRate)));
-    }
-
-    /// <summary>
-    /// The decision score of every class for every sample (rows: samples, columns: classes).
-    /// </summary>
-    private Tensor<T> MultiClassScores(Matrix<T> input)
-    {
-        var weights = _classWeights ?? throw new InvalidOperationException("Model has not been trained.");
-        var intercepts = _classIntercepts ?? throw new InvalidOperationException("Model has not been trained.");
-        if (input.Columns != NumFeatures)
-        {
-            throw new ArgumentException($"Expected {NumFeatures} features per row, got {input.Columns}.", nameof(input));
-        }
-
-        var engine = Engine;
-        int n = input.Rows, k = weights.Rows;
-        var products = engine.TensorMatMul(Tensor<T>.FromMatrix(input), engine.TensorTranspose(Tensor<T>.FromMatrix(weights)));
-        return engine.TensorAdd(products,
-            engine.TensorBroadcastTo(engine.Reshape(intercepts.AsTensor(), new[] { 1, k }), new[] { n, k }));
-    }
-
-    private Vector<T> PackParameters()
-    {
-        if (IsMultiClass)
-        {
-            if (_classWeights is null || _classIntercepts is null)
-            {
-                return new Vector<T>(0);
-            }
-
-            var flat = Tensor<T>.FromMatrix(_classWeights).Reshape(_classWeights.Rows * _classWeights.Columns).ToVector();
-            return Options.FitIntercept ? Vector<T>.Concatenate(flat, _classIntercepts.Clone()) : flat;
-        }
-
-        if (Weights is null)
-        {
-            return new Vector<T>(0);
-        }
-
-        var weights = FitToLength(Weights, NumFeatures);
-        return Options.FitIntercept
-            ? Vector<T>.Concatenate(weights, Vector<T>.FromArray(new[] { Intercept }))
-            : weights.Clone();
-    }
-
-    private void UnpackParameters(Vector<T> parameters)
-    {
-        int extra = Options.FitIntercept ? 1 : 0;
-        if (IsMultiClass)
-        {
-            int k = NumClasses;
-            if (NumFeatures == 0 && parameters.Length > 0 && parameters.Length % k == 0)
-            {
-                NumFeatures = parameters.Length / k - extra;
-            }
-
-            int expected = k * (NumFeatures + extra);
-            if (parameters.Length != expected)
-            {
-                throw new ArgumentException($"Expected {expected} parameters, got {parameters.Length}");
-            }
-
-            int weightCount = k * NumFeatures;
-            _classWeights = weightCount == 0
-                ? new Matrix<T>(k, NumFeatures)
-                : parameters.GetSubVector(0, weightCount).AsTensor().Reshape(k, NumFeatures).ToMatrix();
-            _classIntercepts = Options.FitIntercept ? parameters.GetSubVector(weightCount, k).Clone() : new Vector<T>(k);
-            Weights = null;
-            Intercept = NumOps.Zero;
-            return;
-        }
-
-        // Binary: the same layout and checks as LinearClassifierBase.
-        if (NumFeatures == 0 && parameters.Length > 0)
-        {
-            NumFeatures = parameters.Length - extra;
-        }
-
-        int expectedLength = NumFeatures + extra;
-        if (parameters.Length != expectedLength)
-        {
-            throw new ArgumentException($"Expected {expectedLength} parameters, got {parameters.Length}");
-        }
-
-        Weights = NumFeatures == 0 ? new Vector<T>(0) : parameters.GetSubVector(0, NumFeatures).Clone();
-        if (Options.FitIntercept)
-        {
-            Intercept = parameters[NumFeatures];
-        }
     }
 
     /// <summary>

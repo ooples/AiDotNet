@@ -168,6 +168,13 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
 
         // Store training data
         _xTrain = x.Clone();
+        FitGamma(x);
+
+        if (NumClasses > 2)
+        {
+            TrainMultiClass(y);
+            return;
+        }
 
         // Convert labels to +1/-1
         _yTrain = SignedTargets(y);
@@ -179,6 +186,54 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
     /// <summary>
     /// Nu-SMO training algorithm.
     /// </summary>
+    // More than two classes: one nu-machine per pair of classes (or per class against the rest, when the options
+    // ask for it). The multipliers of every machine are the fitted parameters, the intercepts one per machine.
+    private void TrainMultiClass(Vector<T> y)
+    {
+        if (_xTrain is null)
+        {
+            throw new InvalidOperationException("Training data has not been initialized.");
+        }
+
+        var train = _xTrain;
+        _fitOneVsRest = Options.OneVsRest;
+        _yTrain = y.Clone();
+        var (alphas, intercepts) = FitMachines(y, (machineRows, targets) =>
+        {
+            int size = machineRows.Length;
+            T upperBound = NumOps.Divide(NumOps.One, NumOps.FromDouble(size));
+            var solver = new AiDotNet.Solvers.QuadraticProgramming.SequentialMinimalOptimizationSolver<T>(
+                new SequentialMinimalOptimizationOptions
+                {
+                    MaxIterations = Options.MaxIterations < 0
+                        ? 1000000
+                        : (int)Math.Min(int.MaxValue, (long)Options.MaxIterations * size),
+                    Tolerance = Options.Tolerance,
+                    RestrictPairsToSameLabel = true,
+                });
+            var (solved, bias, _) = solver.Solve(
+                (a, b) => ComputeKernel(GetRow(train, machineRows[a]), GetRow(train, machineRows[b])),
+                targets, new Vector<T>(size), FilledVector(size, upperBound), BuildFeasibleNuStart(targets, upperBound));
+            return (solved, bias);
+        });
+
+        _alphas = alphas;
+        _intercept = intercepts;
+        _rho = NumOps.Zero;
+        SetMachineSupportVectors(_xTrain, _yTrain, alphas, 1e-10);
+    }
+
+    // One score per class for a fit on more than two classes, row-major [rows, classes].
+    private double[] MultiClassScores(Matrix<T> input)
+    {
+        if (_xTrain is null || _yTrain is null || _alphas is null || _intercept is null)
+        {
+            throw new InvalidOperationException("Model has not been trained.");
+        }
+
+        return ClassScores(KernelMachineDecisions(input, _xTrain, _yTrain, _alphas, _intercept), input.Rows);
+    }
+
     private void TrainNuSMO()
     {
         if (_xTrain is null || _yTrain is null)
@@ -207,7 +262,7 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
         T upperBound = NumOps.Divide(NumOps.One, NumOps.FromDouble(n));
         var upperBounds = FilledVector(n, upperBound);
 
-        var initialAlphas = BuildFeasibleNuStart(n, upperBound);
+        var initialAlphas = BuildFeasibleNuStart(_yTrain, upperBound);
 
         var solver = new AiDotNet.Solvers.QuadraticProgramming.SequentialMinimalOptimizationSolver<T>(
             new SequentialMinimalOptimizationOptions
@@ -245,15 +300,10 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
     /// at the per-multiplier bound, so that sum(alpha) = nu and yᵀalpha = 0 both hold before the
     /// first step. Any leftover mass from the cap is redistributed to members still below it.
     /// </remarks>
-    private Vector<T> BuildFeasibleNuStart(int n, T upperBound)
+    private Vector<T> BuildFeasibleNuStart(Vector<T> targets, T upperBound)
     {
-        if (_yTrain is null)
-        {
-            throw new InvalidOperationException("_yTrain is null where it is required.");
-        }
-
-        // Labels are exactly +1 / -1 (see SignedTargets).
-        int positiveCount = IndicesAbove(_yTrain, NumOps.Zero).Length;
+        int n = targets.Length;
+        int positiveCount = IndicesAbove(targets, NumOps.Zero).Length;
         int negativeCount = n - positiveCount;
 
         double maximumFeasibleNu = 2.0 * Math.Min(positiveCount, negativeCount) / n;
@@ -275,7 +325,7 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
         double half = _nu / 2.0;
         T positiveShare = positiveCount == 0 ? NumOps.Zero : Min(upperBound, NumOps.FromDouble(half / positiveCount));
         T negativeShare = negativeCount == 0 ? NumOps.Zero : Min(upperBound, NumOps.FromDouble(half / negativeCount));
-        var isPositive = Engine.TensorGreaterThan(_yTrain.AsTensor(), NumOps.Zero);
+        var isPositive = Engine.TensorGreaterThan(targets.AsTensor(), NumOps.Zero);
         return Engine.TensorWhere(isPositive,
             FilledVector(n, positiveShare).AsTensor(),
             FilledVector(n, negativeShare).AsTensor()).ToVector();
@@ -322,6 +372,13 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
     /// <inheritdoc/>
     public override Matrix<T> DecisionFunction(Matrix<T> input)
     {
+        if (NumClasses > 2)
+        {
+            return input.Rows == 0
+                ? new Matrix<T>(0, NumClasses)
+                : ToMatrix(MultiClassScores(input), input.Rows, NumClasses);
+        }
+
         if (input.Rows == 0)
         {
             return new Matrix<T>(0, 1);
@@ -344,6 +401,11 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
             return new Vector<T>(0);
         }
 
+        if (NumClasses > 2)
+        {
+            return LabelsOfLargest(decisions);
+        }
+
         // Non-negative decision -> positive class, otherwise the first class
         var isPositive = AtLeast(decisions.GetColumn(0), NumOps.Zero);
         var positive = FilledVector(input.Rows, ClassLabels[ClassLabels.Length - 1]).AsTensor();
@@ -354,6 +416,13 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
     /// <inheritdoc/>
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
+        if (NumClasses > 2)
+        {
+            return input.Rows == 0
+                ? new Matrix<T>(0, NumClasses)
+                : ToMatrix(SoftmaxRows(MultiClassScores(input), input.Rows, NumClasses), input.Rows, NumClasses);
+        }
+
         var decisions = DecisionFunction(input);
         if (input.Rows == 0 || NumClasses == 0)
         {

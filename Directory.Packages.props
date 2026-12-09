@@ -426,7 +426,7 @@ Bumped 0.135.0 to 0.136.0 for AiDotNet.Tensors #1146: 0.135.0's stride-1 conv in
          (MinLSTMLayer's input-gate gradient: 1E+18..6E+36 on POCL in opencl-foundations). Evolution stays at 0.9.0,
          the version 0.155.0 depends on. -->
     <PackageVersion Include="AiDotNet.Native.OneDNN" Version="0.148.0" />
-    <PackageVersion Include="AiDotNet.Tensors" Version="0.155.0" />
+    <PackageVersion Include="AiDotNet.Tensors" Version="0.156.0" />
     <PackageVersion Include="AiDotNet.Evolution" Version="0.9.0" />
     <PackageVersion Include="AiDotNet.Native.CLBlast" Version="0.148.0" />
     <!-- Microsoft / .NET -->

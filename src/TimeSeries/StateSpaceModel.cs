@@ -139,6 +139,10 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     [Buffer]
     private List<Vector<T>> _smoothedStates;
 
+    // Whether the states describe the series less its fitted baseline (a single observed series) or the
+    // observations as given (several).
+    private bool _aroundBaseline;
+
     /// <summary>
     /// Initializes a new instance of the StateSpaceModel class with the specified options.
     /// </summary>
@@ -355,43 +359,115 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        // Each prediction is the first observation component H[0, :] · state of the state at that step.
-        var states = new List<Vector<T>>(input.Rows);
+        if (input is null)
+        {
+            throw new ArgumentNullException(nameof(input));
+        }
 
+        if (input.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        // Each row asks about a time: its own time index when training was given one, otherwise its row number.
+        // A time inside training takes the smoothed state of that time; a time past the end takes the last
+        // smoothed state carried forward that many steps. The prediction is the first observation component
+        // H[0, :] . state, plus the fitted baseline at that time when the states were fitted around one.
+        int[] positions = TimePositions(input);
+        int furthest = positions.Max();
+        var trajectory = new List<Vector<T>>(furthest + 1);
         if (_smoothedStates != null && _smoothedStates.Count > 0)
         {
-            // Use smoothed states for in-sample predictions
-            int inSampleCount = Math.Min(input.Rows, _smoothedStates.Count);
-            states.AddRange(_smoothedStates.Take(inSampleCount));
-
-            // O(N) out-of-sample: propagate rolling state forward from last smoothed state
-            if (input.Rows > _smoothedStates.Count)
+            trajectory.AddRange(_smoothedStates.Take(furthest + 1));
+            Vector<T> state = _smoothedStates[_smoothedStates.Count - 1];
+            for (int t = _smoothedStates.Count; t <= furthest; t++)
             {
-                Vector<T> state = _smoothedStates[_smoothedStates.Count - 1];
-                for (int t = _smoothedStates.Count; t < input.Rows; t++)
-                {
-                    state = _transitionMatrix.Multiply(state);
-                    states.Add(state);
-                }
+                state = _transitionMatrix.Multiply(state);
+                trajectory.Add(state);
             }
         }
         else
         {
             // Fallback: propagate from initial state
             Vector<T> currentState = _initialState;
-            for (int t = 0; t < input.Rows; t++)
+            for (int t = 0; t <= furthest; t++)
             {
                 currentState = _transitionMatrix.Multiply(currentState);
-                states.Add(currentState);
+                trajectory.Add(currentState);
             }
         }
 
-        if (states.Count == 0)
+        var states = new List<Vector<T>>(positions.Length);
+        foreach (int position in positions) states.Add(trajectory[position]);
+        return Observe(states, positions);
+    }
+
+    /// <summary>
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
+    /// start where the training series started.
+    /// </summary>
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <returns>The state the Kalman filter reaches at the end of the history, carried forward and observed.</returns>
+    /// <exception cref="NotSupportedException">The model observes several series; a single history is not one of its observations.</exception>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        if (!IsTrained)
         {
-            return new Vector<T>(0);
+            throw new InvalidOperationException("The model must be trained before forecasting.");
         }
 
-        return Engine.MatrixVectorMultiply(Matrix<T>.FromRowVectors(states), _observationMatrix.GetRow(0));
+        if (history is null)
+        {
+            throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        }
+
+        if (steps <= 0)
+        {
+            throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        }
+
+        if (_observationSize != 1)
+        {
+            throw new NotSupportedException(
+                $"The model observes {_observationSize} series at each time; a single history is not an observation of it. " +
+                "Use Predict with the times to forecast.");
+        }
+
+        int horizon = ArimaEstimation.EnsureHorizon(steps);
+        double[] deviations = WithoutBaseline(ArimaEstimation.ToDoubles(history));
+        Vector<T> state = _initialState;
+        if (deviations.Length > 0)
+        {
+            var (filtered, _, _, _) = KalmanFilter(Matrix<T>.FromVector(ArimaEstimation.ToVector<T>(deviations)));
+            state = filtered[filtered.Count - 1];
+        }
+
+        var states = new List<Vector<T>>(horizon);
+        var positions = new int[horizon];
+        for (int h = 0; h < horizon; h++)
+        {
+            state = _transitionMatrix.Multiply(state);
+            states.Add(state);
+            positions[h] = history.Length + h;
+        }
+
+        return Observe(states, positions);
+    }
+
+    // The first observation component of each state, plus the fitted baseline at the state's time when the states
+    // were fitted around one.
+    private Vector<T> Observe(List<Vector<T>> states, int[] positions)
+    {
+        var observed = Engine.MatrixVectorMultiply(Matrix<T>.FromRowVectors(states), _observationMatrix.GetRow(0));
+        if (!_aroundBaseline)
+        {
+            return observed;
+        }
+
+        var baseline = new double[positions.Length];
+        for (int i = 0; i < baseline.Length; i++) baseline[i] = DeterministicBaselineAt(positions[i]);
+        return (Vector<T>)Engine.Add(observed, ArimaEstimation.ToVector<T>(baseline));
     }
 
     /// <summary>
@@ -426,6 +502,29 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         };
 
         return metrics;
+    }
+
+    // The Gaussian log-likelihood of the observations given the filter's one-step predictions, or NaN when an
+    // innovation covariance is not positive definite.
+    private double LogLikelihood(Matrix<T> observations, List<Vector<T>> predictedStates, List<Matrix<T>> predictedCovariances)
+    {
+        Matrix<T> transposed = _observationMatrix.Transpose();
+        double total = 0.0;
+        for (int t = 0; t < observations.Rows; t++)
+        {
+            Vector<T> innovation = observations.GetRow(t).Subtract(_observationMatrix.Multiply(predictedStates[t]));
+            Matrix<T> spread = _observationMatrix.Multiply(predictedCovariances[t]).Multiply(transposed).Add(_observationNoise);
+            double determinant = Convert.ToDouble(spread.Determinant());
+            if (!(determinant > 0.0))
+            {
+                return double.NaN;
+            }
+
+            double distance = Convert.ToDouble(Engine.DotProduct(innovation, spread.Inverse().Multiply(innovation)));
+            total -= 0.5 * (Math.Log(determinant) + distance + _observationSize * Math.Log(2.0 * Math.PI));
+        }
+
+        return total;
     }
 
     /// <summary>
@@ -559,9 +658,13 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         // Build observation matrix based on configured ObservationSize.
         // For the default univariate case (ObservationSize = 1), the observation is the target series (y).
         Matrix<T> observations;
+        _aroundBaseline = _observationSize == 1;
         if (_observationSize == 1)
         {
-            observations = Matrix<T>.FromVector(y);
+            // A state that carries itself forward describes movement around a level, not a trend: with one state
+            // the forecast of a rising series is flat. The level, and a trend and seasonal levels when the data
+            // has them (TimeSeriesRegressionOptions.Trend), are fitted first and the states on what is left.
+            observations = Matrix<T>.FromVector(ArimaEstimation.ToVector<T>(FitBaselineAndRemove(ArimaEstimation.ToDoubles(y), 1)));
         }
         else if (_observationSize == x.Columns + 1)
         {
@@ -584,10 +687,24 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
 
         // Run the EM algorithm
         List<Vector<T>> lastSmoothedStates = new List<Vector<T>>();
+        double previousLikelihood = double.NaN;
         for (int iter = 0; iter < _maxIterations; iter++)
         {
             // E-step: Estimate hidden states
             var (filteredStates, predictedStates, filteredCovariances, predictedCovariances) = KalmanFilter(observations);
+
+            // EM raises the likelihood of the observations at every pass, and has converged when it stops
+            // rising. The matrices themselves need not settle: a state can be rescaled against the observation
+            // matrix without changing what the model says, so on noisy data they kept drifting and the loop ran
+            // to its last iteration every time.
+            double likelihood = LogLikelihood(observations, predictedStates, predictedCovariances);
+            if (iter > 0 && lastSmoothedStates.Count > 0
+                && (double.IsNaN(likelihood) || Math.Abs(likelihood - previousLikelihood) <= _tolerance * (Math.Abs(previousLikelihood) + 1.0)))
+            {
+                break;
+            }
+
+            previousLikelihood = likelihood;
             var (smoothedStates, smoothedCovariances) = KalmanSmoother(filteredStates, predictedStates, filteredCovariances, predictedCovariances);
             lastSmoothedStates = smoothedStates;
 

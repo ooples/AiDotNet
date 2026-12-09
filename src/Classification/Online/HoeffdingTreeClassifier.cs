@@ -266,46 +266,129 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
             PartialFit(x, y);
         }
 
-        // Force splits on all leaves using greedy criterion
-        ForceLeafSplits(_root);
+        GrowBatch(x, y);
     }
 
     /// <summary>
-    /// Forces greedy splits on all leaves in the tree. Called by ensemble methods
-    /// (AdaptiveRandomForest) after batch training to ensure trees that received
-    /// fewer than GracePeriod samples can still make informed predictions.
+    /// Grows every leaf greedily from the rows of a batch that reach it. A child of a split used to be left with
+    /// class counts estimated from its parent's bins and no feature statistics of its own, so it could never be
+    /// split again: a batch fit stopped at the first split it made and told at most two classes apart.
     /// </summary>
-    internal void ForceBatchSplits()
+    internal void GrowBatch(Matrix<T> x, Vector<T> y)
     {
-        ForceLeafSplits(_root);
-    }
-
-    /// <summary>
-    /// Recursively attempts splits on all leaf nodes using a greedy criterion
-    /// (best split with positive information gain), bypassing the Hoeffding bound.
-    /// Called after batch training when no more data is expected. The Hoeffding bound
-    /// provides statistical guarantees for streaming, but after batch training the
-    /// entire dataset has been seen and the best split IS the best split — no need
-    /// to wait for more evidence.
-    /// </summary>
-    private void ForceLeafSplits(HoeffdingNode? node)
-    {
-        if (node is null) return;
-
-        if (node.IsLeaf && node.TotalCount > 0)
+        if (_root is null || x.Rows == 0 || NumFeatures == 0 || x.Columns != NumFeatures || x.Rows != y.Length)
         {
-            ForceBestSplit(node);
-            if (!node.IsLeaf)
+            return;
+        }
+
+        var labelValues = y.ToArray();
+        var classIndices = new int[labelValues.Length];
+        for (int i = 0; i < labelValues.Length; i++)
+        {
+            classIndices[i] = GetOrCreateClassIndex(labelValues[i]);
+        }
+
+        double[] values = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
+        var rows = new int[x.Rows];
+        for (int i = 0; i < rows.Length; i++) rows[i] = i;
+        GrowFromRows(_root, x, values, classIndices, rows);
+    }
+
+    // Rebuilds a leaf's statistics from exactly the rows that reach it, splits it on the best candidate, and does
+    // the same for each child with its share of the rows.
+    private void GrowFromRows(HoeffdingNode node, Matrix<T> x, double[] values, int[] classIndices, int[] rows)
+    {
+        if (rows.Length == 0)
+        {
+            return;
+        }
+
+        if (node.IsLeaf)
+        {
+            // Bins span the range of the rows that reach this leaf, fixed before any row is binned, so every
+            // row is binned against the same boundaries and a deeper leaf gets thresholds as fine as its rows.
+            node.ClassCounts.Clear();
+            node.TotalCount = 0;
+            InitializeFeatureStats(node, NumFeatures);
+            if (node.FeatureStatistics is not null)
             {
-                ForceLeafSplits(node.Left);
-                ForceLeafSplits(node.Right);
+                int columns = x.Columns;
+                foreach (var entry in node.FeatureStatistics)
+                {
+                    double low = double.PositiveInfinity, high = double.NegativeInfinity;
+                    foreach (int row in rows)
+                    {
+                        double value = values[row * columns + entry.Key];
+                        low = Math.Min(low, value);
+                        high = Math.Max(high, value);
+                    }
+
+                    entry.Value.Min = low;
+                    entry.Value.Max = high;
+                    entry.Value.RangeFrozen = true;
+                }
+            }
+
+            foreach (int row in rows)
+            {
+                UpdateLeafStats(node, x.GetRow(row), classIndices[row]);
+            }
+
+            var rebuilt = node.FeatureStatistics;
+            ForceBestSplit(node);
+            if (node.IsLeaf)
+            {
+                return;
+            }
+
+            // The gain was estimated from bins; the rows are routed by the threshold itself. A split that sends
+            // every row one way separates nothing, so the node stays a leaf.
+            var (leftRows, rightRows) = PartitionRows(node, values, x.Columns, rows);
+            if (leftRows.Length == 0 || rightRows.Length == 0)
+            {
+                node.IsLeaf = true;
+                node.Left = null;
+                node.Right = null;
+                node.FeatureStatistics = rebuilt;
+                return;
+            }
+
+            GrowChild(node.Left, x, values, classIndices, leftRows);
+            GrowChild(node.Right, x, values, classIndices, rightRows);
+            return;
+        }
+
+        var (left, right) = PartitionRows(node, values, x.Columns, rows);
+        GrowChild(node.Left, x, values, classIndices, left);
+        GrowChild(node.Right, x, values, classIndices, right);
+    }
+
+    private void GrowChild(HoeffdingNode? child, Matrix<T> x, double[] values, int[] classIndices, int[] rows)
+    {
+        if (child is not null)
+        {
+            GrowFromRows(child, x, values, classIndices, rows);
+        }
+    }
+
+    // The rows a split sends left (value at or below the threshold, as prediction routes them) and right.
+    private static (int[] Left, int[] Right) PartitionRows(HoeffdingNode node, double[] values, int columns, int[] rows)
+    {
+        var left = new List<int>(rows.Length);
+        var right = new List<int>(rows.Length);
+        foreach (int row in rows)
+        {
+            if (values[row * columns + node.SplitFeature] <= node.SplitThreshold)
+            {
+                left.Add(row);
+            }
+            else
+            {
+                right.Add(row);
             }
         }
-        else
-        {
-            ForceLeafSplits(node.Left);
-            ForceLeafSplits(node.Right);
-        }
+
+        return (left.ToArray(), right.ToArray());
     }
 
     /// <summary>
@@ -677,7 +760,7 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
 
         // Distribute parent's class counts to children based on the split.
         // In streaming mode, new samples populate children naturally. In batch mode
-        // (after ForceLeafSplits), no more data arrives, so children need initial counts
+        // (after a forced split), no more data arrives, so children need initial counts
         // to make predictions. We estimate counts from the bin statistics.
         if (leaf.FeatureStatistics is not null && leaf.FeatureStatistics.ContainsKey(feature))
         {

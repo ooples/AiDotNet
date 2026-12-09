@@ -37,6 +37,9 @@ public class ThresholdedReLUActivation<T> : ActivationFunctionBase<T>
     /// </remarks>
     private T _theta;
 
+    /// <summary>The threshold.</summary>
+    internal T Theta => _theta;
+
     /// <summary>
     /// Initializes a new instance of the ThresholdedReLUActivation class with the specified threshold value.
     /// </summary>

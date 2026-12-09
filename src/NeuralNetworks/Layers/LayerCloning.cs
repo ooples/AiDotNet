@@ -433,11 +433,12 @@ public static class LayerCloning
         }
         try
         {
-            var src = source.GetReadOnlyDataArray();
+            // A read of the source never detaches its copy-on-write storage (cloning reads shared weights).
+            var src = source.ReadRealized().Span;
             var dst = destination.AsWritableSpan();
             if (src.Length >= source.Length && dst.Length >= source.Length)
             {
-                src.AsSpan(0, source.Length).CopyTo(dst);
+                src.Slice(0, source.Length).CopyTo(dst);
                 destination.IncrementVersion();
                 return;
             }

@@ -30,6 +30,19 @@ namespace AiDotNet.Models.Options;
 public class GradientBoostingRegressionOptions : DecisionTreeOptions
 {
     /// <summary>
+    /// Creates the options with gradient boosting's defaults.
+    /// </summary>
+    /// <remarks>
+    /// Boosting sums many shallow trees, so its trees default to a depth of 3 (Friedman 2001 recommends 4 to 8 leaves;
+    /// scikit-learn's <c>GradientBoostingRegressor</c> defaults to <c>max_depth=3</c>), not the depth of 10 a single
+    /// decision tree defaults to. A hundred depth-10 trees fit the training rows almost exactly and generalize worse.
+    /// </remarks>
+    public GradientBoostingRegressionOptions()
+    {
+        MaxDepth = 3;
+    }
+
+    /// <summary>
     /// Gets or sets the number of trees (estimators) in the ensemble.
     /// </summary>
     /// <value>The number of trees, defaulting to 100.</value>

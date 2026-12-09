@@ -19,8 +19,9 @@ namespace AiDotNet.OnlineLearning;
 /// the model to learn incrementally from streaming data.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> This classifier learns to separate two classes using a linear
-/// decision boundary, updating itself one example at a time.
+/// <b>For Beginners:</b> This classifier learns to separate classes using linear
+/// decision boundaries, updating itself one example at a time. Two classes share one boundary; with
+/// three or more it keeps one boundary per class (one-vs-rest).
 ///
 /// How it works:
 /// 1. Compute prediction: P(y=1) = sigmoid(w·x + b)
@@ -60,83 +61,22 @@ namespace AiDotNet.OnlineLearning;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Large-Scale Machine Learning with Stochastic Gradient Descent", "https://doi.org/10.1007/978-3-7908-2604-3_16", Year = 2010, Authors = "Léon Bottou")]
-public partial class OnlineSGDClassifier<T> : OnlineLearningModelBase<T>
+public partial class OnlineSGDClassifier<T> : OnlineLinearClassifierBase<T>
 {
-
-    /// <inheritdoc />
-    /// <remarks>The learned weights followed by the bias, the layout the hand-written pair used. Kept as ONE component because the variable-length part comes first and only a LAST component can take the remainder. This also fixes a measured mismatch: the inherited ParameterCount was NumFeatures, which the restore sets to length - 1 to leave room for the bias, so the count reported 5 against a 6-element vector and a saved vector could not be reloaded.</remarks>
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(new VariableLengthParameterSource<T>(
-            () => _weights is null ? 0 : _weights.Length + 1,
-            () =>
-            {
-                if (_weights is null) return new Vector<T>(0);
-                var parameters = new Vector<T>(_weights.Length + 1);
-                for (int i = 0; i < _weights.Length; i++) parameters[i] = _weights[i];
-                parameters[_weights.Length] = _bias;
-                return parameters;
-            },
-            value =>
-            {
-                if (value.Length == 0) return;
-                NumFeatures = value.Length - 1;
-                _weights = new Vector<T>(NumFeatures);
-                for (int i = 0; i < NumFeatures; i++) _weights[i] = value[i];
-                _bias = value[NumFeatures];
-                IsInitialized = true;
-            }));
-    }
-    /// <summary>
-    /// The weight vector (coefficients).
-    /// </summary>
-    private Vector<T>? _weights;
-
-    /// <summary>
-    /// The bias (intercept) term.
-    /// </summary>
-    private T _bias;
-
-    /// <summary>
-    /// L1 regularization strength.
-    /// </summary>
     private readonly double _l1Penalty;
 
-    /// <summary>
-    /// L2 regularization strength.
-    /// </summary>
     private readonly double _l2Penalty;
 
-    /// <summary>
-    /// Whether to fit an intercept (bias) term.
-    /// </summary>
     private readonly bool _fitIntercept;
 
     /// <summary>
-    /// Gets the model type.
+    /// Creates an online logistic-regression classifier trained by stochastic gradient descent.
     /// </summary>
-
-    /// <summary>
-    /// Initializes a new instance of the OnlineSGDClassifier class.
-    /// </summary>
-    /// <param name="learningRate">Initial learning rate. Default is 0.01.</param>
-    /// <param name="learningRateSchedule">Learning rate schedule. Default is InverseScaling.</param>
-    /// <param name="l1Penalty">L1 (lasso) regularization strength. Default is 0.</param>
-    /// <param name="l2Penalty">L2 (ridge) regularization strength. Default is 0.0001.</param>
-    /// <param name="fitIntercept">Whether to fit an intercept (bias) term. Default is true.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Parameters control how the model learns:
-    ///
-    /// - learningRate: How big each update step is
-    /// - learningRateSchedule: How learning rate changes over time
-    /// - l1Penalty: Encourages sparse weights (feature selection)
-    /// - l2Penalty: Prevents weights from getting too large (regularization)
-    /// - fitIntercept: Whether to learn a bias term
-    ///
-    /// Regularization prevents overfitting - the model won't rely too heavily on any single feature.
-    /// </para>
-    /// </remarks>
+    /// <param name="learningRate">The initial learning rate.</param>
+    /// <param name="learningRateSchedule">How the learning rate changes as samples arrive.</param>
+    /// <param name="l1Penalty">The L1 (lasso) penalty, applied by soft thresholding; zero for none.</param>
+    /// <param name="l2Penalty">The L2 (ridge) penalty.</param>
+    /// <param name="fitIntercept">Whether each learner has an intercept.</param>
     public OnlineSGDClassifier(
         double learningRate = 0.01,
         LearningRateSchedule learningRateSchedule = LearningRateSchedule.InverseScaling,
@@ -148,90 +88,61 @@ public partial class OnlineSGDClassifier<T> : OnlineLearningModelBase<T>
         _l1Penalty = l1Penalty;
         _l2Penalty = l2Penalty;
         _fitIntercept = fitIntercept;
-        _bias = NumOps.Zero;
     }
 
-    /// <summary>
-    /// Updates the model with a single training example.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> For each example:
-    /// 1. Make a prediction using current weights
-    /// 2. Calculate the error (prediction - actual)
-    /// 3. Update each weight proportionally to error × feature value
-    /// 4. Apply regularization to prevent overfitting
-    /// </para>
-    /// </remarks>
-    public override void PartialFit(Vector<T> x, T y)
+    // The two-class learner reads a lone label as a 0/1 target.
+    private protected override bool IsPositiveAlone(double label) => label > 0.5;
+
+    private protected override OnlineLinearClassifierBase<T> CreateWithSameSettings() =>
+        new OnlineSGDClassifier<T>(InitialLearningRate, LearningRateScheduleType, _l1Penalty, _l2Penalty, _fitIntercept);
+
+    // One step down the gradient of the log loss of this learner's "is it my class?" problem.
+    private protected override void UpdateLearner(double[] learners, int offset, double[] x, bool positive)
     {
-        EnsureInitialized(x);
-
-        // Ensure weights are initialized
-        if (_weights is null)
-        {
-            _weights = new Vector<T>(NumFeatures);
-            for (int i = 0; i < NumFeatures; i++)
-            {
-                _weights[i] = NumOps.Zero;
-            }
-        }
-
-        // Compute prediction
-        double prediction = ComputeProbability(x);
-        double yDouble = NumOps.ToDouble(y);
-
-        // Ensure y is 0 or 1
-        if (yDouble != 0.0 && yDouble != 1.0)
-        {
-            yDouble = yDouble > 0.5 ? 1.0 : 0.0;
-        }
-
-        // Compute error (gradient of log loss)
-        double error = prediction - yDouble;
-
-        // Get current learning rate
+        int features = NumFeatures;
+        double error = Sigmoid(Score(learners, offset, x)) - (positive ? 1.0 : 0.0);
         double lr = NumOps.ToDouble(GetLearningRate());
-
-        // Update weights
-        for (int i = 0; i < NumFeatures; i++)
+        for (int i = 0; i < features; i++)
         {
-            double xi = NumOps.ToDouble(x[i]);
-            double wi = NumOps.ToDouble(_weights[i]);
+            double weight = learners[offset + i];
 
-            // Gradient of log loss: error × x
-            double gradient = error * xi;
+            // Gradient of the log loss, error * x, plus that of the L2 penalty, l2 * w.
+            weight -= lr * (error * x[i] + _l2Penalty * weight);
 
-            // Add L2 regularization gradient: l2 × w
-            gradient += _l2Penalty * wi;
-
-            // Update weight
-            wi -= lr * gradient;
-
-            // Apply L1 regularization (proximal gradient / soft thresholding)
-            if (_l1Penalty > 0)
-            {
-                double threshold = lr * _l1Penalty;
-                wi = SoftThreshold(wi, threshold);
-            }
-
-            _weights[i] = NumOps.FromDouble(wi);
+            // The L1 penalty is applied by soft thresholding (a proximal step).
+            if (_l1Penalty > 0) weight = SoftThreshold(weight, lr * _l1Penalty);
+            learners[offset + i] = weight;
         }
 
-        // Update bias
-        if (_fitIntercept)
-        {
-            double b = NumOps.ToDouble(_bias);
-            b -= lr * error;
-            _bias = NumOps.FromDouble(b);
-        }
-
-        SampleCount++;
+        if (_fitIntercept) learners[offset + features] -= lr * error;
     }
 
-    /// <summary>
-    /// Soft thresholding operator for L1 regularization.
-    /// </summary>
+    // The members below are declared on this class in the published API; the shared base does the work.
+
+    /// <inheritdoc />
+    protected override void RegisterComponents() => base.RegisterComponents();
+
+    /// <inheritdoc />
+    public override void PartialFit(Vector<T> x, T y) => base.PartialFit(x, y);
+
+    /// <inheritdoc />
+    public override T PredictSingle(Vector<T> x) => base.PredictSingle(x);
+
+    /// <inheritdoc />
+    public override void Reset() => base.Reset();
+
+    /// <inheritdoc />
+    public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters) => base.WithParameters(parameters);
+
+    /// <inheritdoc />
+    public override Dictionary<string, T> GetFeatureImportance() => base.GetFeatureImportance();
+
+    /// <inheritdoc cref="OnlineLinearClassifierBase{T}.GetWeights" />
+    public new Vector<T>? GetWeights() => base.GetWeights();
+
+    /// <inheritdoc cref="OnlineLinearClassifierBase{T}.GetBias" />
+    public new T GetBias() => base.GetBias();
+
     private static double SoftThreshold(double x, double threshold)
     {
         if (x > threshold)
@@ -241,155 +152,74 @@ public partial class OnlineSGDClassifier<T> : OnlineLearningModelBase<T>
         return 0.0;
     }
 
-    /// <summary>
-    /// Computes the probability of class 1.
-    /// </summary>
-    private double ComputeProbability(Vector<T> x)
-    {
-        double linearPred = NumOps.ToDouble(_bias);
-        for (int i = 0; i < NumFeatures; i++)
-        {
-            linearPred += NumOps.ToDouble((_weights ?? throw new InvalidOperationException("_weights has not been initialized."))[i]) * NumOps.ToDouble(x[i]);
-        }
-        return Sigmoid(linearPred);
-    }
-
-    /// <summary>
-    /// Sigmoid function.
-    /// </summary>
     private static double Sigmoid(double x)
     {
         if (x >= 0)
         {
             return 1.0 / (1.0 + Math.Exp(-x));
         }
-        else
+
+        double exp = Math.Exp(x);
+        return exp / (1.0 + exp);
+    }
+
+    /// <summary>
+    /// The probability of the positive class of a two-class model: the larger of its two labels. With more than
+    /// two classes use <see cref="PredictClassProbabilities"/>.
+    /// </summary>
+    /// <param name="x">The input feature vector.</param>
+    /// <returns>The probability, between 0 and 1.</returns>
+    public T PredictProbability(Vector<T> x) => NumOps.FromDouble(Sigmoid(BinaryScore(x)));
+
+    /// <summary>
+    /// The probability of each class for a sample, in the order of
+    /// <see cref="OnlineLinearClassifierBase{T}.ClassLabels"/>. With more than two classes each learner's own
+    /// probability is divided by their sum, as one-vs-rest logistic regression is read.
+    /// </summary>
+    /// <param name="x">The input feature vector.</param>
+    /// <returns>One probability per class; they sum to one.</returns>
+    public Vector<T> PredictClassProbabilities(Vector<T> x)
+    {
+        double[] scores = ClassScores(AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(x));
+        var probabilities = new double[scores.Length];
+        if (scores.Length <= 2)
         {
-            double exp = Math.Exp(x);
-            return exp / (1.0 + exp);
+            // One learner: the last score is its own, and the other class has the rest of the probability.
+            double positive = Sigmoid(scores[scores.Length - 1]);
+            probabilities[scores.Length - 1] = positive;
+            if (scores.Length == 2) probabilities[0] = 1.0 - positive;
+            else probabilities[0] = 1.0;
+            return AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(probabilities);
         }
+
+        double total = 0.0;
+        for (int k = 0; k < scores.Length; k++)
+        {
+            probabilities[k] = Sigmoid(scores[k]);
+            total += probabilities[k];
+        }
+
+        for (int k = 0; k < scores.Length; k++)
+        {
+            probabilities[k] = total > 0.0 ? probabilities[k] / total : 1.0 / scores.Length;
+        }
+
+        return AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(probabilities);
     }
 
     /// <summary>
-    /// Predicts the target value for a single sample.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns 0 or 1 based on whether the probability exceeds 0.5.
-    /// </para>
-    /// </remarks>
-    public override T PredictSingle(Vector<T> x)
-    {
-        double prob = ComputeProbability(x);
-        return NumOps.FromDouble(prob >= 0.5 ? 1.0 : 0.0);
-    }
-
-    /// <summary>
-    /// Predicts the probability of class 1.
-    /// </summary>
-    /// <param name="x">The feature vector.</param>
-    /// <returns>Probability between 0 and 1.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns a continuous probability, not just 0/1.
-    /// Useful for ranking, calibration, or when you need confidence levels.
-    /// </para>
-    /// </remarks>
-    public T PredictProbability(Vector<T> x)
-    {
-        return NumOps.FromDouble(ComputeProbability(x));
-    }
-
-    /// <summary>
-    /// Predicts probabilities for all samples.
+    /// Predicts the positive-class probability of every row; see <see cref="PredictProbability"/>.
     /// </summary>
     public Vector<T> PredictProbabilities(Matrix<T> x)
     {
-        var probs = new Vector<T>(x.Rows);
-        for (int i = 0; i < x.Rows; i++)
-        {
-            var xi = new Vector<T>(x.Columns);
-            for (int j = 0; j < x.Columns; j++)
-            {
-                xi[j] = x[i, j];
-            }
-            probs[i] = PredictProbability(xi);
-        }
-        return probs;
+        var probabilities = new double[x.Rows];
+        for (int i = 0; i < probabilities.Length; i++) probabilities[i] = Sigmoid(BinaryScore(x.GetRow(i)));
+        return AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(probabilities);
     }
 
     /// <summary>
-    /// Resets the model to its initial state.
+    /// The raw score of the two-class learner (before the sigmoid): positive for the larger label. Zero before any
+    /// sample. With more than two classes use <see cref="OnlineLinearClassifierBase{T}.DecisionScores"/>.
     /// </summary>
-    public override void Reset()
-    {
-        base.Reset();
-        _weights = null;
-        _bias = NumOps.Zero;
-    }
-
-    #region IFullModel Implementation
-
-    /// <summary>
-    /// Creates a new instance with specified parameters.
-    /// </summary>
-    public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
-    {
-        var newModel = new OnlineSGDClassifier<T>(
-            InitialLearningRate, LearningRateScheduleType, _l1Penalty, _l2Penalty, _fitIntercept);
-        newModel.SetParameters(parameters);
-        return newModel;
-    }
-
-    /// <summary>
-    /// Gets the feature importance scores (absolute weights).
-    /// </summary>
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var result = new Dictionary<string, T>();
-        if (_weights is null) return result;
-
-        for (int i = 0; i < _weights.Length; i++)
-        {
-            string name = FeatureNames is not null && i < FeatureNames.Length
-                ? FeatureNames[i]
-                : $"Feature_{i}";
-            result[name] = NumOps.FromDouble(Math.Abs(NumOps.ToDouble(_weights[i])));
-        }
-
-        return result;
-    }
-
-    #endregion
-
-    /// <summary>
-    /// Gets the weights vector.
-    /// </summary>
-    public Vector<T>? GetWeights() => _weights;
-
-    /// <summary>
-    /// Gets the bias (intercept) term.
-    /// </summary>
-    public T GetBias() => _bias;
-
-    /// <summary>
-    /// Computes the score used for decision (before sigmoid).
-    /// </summary>
-    /// <param name="x">Feature vector.</param>
-    /// <returns>Linear combination of features with weights.</returns>
-    public T DecisionFunction(Vector<T> x)
-    {
-        if (_weights is null)
-        {
-            return NumOps.Zero;
-        }
-
-        double score = NumOps.ToDouble(_bias);
-        for (int i = 0; i < Math.Min(x.Length, _weights.Length); i++)
-        {
-            score += NumOps.ToDouble(_weights[i]) * NumOps.ToDouble(x[i]);
-        }
-
-        return NumOps.FromDouble(score);
-    }
+    public T DecisionFunction(Vector<T> x) => HasLearners ? NumOps.FromDouble(BinaryScore(x)) : NumOps.Zero;
 }

@@ -296,7 +296,11 @@ public class LinearClassifierIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task RidgeClassifier_Multiclass_PredictsEachClass()
     {
-        // Arrange: 3-class data
+        // This test used to assert that three classes throw NotSupportedException. That refusal was the defect
+        // reported in #2763: scikit-learn's RidgeClassifier fits multi-class data one-vs-all inside the model, and
+        // RidgeClassifier now does the same (reference values in RidgeClassifierMultiClassTests).
+        await Task.Yield();
+        // Arrange: 3-class data; the middle class sits apart on the second feature, so one-vs-all separates all three.
         var x = new Matrix<double>(6, 2);
         var y = new Vector<double>(6);
 
@@ -315,6 +319,7 @@ public class LinearClassifierIntegrationTests
 
         // Assert
         Assert.Equal(y.ToArray(), predictions.ToArray());
+        Assert.Equal(3, ridge.PredictProbabilities(x).Columns);
     }
 
     #endregion

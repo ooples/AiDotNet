@@ -87,4 +87,41 @@ public class AdafactorReferenceTests
             Close(Doubles(f["unfactored"]![k]!), parameters.ToArray(), $"unfactored step {k + 1}");
         }
     }
+
+    [Fact]
+    public void TapeStep_FloatParametersPastSquaringRange_MatchDouble()
+    {
+        // Squared in float, 1e20 overflows (past ~1.8e19), so the parameter RMS that scales the step was infinite and
+        // the parameter became -Infinity after one step. The RMS must come out as it does in double.
+        var initial = new[] { 1e20, -2e20, 3e20, 5e19 };
+        var gradient = new[] { 1.0, -0.5, 0.25, 2.0 };
+
+        AdafactorOptimizerOptions<TNum, Matrix<TNum>, Vector<TNum>> Options<TNum>() => new()
+        {
+            UseRelativeStepSize = false, InitialLearningRate = 5e-5, MultiplyByParameterScale = true, Factored = false,
+        };
+
+        var asDouble = new Tensor<double>(new[] { 4 }, new Vector<double>(initial));
+        var doubleOptimizer = new AdafactorOptimizer<double, Matrix<double>, Vector<double>>(null, Options<double>());
+        var asFloat = new Tensor<float>(new[] { 4 }, new Vector<float>(initial.Select(v => (float)v).ToArray()));
+        var floatOptimizer = new AdafactorOptimizer<float, Matrix<float>, Vector<float>>(null, Options<float>());
+        for (int step = 0; step < 3; step++)
+        {
+            doubleOptimizer.Step(new TapeStepContext<double>(new[] { asDouble },
+                new Dictionary<Tensor<double>, Tensor<double>> { [asDouble] = new Tensor<double>(new[] { 4 }, new Vector<double>(gradient)) }, 0.0));
+            floatOptimizer.Step(new TapeStepContext<float>(new[] { asFloat },
+                new Dictionary<Tensor<float>, Tensor<float>> { [asFloat] = new Tensor<float>(new[] { 4 }, new Vector<float>(gradient.Select(v => (float)v).ToArray())) }, 0.0f));
+        }
+
+        var expected = asDouble.ToArray();
+        var actual = asFloat.ToArray();
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.True(!float.IsNaN(actual[i]) && !float.IsInfinity(actual[i]), $"[{i}] is {actual[i]}");
+            Assert.True(Math.Abs(expected[i] - actual[i]) <= 1e-6 * Math.Abs(expected[i]), $"[{i}]: double {expected[i]} vs float {actual[i]}");
+        }
+
+        // The steps moved the parameters, so the update was not zeroed by an infinite RMS either.
+        Assert.NotEqual(initial[0], expected[0]);
+    }
 }

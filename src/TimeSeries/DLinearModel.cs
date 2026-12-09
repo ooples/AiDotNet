@@ -38,6 +38,13 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     [TrainableParameter]
     private T _bTrend;
 
+    // The StandardScaler of the LTSF-Linear reference pipeline, fitted on the training targets: windows and targets
+    // are z-scored with it, so the maps are fitted on values of order one whatever the series' level and scale.
+    // Fitted on raw values, the batch gradient window · error of a series around 50 over a 24-value window made
+    // every step overshoot at any usable learning rate, and the forecast came back non-finite (reported as zero).
+    private double _scaleMean;
+    private double _scaleStd = 1.0;
+
     public DLinearModel(DLinearOptions<T>? options = null)
         : base(options ??= new DLinearOptions<T>())
     {
@@ -138,9 +145,13 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     /// <inheritdoc />
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
+        (x, y) = SeriesWindows(x, y, _l);
         int n = x.Rows;
         var rows = Tensor<T>.FromMatrix(x).Cast<double>();
         var targets = Tensor<T>.FromVector(y, new[] { n, 1 }).Cast<double>();
+        FitScaler(targets);
+        rows = Scale(rows);
+        targets = Scale(targets);
         var maps = MapsAsDouble();
 
         for (int epoch = 0; epoch < _options.Epochs; epoch++)
@@ -170,6 +181,32 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
             }
         }
     }
+
+    /// <summary>Fits the scaler on the finite training targets; a constant or empty series leaves the scale at one.</summary>
+    private void FitScaler(Tensor<double> targets)
+    {
+        _scaleMean = 0.0;
+        _scaleStd = 1.0;
+        var finite = Engine.TensorIsFinite(targets);
+        var zeros = Engine.TensorZerosLike(targets);
+        int count = Engine.TensorCountNonzero(Engine.TensorWhere(finite, Engine.TensorOnesLike(targets), zeros));
+        if (count == 0)
+        {
+            return;
+        }
+
+        double mean = Engine.TensorSum(Engine.TensorWhere(finite, targets, zeros)) / count;
+        var centered = Engine.TensorWhere(finite, Engine.TensorSubtractScalar(targets, mean), zeros);
+        double deviation = Math.Sqrt(Engine.TensorSum(Engine.TensorMultiply(centered, centered)) / count);
+        _scaleMean = mean;
+        if (deviation > 0.0 && !double.IsInfinity(deviation))
+        {
+            _scaleStd = deviation;
+        }
+    }
+
+    private Tensor<double> Scale(Tensor<double> values) =>
+        Engine.TensorDivideScalar(Engine.TensorSubtractScalar(values, _scaleMean), _scaleStd);
 
     /// <summary>One mini-batch gradient step on the rows at <paramref name="batch"/>; returns the batch errors.</summary>
     private Tensor<double> TrainBatch(Tensor<double> rows, Tensor<double> targets, Tensor<int> batch, DoubleMaps maps)
@@ -213,11 +250,23 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A one-column input is a time index, not a window: as many rows as training observations are those
+    /// observations (each predicted from the values before it), and any other number are the steps after them. A
+    /// matrix of windows gets the value after each row.
+    /// </remarks>
+    public override Vector<T> Predict(Matrix<T> input) =>
+        TryForecastSeriesWindows(input, _l, PredictSingle, out var forecasts) ? forecasts : base.Predict(input);
+
+    /// <inheritdoc />
+    public override Vector<T> Forecast(Vector<T> history, int steps) => ForecastFromWindows(history, steps, _l, PredictSingle);
+
+    /// <inheritdoc />
     public override T PredictSingle(Vector<T> input)
     {
-        var window = LastWindow(Tensor<T>.FromVector(input, new[] { 1, input.Length }).Cast<double>(), _l);
+        var window = Scale(LastWindow(Tensor<T>.FromVector(input, new[] { 1, input.Length }).Cast<double>(), _l));
         var (trend, seasonal) = Decompose(window);
-        T pred = NumOps.FromDouble(Forecast(trend, seasonal, MapsAsDouble())[0, 0]);
+        T pred = NumOps.FromDouble(Forecast(trend, seasonal, MapsAsDouble())[0, 0] * _scaleStd + _scaleMean);
         return NumOps.IsNaN(pred) || NumOps.IsInfinity(pred) ? NumOps.Zero : pred;
     }
 
