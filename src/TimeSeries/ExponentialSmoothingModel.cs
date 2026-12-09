@@ -188,6 +188,9 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     /// </summary>
     private int _trainingLength;
 
+    // Whether the fitted seasonal effect is added to the level (true) or multiplies it (false).
+    private bool _additiveSeasonal;
+
     /// <summary>
     /// Gets the typed options for this model, providing access to ExponentialSmoothing-specific settings.
     /// </summary>
@@ -229,264 +232,6 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
-    /// Estimates optimal smoothing parameters using a grid search approach.
-    /// </summary>
-    /// <param name="y">The target values vector (the time series data).</param>
-    /// <returns>A tuple containing the optimal alpha, beta, and gamma values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method performs a grid search to find the optimal smoothing parameters. It tests various
-    /// combinations of alpha, beta, and gamma values and selects the combination that minimizes the
-    /// mean squared error between the forecasted and actual values.
-    /// </para>
-    /// <para><b>For Beginners:</b> This finds the best settings for your forecasting model.
-    /// 
-    /// The grid search works by:
-    /// - Testing many combinations of alpha, beta, and gamma values
-    /// - For each combination, making predictions and measuring how accurate they are
-    /// - Selecting the combination that gives the smallest errors
-    /// 
-    /// It's like trying on different pairs of glasses and picking the ones that give you
-    /// the clearest vision.
-    /// </para>
-    /// </remarks>
-    private (T alpha, T beta, T gamma) EstimateParametersGridSearch(Vector<T> y)
-    {
-        // The grid 0, 0.1, ..., ~1.0 accumulated in double exactly like a `v += 0.1` loop, converted once.
-        var steps = new List<double>();
-        for (double v = 0; v <= 1; v += 0.1)
-        {
-            steps.Add(v);
-        }
-
-        T[] grid = Array.ConvertAll(steps.ToArray(), NumOps.FromDouble);
-
-        // MSE of every (alpha, beta, gamma) combination, alpha outermost.
-        var mses = new List<T>(grid.Length * grid.Length * grid.Length);
-        foreach (T alpha in grid)
-        {
-            foreach (T beta in grid)
-            {
-                foreach (T gamma in grid)
-                {
-                    mses.Add(CalculateMSE(y, alpha, beta, gamma));
-                }
-            }
-        }
-
-        // The first combination with the smallest MSE below the starting bound wins; none → zeros.
-        int best = TimeSeriesEngineOps<T>.FirstStrictMinimumBelow(new Vector<T>(mses), NumOps.MaxValue);
-        if (best < 0)
-        {
-            return (NumOps.Zero, NumOps.Zero, NumOps.Zero);
-        }
-
-        int size = grid.Length;
-        return (grid[best / (size * size)], grid[best / size % size], grid[best % size]);
-    }
-
-    /// <summary>
-    /// Calculates the Mean Squared Error (MSE) for a given set of smoothing parameters.
-    /// </summary>
-    /// <param name="y">The target values vector (the time series data).</param>
-    /// <param name="alpha">The smoothing factor for level.</param>
-    /// <param name="beta">The smoothing factor for trend.</param>
-    /// <param name="gamma">The smoothing factor for seasonality.</param>
-    /// <returns>The mean squared error between the forecasted and actual values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the Mean Squared Error (MSE) between forecasted values and actual values
-    /// using the provided smoothing parameters. The MSE is a common metric for evaluating forecast accuracy,
-    /// where lower values indicate better performance.
-    /// </para>
-    /// <para><b>For Beginners:</b> This measures how accurate the model is with specific settings.
-    /// 
-    /// Mean Squared Error (MSE):
-    /// - Calculates the difference between predicted and actual values
-    /// - Squares these differences (to make all values positive)
-    /// - Takes the average of these squared differences
-    /// 
-    /// Lower MSE means more accurate predictions.
-    /// For example, if your model predicts 10 and the actual value is 12, the error is 2.
-    /// Squaring this gives 4, and averaging all these squared errors gives the MSE.
-    /// </para>
-    /// </remarks>
-    private T CalculateMSE(Vector<T> y, T alpha, T beta, T gamma)
-    {
-        Vector<T> predictions = ForecastWithParameters(y, alpha, beta, gamma);
-        return StatisticsHelper<T>.CalculateMeanSquaredError(predictions, y);
-    }
-
-    /// <summary>
-    /// Generates forecasts using specified smoothing parameters.
-    /// </summary>
-    /// <param name="y">The target values vector (the time series data).</param>
-    /// <param name="alpha">The smoothing factor for level.</param>
-    /// <param name="beta">The smoothing factor for trend.</param>
-    /// <param name="gamma">The smoothing factor for seasonality.</param>
-    /// <returns>A vector containing the forecasted values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method generates forecasts for the given time series using the specified smoothing parameters.
-    /// It implements the exponential smoothing algorithm by iteratively updating the level, trend, and
-    /// seasonal components based on the observed values and the smoothing parameters.
-    /// </para>
-    /// <para><b>For Beginners:</b> This makes predictions using specific alpha, beta, and gamma values.
-    /// 
-    /// The forecasting process:
-    /// - Starts with initial estimates for level, trend, and seasonality
-    /// - For each time period, makes a prediction based on these components
-    /// - Updates the components based on the observed value and the smoothing parameters
-    /// 
-    /// The formula works by:
-    /// - Level: Weighted average of the current observation and the previous level
-    /// - Trend: Weighted average of the change in level and the previous trend
-    /// - Seasonality: Weighted average of the seasonal factor and the previous seasonal factor
-    /// 
-    /// These updates allow the model to adapt to changes in the data over time.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ForecastWithParameters(Vector<T> y, T alpha, T beta, T gamma)
-    {
-        Vector<T> forecasts = new(y.Length);
-        T level = y[0];
-        T trend = EsOptions.UseTrend ? NumOps.Subtract(y[1], y[0]) : NumOps.Zero;
-        Vector<T> seasonalFactors = Options.SeasonalPeriod > 0 ? EstimateInitialSeasonalFactors(y) : Vector<T>.Empty();
-
-        for (int i = 0; i < y.Length; i++)
-        {
-            T forecast;
-            if (Options.SeasonalPeriod > 0)
-            {
-                forecast = NumOps.Multiply(NumOps.Add(level, trend), seasonalFactors[i % Options.SeasonalPeriod]);
-            }
-            else
-            {
-                forecast = NumOps.Add(level, trend);
-            }
-
-            forecasts[i] = forecast;
-
-            if (i < y.Length - 1)
-            {
-                T observation = y[i + 1];
-                T oldLevel = level;
-
-                // Update level
-                level = NumOps.Add(
-                    NumOps.Multiply(alpha, NumOps.Divide(observation, Options.SeasonalPeriod > 0 ? seasonalFactors[i % Options.SeasonalPeriod] : NumOps.One)),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, alpha), NumOps.Add(oldLevel, trend))
-                );
-
-                // Update trend
-                if (EsOptions.UseTrend)
-                {
-                    trend = NumOps.Add(
-                        NumOps.Multiply(beta, NumOps.Subtract(level, oldLevel)),
-                        NumOps.Multiply(NumOps.Subtract(NumOps.One, beta), trend)
-                    );
-                }
-
-                // Update seasonal factors
-                if (Options.SeasonalPeriod > 0)
-                {
-                    int seasonIndex = i % Options.SeasonalPeriod;
-                    seasonalFactors[seasonIndex] = NumOps.Add(
-                        NumOps.Multiply(gamma, NumOps.Divide(observation, level)),
-                        NumOps.Multiply(NumOps.Subtract(NumOps.One, gamma), seasonalFactors[seasonIndex])
-                    );
-                }
-            }
-        }
-
-        return forecasts;
-    }
-
-    /// <summary>
-    /// Estimates the initial values for level, trend, and seasonal components.
-    /// </summary>
-    /// <param name="y">The target values vector (the time series data).</param>
-    /// <returns>A vector containing the initial values for level, trend, and seasonal components.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method estimates the initial values for the level, trend, and seasonal components based on
-    /// the observed time series data. These initial values are important for starting the exponential
-    /// smoothing algorithm and can significantly impact forecast accuracy.
-    /// </para>
-    /// <para><b>For Beginners:</b> This determines the starting point for the forecasting model.
-    /// 
-    /// The method sets up:
-    /// - Initial level: The base value (like the average)
-    /// - Initial trend: How much the value is increasing or decreasing per period
-    /// - Initial seasonal factors: How much each season typically differs from the average
-    /// 
-    /// This is like establishing a baseline before making predictions.
-    /// For example, if forecasting ice cream sales, you might start with:
-    /// - Base level of 100 sales per day
-    /// - Upward trend of +5 sales per day
-    /// - Summer months having 50% higher sales than average
-    /// </para>
-    /// </remarks>
-    private Vector<T> EstimateInitialValues(Vector<T> y)
-    {
-        // [level, trend, seasonal factors...]
-        T level = y[0];
-        T trend = EsOptions.UseTrend ? NumOps.Subtract(y[1], y[0]) : NumOps.Zero;
-        var head = new Vector<T>(new[] { level, trend });
-
-        return Options.SeasonalPeriod > 0
-            ? Vector<T>.Concatenate(head, EstimateInitialSeasonalFactors(y).GetSubVector(0, Options.SeasonalPeriod))
-            : head;
-    }
-
-    /// <summary>
-    /// Estimates the initial seasonal factors for time series with seasonality.
-    /// </summary>
-    /// <param name="y">The target values vector (the time series data).</param>
-    /// <returns>A vector containing the initial seasonal factors.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method estimates the initial seasonal factors by averaging the observations for each season
-    /// across multiple seasonal cycles. The seasonal factors are then normalized so that they sum to the
-    /// seasonal period, ensuring they represent relative deviations from the level.
-    /// </para>
-    /// <para><b>For Beginners:</b> This identifies the typical seasonal patterns in your data.
-    /// 
-    /// The method:
-    /// - Groups data by season (e.g., all January values, all February values)
-    /// - Calculates the average value for each season
-    /// - Adjusts these averages so they represent how much each season differs from normal
-    /// 
-    /// For example, in retail sales data:
-    /// - December might have a factor of 1.5 (50% higher than normal)
-    /// - January might have a factor of 0.8 (20% lower than normal)
-    /// - These factors help the model account for predictable seasonal variations
-    /// </para>
-    /// </remarks>
-    private Vector<T> EstimateInitialSeasonalFactors(Vector<T> y)
-    {
-        int period = Options.SeasonalPeriod;
-        int seasons = y.Length / period;
-
-        if (seasons <= 0)
-        {
-            throw new InvalidOperationException(
-                $"Cannot estimate initial seasonal factors: " +
-                $"time series length ({y.Length}) is shorter than one seasonal period ({period}).");
-        }
-
-        // Average of each phase over the complete seasons: the [seasons, period] phase grid's column means.
-        var grid = Tensor<T>.FromVector(y.GetSubVector(0, seasons * period), new[] { seasons, period });
-        var seasonalFactors = Engine.TensorDivideScalar(
-            Engine.ReduceSum(grid, new[] { 0 }, keepDims: false), NumOps.FromDouble(seasons)).ToVector();
-
-        // Normalize so the factors average to 1: s_i · period / Σ s.
-        T seasonalSum = Engine.Sum(seasonalFactors);
-        seasonalFactors = Engine.Multiply(seasonalFactors, NumOps.FromDouble(period));
-        return Engine.Divide(seasonalFactors, seasonalSum);
-    }
-
-    /// <summary>
     /// Generates predictions for the given input data.
     /// </summary>
     /// <param name="input">The input features matrix.</param>
@@ -511,28 +256,40 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        int steps = input.Rows;
+        int rows = input.Rows;
+        if (rows <= 0)
+        {
+            return new Vector<T>(Math.Max(rows, 0));
+        }
 
-        // If predicting the same length as training data, return in-sample fitted values
-        if (_fittedValues.Length > 0 && steps == _fittedValues.Length)
+        // Without a time index to go by, as many rows as the training series had are the training series itself.
+        if (!HasTimeAxis && _fittedValues.Length > 0 && rows == _fittedValues.Length)
+        {
             return new Vector<T>(_fittedValues);
-
-        // Otherwise, forecast forward from the trained state:
-        // prediction[i] = (level + trend · (i + 1)) · season[i mod m]
-        T trend = EsOptions.UseTrend ? _trainedTrend : NumOps.Zero;
-        if (steps <= 0)
-        {
-            return new Vector<T>(Math.Max(steps, 0));
         }
 
-        var horizons = Engine.TensorArange<T>(1, steps + 1, 1).ToVector();
-        var predictions = Engine.Add(Engine.Fill(steps, _trainedLevel), Engine.Multiply(horizons, trend));
-        if (_trainedSeasonalFactors.Length > 0)
+        // Each row asks about a time: its own time index when training was given one, otherwise the steps after
+        // training in order. A time inside training gets the one-step prediction made for it during the fit; a
+        // time past the end gets the forecast that many steps ahead of the trained state,
+        // (level + h * trend) combined with the effect of the season the step falls in.
+        // Without a time index the rows are the steps that follow training, in order.
+        int[] ahead = HasTimeAxis ? StepsAhead(input) : Enumerable.Range(1, rows).ToArray();
+        int furthest = 0;
+        foreach (int h in ahead) furthest = Math.Max(furthest, h);
+        double[] state = ArimaEstimation.ToDoubles(new Vector<T>(new[] { _trainedLevel, EsOptions.UseTrend ? _trainedTrend : NumOps.Zero }));
+        double[] forecast = HoltWintersEstimation.Forecast(
+            state[0], state[1], ArimaEstimation.ToDoubles(_trainedSeasonalFactors), _trainingLength, furthest, _additiveSeasonal);
+        double[] fitted = ArimaEstimation.ToDoubles(_fittedValues);
+        var values = new double[rows];
+        for (int i = 0; i < rows; i++)
         {
-            predictions = Engine.Multiply(predictions, TimeSeriesEngineOps<T>.RepeatPeriodic(_trainedSeasonalFactors, steps));
+            int position = _trainingLength - 1 + ahead[i];
+            values[i] = ahead[i] >= 1 ? forecast[ahead[i] - 1]
+                : position >= 0 && position < fitted.Length ? fitted[position]
+                : double.NaN;
         }
 
-        return predictions;
+        return ArimaEstimation.ToVector<T>(values);
     }
 
     /// <summary>
@@ -760,112 +517,86 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     /// the accelerator pedal.
     /// </para>
     /// </remarks>
-    protected override void TrainCore(Matrix<T> x, Vector<T> y)
+    // How many steps ahead the fitted error looks: the configured horizon, or one season for a seasonal model and
+    // one step otherwise.
+    private int FitHorizon()
     {
-        // Estimate optimal alpha, beta, and gamma parameters
-        (_alpha, _beta, _gamma) = EstimateParametersGridSearch(y);
-
-        // Estimate initial values for level, trend, and seasonal components
-        _initialValues = EstimateInitialValues(y);
-
-        // If we're using the triple exponential smoothing model with seasonality,
-        // validate and prepare the seasonal factors
-        if (Options.SeasonalPeriod > 0 && y.Length >= Options.SeasonalPeriod)
+        if (EsOptions.FitHorizon is int configured)
         {
-            // Make sure we have enough data for at least one full seasonal cycle
-            Vector<T> seasonalFactors = EstimateInitialSeasonalFactors(y);
-
-            // Ensure the seasonal factors are properly included in the initial values
-            int count = Math.Min(Options.SeasonalPeriod, _initialValues.Length - 2);
-            if (count > 0)
+            if (configured < 1)
             {
-                seasonalFactors.GetSubVector(0, count).CopyTo(_initialValues.AsWritableSpan().Slice(2, count));
+                throw new ArgumentOutOfRangeException(
+                    nameof(ExponentialSmoothingOptions<T>.FitHorizon), configured, "The fit horizon must be at least 1.");
             }
+
+            return configured;
         }
 
-        // Run through the training data to compute the final level/trend/seasonal state
-        SaveTrainedState(y);
+        return Math.Max(Options.SeasonalPeriod, 1);
+    }
+
+    protected override void TrainCore(Matrix<T> x, Vector<T> y)
+    {
+        // The smoothing factors and the starting level, trend and seasonal factors are chosen together to
+        // minimise the squared forecast error over the series.
+        double[] series = ArimaEstimation.ToDoubles(y);
+        int period = Math.Max(Options.SeasonalPeriod, 0);
+        HoltWintersEstimation.Fit FitWith(bool additive) => HoltWintersEstimation.Estimate(
+            series, EsOptions.UseTrend, period,
+            EsOptions.GridSearchStep, EsOptions.InitialAlpha, EsOptions.InitialBeta, EsOptions.InitialGamma,
+            FitHorizon(), additive);
+
+        // A multiplicative season is a share of the level, which has no meaning on a series that reaches zero.
+        bool positive = series.Length > 0;
+        foreach (double value in series) positive &= value > 0.0;
+        HoltWintersEstimation.Fit fit;
+        switch (period > 0 ? EsOptions.Seasonality : AiDotNet.Enums.SeasonalComponent.Multiplicative)
+        {
+            case AiDotNet.Enums.SeasonalComponent.Additive:
+                fit = FitWith(true);
+                break;
+            case AiDotNet.Enums.SeasonalComponent.Multiplicative:
+                if (period > 0 && !positive)
+                {
+                    throw new InvalidOperationException(
+                        "A multiplicative seasonal effect needs a series that stays above zero; this one does not. " +
+                        "Use SeasonalComponent.Additive or SeasonalComponent.Auto.");
+                }
+
+                fit = FitWith(false);
+                break;
+            default:
+                fit = FitWith(true);
+                if (positive)
+                {
+                    var multiplicative = FitWith(false);
+                    if (multiplicative.Score < fit.Score) fit = multiplicative;
+                }
+
+                break;
+        }
+
+        _additiveSeasonal = fit.Additive;
+
+        _alpha = NumOps.FromDouble(fit.Alpha);
+        _beta = NumOps.FromDouble(fit.Beta);
+        _gamma = NumOps.FromDouble(fit.Gamma);
+
+        // [level, trend, seasonal factors...] before the first observation
+        _initialValues = Vector<T>.Concatenate(
+            ArimaEstimation.ToVector<T>(new[] { fit.InitialLevel, fit.InitialTrend }),
+            ArimaEstimation.ToVector<T>(fit.InitialSeasonal));
+        _trainedLevel = NumOps.FromDouble(fit.Level);
+        _trainedTrend = NumOps.FromDouble(fit.Trend);
+        _trainedSeasonalFactors = ArimaEstimation.ToVector<T>(fit.Seasonal);
+        _fittedValues = ArimaEstimation.ToVector<T>(fit.Fitted);
+        _trainingLength = y.Length;
 
         // Store learned parameters as ModelParameters for GetParameters() / serialization
         // Layout: [alpha, beta, gamma, level, trend, seasonal_0, seasonal_1, ...]
-        int seasonalCount = _trainedSeasonalFactors.Length;
-        // alpha, beta, gamma + level, trend + seasonal factors
         ModelParameters = Vector<T>.Concatenate(
             new Vector<T>(new[] { _alpha, _beta, _gamma, _trainedLevel, _trainedTrend }),
             _trainedSeasonalFactors);
-    }
-
-    /// <summary>
-    /// Runs through the training data with the optimized parameters to compute
-    /// the final level, trend, and seasonal state for use in forecasting.
-    /// </summary>
-    private void SaveTrainedState(Vector<T> y)
-    {
-        T level = _initialValues[0];
-        T trend = EsOptions.UseTrend ? _initialValues[1] : NumOps.Zero;
-        Vector<T> seasonalFactors = Options.SeasonalPeriod > 0
-            ? new Vector<T>([.. _initialValues.Skip(2)])
-            : Vector<T>.Empty();
-
-        // Store one-step-ahead fitted values during training replay
-        _fittedValues = new Vector<T>(y.Length);
-
-        for (int i = 0; i < y.Length; i++)
-        {
-            // Compute one-step-ahead prediction BEFORE observing y[i]
-            T fitted;
-            if (seasonalFactors.Length > 0)
-                fitted = NumOps.Multiply(NumOps.Add(level, trend), seasonalFactors[i % seasonalFactors.Length]);
-            else
-                fitted = NumOps.Add(level, trend);
-            _fittedValues[i] = fitted;
-
-            T observation = y[i];
-            T oldLevel = level;
-
-            // Update level using actual observation
-            if (Options.SeasonalPeriod > 0)
-            {
-                T seasonFactor = seasonalFactors[i % Options.SeasonalPeriod];
-                T deseasonalized = NumOps.Divide(observation, seasonFactor);
-                level = NumOps.Add(
-                    NumOps.Multiply(_alpha, deseasonalized),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _alpha), NumOps.Add(oldLevel, trend))
-                );
-            }
-            else
-            {
-                level = NumOps.Add(
-                    NumOps.Multiply(_alpha, observation),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _alpha), NumOps.Add(oldLevel, trend))
-                );
-            }
-
-            // Update trend
-            if (EsOptions.UseTrend)
-            {
-                trend = NumOps.Add(
-                    NumOps.Multiply(_beta, NumOps.Subtract(level, oldLevel)),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _beta), trend)
-                );
-            }
-
-            // Update seasonal factors
-            if (Options.SeasonalPeriod > 0)
-            {
-                int seasonIndex = i % Options.SeasonalPeriod;
-                seasonalFactors[seasonIndex] = NumOps.Add(
-                    NumOps.Multiply(_gamma, NumOps.Divide(observation, level)),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _gamma), seasonalFactors[seasonIndex])
-                );
-            }
-        }
-
-        // Save the final state
-        _trainedLevel = level;
-        _trainedTrend = trend;
-        _trainedSeasonalFactors = seasonalFactors.Length > 0 ? seasonalFactors.Clone() : Vector<T>.Empty();
-        _trainingLength = y.Length;
     }
 
     /// <summary>
@@ -931,112 +662,24 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
             throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
         }
 
-        // Compute state purely from the provided history using initial values.
-        // This avoids double-counting if history overlaps with training data.
-        T level = _initialValues.Length > 0 ? _initialValues[0] : history[0];
-        T trend = EsOptions.UseTrend && _initialValues.Length > 1 ? _initialValues[1] : NumOps.Zero;
-        Vector<T> seasonalFactors = Options.SeasonalPeriod > 0 && _initialValues.Length > 2
-            ? new Vector<T>([.. _initialValues.Skip(2)])
-            : Vector<T>.Empty();
-
-        // Replay smoothing updates over the provided history to compute state
-        for (int i = 0; i < history.Length; i++)
-        {
-            T observation = history[i];
-            T oldLevel = level;
-
-            if (Options.SeasonalPeriod > 0 && seasonalFactors.Length > 0)
-            {
-                int seasonIdx = i % Options.SeasonalPeriod;
-                T seasonFactor = seasonalFactors[seasonIdx];
-                T deseasonalized = NumOps.Divide(observation, seasonFactor);
-                level = NumOps.Add(
-                    NumOps.Multiply(_alpha, deseasonalized),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _alpha), NumOps.Add(oldLevel, trend))
-                );
-            }
-            else
-            {
-                level = NumOps.Add(
-                    NumOps.Multiply(_alpha, observation),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _alpha), NumOps.Add(oldLevel, trend))
-                );
-            }
-
-            if (EsOptions.UseTrend)
-            {
-                trend = NumOps.Add(
-                    NumOps.Multiply(_beta, NumOps.Subtract(level, oldLevel)),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _beta), trend)
-                );
-            }
-
-            if (Options.SeasonalPeriod > 0 && seasonalFactors.Length > 0)
-            {
-                int seasonIdx = i % Options.SeasonalPeriod;
-                seasonalFactors[seasonIdx] = NumOps.Add(
-                    NumOps.Multiply(_gamma, NumOps.Divide(observation, level)),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _gamma), seasonalFactors[seasonIdx])
-                );
-            }
-        }
-
-        // Now forecast forward from the history-derived state
-        int forecastSeasonStart = history.Length;
-        Vector<T> forecasts = new Vector<T>(steps);
-        for (int i = 0; i < steps; i++)
-        {
-            T forecast;
-            if (Options.SeasonalPeriod > 0 && seasonalFactors.Length > 0)
-            {
-                int seasonIdx = (forecastSeasonStart + i) % Options.SeasonalPeriod;
-                forecast = NumOps.Multiply(NumOps.Add(level, trend), seasonalFactors[seasonIdx]);
-            }
-            else
-            {
-                forecast = NumOps.Add(level, trend);
-            }
-
-            forecasts[i] = forecast;
-
-            // Update level and trend for the next step using the forecast value
-            T oldLevel = level;
-            if (Options.SeasonalPeriod > 0 && seasonalFactors.Length > 0)
-            {
-                int seasonIdx = (forecastSeasonStart + i) % Options.SeasonalPeriod;
-                T deseasonalized = NumOps.Divide(forecast, seasonalFactors[seasonIdx]);
-                level = NumOps.Add(
-                    NumOps.Multiply(_alpha, deseasonalized),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _alpha), NumOps.Add(oldLevel, trend))
-                );
-            }
-            else
-            {
-                level = NumOps.Add(
-                    NumOps.Multiply(_alpha, forecast),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _alpha), NumOps.Add(oldLevel, trend))
-                );
-            }
-
-            if (EsOptions.UseTrend)
-            {
-                trend = NumOps.Add(
-                    NumOps.Multiply(_beta, NumOps.Subtract(level, oldLevel)),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _beta), trend)
-                );
-            }
-
-            if (Options.SeasonalPeriod > 0 && seasonalFactors.Length > 0)
-            {
-                int seasonIdx = (forecastSeasonStart + i) % Options.SeasonalPeriod;
-                // Use forecast/level consistent with training update (observation/level)
-                seasonalFactors[seasonIdx] = NumOps.Add(
-                    NumOps.Multiply(_gamma, NumOps.Divide(forecast, level)),
-                    NumOps.Multiply(NumOps.Subtract(NumOps.One, _gamma), seasonalFactors[seasonIdx])
-                );
-            }
-        }
-
-        return forecasts;
+        // The fitted smoothing factors are kept; the level, trend and seasonal state are the ones this history
+        // leaves, whether or not it is the series the model was fitted on. The forecast then extends that state:
+        // the level moves by the trend each step. (Feeding each forecast back as if it had been observed, as this
+        // did, lets the trend drift away from the fitted one.)
+        // A history as long as the training series starts where training started, so it starts from the fitted
+        // initial state (on the training series itself this is the trained state, and the forecast equals Predict
+        // on the steps after training). Any other history has its starting level and trend estimated afresh.
+        double[] factors = ArimaEstimation.ToDoubles(new Vector<T>(new[] { _alpha, _beta, _gamma }));
+        double[] initial = ArimaEstimation.ToDoubles(_initialValues);
+        double[] fittedSeasonal = initial.Length > 2 ? initial.Skip(2).ToArray() : Array.Empty<double>();
+        var state = history.Length == _trainingLength && initial.Length >= 2
+            ? HoltWintersEstimation.StateFrom(
+                ArimaEstimation.ToDoubles(history), factors[0], factors[1], factors[2], EsOptions.UseTrend,
+                initial[0], initial[1], fittedSeasonal, _additiveSeasonal)
+            : HoltWintersEstimation.StateAfter(
+                ArimaEstimation.ToDoubles(history), factors[0], factors[1], factors[2], EsOptions.UseTrend,
+                Math.Max(Options.SeasonalPeriod, 0), fittedSeasonal, FitHorizon(), _additiveSeasonal);
+        return ArimaEstimation.ToVector<T>(
+            HoltWintersEstimation.Forecast(state.Level, state.Trend, state.Seasonal, history.Length, steps, _additiveSeasonal));
     }
 }

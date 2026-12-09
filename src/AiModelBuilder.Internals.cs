@@ -677,45 +677,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private void ApplyGpuConfigurationCore()
     {
-        // Skip if no GPU configuration was provided (null = default = auto-detect with CPU fallback)
+        // No GPU configuration: the builder does not choose the device. The engine the process is on stays, which is
+        // the CPU engine unless the caller opted in to the GPU (ConfigureGpuAcceleration on this builder, or at the
+        // engine: EngineOptions.AutoDetectGpu, AiDotNetEngine.AutoDetectAndConfigureGpu() or an assigned engine).
+        // The builder used to auto-detect here on every build, so the same code trained on CUDA on one machine, on
+        // OpenCL or Vulkan on the next and on the CPU on a third, with results (and failures) that followed the
+        // hardware (#2761). It also made a tiny model pay a host-device copy per op and left the GPU engine
+        // installed for whatever ran next in the process.
         if (_gpuAccelerationConfig == null)
         {
-            // Honor the documented AIDOTNET_DISABLE_GPU opt-out on the auto-detect default path.
-            // AiDotNet.Tensors' GpuAutoDetectModuleInit already respects this env var, but the
-            // EXPLICIT AutoDetectAndConfigureGpu() call below did not — so a default BuildAsync()
-            // would re-enable the GPU even when the consumer opted out. That gap makes every
-            // BuildAsync run flip the process to the GPU engine; on a tiny model the per-op
-            // host<->device copy cost makes training orders of magnitude SLOWER than CPU, and it
-            // leaks the GPU engine to subsequent in-process work (the cause of the
-            // BuildAsyncResidualModeCollapse / ByteLMV256 integration tests timing out / collapsing
-            // on GPU-equipped dev boxes; CI has no GPU so it never reproduced there). Callers who
-            // want GPU explicitly still get it via ConfigureGpuAcceleration(...) (the branch below),
-            // which is unaffected by this opt-out.
+            // AIDOTNET_DISABLE_GPU still forces the CPU engine over one adopted earlier in the process.
             var disableGpu = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
             if (!string.IsNullOrEmpty(disableGpu))
             {
                 UseCpuEngine();
-                return;
             }
 
-            // An engine the caller assigned (AiDotNetEngine.Current = new CpuEngine()) is an explicit choice; the
-            // auto-detect below would reinstall the parked GPU engine over it, so a "CPU" run held the whole GPU.
-            if (AiDotNetEngine.IsCallerAssigned)
-            {
-                return;
-            }
-
-            // Industry standard default: Try to auto-detect GPU, use CPU fallback if not available
-            // This is silent and non-intrusive - if GPU exists, use it; if not, use CPU
-            try
-            {
-                AiDotNetEngine.AutoDetectAndConfigureGpu();
-            }
-            catch (Exception)
-            {
-                // Silently fall back to CPU if GPU detection fails
-                // This ensures the library works out of the box on any hardware
-            }
             return;
         }
 

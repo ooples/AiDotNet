@@ -2534,7 +2534,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         ModelPersistenceGuard.EnforceBeforeSerialize();
         using var stream = new MemoryStream();
         SaveState(stream);
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, stream.ToArray());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, stream.ToArray());
     }
 
     /// <inheritdoc />
@@ -2542,9 +2542,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
-        data = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, data);
         ThrowIfDisposed();
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
         using var stream = new MemoryStream(data);
         LoadState(stream);
     }

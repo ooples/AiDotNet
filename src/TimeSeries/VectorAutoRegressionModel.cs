@@ -84,6 +84,8 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     [FittedParameter]
     private Matrix<T> _coefficients;
 
+    private protected Vector<T> FittedIntercepts => _intercepts;
+
     /// <summary>
     /// Vector of intercept terms for each equation in the VAR model.
     /// </summary>
@@ -95,10 +97,6 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     /// </summary>
     [Buffer(Availability = ParameterAvailability.Fit)]
     private Matrix<T> _residuals;
-
-    /// <summary>Stored training series for in-sample predictions.</summary>
-    [Buffer(Availability = ParameterAvailability.Fit)]
-    private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     /// <summary>
     /// Gets the coefficient matrix of the VAR model.
@@ -161,71 +159,152 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        var engine = AiDotNetEngine.Current;
-        int n = input.Rows;
-        int trainN = _trainingSeries.Length;
-
-        // In-sample: return training values directly (fitted values approach); out-of-sample rows get the first
-        // intercept.
-        if (trainN > 0)
+        if (_coefficients.Rows == 0 || _intercepts.Length == 0 || _observations.Rows == 0)
         {
-            int known = Math.Min(n, trainN);
-            T fill = _intercepts.Length > 0 ? _intercepts[0] : NumOps.Zero;
-            var parts = new List<Tensor<T>>();
-            if (known > 0) parts.Add(engine.TensorSlice(_trainingSeries.AsTensor(), new[] { 0 }, new[] { known }));
-            if (n > known) parts.Add(Filled(new[] { n - known }, fill));
-            return parts.Count == 0 ? new Vector<T>(0)
-                : (parts.Count == 1 ? parts[0] : engine.TensorConcatenate(parts.ToArray(), 0)).ToVector();
+            throw new InvalidOperationException("The VAR model must be trained before making predictions.");
         }
 
-        // Fallback: standard VAR prediction when no training series stored
-        if (input.Columns != _varOptions.OutputDimension)
+        if (input is null)
         {
-            throw new ArgumentException("Input dimensions do not match the model.");
+            throw new ArgumentNullException(nameof(input));
         }
 
-        // Rows before the first full lag window get the first intercept; every later row t gets the first
-        // variable's one-step prediction from rows t - p .. t - 1.
-        int p = _varOptions.Lag;
-        int warmup = Math.Min(n, p);
-        var head = Filled(new[] { warmup }, _intercepts[0]);
-        if (n <= p)
+        if (input.Rows == 0)
         {
-            return head.ToVector();
+            return new Vector<T>(0);
         }
 
-        var lagged = Tensor<T>.FromMatrix(PrepareLaggedData(input));
-        var firstEquation = engine.TensorConcatenate(new[]
+        if (!_univariate)
         {
-            engine.TensorSlice(_intercepts.AsTensor(), new[] { 0 }, new[] { 1 }),
-            engine.Reshape(engine.TensorSlice(Tensor<T>.FromMatrix(_coefficients), new[] { 0, 0 }, new[] { 1, _coefficients.Columns }), new[] { _coefficients.Columns })
-        }, 0);
-        var steps = engine.Reshape(
-            engine.TensorMatMul(lagged, engine.Reshape(firstEquation, new[] { firstEquation.Length, 1 })), new[] { n - p });
-        return engine.TensorConcatenate(new[] { head, steps }, 0).ToVector();
+            // Trained on several series: the rows are observations of them, and each gets the first series'
+            // one-step prediction from the rows before it. (Every row got a value of the training target.)
+            if (input.Columns != _varOptions.OutputDimension)
+            {
+                throw new ArgumentException(
+                    $"Input has {input.Columns} column(s); the model was trained on {_varOptions.OutputDimension} series.", nameof(input));
+            }
+
+            double[][] predicted = PredictRows(RowsOf(input), 0);
+            return ArimaEstimation.ToVector<T>(predicted.Select(row => row[0]).ToArray());
+        }
+
+        // Trained on one series, with the rows labelling its times: each row asks about a time (its own time
+        // index when training was given one, otherwise its row number). A time inside training gets the one-step
+        // prediction from the observations before it (this returned the training values themselves), and a time
+        // past the end the forecast that many steps ahead (those all got the intercept).
+        int[] positions = TimePositions(input);
+        int n = _observations.Rows;
+        double[][] all = PredictRows(RowsOf(_observations), ArimaEstimation.EnsureHorizon(Math.Max(positions.Max() - n + 1, 0)));
+        var values = new double[positions.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = all[positions[i]][0];
+        return ArimaEstimation.ToVector<T>(values);
     }
 
     /// <summary>
-    /// Produces a single-step multivariate prediction from a lag window.
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/> for a model trained
+    /// on one series.
     /// </summary>
-    /// <param name="lagWindow">A matrix of shape [Lag, OutputDimension] containing the most recent observations.</param>
-    /// <returns>A vector of size OutputDimension with the next-step prediction for each variable.</returns>
-    private Vector<T> PredictSingleStep(Matrix<T> lagWindow)
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <exception cref="NotSupportedException">
+    /// The model was trained on several series; use <see cref="Forecast(Matrix{T}, int)"/> with a history of all
+    /// of them.
+    /// </exception>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        var engine = AiDotNetEngine.Current;
-        int m = _varOptions.OutputDimension;
+        if (history is null)
+        {
+            throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        }
+
+        if (_varOptions.OutputDimension != 1)
+        {
+            throw new NotSupportedException(
+                $"The model was trained on {_varOptions.OutputDimension} series; one history is not an observation of them. " +
+                "Use Forecast(Matrix, int) with one column per series.");
+        }
+
+        var column = new Matrix<T>(history.Length, 1);
+        column.SetColumn(0, history);
+        return Forecast(column, steps).GetColumn(0);
+    }
+
+    // The observations the model was trained on, one row per time, and whether they are one series given as the
+    // training target (the input rows then label its times). A fitted buffer like the residuals, and like the
+    // training series this replaced: it has a slot in the parameter layout.
+    [Buffer(Availability = ParameterAvailability.Fit)]
+    private Matrix<T> _observations = new Matrix<T>(0, 0);
+    private bool _univariate;
+
+    private protected static double[][] RowsOf(Matrix<T> matrix)
+    {
+        var rows = new double[matrix.Rows][];
+        for (int t = 0; t < rows.Length; t++) rows[t] = ArimaEstimation.ToDoubles(matrix.GetRow(t));
+        return rows;
+    }
+
+    private protected double[][] TrainedRows() => RowsOf(_observations);
+
+    private protected int AutoregressiveOrder => _varOptions.Lag;
+
+    // The autoregressive part of the prediction of row `time`: the intercepts plus the coefficients times the
+    // `Lag` rows before it, newest first.
+    private protected double[] AutoregressiveStep(IReadOnlyList<double[]> rows, int time, double[] intercepts, double[][] coefficients)
+    {
+        int m = intercepts.Length;
         int p = _varOptions.Lag;
+        var prediction = (double[])intercepts.Clone();
+        for (int i = 0; i < m; i++)
+        {
+            double value = 0.0;
+            for (int lag = 1; lag <= p; lag++)
+            {
+                double[] row = rows[time - lag];
+                for (int j = 0; j < m; j++) value += coefficients[i][(lag - 1) * m + j] * row[j];
+            }
 
-        // Lag 1 is the window's last row, lag p its p-th from last: the rows in reverse, flattened lag-major.
-        var window = engine.TensorSlice(Tensor<T>.FromMatrix(lagWindow), new[] { lagWindow.Rows - p, 0 }, new[] { p, m });
-        var newestFirst = new Tensor<int>(Enumerable.Range(0, p).Reverse().ToArray(), new[] { p });
-        var reversed = engine.TensorGather(window, newestFirst, 0);
-        var laggedValues = engine.Reshape(reversed, new[] { m * p, 1 });
+            prediction[i] += value;
+        }
 
-        var prediction = engine.TensorAdd(
-            _intercepts.AsTensor(),
-            engine.Reshape(engine.TensorMatMul(Tensor<T>.FromMatrix(_coefficients), laggedValues), new[] { m }));
-        return prediction.ToVector();
+        return prediction;
+    }
+
+    // The model's row for every time of a history and `steps` times past it: inside the history the one-step
+    // prediction from the rows before (the first `Lag` rows have too few before them, and the row before stands
+    // in), past it the forecast, each step built on the ones before.
+    private protected virtual double[][] PredictRows(double[][] observed, int steps)
+    {
+        int n = observed.Length;
+        int p = _varOptions.Lag;
+        if (n < p || n == 0)
+        {
+            throw new ArgumentException($"The history must contain at least {Math.Max(p, 1)} observation(s). Found {n}.", nameof(observed));
+        }
+
+        double[] intercepts = ArimaEstimation.ToDoubles(_intercepts);
+        double[][] coefficients = RowsOf(_coefficients);
+        var rows = new List<double[]>(observed);
+        var predicted = new double[n + steps][];
+        for (int t = 0; t < n + steps; t++)
+        {
+            predicted[t] = t < p ? (double[])observed[Math.Max(t - 1, 0)].Clone() : AutoregressiveStep(rows, t, intercepts, coefficients);
+            if (t >= n) rows.Add(predicted[t]);
+        }
+
+        return predicted;
+    }
+
+    // Replaces the fitted autoregression and its residuals (a subclass that estimates more than the
+    // autoregression fits them jointly).
+    private protected void SetFit(double[] intercepts, double[][] coefficients, double[][] residuals)
+    {
+        int m = intercepts.Length;
+        _intercepts = ArimaEstimation.ToVector<T>(intercepts);
+        _coefficients = new Matrix<T>(m, coefficients.Length == 0 ? 0 : coefficients[0].Length);
+        for (int i = 0; i < m; i++) _coefficients.SetRow(i, ArimaEstimation.ToVector<T>(coefficients[i]));
+        _residuals = new Matrix<T>(residuals.Length, m);
+        for (int t = 0; t < residuals.Length; t++) _residuals.SetRow(t, ArimaEstimation.ToVector<T>(residuals[t]));
+        ModelParameters = Vector<T>.Concatenate(_intercepts, _coefficients.ToRowVector());
     }
 
     /// <summary>
@@ -484,10 +563,8 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     {
         var engine = AiDotNetEngine.Current;
 
-        // Store training series for in-sample predictions. Model state is copied into plain-heap storage: engine
-        // results inside TrainCore live in the training arena, which is recycled when training ends.
-        _trainingSeries = new Vector<T>(y.Length);
-        y.AsSpan().CopyTo(_trainingSeries.AsWritableSpan());
+        // Model state is copied into plain-heap storage: engine results inside TrainCore live in the training
+        // arena, which is recycled when training ends.
 
         // For univariate mode: if x contains only feature indices (1 column)
         // and y contains the actual time series, use y as the observation column.
@@ -509,7 +586,10 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
         }
 
         // Use observations instead of x for the rest of training
+        _univariate = !ReferenceEquals(observations, x);
         x = observations;
+        _observations = new Matrix<T>(x.Rows, x.Columns);
+        x.AsSpan().CopyTo(_observations.AsWritableSpan());
 
         int n = x.Rows;
         int m = x.Columns;
@@ -716,6 +796,11 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
             throw new InvalidOperationException("The VAR model must be trained before forecasting.");
         }
 
+        if (historyMatrix is null)
+        {
+            throw new ArgumentNullException(nameof(historyMatrix));
+        }
+
         // Validate input dimensions
         if (historyMatrix.Columns != _varOptions.OutputDimension)
         {
@@ -734,36 +819,10 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
             throw new ArgumentException($"History matrix must contain at least {_varOptions.Lag} observations. Found {historyMatrix.Rows}.");
         }
 
-        // Initialize forecast matrix
-        Matrix<T> forecasts = new Matrix<T>(steps, _varOptions.OutputDimension);
-
-        // Create a working copy of history that we'll extend with forecasts
-        List<Vector<T>> workingHistory = new List<Vector<T>>();
-        for (int i = 0; i < historyMatrix.Rows; i++)
-        {
-            workingHistory.Add(historyMatrix.GetRow(i));
-        }
-
-        // Generate forecasts iteratively
-        for (int step = 0; step < steps; step++)
-        {
-            // Extract the most recent lags from working history
-            Matrix<T> recentHistory = new Matrix<T>(_varOptions.Lag, _varOptions.OutputDimension);
-            for (int i = 0; i < _varOptions.Lag; i++)
-            {
-                recentHistory.SetRow(i, workingHistory[workingHistory.Count - _varOptions.Lag + i]);
-            }
-
-            // Generate forecast for current step
-            Vector<T> forecast = PredictSingleStep(recentHistory);
-
-            // Store forecast
-            forecasts.SetRow(step, forecast);
-
-            // Add forecast to working history for next iteration
-            workingHistory.Add(forecast);
-        }
-
+        int horizon = ArimaEstimation.EnsureHorizon(steps);
+        double[][] all = PredictRows(RowsOf(historyMatrix), horizon);
+        var forecasts = new Matrix<T>(horizon, _varOptions.OutputDimension);
+        for (int h = 0; h < horizon; h++) forecasts.SetRow(h, ArimaEstimation.ToVector<T>(all[historyMatrix.Rows + h]));
         return forecasts;
     }
 

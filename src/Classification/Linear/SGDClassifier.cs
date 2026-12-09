@@ -92,15 +92,27 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(y);
 
+        ClearClassMachines();
+
+        // More than two classes: one machine per class against the rest. Two: the last class against the first.
+        if (NumClasses > 2)
+        {
+            FitOneVsRest(y, signed => FitBinary(x, signed.ToArray()));
+            return;
+        }
+
+        FitBinary(x, SignedBinaryTargets(y).ToArray());
+    }
+
+    // Fits one machine on +1/-1 targets, leaving it in Weights and Intercept.
+    private void FitBinary(Matrix<T> x, T[] yBinary)
+    {
         InitializeWeights();
 
         if (Weights is null)
         {
             throw new InvalidOperationException("Failed to initialize weights.");
         }
-
-        // Convert labels to +1/-1 for binary classification
-        var yBinary = SignedBinaryTargets(y).ToArray();
 
         T learningRate = NumOps.FromDouble(Options.LearningRate);
         T alpha = NumOps.FromDouble(Options.Alpha);

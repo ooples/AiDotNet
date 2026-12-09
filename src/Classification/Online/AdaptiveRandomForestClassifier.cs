@@ -295,13 +295,36 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
     {
         PartialFit(x, y);
 
-        // After batch training, force splits on all ensemble member trees.
-        // In streaming mode, trees split naturally as GracePeriod is reached.
-        // But in batch mode with fewer samples than GracePeriod, trees remain
-        // as single leaves predicting the majority class.
+        // After batch training, grow every member's tree from the batch. In streaming mode trees split as
+        // GracePeriod is reached; a batch with fewer samples than that leaves each tree a single leaf. Each tree
+        // is grown on its own feature subset, which is what keeps the members different here: the Poisson
+        // resampling of the streaming pass decides what a tree has seen, not how a batch is replayed to it.
+        if (x.Rows == 0)
+        {
+            return;
+        }
+
+        double[] values = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
+        int columns = x.Columns;
         foreach (var member in _ensemble)
         {
-            member.Tree?.ForceBatchSplits();
+            var selected = member.SelectedFeatures;
+            if (member.Tree is null || selected is null || selected.Length == 0)
+            {
+                continue;
+            }
+
+            var subset = new double[x.Rows * selected.Length];
+            for (int row = 0; row < x.Rows; row++)
+            {
+                for (int k = 0; k < selected.Length; k++)
+                {
+                    subset[row * selected.Length + k] = values[row * columns + selected[k]];
+                }
+            }
+
+            member.Tree.GrowBatch(
+                new Vector<double>(subset).AsTensor().Cast<T>().Reshape(x.Rows, selected.Length).ToMatrix(), y);
         }
     }
 

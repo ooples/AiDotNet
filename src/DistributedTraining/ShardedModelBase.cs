@@ -534,7 +534,7 @@ public abstract partial class ShardedModelBase<T, TInput, TOutput> :
             writer.Write(modelData);
         }
 
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, stream.ToArray());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, stream.ToArray());
     }
 
     /// <inheritdoc/>
@@ -548,7 +548,7 @@ public abstract partial class ShardedModelBase<T, TInput, TOutput> :
         // itself and silently accept an incompatible destination.
         var currentCompatibility = GetStrategyCompatibilityValues()
             .ToDictionary(item => item.Name, item => item.Value, StringComparer.Ordinal);
-        var payload = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, data);
+        var payload = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
 
         using var stream = new MemoryStream(payload);
         using var reader = new BinaryReader(stream);

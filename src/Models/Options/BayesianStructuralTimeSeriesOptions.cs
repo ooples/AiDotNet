@@ -228,23 +228,6 @@ public class BayesianStructuralTimeSeriesOptions<T> : TimeSeriesRegressionOption
     public bool IncludeRegression { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets the matrix decomposition method used for regression calculations.
-    /// </summary>
-    /// <value>The matrix decomposition type, defaulting to LU decomposition.</value>
-    /// <remarks>
-    /// <para>
-    /// This parameter determines the mathematical method used to solve the regression equations.
-    /// Different decomposition methods have different numerical properties and performance characteristics.
-    /// This setting only has an effect when IncludeRegression is set to true.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is a technical setting that determines how the math is done behind the scenes 
-    /// when including regression components. The default (LU decomposition) works well for most cases. You typically 
-    /// don't need to change this unless you're experiencing numerical issues with large datasets or have specific 
-    /// performance requirements. This setting only matters if IncludeRegression is set to true.</para>
-    /// </remarks>
-    public MatrixDecompositionType RegressionDecompositionType { get; set; } = MatrixDecompositionType.Lu;
-
-    /// <summary>
     /// Gets or sets the ridge parameter for regression regularization.
     /// </summary>
     /// <value>The ridge parameter, defaulting to 0.1.</value>
