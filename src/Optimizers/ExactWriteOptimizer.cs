@@ -58,6 +58,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     private ExactWriteOptimizerOptions<T, TInput, TOutput> _ewOptions;
     private readonly Dictionary<Tensor<T>, LayerState> _layers = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private readonly Dictionary<int, Tensor<T>> _eye = new();
+    private readonly Dictionary<int, Tensor<T>> _onesSquare = new();
     private readonly List<Tensor<T>> _adamParameters = new();
     private bool _firstStepDone;
 
@@ -243,7 +244,8 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         {
             var lambda = e.TensorMultiplyScalar(meanDiag, NumOps.FromDouble(t0 / st.Seen));
             var h = e.TensorAdd(st.A, e.TensorMultiply(Eye(inF), lambda));
-            st.HInv = Persist(st.HInv, SpdInverse(h, inF));
+            st.HInv = Persist(st.HInv, RefreshInverse(h, inF, transported ? null : st.HInv,
+                st.Seen >= WarmupRefreshMultiple * _ewOptions.FactorRefreshEvery, ref st.HNewtonSchulzRun));
             st.HBar0 = Persist(st.HBar0, hbar);
         }
         var rsc = e.TensorDivide(st.HBar0 ?? hbar, hbar);
@@ -271,7 +273,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         var dNorm = e.TensorAddScalar(e.TensorSqrt(e.ReduceSum(e.TensorSquare(step), null)), NumOps.FromDouble(1e-30));
         var cap = e.TensorMin(e.TensorMultiplyScalar(e.TensorDivide(wNorm, dNorm), NumOps.FromDouble(_ewOptions.TrustRegion)), NumOps.One);
         step = e.TensorMultiply(step, cap);
-        e.TensorSubtractInPlace(w, step);
+        if (!TrySubtractFromParameterOnDevice(w, step)) e.TensorSubtractInPlace(w, step);
 
         // Hand the applied change to every written layer this one feeds (for their next transport).
         if (_ewOptions.TransportEvery > 0)
@@ -326,6 +328,8 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     // is regularized by 1e-3 of its mean diagonal and refactorized.
     private Tensor<T> SpdInverse(Tensor<T> h, int n)
     {
+        if (typeof(T) == typeof(float) && Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine)
+            return SpdInverseOnDevice(h, n);
         for (int attempt = 0; ; attempt++)
         {
             if (typeof(T) == typeof(float))
@@ -346,6 +350,94 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         }
     }
 
+    // The device form of SpdInverse with no host read: reading the factorization's info would synchronize the stream and
+    // stall the step behind every queued kernel. Both the plain and the regularized inverse are formed on the device; a
+    // failed factor leaves a zero pivot, which makes its inverse non-finite, and the selection then takes the
+    // regularized one (the same matrix the retry loop would return).
+    private Tensor<T> SpdInverseOnDevice(Tensor<T> h, int n)
+    {
+        var e = Engine;
+        var inverse = FloatSpdInverse(h);
+        var md = e.TensorMultiplyScalar(MeanDiagonal(h, n), NumOps.FromDouble(1e-3));
+        var regularized = FloatSpdInverse(e.TensorAdd(h, e.TensorMultiply(Eye(n), md)));
+        // 0 when every entry of the inverse is finite, NaN otherwise; where() takes its first branch on a nonzero (NaN).
+        var failed = e.TensorMultiplyScalar(e.ReduceSum(inverse, null), NumOps.Zero);
+        return e.TensorWhere(e.TensorMultiply(OnesSquare(n), failed), regularized, inverse);
+    }
+
+    // Newton-Schulz steps per refresh: from a warm start with residual r = ||I - H X0|| the residual after k steps is
+    // r^(2^k), so three steps take r = 0.1 to the fp32 floor.
+    private const int NewtonSchulzSteps = 3;
+
+    // Every this-many-th refresh after warmup is an exact Cholesky inverse, so a rejected Newton-Schulz refresh (which
+    // keeps the previous inverse) cannot leave a stale inverse in place for long, without a host read of the verdict.
+    private const int NewtonSchulzReanchorEvery = 10;
+
+    // Largest accepted residual ||I - H X||_F of a Newton-Schulz refresh; past it (or on a non-finite result) the
+    // previous inverse is kept.
+    private const double NewtonSchulzMaxResidual = 0.25;
+
+    // Input factor only: the output factor, refreshed every OutputFactorRefreshEvery steps and lightly damped, moves
+    // ||I - S X|| = 3..20 between refreshes even after warmup, outside the convergence region, so it keeps Cholesky.
+    // During warmup the factor moves O(1) per refresh (the prior term scales as 1/t), outside Newton-Schulz's
+    // convergence region (r < 1): the warm start is used only once the factor moves O(k/t) per refresh.
+    private Tensor<T> RefreshInverse(Tensor<T> h, int n, Tensor<T>? previous, bool warm, ref int run)
+    {
+        if (!_ewOptions.UseNewtonSchulzRefresh || previous is null || typeof(T) != typeof(float) || !warm
+            || ++run >= NewtonSchulzReanchorEvery)
+        {
+            run = 0;
+            return SpdInverse(h, n);
+        }
+        return NewtonSchulzInverse(h, n, previous);
+    }
+
+    // X <- X (2I - H X) from the previous inverse, in true fp32 (TF32 GEMMs would floor the residual near 1e-3 times
+    // the condition number). The accept test runs on the device: no host read, so no stream synchronization.
+    private Tensor<T> NewtonSchulzInverse(Tensor<T> h, int n, Tensor<T> previous)
+    {
+        var e = Engine;
+        var two = e.TensorMultiplyScalar(Eye(n), NumOps.FromDouble(2.0));
+        var mode = AiDotNet.Tensors.Helpers.BlasProvider.GetThreadLocalDeterministicMode();
+        AiDotNet.Tensors.Helpers.BlasProvider.SetThreadLocalDeterministicMode(true);
+        try
+        {
+            // Warm start rescaled by the scalar minimizing ||I - a H X||_F: a = tr(H X) / ||H X||_F^2.
+            var hx = e.TensorMatMul(h, previous);
+            var alpha = e.TensorDivide(e.ReduceSum(e.TensorMultiply(hx, Eye(n)), null),
+                e.TensorAddScalar(e.ReduceSum(e.TensorSquare(hx), null), NumOps.FromDouble(1e-30)));
+            var x = e.TensorMultiply(previous, alpha);
+            for (int k = 0; k < NewtonSchulzSteps; k++)
+                x = e.TensorMatMul(x, e.TensorSubtract(two, e.TensorMatMul(h, x)));
+            x = e.TensorMultiplyScalar(e.TensorAdd(x, e.TensorTranspose(x)), NumOps.FromDouble(0.5));
+            var residual = e.TensorSubtract(Eye(n), e.TensorMatMul(h, x));
+            var norm = e.TensorSqrt(e.ReduceSum(e.TensorSquare(residual), null));
+            // Nonzero (keep the previous inverse) when the residual is too large or anything is non-finite (NaN).
+            var reject = e.TensorAdd(
+                e.TensorMax(e.TensorAddScalar(norm, NumOps.FromDouble(-NewtonSchulzMaxResidual)), NumOps.Zero),
+                e.TensorMultiplyScalar(e.ReduceSum(x, null), NumOps.Zero));
+            return e.TensorWhere(e.TensorMultiply(OnesSquare(n), reject), previous, x);
+        }
+        finally
+        {
+            AiDotNet.Tensors.Helpers.BlasProvider.SetThreadLocalDeterministicMode(mode);
+        }
+    }
+
+    private static Tensor<T> FloatSpdInverse(Tensor<T> h)
+        => (Tensor<T>)(object)Linalg.CholeskyInverse(Linalg.Cholesky((Tensor<float>)(object)h));
+
+    private Tensor<T> OnesSquare(int n)
+    {
+        if (!_onesSquare.TryGetValue(n, out var ones))
+        {
+            var t = new Tensor<T>(new[] { n, n });
+            t.AsWritableSpan().Fill(NumOps.One);
+            _onesSquare[n] = ones = Persist(null, t);
+        }
+        return ones;
+    }
+
     private sealed class LayerState
     {
         public LayerState(Tensor<T> a, Tensor<T>? compensation)
@@ -358,6 +450,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         public Tensor<T>? Compensation;
         public int Seen;
         public Tensor<T>? HInv;
+        public int HNewtonSchulzRun;
         public Tensor<T>? HBar0;
         public Tensor<T>? S;
         public Tensor<T>? SInv;

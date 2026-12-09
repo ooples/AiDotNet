@@ -6479,6 +6479,39 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         return allocated;
     }
 
+    /// <summary>
+    /// <paramref name="parameter"/> −= <paramref name="delta"/> on the device, for an optimizer whose update is a
+    /// computed step rather than a fused kernel: the parameter's device buffer is written in place and its host copy
+    /// marked stale, so the step result is never pulled back to the host (a stream synchronization that stalls the
+    /// training step behind all queued work). False when the engine or parameter has no device buffer; the caller then
+    /// updates on the host.
+    /// </summary>
+    private protected bool TrySubtractFromParameterOnDevice(Tensor<T> parameter, Tensor<T> delta)
+    {
+        if (typeof(T) != typeof(float) || parameter.Length != delta.Length
+            || Engine is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine
+            || gpuEngine.GetBackend() is not { } gpuBackend)
+            return false;
+        var pf = (Tensor<float>)(object)parameter;
+        var df = (Tensor<float>)(object)delta;
+        if (!df.IsContiguous) df = df.Contiguous();
+        try
+        {
+            var pBuf = gpuEngine.AcquireParameterBuffer(pf, out _);
+            if (pBuf is null && (pf.OffloadDevicePointer != IntPtr.Zero || pf.HasPendingGpuData || pf._gpuBufferVersion == pf.GpuCacheVersion))
+                pBuf = pf.TryGetGpuBuffer();
+            if (pBuf is null) return false;
+            var dBuf = ResolveOrUploadGpuGradientBuffer(gpuBackend, parameter, df);
+            gpuBackend.Subtract(pBuf, dBuf, pBuf, pf.Length);
+            CommitGpuParameterUpdated(gpuEngine, gpuBackend, pf, pBuf);
+            return true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     private protected IGpuBuffer ResolveOrUploadGpuGradientBuffer(
         IDirectGpuBackend gpuBackend,
         Tensor<T> paramKey,

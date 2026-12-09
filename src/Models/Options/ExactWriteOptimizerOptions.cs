@@ -54,6 +54,7 @@ public class ExactWriteOptimizerOptions<T, TInput, TOutput> : AdamWOptimizerOpti
         StatSubsample = other.StatSubsample;
         FactorRefreshEvery = other.FactorRefreshEvery;
         TransportEvery = other.TransportEvery;
+        UseNewtonSchulzRefresh = other.UseNewtonSchulzRefresh;
     }
 
     /// <summary>
@@ -85,6 +86,10 @@ public class ExactWriteOptimizerOptions<T, TInput, TOutput> : AdamWOptimizerOpti
     /// (default 100; 0 disables). Transport keeps the infinite-memory sums consistent with the current lower layer.
     /// </summary>
     public int TransportEvery { get; set; } = 100;
+
+    // Benchmark arm (internal until a public option is approved): refresh the factor inverses by warm-started
+    // Newton-Schulz iterations from the previous inverse instead of a Cholesky inverse.
+    internal bool UseNewtonSchulzRefresh { get; set; }
 
     /// <summary>Validates every option and throws when a setting is out of range.</summary>
     public void Validate()
