@@ -2936,7 +2936,14 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
                 return Engine.ReduceMean(squared, allAxes, keepDims: false);
             },
             trainableParams,
-            gradients => result = gradients);
+            gradients =>
+            {
+                // The gradients live in the tape's arena, which rewinds when the tape is disposed: returned as
+                // they are, the caller's next allocation of the same shape overwrote them. Copy each into its own
+                // host array while the tape is still open.
+                foreach (var entry in gradients)
+                    result[entry.Key] = new Tensor<T>(entry.Value.ToArray(), entry.Value.Shape.ToArray());
+            });
         return result;
     }
     /// <summary>

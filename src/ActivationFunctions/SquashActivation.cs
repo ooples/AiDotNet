@@ -77,6 +77,14 @@ public class SquashActivation<T> : ActivationFunctionBase<T>
     {
         // Derivative of scalar squash: 2|x| / (1 + x²)²
         T absInput = NumOps.Abs(input);
+        if (NumOps.GreaterThan(absInput, NumOps.One))
+        {
+            // The same value as 2 / (|x| (1/|x| + |x|)²). At |x| = ∞ the direct form is ∞/∞ = NaN; this one is
+            // 2/∞ = 0, the limit. Below |x| = 1 the direct form is kept (1/|x| would overflow at 0).
+            T sum = NumOps.Add(NumOps.Divide(NumOps.One, absInput), absInput);
+            return NumOps.Divide(NumOps.FromDouble(2.0), NumOps.Multiply(absInput, NumOps.Multiply(sum, sum)));
+        }
+
         T inputSquared = NumOps.Multiply(input, input);
         T onePlusXSq = NumOps.Add(NumOps.One, inputSquared);
         T denominator = NumOps.Multiply(onePlusXSq, onePlusXSq);

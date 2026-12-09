@@ -324,7 +324,7 @@ internal static class SegmentationPostProcessing
     private static double[] ReadAsDouble<T>(Tensor<T> tensor)
     {
         int length = tensor.Length;
-        object data = tensor.GetReadOnlyDataArray();
+        object data = AiDotNet.Tensors.Helpers.ReadOnlyKernelArray.Of(tensor.ReadRealized());
         if (data is double[] doubles && doubles.Length == length) return doubles;
         if (data is float[] floats && floats.Length >= length)
         {
@@ -417,7 +417,7 @@ internal static class SegmentationPostProcessing
             throw new ArgumentException($"The gate must be [{h}, {w}], the features' spatial grid.", nameof(gate));
         // Each pixel's channels added in channel order, in double, without a widened copy of the features.
         var sum = new double[hw];
-        object data = features.GetReadOnlyDataArray();
+        object data = AiDotNet.Tensors.Helpers.ReadOnlyKernelArray.Of(features.ReadRealized());
         if (data is float[] floats && floats.Length >= features.Length)
         {
             for (int c = 0; c < channels; c++)

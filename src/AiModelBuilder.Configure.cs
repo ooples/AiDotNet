@@ -2307,6 +2307,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         QuantizationInfo? quantizationInfo = null;
         if (_quantizer != null)
         {
+            ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
             try
             {
                 int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
