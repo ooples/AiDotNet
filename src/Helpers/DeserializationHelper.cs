@@ -5413,14 +5413,19 @@ public static class DeserializationHelper
 
         try
         {
-            // Recursive deser. The inner layer's GetMetadata-extras are NOT
-            // currently nested inside the wrapper's metadata — that's a
-            // limitation: any inner-layer-specific scalar metadata (e.g.,
-            // a wrapped MultiHeadAttention's NumHeads) won't be available
-            // here. The wrapped types we care about most (DenseLayer,
-            // FullyConnectedLayer) don't need such extras since their
-            // ctors accept just outputSize. Tracked under #1239.
-            var inner = CreateLayerFromType<T>(innerTypeName, innerInputShape, innerOutputShape, additionalParams: null);
+            // Recursive deser. A wrapper that nests its inner layer's own metadata under the
+            // "Inner__" prefix (ResidualLayer, ManifoldHyperConnectionLayer) hands it back here, so a
+            // wrapped layer's scalar settings (a MultiHeadAttention's NumHeads, an activation) rebuild
+            // too; a wrapper that writes only the type and shapes rebuilds from those alone.
+            Dictionary<string, object>? innerParams = null;
+            foreach (var kv in additionalParams)
+            {
+                if (!kv.Key.StartsWith("Inner__", StringComparison.Ordinal)) continue;
+                innerParams ??= new Dictionary<string, object>();
+                innerParams[kv.Key.Substring("Inner__".Length)] = kv.Value;
+            }
+
+            var inner = CreateLayerFromType<T>(innerTypeName, innerInputShape, innerOutputShape, additionalParams: innerParams);
 
             // Force-resolve the inner layer's shape so its weight tensors
             // are allocated immediately. Without this, lazy layers like

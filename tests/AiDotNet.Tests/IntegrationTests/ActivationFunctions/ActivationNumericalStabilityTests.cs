@@ -159,4 +159,37 @@ public class ActivationNumericalStabilityTests
         Assert.Equal(1f, output[0]);
         Assert.True(output[1] >= 0f && output[1] < 1e-30f, $"second probability {output[1]:R}");
     }
+
+    // d/dx[x sigmoid(x)] multiplied an infinite x by a zero gate (NaN at -inf; -inf on the engine path), and squash's
+    // 2|x| / (1 + x^2)^2 was inf/inf. The limits are 0 at -inf and 1 at +inf for the gated pair, 0 at both ends
+    // for squash, on the scalar and the tensor paths alike.
+    // Mutation: restore x * sigmoid(x) * (1 - sigmoid(x)) unclamped in ActivationFunctionBase.SigmoidGatedDerivative.
+    [Fact(Timeout = 60000)]
+    public async Task SigmoidGatedAndSquashDerivatives_TakeTheirLimitsAtInfinity()
+    {
+        await Task.Yield();
+
+        foreach (var gated in new ActivationFunctionBase<double>[] { new SwishActivation<double>(), new SiLUActivation<double>() })
+        {
+            Assert.Equal(0.0, gated.Derivative(double.NegativeInfinity));
+            Assert.Equal(1.0, gated.Derivative(double.PositiveInfinity));
+            Assert.True(double.IsNaN(gated.Derivative(double.NaN)));
+
+            var tensor = gated.Derivative(new Tensor<double>(new[] { double.NegativeInfinity, double.PositiveInfinity, double.NaN, 0.5 }, new[] { 4 }));
+            Assert.Equal(0.0, tensor[0]);
+            Assert.Equal(1.0, tensor[1]);
+            Assert.True(double.IsNaN(tensor[2]));
+            Assert.Equal(gated.Derivative(0.5), tensor[3], 12);
+        }
+
+        var squash = new SquashActivation<double>();
+        Assert.Equal(0.0, squash.Derivative(double.NegativeInfinity));
+        Assert.Equal(0.0, squash.Derivative(double.PositiveInfinity));
+        // Either side of the branch point agrees with the direct form.
+        foreach (double x in new[] { 0.999, 1.001, 3.0, -7.5 })
+        {
+            double direct = 2 * Math.Abs(x) / Math.Pow(1 + x * x, 2);
+            Assert.Equal(direct, squash.Derivative(x), 14);
+        }
+    }
 }

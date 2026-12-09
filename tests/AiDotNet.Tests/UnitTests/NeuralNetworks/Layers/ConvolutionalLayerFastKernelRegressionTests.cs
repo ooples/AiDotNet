@@ -257,7 +257,10 @@ public class ConvolutionalLayerFastKernelRegressionTests
         Assert.NotNull(plansField);
         var plans = plansField.GetValue(cache);
         Assert.NotNull(plans);
-        var countProperty = plans.GetType().GetProperty("Count");
+        // PrecisionCache (Tensors 0.155.0) keeps Count internal; the earlier Dictionary exposed it publicly.
+        var countProperty = plans.GetType().GetProperty(
+            "Count",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
         Assert.NotNull(countProperty);
         Assert.True((int)(countProperty.GetValue(plans) ?? throw new InvalidOperationException("countProperty.GetValue(plans) is null where it is required.")) > 0,
             "Compiled training must cache a real graph plan; eager fallback does not prove graph replay.");

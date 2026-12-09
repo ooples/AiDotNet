@@ -66,7 +66,9 @@ public class Int4Quantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         }
 
         var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
-        var quantizedParams = QuantizeParameters(parameters, config);
+        var quantizedParams = config.HasPerLayerBitWidths && model is ILayeredModel<T> layeredModel
+            ? Calibration.LayerSensitivityProfiler<T>.QuantizeByLayerBitWidths(parameters, layeredModel, config)
+            : QuantizeParameters(parameters, config);
         var quantizedModel = InterfaceGuard.Parameterizable(model).WithParameters(quantizedParams);
 
         return quantizedModel;

@@ -557,14 +557,23 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
         // NOTE: the CUDA lamb_update kernel computes the layer-wise trust ratio
         // (||w|| / ||update||) with a different convention than this CPU
-        // implementation (parity harness ~6e-4 at step 1), so the GPU-resident
-        // path is NOT wired for LAMB — it would silently change training dynamics.
-        // Reconcile the kernel's trust-ratio with this formula before enabling.
+        // implementation (parity harness ~6e-4 at step 1), so the fused kernel
+        // is NOT wired for LAMB — it would silently change training dynamics.
+        // Instead, keep moments GPU-resident and compute norms/trust-ratio on-device
+        // so there is zero per-parameter D2H synchronization stall.
+        bool gpuResident = typeof(T) == typeof(float)
+            && AiDotNetEngine.Current is DirectGpuTensorEngine;
+        var gpuEngine = gpuResident ? AiDotNetEngine.Current as DirectGpuTensorEngine : null;
+        using var gpuOp = gpuEngine?.EnterGpuOp();
+
         double baseLrValue = NumOps.ToDouble(baseLr);
         double biasCorrection1Value = NumOps.ToDouble(biasCorrection1);
         double biasCorrection2Value = NumOps.ToDouble(biasCorrection2);
         foreach (var param in context.Parameters)
         {
+            if (param.Length == 0)
+                continue;
+
             // True sparse fast path: scatter LAMB step at touched embedding-table rows
             // only. ‖p‖₂ via one full-param read; Adam math + ‖update‖₂² collected only
             // at touched indices. The trust ratio is exact since untouched indices have
@@ -580,8 +589,8 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 && !_options.ClipTrustRatio
                 && _options.WeightDecay == 0.0)
             {
-                if (!_tapeM.TryGetValue(param, out var mSp)) { mSp = new Tensor<T>(param._shape); _tapeM[param] = mSp; }
-                if (!_tapeV.TryGetValue(param, out var vSp)) { vSp = new Tensor<T>(param._shape); _tapeV[param] = vSp; }
+                var mSp = _tapeM.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
+                var vSp = _tapeV.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
                 if (SparseEmbeddingOptimizerHelpers.TryApplyLambSparse(
                         param, mSp, vSp,
                         baseLrValue,
@@ -596,8 +605,10 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, param, Engine, out var grad))
                 continue;
 
-            if (!_tapeM.TryGetValue(param, out var m)) { m = new Tensor<T>(param._shape); _tapeM[param] = m; }
-            if (!_tapeV.TryGetValue(param, out var v)) { v = new Tensor<T>(param._shape); _tapeV[param] = v; }
+            var m = _tapeM.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
+            var v = _tapeV.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
+
+            using var scope = TensorScope.Begin();
 
             // Update moments
             Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(m, beta1), Engine.TensorMultiplyScalar(grad, oneMinusBeta1)), m);
@@ -614,11 +625,25 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             T parameterDecay = _options.ExcludeBiasFromWeightDecay && param.Rank <= 1 ? NumOps.Zero : weightDecay;
             var fullUpdate = Engine.TensorAdd(adamUpdate, Engine.TensorMultiplyScalar(param, parameterDecay));
 
-            // LAMB trust ratio: phi(||param||) / ||fullUpdate||, falling back to 1 only for a zero norm.
-            T stepScale = LambStepScale(baseLr, TensorL2Norm(param), TensorL2Norm(fullUpdate), maxTrustRatio);
+            // LAMB trust ratio: ||param|| / ||fullUpdate||, falling back to 1 when either norm is zero,
+            // computed 100% on-device with zero D2H host sync.
+            var wNorm = ComputeOnDeviceL2Norm(Engine, param);
+            var rNorm = ComputeOnDeviceL2Norm(Engine, fullUpdate);
+            var wPos = Engine.TensorGreaterThan(wNorm, NumOps.Zero);
+            var rPos = Engine.TensorGreaterThan(rNorm, NumOps.Zero);
+            var ones = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(wNorm, NumOps.Zero), NumOps.One);
+            var safeRNorm = Engine.TensorWhere(rPos, rNorm, ones);
+            var rawRatio = Engine.TensorDivide(wNorm, safeRNorm);
+            if (_options.ClipTrustRatio)
+            {
+                rawRatio = Engine.TensorClamp(rawRatio, NumOps.Zero, maxTrustRatio);
+            }
+
+            var trustRatio = Engine.TensorWhere(wPos, Engine.TensorWhere(rPos, rawRatio, ones), ones);
+            var stepScale = Engine.TensorMultiplyScalar(trustRatio, baseLr);
 
             // param -= baseLr * trustRatio * fullUpdate
-            var scaledUpdate = Engine.TensorMultiplyScalar(fullUpdate, stepScale);
+            var scaledUpdate = Engine.TensorMultiply(fullUpdate, stepScale);
             Engine.TensorSubtractInPlace(param, scaledUpdate);
         }
     }

@@ -652,8 +652,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new NotSupportedException(
                 "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
         var multiTokenObjective = AttachMultiTokenPrediction(validatedKd, student, tensorGradOptimizer is not null);
+        var rollout = validatedKd.EnableOnPolicyRollouts
+            ? new KnowledgeDistillation.OnPolicyRollout<T>(validatedKd.OnPolicyRolloutInterval, validatedKd.OnPolicyRolloutTokens, seed: null)
+            : null;
+        if (rollout is not null && fullStudent is null)
+            throw new NotSupportedException("On-policy rollouts need a student that can predict (an IFullModel).");
         bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
         long optimizerSteps = 0L;
+        T lastStepLoss = numOps.Zero;
         double intervalLossSum = 0.0;
         int intervalLossCount = 0;
 
@@ -691,6 +697,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     int count = Math.Min(batchSize, rows - start);
                     Tensor<T> inputBatch = SliceLeadingBatch(engine, studentInputs, start, count);
+                    bool onPolicy = rollout?.NextBatchIsRollout() == true;
+                    if (onPolicy)
+                        inputBatch = rollout!.RollOut(x => PredictTensor(fullStudent!, x), inputBatch);
                     if (validatedKd.TeacherForward is null && sparseTeacherForward is null
                         && start >= layerMajorStart + layerMajorRows)
                     {
@@ -710,7 +719,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         layerMajorRows = layerMajor is null ? rows - start : groupRows;
                     }
                     var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) =
-                        layerMajor is { } lm
+                        layerMajor is { } lm && !onPolicy
                         ? SliceLayerMajorTargets(lm, start - layerMajorStart, count)
                         : sparseTeacherForward is not null
                         ? ExecuteSparseTeacherForward(sparseTeacherForward, AdapterForClasses, inputBatch, StudentOutputClasses(nnStudent))
@@ -729,7 +738,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     {
                         lossAdapter.CurrentTrueLabel = null;
                         lossAdapter.CurrentTrueLabelIndices = null;
-                        lossAdapter.CurrentTrueLabelBatch = targetRows == rows
+                        // A rollout batch is the student's own text: it has no ground-truth labels.
+                        lossAdapter.CurrentTrueLabelBatch = targetRows == rows && !onPolicy
                             ? SliceLeadingBatch(engine, studentTargets, start, count)
                             : null;
                         var lossTeacherTarget = AsConstantSparseTeacherTargets(effectiveTeacherOutput, lossAdapter);
@@ -747,6 +757,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 lossTeacherTarget,
                                 lossAdapter,
                                 tensorGradOptimizer);
+                            lastStepLoss = stepLoss;
                             if (reportEpochLoss)
                             {
                                 epochLossSum = AddLossScalars(epochLossSum, stepLoss);
@@ -764,9 +775,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             {
                                 if (fullStudent.Predict((TInput)(object)inputBatch) is Tensor<T> predTensor)
                                 {
-                                    epochLossSum = AddLossScalars(
-                                        epochLossSum,
-                                        lossAdapter.CalculateBatchLoss(predTensor, lossTeacherTarget));
+                                    lastStepLoss = lossAdapter.CalculateBatchLoss(predTensor, lossTeacherTarget);
+                                    epochLossSum = AddLossScalars(epochLossSum, lastStepLoss);
                                     batchCount++;
                                 }
                             }
@@ -800,6 +810,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     optimizerSteps++;
                     if (monitorEveryNSteps > 0 && optimizerSteps % monitorEveryNSteps == 0)
                         ReportInterval(epoch);
+                    AutoSaveDistillationCheckpoint(optimizer, epoch, optimizerSteps, lastStepLoss);
                 }
                 }
                 finally
@@ -839,6 +850,31 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
     }
+
+    /// <summary>
+    /// Saves a checkpoint of the in-memory distillation run through the configured checkpoint manager when its
+    /// auto-save policy (<c>ConfigureAutoCheckpointing</c>: every N steps, a wall-clock interval, or on improvement of
+    /// the step loss) says this optimizer step should be kept. Without a checkpoint manager it does nothing.
+    /// </summary>
+    private void AutoSaveDistillationCheckpoint(IOptimizer<T, TInput, TOutput> optimizer, int epoch, long optimizerSteps, T stepLoss)
+    {
+        if (_checkpointManager is not { } manager || _model is not { } model) return;
+        int step = optimizerSteps > int.MaxValue ? int.MaxValue : (int)optimizerSteps;
+        // Most steps save nothing; a frequency or interval policy decides that without reading the loss.
+        if (manager is CheckpointManagement.CheckpointManagerBase<T, TInput, TOutput> { AutoSaveDependsOnMetric: false } policy
+            && !policy.ShouldAutoSaveCheckpoint(step))
+        {
+            return;
+        }
+
+        var metrics = new Dictionary<string, T> { ["loss"] = stepLoss };
+        var (metricValue, minimizeMetric) = ResolveAutoCheckpointMetric(metrics);
+        manager.TryAutoSaveCheckpoint(model, optimizer, epoch, step, metrics, metricValue: metricValue, shouldMinimize: minimizeMetric);
+    }
+
+    private static Tensor<T> PredictTensor(IFullModel<T, TInput, TOutput> model, Tensor<T> input)
+        => model.Predict((TInput)(object)input) as Tensor<T>
+           ?? throw new NotSupportedException("On-policy rollouts need a student whose predictions are tensors.");
 
     /// <summary>
     /// The monitor's step-reporting interval (optimizer steps between step-level reports; 0 turns them off): the same
@@ -3334,7 +3370,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 distillationStep = CreateStreamingDistillationStep(
                     streamingDistillationMetrics,
                     out endStreamingDistillationSession,
-                    out distillationAccumulator);
+                    out distillationAccumulator,
+                    rolloutSeed: activeFitSeed,
+                    rolloutStartBatch: globalStep * gradientAccumulationSteps);
 
                 InvokeTrainingCallbacksBegin(monitorEpochs);
                 callbacksBegun = true;
@@ -6397,6 +6435,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         QuantizationInfo? quantizationInfo = null;
         if (_quantizer != null && optimizationResult.BestSolution != null)
         {
+            ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
             try
             {
                 // Use preprocessed training data as calibration data for consistent quantization

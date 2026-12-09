@@ -59,7 +59,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private Func<TInput[], TOutput[], long, (T Loss, int Updates)>? CreateStreamingDistillationStep(
         DistillationTrainingMetrics<T>? componentMetrics,
         out Action? endDistillationSession,
-        out StreamingDistillationAccumulator? accumulator)
+        out StreamingDistillationAccumulator? accumulator,
+        int? rolloutSeed = null,
+        long rolloutStartBatch = 0)
     {
         endDistillationSession = null;
         accumulator = null;
@@ -123,6 +125,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var multiTokenObjective = AttachMultiTokenPrediction(kd, student, tensorGradOptimizer is not null);
+        // A resumed run restarts the batch count where the saved one stopped, so its rollouts are the uninterrupted
+        // run's (each batch's sampling noise is seeded from the seed and the batch index).
+        var rollout = kd.EnableOnPolicyRollouts
+            ? new OnPolicyRollout<T>(kd.OnPolicyRolloutInterval, kd.OnPolicyRolloutTokens, rolloutSeed, rolloutStartBatch)
+            : null;
         if (nnStudent is not null)
         {
             endDistillationSession = () =>
@@ -183,8 +190,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 Tensor<T>? targetBatch = TryStackTensorBatch(sampleTargets, out var stackedTargets) && stackedTargets is not null
                     ? stackedTargets
                     : (count == 1 ? sampleTargets[0] : null);
+                bool onPolicy = rollout?.NextBatchIsRollout() == true;
+                if (onPolicy)
+                {
+                    inputBatch = rollout!.RollOut(x => PredictTensor(model, x), inputBatch);
+                    targetBatch = null;   // the student's own text has no ground-truth labels
+                }
 
-                var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) = layerMajor is { } lm
+                var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) = layerMajor is { } lm && !onPolicy
                     ? SliceLayerMajorTargets(lm, start, count)
                     : sparseTeacherForward is not null
                     ? ExecuteSparseTeacherForward(sparseTeacherForward, AdapterForClasses, inputBatch, StudentOutputClasses(nnStudent))

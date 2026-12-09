@@ -98,6 +98,11 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
         // Equal-weighted averaging: c = 1/t makes x the running mean of every z so far.
         double c = 1.0 / _step;
 
+        bool gpuResident = typeof(T) == typeof(float)
+            && AiDotNetEngine.Current is DirectGpuTensorEngine;
+        var gpuEngine = gpuResident ? AiDotNetEngine.Current as DirectGpuTensorEngine : null;
+        using var gpuOp = gpuEngine?.EnterGpuOp();
+
         _lastTapeParameters.Clear();
         foreach (var param in context.Parameters)
         {
@@ -105,7 +110,7 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
                     context, param, Engine, out var gradient))
             {
                 StepParameter(
-                    param, gradient, beta, beta2, epsilon, decay, applyWeightDecay, gamma, c);
+                    param, gradient, beta, beta2, epsilon, decay, applyWeightDecay, gamma, c, gpuResident);
                 if (param.Length > 0) _lastTapeParameters.Add(param);
             }
         }
@@ -125,7 +130,8 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
         double decay,
         bool applyWeightDecay,
         double gamma,
-        double averagingWeight)
+        double averagingWeight,
+        bool gpuResident)
     {
         int length = parameter.Length;
         if (length == 0) return;
@@ -136,24 +142,42 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
         }
 
         var engine = Engine;
-        var g = gradient._shape.SequenceEqual(parameter._shape) ? gradient : engine.Reshape(gradient, parameter._shape);
 
         // z and x both start at the initial point, which is what the parameters hold before the
         // first step. Seeding them from y afterwards would fold the interpolation into itself.
+        // Allocate persistent state tensors BEFORE entering TensorScope so they are never reclaimed.
         if (!_z.TryGetValue(parameter, out var z))
         {
-            z = parameter.Clone();
+            if (gpuResident)
+            {
+                z = CreateOptimizerStateTensor(parameter._shape, gpuResident);
+                engine.TensorCopy(parameter, z);
+            }
+            else
+            {
+                z = parameter.Clone();
+            }
             _z[parameter] = z;
         }
 
         if (!_x.TryGetValue(parameter, out var x))
         {
-            x = parameter.Clone();
+            if (gpuResident)
+            {
+                x = CreateOptimizerStateTensor(parameter._shape, gpuResident);
+                engine.TensorCopy(parameter, x);
+            }
+            else
+            {
+                x = parameter.Clone();
+            }
             _x[parameter] = x;
         }
 
-        var v = _v.GetOrAdd(parameter, _ => new Tensor<T>(parameter._shape));
+        var v = _v.GetOrAdd(parameter, _ => CreateOptimizerStateTensor(parameter._shape, gpuResident));
 
+        using var scope = TensorScope.Begin();
+        var g = gradient._shape.SequenceEqual(parameter._shape) ? gradient : engine.Reshape(gradient, parameter._shape);
         var y = ScheduleFreeStep(g, z, x, v, _step, beta, beta2, epsilon, decay, applyWeightDecay, gamma, averagingWeight);
         engine.TensorCopy(y, parameter);
     }
