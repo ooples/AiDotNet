@@ -334,6 +334,9 @@ public class ExactWriteOptimizerFacadeTests
     [InlineData(nameof(ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>>.StatSubsample))]
     [InlineData(nameof(ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>>.FactorRefreshEvery))]
     [InlineData(nameof(ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>>.TransportEvery))]
+    [InlineData(nameof(ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>>.Beta1))]
+    [InlineData(nameof(ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>>.Beta2))]
+    [InlineData(nameof(ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>>.Epsilon))]
     public void Validate_RejectsOutOfRangeSettings(string property)
     {
         var o = new ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>>();
@@ -344,9 +347,136 @@ public class ExactWriteOptimizerFacadeTests
             case nameof(o.TrustRegion): o.TrustRegion = -1; break;
             case nameof(o.StatSubsample): o.StatSubsample = 1.5; break;
             case nameof(o.FactorRefreshEvery): o.FactorRefreshEvery = 0; break;
+            case nameof(o.Beta1): o.Beta1 = 1.0; break;
+            case nameof(o.Beta2): o.Beta2 = -0.1; break;
+            case nameof(o.Epsilon): o.Epsilon = 0.0; break;
             default: o.TransportEvery = -1; break;
         }
         Assert.Throws<ArgumentOutOfRangeException>(() => o.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ExactWriteOptimizer<float, Tensor<float>, Tensor<float>>(null, o));
+    }
+
+    // Two dense layers (the second fed by the first), stepped by hand through the tape so the test controls each step.
+    private sealed class TwoLayerRun
+    {
+        public readonly DenseLayer<float> First;
+        public readonly DenseLayer<float> Second;
+        public readonly ExactWriteOptimizer<float, Tensor<float>, Tensor<float>> Optimizer;
+        private readonly bool _matricesOnly;
+
+        public TwoLayerRun(int seed, ExactWriteOptimizer<float, Tensor<float>, Tensor<float>> optimizer, bool matricesOnly = false)
+        {
+            _matricesOnly = matricesOnly;
+            var rng = RandomHelper.CreateSeededRandom(seed);
+            First = CreateSeededDense(InputDim, HiddenDim, new TanhActivation<float>(), rng);
+            Second = CreateSeededDense(HiddenDim, OutputDim, new IdentityActivation<float>(), rng);
+            Optimizer = optimizer;
+        }
+
+        public List<Tensor<float>> Parameters =>
+            First.GetTrainableParameters().Concat(Second.GetTrainableParameters())
+                .Where(p => !_matricesOnly || p.Rank == 2).ToList();
+
+        public void Step(Tensor<float> x, Tensor<float> y)
+        {
+            var engine = AiDotNetEngine.Current;
+            var parameters = Parameters;
+            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<float>();
+            var diff = engine.TensorSubtract(Second.Forward(First.Forward(x)), y);
+            var loss = engine.ReduceSum(engine.TensorMultiply(diff, diff), null, false);
+            var grads = tape.ComputeGradients(loss, parameters);
+            Optimizer.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<float>(parameters, grads, loss.AsSpan()[0]));
+        }
+
+        public float[] Weights() => Parameters.SelectMany(p => p.ToArray()).ToArray();
+
+        public void CopyWeightsFrom(TwoLayerRun other)
+        {
+            var mine = Parameters;
+            var theirs = other.Parameters;
+            for (int i = 0; i < mine.Count; i++) theirs[i].AsSpan().CopyTo(mine[i].AsWritableSpan());
+        }
+    }
+
+    [Fact]
+    public void Checkpoint_RestoresTheExactWriteStateAndContinuesTheSameTrajectory()
+    {
+        var (_, _, sx, sy) = CreateDataset(seed: 21);
+        var original = new TwoLayerRun(seed: 5, CreateExactWrite(epochs: 1, transportEvery: 2));
+        for (int i = 0; i < 5; i++) original.Step(sx, sy);
+        Assert.Equal(2, original.Optimizer.LastStepExactWriteCount);
+        byte[] checkpoint = original.Optimizer.Serialize();
+
+        var resumed = new TwoLayerRun(seed: 99, CreateExactWrite(epochs: 1, transportEvery: 2));
+        resumed.CopyWeightsFrom(original);
+        resumed.Optimizer.Deserialize(checkpoint);
+        // The training loop's capture is open before the first backward after the restore, as the original's is.
+        resumed.Optimizer.PrepareLayerStatistics(resumed.Parameters);
+
+        for (int i = 0; i < 4; i++)
+        {
+            original.Step(sx, sy);
+            resumed.Step(sx, sy);
+        }
+
+        Assert.Equal(2, resumed.Optimizer.LastStepExactWriteCount);
+        var expected = original.Weights();
+        var actual = resumed.Weights();
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(expected[i] - actual[i]) <= 1e-5f * (1f + Math.Abs(expected[i])),
+                $"weight {i}: original {expected[i]:R}, resumed {actual[i]:R}");
+
+        // Without the layer state the resumed run restarts its statistics and leaves the original's trajectory.
+        var fresh = new TwoLayerRun(seed: 99, CreateExactWrite(epochs: 1, transportEvery: 2));
+        var reference = new TwoLayerRun(seed: 5, CreateExactWrite(epochs: 1, transportEvery: 2));
+        for (int i = 0; i < 5; i++) reference.Step(sx, sy);
+        fresh.CopyWeightsFrom(reference);
+        fresh.Optimizer.PrepareLayerStatistics(fresh.Parameters);
+        for (int i = 0; i < 4; i++)
+        {
+            reference.Step(sx, sy);
+            fresh.Step(sx, sy);
+        }
+        Assert.True(reference.Weights().Zip(fresh.Weights(), (a, b) => Math.Abs(a - b)).Max() > 1e-4f,
+            "A fresh optimizer matched the continued run, so the test cannot tell restored state from none.");
+    }
+
+    [Fact]
+    public void FusedMapping_IsDeclinedRatherThanRunningTheInheritedAdamW()
+    {
+        var ew = CreateExactWrite(epochs: 1);
+        var spec = (AiDotNet.Optimizers.Fused.IFusedOptimizerSpec)ew;
+        Assert.False(spec.TryGetFusedOptimizerConfig(out _));
+    }
+
+    [Fact]
+    public void GradientClipping_AppliesWhenEveryParameterTakesTheExactWrite()
+    {
+        var (_, _, sx, sy) = CreateDataset(seed: 31);
+
+        float Moved(bool clip)
+        {
+            var options = new ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                MaxIterations = 1, BatchSize = BatchSize, UseAdaptiveLearningRate = false, UseEarlyStopping = false,
+                EnableGradientClipping = clip, MaxGradientNorm = 1e-6, PriorSteps = 20, Eta = 0.3, TrustRegion = 0.05,
+                StatSubsample = 1.0, FactorRefreshEvery = 2, TransportEvery = 0,
+            };
+            if (clip) options.GradientClippingMethod = GradientClippingMethod.ByNorm;
+            // Only the weight matrices are stepped, so after warm-up the AdamW partition is empty.
+            var run = new TwoLayerRun(seed: 8, new ExactWriteOptimizer<float, Tensor<float>, Tensor<float>>(null, options),
+                matricesOnly: true);
+            run.Step(sx, sy);
+            var before = run.Weights();
+            run.Step(sx, sy);
+            var after = run.Weights();
+            Assert.Equal(2, run.Optimizer.LastStepExactWriteCount);
+            return before.Zip(after, (a, b) => Math.Abs(a - b)).Max();
+        }
+
+        float unclipped = Moved(clip: false);
+        float clipped = Moved(clip: true);
+        Assert.True(unclipped > 1e-4f, $"The unclipped exact write did not move the weights ({unclipped:G4}).");
+        Assert.True(clipped < unclipped * 1e-2f, $"The configured clip did not reach the exact write: {clipped:G4} vs {unclipped:G4}.");
     }
 }

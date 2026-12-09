@@ -4432,14 +4432,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             // Matrix parameters are the candidate linear-map weights; one no linear op consumes is simply never captured.
             if (p.Rank != 2 || !_layerStatisticsCandidates.Add(p)) continue;
-            try
-            {
-                capture.Watch(p);
-            }
-            catch (InvalidOperationException)
-            {
-                // Watched by another optimizer's capture (two optimizers over shared weights): that one owns it.
-            }
+            // Another optimizer's capture can own the weight (two optimizers over shared weights): that one keeps it,
+            // and this optimizer steps the weight without statistics.
+            if (!capture.TryWatch(p))
+                System.Diagnostics.Trace.TraceWarning(
+                    $"{GetType().Name}: a [{p.Shape[0]}, {p.Shape[1]}] weight is already watched by another optimizer's " +
+                    "layer-statistics capture, so this optimizer takes its fallback step for it.");
         }
     }
 
