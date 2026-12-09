@@ -33,11 +33,8 @@ public class PrivilegedDistillationTrainer<T>
     {
         Teacher = teacher ?? throw new ArgumentNullException(nameof(teacher));
         Strategy = strategy ?? throw new ArgumentNullException(nameof(strategy));
+        // The option setters reject negative counts and a non-positive batch size, so every value read here is valid.
         Options = options ?? new PrivilegedDistillationOptions();
-        if (Options.BatchSize <= 0)
-            throw new ArgumentOutOfRangeException(nameof(options), Options.BatchSize, "BatchSize must be positive.");
-        if (Options.TeacherEpochs < 0 || Options.ProbeWarmupEpochs < 0 || Options.StudentEpochs < 0 || Options.ProbeStepsPerBatch < 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "Epoch and step counts cannot be negative.");
         _random = Options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
             : RandomHelper.CreateSecureRandom();

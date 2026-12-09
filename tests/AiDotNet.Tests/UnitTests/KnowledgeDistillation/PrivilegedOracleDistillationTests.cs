@@ -300,6 +300,46 @@ public class PrivilegedOracleDistillationTests
         Assert.Equal(expected / 2.0, loss, 10);
     }
 
+    [Fact]
+    [Trait("category", "unit")]
+    public void Advisor_imitation_weights_outlive_the_step_arena()
+    {
+        var student = new Tensor<double>(new[] { 0.2, -0.4, 1.0, 0.3, 0.0, -1.0 }, new[] { 2, 3 });
+        var teacher = new Tensor<double>(new[] { 1.0, 0.0, -1.0, -0.5, 0.5, 2.0 }, new[] { 2, 3 });
+        var features = new Tensor<double>(new[] { 1.0, 0.0, 0.0, 1.0 }, new[] { 2, 2 });
+        var labels = new Tensor<double>(new[] { 0.0, 0.0, 1.0, 1.0, 0.0, 0.0 }, new[] { 2, 3 });
+        var advisor = new AdvisorDistillationStrategy<double>(temperature: 2.0);
+
+        double[] during;
+        using (TensorArena.Create())
+        {
+            advisor.ComputeWeightedLoss(student, teacher, features, labels);
+            during = advisor.LastImitationWeights!.ToArray();
+        }
+
+        // A second arena reissues the first one's buffers; the weights must not be among them.
+        using (TensorArena.Create())
+        {
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            for (int i = 0; i < 8; i++) engine.TensorAddScalar(Tensor<double>.CreateDefault(new[] { 2 }, 0.0), 123.0);
+            Assert.Equal(during, advisor.LastImitationWeights!.ToArray());
+        }
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Options_reject_invalid_schedule_counts_whenever_they_are_set()
+    {
+        var options = new PrivilegedDistillationOptions { TeacherEpochs = 0, ProbeWarmupEpochs = 0, ProbeStepsPerBatch = 0, StudentEpochs = 0 };
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.TeacherEpochs = -1);
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.ProbeWarmupEpochs = -1);
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.ProbeStepsPerBatch = -1);
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.StudentEpochs = -1);
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.BatchSize = 0);
+        Assert.Equal(0, options.TeacherEpochs);
+        Assert.Equal(64, options.BatchSize);
+    }
+
     private static double[] Row(Tensor<double> logits, int row, double temperature)
     {
         var z = Enumerable.Range(0, 3).Select(c => logits[row, c] / temperature).ToArray();

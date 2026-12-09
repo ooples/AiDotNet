@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation.Teachers;
 using AiDotNet.ReinforcementLearning.RewardShaping;
 using AiDotNet.Tensors.Helpers;
@@ -123,5 +124,33 @@ public class PotentialBasedRewardShapingTests
 
         Assert.Throws<ArgumentOutOfRangeException>(() => new PotentialBasedRewardShaper<double>(new TeacherValuePotential<double>(teacher), 1.5));
         Assert.Throws<ArgumentException>(() => new TeacherValuePotential<double>(new PrivilegedResidualTeacherModel<double>(1, 1, 2)));
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Terminal_row_ignores_a_non_finite_next_state_potential()
+    {
+        // Phi is the first feature: Phi(s) = 0.5, and the terminal next state carries NaN.
+        var shaper = new PotentialBasedRewardShaper<double>(new FirstFeaturePotential(), 0.9);
+        var rewards = new Tensor<double>(new[] { 1.0, 1.0 }, new[] { 2 });
+        var states = new Tensor<double>(new[] { 0.5, 0.5 }, new[] { 2, 1 });
+        var next = new Tensor<double>(new[] { double.NaN, 2.0 }, new[] { 2, 1 });
+        var dones = new Tensor<double>(new[] { 1.0, 0.0 }, new[] { 2 });
+
+        var shaped = shaper.Shape(rewards, states, next, dones);
+
+        Assert.Equal(1.0 - 0.5, shaped.GetFlat(0), 12);
+        Assert.Equal(1.0 + 0.9 * 2.0 - 0.5, shaped.GetFlat(1), 12);
+    }
+
+    private sealed class FirstFeaturePotential : IStatePotential<double>
+    {
+        public Tensor<double> Evaluate(Tensor<double> observations, Tensor<double>? privileged = null)
+        {
+            int rows = observations.Shape[0];
+            var values = new double[rows];
+            for (int i = 0; i < rows; i++) values[i] = observations[i, 0];
+            return new Tensor<double>(values, new[] { rows });
+        }
     }
 }

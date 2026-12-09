@@ -67,11 +67,12 @@ public class PotentialBasedRewardShaper<T> : IRewardShaper<T>
         var phi = Flat(Potential.Evaluate(observations, privileged), rows, nameof(observations));
         var nextPhi = Flat(Potential.Evaluate(nextObservations, nextPrivileged), rows, nameof(nextObservations));
         var flatRewards = Engine.Reshape(rewards, new[] { rows });
-        var notDone = Engine.TensorSubtract(Tensor<T>.CreateDefault(new[] { rows }, NumOps.One), Engine.Reshape(dones, new[] { rows }));
+        // Phi(s') is selected, not multiplied by (1 - done): 0 * NaN is NaN, and a terminal row must not read Phi(s').
+        var terminal = Engine.TensorGreaterThan(Engine.Reshape(dones, new[] { rows }), NumOps.Zero);
+        var continuing = Engine.TensorWhere(terminal, Engine.TensorZerosLike(nextPhi), nextPhi);
 
-        // r + gamma * (1 - done) * Phi(s') - Phi(s)
-        var bonus = Engine.TensorAddScaled(
-            Engine.TensorMultiply(notDone, nextPhi), phi, NumOps.FromDouble(DiscountFactor), NumOps.FromDouble(-1.0));
+        // r + gamma * (done ? 0 : Phi(s')) - Phi(s)
+        var bonus = Engine.TensorAddScaled(continuing, phi, NumOps.FromDouble(DiscountFactor), NumOps.FromDouble(-1.0));
         return Engine.TensorAdd(flatRewards, bonus);
     }
 

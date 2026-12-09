@@ -87,6 +87,8 @@ public class AdvisorDistillationStrategy<T> : DistillationStrategyBase<T>, IImit
     /// <summary>Gets the imitation weights of the last weighted loss, <c>[rows]</c>, or null before the first.</summary>
     public Tensor<T>? LastImitationWeights { get; private set; }
 
+    private Tensor<T>? _imitationWeights;
+
     /// <inheritdoc />
     public override bool SupportsTensorExecution => true;
 
@@ -127,7 +129,20 @@ public class AdvisorDistillationStrategy<T> : DistillationStrategyBase<T>, IImit
         var weights = ComputeImitationWeights(studentFeatures, As2D(teacherLogits, rows, cols));
         if (weights.Length != rows)
             throw new ArgumentException($"{weights.Length} feature rows do not match {rows} logit rows.", nameof(studentFeatures));
-        LastImitationWeights = weights;
+        // An eager step builds the weights in its arena, which reissues their buffer once the step closes, so they are
+        // copied to GC-owned storage. A traced step must not read them on the host; there the compiled plan owns the
+        // buffer and rewrites it on every replay, so the traced tensor itself stays valid.
+        if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+        {
+            LastImitationWeights = weights;
+        }
+        else
+        {
+            if (_imitationWeights is null || _imitationWeights.Length != rows)
+                _imitationWeights = new Tensor<T>(new T[rows], new[] { rows });
+            weights.AsSpan().CopyTo(_imitationWeights.AsWritableSpan());
+            LastImitationWeights = _imitationWeights;
+        }
         var loss = WeightedLoss(As2D(studentLogits, rows, cols), As2D(teacherLogits, rows, cols), weights,
             taskTargets is null ? null : As2D(taskTargets, rows, cols));
         return BlendWithHardLabels(loss, As2D(studentLogits, rows, cols), taskTargets, null);
