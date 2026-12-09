@@ -133,7 +133,7 @@ public class TimeSeriesTrainPredictTests
     {
         // AR requires stationary data — use mean-reverting sinusoidal
         var (x, y) = CreateStationaryData(100);
-        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 });
+        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3 });
 
         model.Train(x, y);
         var predictions = model.Predict(x);
@@ -148,7 +148,7 @@ public class TimeSeriesTrainPredictTests
         // Regression test: before fix, Predict(Matrix) used input column (time indices)
         // instead of training data, producing NaN or all-zero predictions
         var (x, y) = CreateStationaryData(100);
-        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 });
+        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3 });
 
         model.Train(x, y);
         var predictions = model.Predict(x);
@@ -170,7 +170,7 @@ public class TimeSeriesTrainPredictTests
     public async Task ARModel_Forecast_ProducesFiniteResults()
     {
         var (x, y) = CreateStationaryData(100);
-        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 });
+        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3 });
 
         model.Train(x, y);
         var history = new Vector<double>(50);
@@ -188,7 +188,7 @@ public class TimeSeriesTrainPredictTests
     public async Task ARModel_EvaluateModel_ProducesFiniteMetrics()
     {
         var (x, y) = CreateStationaryData(100);
-        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 });
+        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3 });
 
         model.Train(x, y);
         var metrics = model.EvaluateModel(x, y);
@@ -201,7 +201,7 @@ public class TimeSeriesTrainPredictTests
     public async Task ARModel_PredictSingle_ProducesFiniteResult()
     {
         var (x, y) = CreateStationaryData(100);
-        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 });
+        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3 });
 
         model.Train(x, y);
         // Provide last 10 values as input for PredictSingle
@@ -218,7 +218,7 @@ public class TimeSeriesTrainPredictTests
     public async Task ARModel_Clone_PreservesTrainedState()
     {
         var (x, y) = CreateStationaryData(100);
-        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 });
+        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3 });
 
         model.Train(x, y);
         var original = model.Predict(x);
@@ -548,7 +548,7 @@ public class TimeSeriesTrainPredictTests
     {
         // Use stationary data to avoid coefficient instability
         var (x, y) = CreateStationaryData(100);
-        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 });
+        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3 });
         model.Train(x, y);
 
         var originalPredictions = model.Predict(x);
@@ -577,7 +577,7 @@ public class TimeSeriesTrainPredictTests
     {
         await Task.Yield();
         var (x, y) = CreateStationaryData(100);
-        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 });
+        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3 });
         model.Train(x, y);
         var expected = model.Predict(x);
 
@@ -685,7 +685,7 @@ public class TimeSeriesTrainPredictTests
             x[i, 0] = 0; // Dummy feature - all zeros
         }
 
-        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 });
+        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3 });
         model.Train(x, y);
         var predictions = model.Predict(x);
 
@@ -711,7 +711,7 @@ public class TimeSeriesTrainPredictTests
     {
         // Uses stationary data
         var (x, y) = CreateStationaryData(100);
-        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 });
+        var model = new ARModel<double>(new ARModelOptions<double> { AROrder = 3 });
         model.Train(x, y);
 
         // Call Predict(Matrix) first

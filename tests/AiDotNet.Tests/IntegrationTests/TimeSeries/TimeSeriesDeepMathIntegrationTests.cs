@@ -28,7 +28,7 @@ public class TimeSeriesDeepMathIntegrationTests
     {
         // AR(1): y_hat(t) = coeff[0] * y[t-1]
         // Use small learning rate to prevent gradient explosion on data with magnitude > 1
-        var options = new ARModelOptions<double> { AROrder = 1, LearningRate = 0.0001, MaxIterations = 1000 };
+        var options = new ARModelOptions<double> { AROrder = 1 };
         var model = new ARModel<double>(options);
 
         // Train on a simple normalized series
@@ -49,7 +49,7 @@ public class TimeSeriesDeepMathIntegrationTests
     public async Task ARModel_Forecast_RollingPrediction()
     {
         // Forecast uses rolling prediction: each prediction feeds into the next
-        var options = new ARModelOptions<double> { AROrder = 2, MaxIterations = 500, LearningRate = 0.001 };
+        var options = new ARModelOptions<double> { AROrder = 2 };
         var model = new ARModel<double>(options);
 
         // Train on smooth data
@@ -87,7 +87,7 @@ public class TimeSeriesDeepMathIntegrationTests
     {
         // Verify evaluation metrics are internally consistent
         // RMSE = sqrt(MSE), all metrics >= 0
-        var options = new ARModelOptions<double> { AROrder = 1, MaxIterations = 100 };
+        var options = new ARModelOptions<double> { AROrder = 1 };
         var model = new ARModel<double>(options);
 
         var data = new double[] { 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };
@@ -120,7 +120,7 @@ public class TimeSeriesDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ARModel_Clone_ProducesSamePredictions()
     {
-        var options = new ARModelOptions<double> { AROrder = 2, MaxIterations = 100 };
+        var options = new ARModelOptions<double> { AROrder = 2 };
         var model = new ARModel<double>(options);
 
         var data = new double[] { 5, 10, 15, 20, 25, 30, 35, 40, 45, 50 };
@@ -140,7 +140,7 @@ public class TimeSeriesDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ARModel_Reset_ClearsCoefficients()
     {
-        var options = new ARModelOptions<double> { AROrder = 1, MaxIterations = 100 };
+        var options = new ARModelOptions<double> { AROrder = 1 };
         var model = new ARModel<double>(options);
         var trainX = MakeMatrix(new double[,] { { 1 }, { 2 }, { 3 }, { 4 }, { 5 } });
         model.Train(trainX, MakeVector(new double[] { 1, 2, 3, 4, 5 }));
@@ -155,7 +155,7 @@ public class TimeSeriesDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ARModel_SerializeDeserialize_PreservesPredictions()
     {
-        var options = new ARModelOptions<double> { AROrder = 2, MaxIterations = 200, LearningRate = 0.001 };
+        var options = new ARModelOptions<double> { AROrder = 2 };
         var model = new ARModel<double>(options);
 
         var data = new double[] { 2, 4, 6, 8, 10, 12, 14, 16, 18, 20 };
@@ -186,7 +186,7 @@ public class TimeSeriesDeepMathIntegrationTests
         // AR prediction: y_hat = coeff * y[t-1] = coeff * 1
         // Residual = y[t] - coeff*1 = 1 - coeff
         // Gradient descent should push coeff toward 1.0
-        var options = new ARModelOptions<double> { AROrder = 1, MaxIterations = 1000, LearningRate = 0.001 };
+        var options = new ARModelOptions<double> { AROrder = 1 };
         var model = new ARModel<double>(options);
 
         var data = new double[] { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
@@ -553,7 +553,7 @@ public class TimeSeriesDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ARModel_Metadata_ContainsExpectedFields()
     {
-        var options = new ARModelOptions<double> { AROrder = 3, MaxIterations = 100 };
+        var options = new ARModelOptions<double> { AROrder = 3 };
         var model = new ARModel<double>(options);
 
         var data = new double[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
@@ -615,7 +615,7 @@ public class TimeSeriesDeepMathIntegrationTests
     public async Task ARModel_HighAROrder_CapturesLongerPatterns()
     {
         // AR(5) should look at 5 lagged values
-        var options = new ARModelOptions<double> { AROrder = 5, MaxIterations = 500, LearningRate = 0.0001 };
+        var options = new ARModelOptions<double> { AROrder = 5 };
         var model = new ARModel<double>(options);
 
         // Create alternating pattern: 10, 20, 10, 20, ...

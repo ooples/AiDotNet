@@ -27,8 +27,11 @@ namespace AiDotNet.Regression;
 /// </para>
 /// </remarks>
 public abstract partial class NonLinearRegressionBase<T> : INonLinearRegression<T>, IConfigurableModel<T>, IModelShape,
-    IParameterizable<T, Matrix<T>, Vector<T>>, IFeatureAware, IGradientComputable<T, Matrix<T>, Vector<T>>
+    IParameterizable<T, Matrix<T>, Vector<T>>, IFeatureAware, IGradientComputable<T, Matrix<T>, Vector<T>>, IDirectFitModel
 {
+    /// <inheritdoc/>
+    public virtual bool FitsInTrain => true;
+
     // --- declared state (ModelStateRegistry) ---
     // Identical in every model base because these bases are siblings over the same interfaces rather
     // than one hierarchy; the logic itself lives once in ModelStateRegistry/ModelStateEnvelope.
@@ -655,7 +658,7 @@ public abstract partial class NonLinearRegressionBase<T> : INonLinearRegression<
         var regularizationOptionsJson = JsonConvert.SerializeObject(Regularization.GetOptions());
         writer.Write(regularizationOptionsJson);
 
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, ms.ToArray());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, ms.ToArray());
     }
 
     /// <summary>
@@ -699,8 +702,8 @@ public abstract partial class NonLinearRegressionBase<T> : INonLinearRegression<
     {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
-        modelData = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, modelData);
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         using var ms = new MemoryStream(modelData);
         using var reader = new BinaryReader(ms);
 

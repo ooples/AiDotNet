@@ -84,18 +84,29 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _arCoefficients;
 
-    // Mean of the training series. The AR coefficients are fitted on the de-meaned series, so every
-    // prediction is mean + Σ φ_i (y[t-i] - mean) (statsmodels AutoReg / ARIMA with trend 'c').
+    // Intercept c of y[t] = c + δ·t + s[t mod m] + Σ φ_i y[t-i], fitted jointly with the AR coefficients by
+    // least squares (statsmodels AutoReg with trend 'c' / 'ct' and seasonal dummies).
     // InputSized = true registers the fitted intercept for generated state persistence and cloning
     // without adding a slot to the flat AR coefficient parameter vector.
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private T _seriesMean;
+    private T _intercept;
 
     /// <summary>
     /// The time series values from training, used for in-sample predictions via Predict(Matrix).
     /// </summary>
     [Buffer]
     private Vector<T> _trainedSeries;
+
+    // The deterministic terms of the regression, δ (_trendSlope) and s (_seasonalEffects, s[0] = 0), with t counted
+    // from the first training observation. With no trend and no seasonal pattern the intercept is the only one.
+    private double _trendSlope;
+    private double[] _seasonalEffects = Array.Empty<double>();
+
+    // The time index the training rows were labelled with (the first column of X), so Predict can tell which
+    // time a row asks for.
+    private bool _timeIndexKnown;
+    private double _timeIndexStart;
+    private double _timeIndexStep;
 
     /// <summary>
     /// The number of past observations to consider (the AR order).
@@ -118,53 +129,6 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     private int _arOrder;
 
     /// <summary>
-    /// The step size for gradient descent during training.
-    /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// The learning rate controls how quickly the model updates its coefficients during training.
-    /// 
-    /// - A small learning rate means the model takes small, cautious steps, which may
-    ///   take longer to train but is less likely to overshoot the optimal solution
-    /// - A large learning rate means the model takes larger steps, which may train faster
-    ///   but risks overshooting and not finding the best solution
-    /// 
-    /// Think of it like adjusting a shower's temperature: a small learning rate is like
-    /// making tiny adjustments to get exactly the right temperature, while a large learning
-    /// rate is like making big adjustments that might go from too cold to too hot.
-    /// </remarks>
-    private readonly double _learningRate;
-
-    /// <summary>
-    /// The maximum number of iterations for the training algorithm.
-    /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// This sets a limit on how many attempts the model makes to improve its coefficients.
-    /// 
-    /// If the model hasn't converged (found a stable solution) after this many iterations,
-    /// it will stop anyway. This prevents the training from running indefinitely.
-    /// 
-    /// Higher values give the model more chances to improve but increase training time.
-    /// </remarks>
-    private readonly int _maxIterations;
-
-    /// <summary>
-    /// The convergence threshold for training.
-    /// </summary>
-    /// <remarks>
-    /// For Beginners:
-    /// This determines how small the changes to the model coefficients need to be
-    /// before training stops.
-    /// 
-    /// When adjustments to coefficients become smaller than this value, the model
-    /// is considered "good enough" and training finishes.
-    /// 
-    /// Smaller values may lead to more precise models but require more training time.
-    /// </remarks>
-    private readonly double _tolerance;
-
-    /// <summary>
     /// Creates a new AR model with the specified options.
     /// </summary>
     /// <param name="options">Options for the AR model, including AR order and training parameters.</param>
@@ -173,118 +137,15 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     /// This constructor creates a new AR model. You need to provide options to customize the model:
     /// 
     /// - AROrder: How many past values to consider (like using yesterday and the day before to predict today)
-    /// - LearningRate: How quickly the model adjusts during training
-    /// - MaxIterations: The maximum number of training attempts
-    /// - Tolerance: How precise the model needs to be before training stops
     /// 
     /// Choosing good values for these options depends on your specific data and requirements.
     /// </remarks>
     public ARModel(ARModelOptions<T> options) : base(options)
     {
         _arOrder = options.AROrder;
-        _learningRate = options.LearningRate;
-        _maxIterations = options.MaxIterations;
-        _tolerance = options.Tolerance;
         _arCoefficients = Vector<T>.Empty();
         _trainedSeries = Vector<T>.Empty();
-        _seriesMean = NumOps.Zero;
-    }
-
-    /// <summary>
-    /// Calculates the residuals (prediction errors) for the current model.
-    /// </summary>
-    /// <param name="y">The time series values.</param>
-    /// <returns>A vector of residuals.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method calculates how far off the model's predictions are from the actual values.
-    /// These differences (called "residuals") are used for two purposes:
-    /// 
-    /// 1. To evaluate how well the current model is performing
-    /// 2. To improve the model by adjusting its coefficients
-    /// 
-    /// For each time point, the residual is calculated as:
-    ///    residual = actual value - predicted value
-    /// 
-    /// A positive residual means the model underpredicted (predicted too low).
-    /// A negative residual means the model overpredicted (predicted too high).
-    /// 
-    /// Ideally, residuals should be small and should not follow any pattern.
-    /// </remarks>
-    private Vector<T> CalculateResiduals(Vector<T> y)
-    {
-        // residual[t] = y[t] - Σ φ_i y[t-i-1] for t >= p; the first p entries stay zero.
-        int count = y.Length - _arOrder;
-        if (count <= 0)
-        {
-            return new Vector<T>(y.Length);
-        }
-
-        var lags = TimeSeriesEngineOps<T>.LagMatrix(y, _arOrder, _arOrder, count);
-        var fitted = Engine.MatrixVectorMultiply(lags, _arCoefficients);
-        return Vector<T>.Concatenate(new Vector<T>(_arOrder), Engine.Subtract(y.GetSubVector(_arOrder, count), fitted));
-    }
-
-    /// <summary>
-    /// Calculates the gradients for adjusting the AR coefficients.
-    /// </summary>
-    /// <param name="y">The time series values.</param>
-    /// <param name="residuals">The current residuals (prediction errors).</param>
-    /// <returns>Gradients for the AR coefficients.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method calculates how to adjust the model's coefficients to improve predictions.
-    /// 
-    /// The "gradient" is the direction and amount by which to change each coefficient to
-    /// reduce prediction errors. Think of it like a compass that points in the direction
-    /// that will improve the model the most.
-    /// 
-    /// For each coefficient:
-    /// - A positive gradient means decreasing the coefficient will improve the model
-    /// - A negative gradient means increasing the coefficient will improve the model
-    /// - A gradient near zero means the coefficient is already close to optimal
-    /// 
-    /// The method returns a set of gradients for adjusting coefficients that determine 
-    /// how past values affect predictions.
-    /// </remarks>
-    private Vector<T> CalculateGradients(Vector<T> y, Vector<T> residuals)
-    {
-        // gradAR = Σ_t residual[t] · [y[t-1], ..., y[t-p]] = Lagsᵀ · residuals[p..].
-        int count = y.Length - _arOrder;
-        if (count <= 0)
-        {
-            return new Vector<T>(_arOrder);
-        }
-
-        var lags = TimeSeriesEngineOps<T>.LagMatrix(y, _arOrder, _arOrder, count);
-        return Engine.MatrixVectorMultiply(lags.Transpose(), residuals.GetSubVector(_arOrder, count));
-    }
-
-    /// <summary>
-    /// Checks if the training process has converged (reached a stable solution).
-    /// </summary>
-    /// <param name="gradAR">Current AR gradients.</param>
-    /// <param name="prevGradAR">Previous AR gradients.</param>
-    /// <returns>True if the model has converged, false otherwise.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method determines when to stop training the model.
-    /// 
-    /// Training stops when the adjustments to the model become very small,
-    /// indicating that further training would only make minimal improvements.
-    /// 
-    /// The method compares current gradients to previous gradients to see
-    /// how much they've changed. When the change is smaller than the tolerance
-    /// value, training is considered complete.
-    /// 
-    /// This is like adjusting a microscope's focus - eventually, further adjustments
-    /// make such a small difference that it's not worth continuing.
-    /// </remarks>
-    private bool CheckConvergence(Vector<T> gradAR, Vector<T> prevGradAR)
-    {
-        var diffARVec = (Vector<T>)Engine.Subtract(gradAR, prevGradAR);
-        T diffAR = diffARVec.Norm();
-        return NumOps.LessThan(diffAR, NumOps.FromDouble(_tolerance));
+        _intercept = NumOps.Zero;
     }
 
     /// <summary>
@@ -313,29 +174,29 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
                 "Model has not been trained. Call Train() before Predict().");
         }
 
-        var series = _trainedSeries;
-        int horizon = input.Rows;
-        Vector<T> predictions = new Vector<T>(horizon);
-        for (int t = 0; t < horizon; t++)
+        if (input is null)
         {
-            if (t < series.Length)
-            {
-                // In-sample: return training values directly
-                predictions[t] = series[t];
-            }
-            else
-            {
-                // Out-of-sample: predict using available history including prior predictions
-                var extended = new Vector<T>(t + 1);
-                for (int j = 0; j < series.Length; j++)
-                    extended[j] = series[j];
-                for (int j = series.Length; j < t; j++)
-                    extended[j] = predictions[j];
-                predictions[t] = PredictAtIndex(extended, t);
-            }
+            throw new ArgumentNullException(nameof(input));
         }
 
-        return predictions;
+        var series = _trainedSeries;
+        int n = series.Length;
+        int[] positions = ArimaEstimation.ResolvePositions(
+            ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, n);
+
+        // One forecast path covers every row past the end of training.
+        int furthest = positions.Length == 0 ? -1 : positions.Max();
+        T[]? forecast = furthest >= n ? Forecast(series, ArimaEstimation.EnsureHorizon((long)furthest - n + 1)).ToArray() : null;
+
+        var predictions = new List<T>(positions.Length);
+        foreach (int position in positions)
+        {
+            // Inside training: the one-step prediction from the observations before that time, never the
+            // observation itself. Past it: that many steps ahead.
+            predictions.Add(position < n || forecast is null ? PredictAtIndex(series, position, 0) : forecast[position - n]);
+        }
+
+        return new Vector<T>(predictions);
     }
 
     /// <summary>
@@ -361,26 +222,105 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     /// The method handles cases where we don't have enough history (e.g., at the beginning
     /// of the series) by only using the available information.
     /// </remarks>
-    private T PredictAtIndex(Vector<T> y, int t)
+    private T PredictAtIndex(Vector<T> y, int t, int timeOffset)
     {
-        // VECTORIZED: Use dot product for AR prediction
-        // ŷ[t] = μ + Σ φ_i (y[t-i] - μ): the coefficients were fitted on the de-meaned series
+        // ŷ[t] = c + δ·t + s[t mod m] + Σ φ_i y[t-i] (statsmodels AutoReg). A lag before the start of the history
+        // takes the process mean at that time, so with no history at all the prediction is the mean itself.
         int effectiveOrder = Math.Min(_arOrder, _arCoefficients.Length);
         int availableHistory = Math.Min(effectiveOrder, t);
-        if (availableHistory == 0)
+        int time = t + timeOffset;
+        T prediction = NumOps.FromDouble(DeterministicAt(time));
+        if (availableHistory > 0)
         {
-            return _seriesMean;
+            // Past values y[t-1], ..., y[t-availableHistory] (most recent first)
+            Vector<T> pastVector = TimeSeriesEngineOps<T>.Reverse(y.GetSubVector(t - availableHistory, availableHistory));
+            Vector<T> coeffSlice = availableHistory < _arCoefficients.Length
+                ? _arCoefficients.Slice(0, availableHistory)
+                : _arCoefficients;
+            prediction = NumOps.Add(prediction, Engine.DotProduct(coeffSlice, pastVector));
         }
 
-        // Past deviations y[t-1] - μ, ..., y[t-availableHistory] - μ (most recent first)
-        Vector<T> pastVector = TimeSeriesEngineOps<T>.Reverse(y.GetSubVector(t - availableHistory, availableHistory));
-        Vector<T> pastDeviations = Engine.Subtract(pastVector, Engine.Fill(availableHistory, _seriesMean));
-        Vector<T> coeffSlice = availableHistory < _arCoefficients.Length
-            ? _arCoefficients.Slice(0, availableHistory)
-            : _arCoefficients;
+        if (availableHistory < effectiveOrder)
+        {
+            double[] phi = ArimaEstimation.ToDoubles(_arCoefficients);
+            var mean = MeanPath(_intercept, _trendSlope, _seasonalEffects, phi);
+            double missing = 0.0;
+            for (int i = availableHistory + 1; i <= effectiveOrder; i++) missing += phi[i - 1] * TermsAt(mean, time - i);
+            prediction = NumOps.Add(prediction, NumOps.FromDouble(missing));
+        }
 
-        return NumOps.Add(_seriesMean, Engine.DotProduct(coeffSlice, pastDeviations));
+        return prediction;
     }
+
+    // The deterministic part of the regression, c + δ·t + s[t mod m], at absolute time t.
+    private double DeterministicAt(int time) =>
+        TermsAt((NumOps.ToDouble(_intercept), _trendSlope, _seasonalEffects), time);
+
+    private static double TermsAt((double Level, double Slope, double[] Seasonal) terms, int time)
+    {
+        double value = terms.Level + terms.Slope * time;
+        int period = terms.Seasonal.Length;
+        if (period > 0) value += terms.Seasonal[((time % period) + period) % period];
+        return value;
+    }
+
+    // The process mean m(t) = a + b·t + q[t mod m] of y[t] = d(t) + Σ φ_i y[t-i]: the solution of
+    // m(t) - Σ φ_i m(t-i) = d(t), found by least squares over enough times to fix every term.
+    private (double Level, double Slope, double[] Seasonal) MeanPath(
+        T intercept, double slope, double[] seasonal, double[] phi)
+    {
+        var regression = (NumOps.ToDouble(intercept), slope, seasonal);
+        return FitTerms(seasonal.Length, slope != 0.0, phi, t => TermsAt(regression, t));
+    }
+
+    // Least squares of f(t) on the deterministic terms (constant, optionally t, a dummy per phase after the first),
+    // each passed through the AR filter g(t) - Σ φ_i g(t-i) when φ is given.
+    private static (double Level, double Slope, double[] Seasonal) FitTerms(
+        int period, bool trend, double[] phi, Func<int, double> target)
+    {
+        int count = Math.Max(2 * Math.Max(period, 1), 2) + phi.Length + 2;
+        var times = Enumerable.Range(0, count).ToArray();
+        double[][] columns = TermColumns(times, true, trend, period, phi);
+        double[] beta = ArimaEstimation.LeastSquares(columns, times.Select(target).ToArray());
+        return Terms(beta, true, trend, period);
+    }
+
+    // The deterministic regressors at the given times, optionally filtered by φ.
+    private static double[][] TermColumns(int[] times, bool level, bool trend, int period, double[] phi)
+    {
+        var bases = new List<Func<int, double>>();
+        if (level) bases.Add(_ => 1.0);
+        if (trend) bases.Add(t => t);
+        for (int phase = 1; phase < period; phase++)
+        {
+            int k = phase;
+            bases.Add(t => ((t % period) + period) % period == k ? 1.0 : 0.0);
+        }
+
+        return bases.Select(basis => times.Select(t =>
+        {
+            double value = basis(t);
+            for (int i = 1; i <= phi.Length; i++) value -= phi[i - 1] * basis(t - i);
+            return value;
+        }).ToArray()).ToArray();
+    }
+
+    // Reads (constant, slope, seasonal) back out of a coefficient vector laid out as TermColumns lays it out.
+    private static (double Level, double Slope, double[] Seasonal) Terms(double[] beta, bool level, bool trend, int period)
+    {
+        int index = 0;
+        double constant = level ? beta[index++] : 0.0;
+        double slope = trend ? beta[index++] : 0.0;
+        var seasonal = new double[period];
+        for (int phase = 1; phase < period; phase++) seasonal[phase] = beta[index++];
+        return (constant, slope, seasonal);
+    }
+
+    // A history as long as the training series (or longer) starts where training started. A shorter one is taken
+    // to be the most recent observations, ending where training ended. Only a trend or a seasonal pattern makes
+    // the difference matter.
+    private int TimeOffsetOf(int historyLength) =>
+        historyLength >= _trainedSeries.Length ? 0 : _trainedSeries.Length - historyLength;
 
     /// <summary>
     /// Evaluates the model's performance on test data.
@@ -523,10 +463,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
                 { "ARCoefficients", _arCoefficients },
             
                 // Include model configuration as well
-                { "AROrder", arOptions.AROrder },
-                { "LearningRate", arOptions.LearningRate },
-                { "MaxIterations", arOptions.MaxIterations },
-                { "Tolerance", arOptions.Tolerance }
+                { "AROrder", arOptions.AROrder }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
@@ -584,7 +521,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         // Generate predictions one by one
         for (int t = history.Length; t < extendedHistory.Length; t++)
         {
-            extendedHistory[t] = PredictAtIndex(extendedHistory, t);
+            extendedHistory[t] = PredictAtIndex(extendedHistory, t, TimeOffsetOf(history.Length));
         }
 
         // Extract just the forecasted values
@@ -659,7 +596,12 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     {
         _arCoefficients = Vector<T>.Empty();
         _trainedSeries = Vector<T>.Empty();
-        _seriesMean = NumOps.Zero;
+        _intercept = NumOps.Zero;
+        _trendSlope = 0.0;
+        _seasonalEffects = Array.Empty<double>();
+        _timeIndexKnown = false;
+        _timeIndexStart = 0.0;
+        _timeIndexStep = 0.0;
     }
 
     /// <summary>
@@ -688,16 +630,187 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     {
         // Store defensive copy of training series for in-sample predictions via Predict(Matrix<T>)
         _trainedSeries = y.Clone();
+        _timeIndexKnown = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out _timeIndexStart, out _timeIndexStep);
 
-        // Industry-standard AR estimation via OLS (Yule-Walker / least squares).
-        // Mean-center the data first since AR assumes zero-mean stationary data.
-        _seriesMean = StatisticsHelper<T>.CalculateMean(y);
-        var centered = Engine.Subtract(y, Engine.Fill(y.Length, _seriesMean));
-
-        _arCoefficients = TimeSeriesHelper<T>.EstimateARCoefficients(centered, _arOrder, MatrixDecompositionType.Qr);
+        // y[t] = c + δ·t + s[t mod m] + Σ φ_i y[t-i], all terms fitted together by least squares as statsmodels
+        // AutoReg does; which deterministic terms enter is chosen by ChooseFit.
+        var arOptions = (ARModelOptions<T>)Options;
+        double[] series = ArimaEstimation.ToDoubles(y);
+        var fit = ChooseFit(series, arOptions);
+        _intercept = NumOps.FromDouble(fit.Terms.Level);
+        _trendSlope = fit.Terms.Slope;
+        _seasonalEffects = fit.Terms.Seasonal;
+        _arCoefficients = ArimaEstimation.ToVector<T>(fit.Phi);
 
         // Store learned coefficients as ModelParameters for GetParameters() / serialization
         ModelParameters = _arCoefficients.GetSubVector(0, _arOrder);
+    }
+
+    /// <summary>
+    /// Chooses the deterministic terms and fits them with the autoregression. A configured trend is used as given;
+    /// on Auto, and for the seasonal pattern, each candidate is fitted and the one with the lowest BIC is kept, so a
+    /// trend or a seasonal level is added only when it explains more than it costs.
+    /// </summary>
+    private ((double Level, double Slope, double[] Seasonal) Terms, double[] Phi) ChooseFit(
+        double[] series, ARModelOptions<T> options)
+    {
+        int n = series.Length;
+        if (options.Trend == AutoRegressiveTrend.None)
+        {
+            return JointFit(series, false, false, 0).Fit;
+        }
+
+        int period = options.SeasonalPeriod >= 2
+            ? options.SeasonalPeriod
+            : options.AutoDetectSeasonality ? ArimaEstimation.DetectSeasonalPeriod(series) : 0;
+
+        // A seasonal level per phase needs at least two full cycles to be more than a copy of the data.
+        bool seasonalPossible = period >= 2 && n >= 2L * period + _arOrder + 2;
+        var trends = options.Trend switch
+        {
+            AutoRegressiveTrend.Constant => new[] { false },
+            AutoRegressiveTrend.ConstantAndLinear => new[] { true },
+            // A trend cannot be told from noise on a handful of points.
+            _ => n >= 10 + _arOrder ? new[] { false, true } : new[] { false },
+        };
+
+        ((double Level, double Slope, double[] Seasonal) Terms, double[] Phi) best = default;
+        double bestScore = double.NaN;
+        foreach (bool seasonal in seasonalPossible ? new[] { false, true } : new[] { false })
+        {
+            foreach (bool trend in trends)
+            {
+                var candidate = JointFit(series, true, trend, seasonal ? period : 0);
+                if (double.IsNaN(bestScore) || candidate.Bic < bestScore)
+                {
+                    bestScore = candidate.Bic;
+                    best = candidate.Fit;
+                }
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// Conditional least squares of y[t] on the deterministic terms and y[t-1..t-p] for t = p..n-1, as
+    /// statsmodels AutoReg fits. A rank-deficient design (a constant series) takes the minimum-norm solution, as
+    /// statsmodels' pinv does. A non-stationary fit (a root of the AR polynomial on or inside the unit circle) is
+    /// shrunk to an absolute coefficient sum of 0.95 to keep the forecast recursion stable (#991), and the
+    /// deterministic terms are refitted for the shrunken coefficients. Too few rows
+    /// for the regression fall back to fitting the terms first and the autoregression on what they leave.
+    /// </summary>
+    private (((double Level, double Slope, double[] Seasonal) Terms, double[] Phi) Fit, double Bic) JointFit(
+        double[] series, bool level, bool trend, int period)
+    {
+        int n = series.Length;
+        int p = _arOrder;
+        int rows = n - p;
+        int termCount = (level ? 1 : 0) + (trend ? 1 : 0) + Math.Max(0, period - 1);
+        if (rows < termCount + p)
+        {
+            return (TwoStepFit(series, level, trend, period), double.PositiveInfinity);
+        }
+
+        var times = Enumerable.Range(p, rows).ToArray();
+        var columns = TermColumns(times, level, trend, period, Array.Empty<double>()).ToList();
+        for (int i = 1; i <= p; i++)
+        {
+            int lag = i;
+            columns.Add(times.Select(t => series[t - lag]).ToArray());
+        }
+
+        double[] target = times.Select(t => series[t]).ToArray();
+        double[] beta = SolveMinimumNorm(columns, target);
+        double[] phi = beta.Skip(termCount).ToArray();
+        var terms = Terms(beta, level, trend, period);
+
+        double absSum = phi.Sum(value => Math.Abs(value));
+        bool nonFinite = double.IsNaN(absSum) || double.IsInfinity(absSum);
+        if (nonFinite || !IsStationary(phi))
+        {
+            double scale = nonFinite ? 0.0 : 0.95 / absSum;
+            for (int i = 0; i < p; i++) phi[i] *= scale;
+            var filtered = times.Select(t =>
+            {
+                double value = series[t];
+                for (int i = 1; i <= p; i++) value -= phi[i - 1] * series[t - i];
+                return value;
+            }).ToArray();
+            terms = termCount == 0
+                ? (0.0, 0.0, new double[period])
+                : Terms(ArimaEstimation.LeastSquares(columns.Take(termCount).ToArray(), filtered), level, trend, period);
+        }
+
+        double sumSquares = 0.0;
+        foreach (int t in times)
+        {
+            double fitted = TermsAt(terms, t);
+            for (int i = 1; i <= p; i++) fitted += phi[i - 1] * series[t - i];
+            sumSquares += (series[t] - fitted) * (series[t] - fitted);
+        }
+
+        // A perfect fit has no residual variance to compare; the floor leaves the choice to the parameter count.
+        double variance = Math.Max(sumSquares / rows, 1e-300);
+        return ((terms, phi), rows * Math.Log(variance) + (termCount + p) * Math.Log(rows));
+    }
+
+    // Stationary when every reflection coefficient of the step-down (reverse Levinson-Durbin) recursion lies
+    // strictly inside (-1, 1), i.e. every root of 1 - Σ φ_i z^i lies outside the unit circle.
+    private static bool IsStationary(double[] phi)
+    {
+        var a = (double[])phi.Clone();
+        for (int k = a.Length; k >= 1; k--)
+        {
+            double kappa = a[k - 1];
+            if (!(Math.Abs(kappa) < 1.0)) return false;
+            double denominator = 1.0 - kappa * kappa;
+            var next = new double[k - 1];
+            for (int j = 0; j < k - 1; j++) next[j] = (a[j] + kappa * a[k - 2 - j]) / denominator;
+            a = next;
+        }
+
+        return true;
+    }
+
+    // Least squares by QR, or the minimum-norm solution by SVD when the design is rank deficient.
+    private static double[] SolveMinimumNorm(List<double[]> columns, double[] target)
+    {
+        var design = Matrix<double>.FromColumnVectors(columns.Select(column => new Vector<double>(column)));
+        var rhs = new Vector<double>(target);
+        try
+        {
+            return MatrixSolutionHelper.SolveLinearSystem(design, rhs, MatrixDecompositionType.Qr).ToArray();
+        }
+        catch (AiDotNet.Exceptions.MatrixFactorizationException)
+        {
+            return new SvdDecomposition<double>(design).Solve(rhs).ToArray();
+        }
+    }
+
+    // Terms by least squares on the whole series, the autoregression on the deviations from them, then the
+    // terms rewritten in regression form, d(t) = m(t) - Σ φ_i m(t-i).
+    private ((double Level, double Slope, double[] Seasonal) Terms, double[] Phi) TwoStepFit(
+        double[] series, bool level, bool trend, int period)
+    {
+        int n = series.Length;
+        var allTimes = Enumerable.Range(0, n).ToArray();
+        var mean = level || trend || period > 1
+            ? Terms(ArimaEstimation.LeastSquares(TermColumns(allTimes, level, trend, period, Array.Empty<double>()), series), level, trend, period)
+            : (0.0, 0.0, new double[period]);
+        var deviations = ArimaEstimation.ToVector<T>(allTimes.Select(t => series[t] - TermsAt(mean, t)).ToArray());
+        double[] phi = ArimaEstimation.ToDoubles(TimeSeriesHelper<T>.EstimateARCoefficients(deviations, _arOrder, MatrixDecompositionType.Qr));
+        if (!level && !trend && period <= 1)
+        {
+            return ((0.0, 0.0, new double[period]), phi);
+        }
+
+        return (FitTerms(period, trend, Array.Empty<double>(), t =>
+        {
+            double value = TermsAt(mean, t);
+            for (int i = 1; i <= phi.Length; i++) value -= phi[i - 1] * TermsAt(mean, t - i);
+            return value;
+        }), phi);
     }
 
     /// <summary>
@@ -742,6 +855,6 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
 
         // Interpret the input as the complete history up to the current time
         // and predict the next value using the vectorized helper
-        return PredictAtIndex(input, input.Length);
+        return PredictAtIndex(input, input.Length, TimeOffsetOf(input.Length));
     }
 }

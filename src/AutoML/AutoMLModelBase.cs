@@ -772,8 +772,8 @@ namespace AiDotNet.AutoML
         {
             // Strips and applies any declared-state trailer, so the body below reads the payload
             // exactly as it did before this existed.
-            data = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, data);
             ModelPersistenceGuard.EnforceBeforeDeserialize();
+            data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
             if (BestModel == null)
             {
                 throw new InvalidOperationException(

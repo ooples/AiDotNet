@@ -215,784 +215,6 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     }
 
     /// <summary>
-    /// Initializes the regression coefficients using Ordinary Least Squares or Ridge Regression.
-    /// </summary>
-    /// <param name="x">Feature matrix of external variables.</param>
-    /// <param name="y">Target vector of time series values.</param>
-    /// <exception cref="InvalidOperationException">Thrown when the regression vector is not initialized.</exception>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method sets up the initial coefficients for external factors.
-    /// 
-    /// For example, if you're forecasting ice cream sales and using temperature as a factor,
-    /// this method would estimate how much each degree of temperature affects sales.
-    /// 
-    /// It tries to use a simple method called "Ordinary Least Squares" first, but if that
-    /// doesn't work well (which can happen with highly correlated variables), it switches
-    /// to a more robust method called "Ridge Regression." Both methods aim to find the
-    /// relationship between external factors and your time series.
-    /// 
-    /// The "shrinkage factor" prevents the model from overreacting to patterns that might
-    /// just be coincidences in your data, making predictions more stable.
-    /// </remarks>
-    private void InitializeRegressionCoefficients(Matrix<T> x, Vector<T> y)
-    {
-        if (_regression == null)
-        {
-            throw new InvalidOperationException("Regression vector is not initialized.");
-        }
-
-        // Perform OLS to initialize regression coefficients
-        Matrix<T> xTranspose = x.Transpose();
-        Matrix<T> xTx = xTranspose.Multiply(x);
-        Vector<T> xTy = xTranspose.Multiply(y);
-
-        try
-        {
-            // Solve the normal equations: (X^T * X) * beta = X^T * y
-            Vector<T> olsCoefficients = MatrixSolutionHelper.SolveLinearSystem(xTx, xTy, _bayesianOptions.RegressionDecompositionType);
-
-            // Apply shrinkage to prevent overfitting
-            T shrinkageFactor = NumOps.FromDouble(0.95); // You might want to make this configurable
-            _regression = (Vector<T>)Engine.Multiply(olsCoefficients, shrinkageFactor);
-        }
-        catch (Exception)
-        {
-            // If matrix is singular or near-singular, use ridge regression
-            T ridgeParameter = NumOps.FromDouble(_bayesianOptions.RidgeParameter);
-            Vector<T> ridgeDiagonal = Engine.Fill(x.Columns, ridgeParameter);
-            Matrix<T> ridgeMatrix = Matrix<T>.CreateDiagonal(ridgeDiagonal);
-            Matrix<T> regularizedXTX = xTx.Add(ridgeMatrix);
-            Vector<T> ridgeCoefficients = MatrixSolutionHelper.SolveLinearSystem(regularizedXTX, xTy, _bayesianOptions.RegressionDecompositionType);
-
-            // Apply shrinkage to prevent overfitting
-            T shrinkageFactor = NumOps.FromDouble(0.95); // You might want to make this configurable
-            _regression = (Vector<T>)Engine.Multiply(ridgeCoefficients, shrinkageFactor);
-        }
-    }
-
-    /// <summary>
-    /// Predicts the next state of the time series using the current model.
-    /// </summary>
-    /// <param name="x">External variables for the current time point.</param>
-    /// <returns>The predicted state vector.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method creates a prediction for the next state of all the model's
-    /// components (level, trend, seasonal factors, etc.).
-    /// 
-    /// The state vector combines all these components into a single mathematical object
-    /// that represents the model's current understanding of the time series.
-    /// 
-    /// For example, if your model includes level, trend, and weekly seasonality,
-    /// the state would include the current baseline value, the direction of change,
-    /// and the effect of each day of the week.
-    /// 
-    /// This state prediction is a key part of the Kalman filter algorithm that helps
-    /// the model learn from data.
-    /// </remarks>
-    private Vector<T> PredictState(Vector<T> x)
-    {
-        // [level, level + trend (if included), seasonal components..., regression coefficients (not products)]
-        T trendEntry = _bayesianOptions.IncludeTrend ? NumOps.Add(_level, _trend) : NumOps.Zero;
-        return PackState(_level, trendEntry);
-    }
-
-    /// <summary>
-    /// The state vector [level, trend entry (if the trend is included), seasonal components...,
-    /// regression coefficients (if included)] of <see cref="GetStateSize"/> elements.
-    /// </summary>
-    private Vector<T> PackState(T level, T trendEntry)
-    {
-        var parts = new List<Vector<T>> { new Vector<T>(new[] { level }) };
-        if (_bayesianOptions.IncludeTrend)
-        {
-            parts.Add(new Vector<T>(new[] { trendEntry }));
-        }
-
-        parts.AddRange(_seasonalComponents);
-        if (_bayesianOptions.IncludeRegression && _regression != null)
-        {
-            parts.Add(_regression);
-        }
-
-        return Vector<T>.Concatenate(parts.ToArray());
-    }
-
-    /// <summary>
-    /// Reads level, trend (if included), the seasonal components and the regression coefficients (if
-    /// included) from <paramref name="state"/>, writing the vectors in place. Returns the number of
-    /// elements read.
-    /// </summary>
-    private int UnpackState(Vector<T> state)
-    {
-        int index = 0;
-        _level = state[index++];
-        if (_bayesianOptions.IncludeTrend)
-        {
-            _trend = state[index++];
-        }
-
-        foreach (var seasonalComponent in _seasonalComponents)
-        {
-            state.AsSpan().Slice(index, seasonalComponent.Length).CopyTo(seasonalComponent.AsWritableSpan());
-            index += seasonalComponent.Length;
-        }
-
-        if (_bayesianOptions.IncludeRegression && _regression != null)
-        {
-            state.AsSpan().Slice(index, _regression.Length).CopyTo(_regression.AsWritableSpan());
-            index += _regression.Length;
-        }
-
-        return index;
-    }
-
-    /// <summary>
-    /// Predicts the covariance matrix for the next state.
-    /// </summary>
-    /// <returns>The predicted covariance matrix.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method predicts how uncertain the model will be about its next state.
-    /// 
-    /// The covariance matrix captures uncertainty in all the model components and how they
-    /// might be related. For example, if the level and trend are uncertain in similar ways,
-    /// the covariance matrix would capture that relationship.
-    /// 
-    /// Higher values in this matrix indicate more uncertainty. As the model learns from data,
-    /// these values typically decrease, showing growing confidence in the predictions.
-    /// 
-    /// This uncertainty prediction is another key part of the Kalman filter algorithm.
-    /// </remarks>
-    private Matrix<T> PredictCovariance()
-    {
-        int stateSize = GetStateSize();
-        Matrix<T> transitionMatrix = CreateTransitionMatrix();
-
-        return transitionMatrix.Multiply(_stateCovariance).Multiply(transitionMatrix.Transpose()) + CreateProcessNoiseMatrix();
-    }
-
-    /// <summary>
-    /// Calculates the innovation (difference between observation and prediction).
-    /// </summary>
-    /// <param name="observation">The actual observed value.</param>
-    /// <param name="predictedState">The predicted state vector.</param>
-    /// <returns>The innovation value.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method calculates how surprised the model is by a new observation.
-    /// 
-    /// The "innovation" is the difference between what the model predicted and what actually
-    /// happened. It's like the model's forecast error for that time point.
-    /// 
-    /// A large innovation means the model's prediction was significantly off, which suggests
-    /// it needs to learn more from this data point. A small innovation means the model
-    /// predicted well, so less adjustment is needed.
-    /// 
-    /// These innovations drive the learning process in the Kalman filter algorithm.
-    /// </remarks>
-    private T CalculateInnovation(T observation, Vector<T> predictedState)
-    {
-        return NumOps.Subtract(observation, CalculatePrediction(predictedState));
-    }
-
-    /// <summary>
-    /// Calculates the Kalman gain, which determines how much to adjust the state based on new observations.
-    /// </summary>
-    /// <param name="predictedCovariance">The predicted covariance matrix.</param>
-    /// <returns>The Kalman gain vector.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method determines how much the model should learn from new data.
-    /// 
-    /// The Kalman gain is like a learning rate for each component of the model. Higher values
-    /// mean the model will adjust more strongly in response to prediction errors.
-    /// 
-    /// The gain is higher when:
-    /// - The model is very uncertain about its current estimates (high covariance)
-    /// - The observation is likely to be accurate (low observation variance)
-    /// 
-    /// It's lower when:
-    /// - The model is already confident in its estimates
-    /// - The observation is likely to be noisy or unreliable
-    /// 
-    /// This adaptive learning rate is what makes Kalman filtering powerful for time series analysis.
-    /// </remarks>
-    private Vector<T> CalculateKalmanGain(Matrix<T> predictedCovariance)
-    {
-        Vector<T> observationVector = CreateObservationVector();
-        T denominator = NumOps.Add(
-            observationVector.DotProduct(predictedCovariance.Multiply(observationVector)),
-            _observationVariance
-        );
-
-        return predictedCovariance.Multiply(observationVector).Divide(denominator);
-    }
-
-    /// <summary>
-    /// Updates the state vector based on the Kalman gain and innovation.
-    /// </summary>
-    /// <param name="predictedState">The predicted state vector.</param>
-    /// <param name="kalmanGain">The Kalman gain vector.</param>
-    /// <param name="innovation">The innovation value.</param>
-    /// <exception cref="ArgumentException">Thrown when predicted state and Kalman gain vectors have different lengths.</exception>
-    /// <exception cref="InvalidOperationException">Thrown when the state update is incomplete.</exception>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method updates the model's understanding of the time series based on
-    /// new information. It's like a course correction based on the latest observation.
-    /// 
-    /// The update combines:
-    /// - The previous prediction (where the model thought things were heading)
-    /// - The new observation (what actually happened)
-    /// - The Kalman gain (how much to trust this new information)
-    /// 
-    /// Components with higher Kalman gain values will be adjusted more strongly in
-    /// response to prediction errors. This lets the model adapt quickly to changes
-    /// in some components while maintaining stability in others.
-    /// 
-    /// After this update, the model has incorporated the latest data point into its understanding.
-    /// </remarks>
-    private void UpdateState(Vector<T> predictedState, Vector<T> kalmanGain, T innovation)
-    {
-        if (predictedState.Length != kalmanGain.Length)
-        {
-            throw new ArgumentException("Predicted state and Kalman gain must have the same length");
-        }
-
-        // Calculate the update vector
-        Vector<T> update = kalmanGain.Multiply(innovation);
-
-        // Apply the update to the entire state vector
-        Vector<T> updatedState = predictedState.Add(update);
-
-        // Update individual components
-        int index = UnpackState(updatedState);
-
-        // Sanity check
-        if (index != updatedState.Length)
-        {
-            throw new InvalidOperationException("State update mismatch: not all components were updated");
-        }
-    }
-
-    /// <summary>
-    /// Updates the state covariance matrix based on the Kalman gain.
-    /// </summary>
-    /// <param name="predictedCovariance">The predicted covariance matrix.</param>
-    /// <param name="kalmanGain">The Kalman gain vector.</param>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method updates the model's uncertainty about its components after
-    /// observing new data. It's like adjusting your confidence levels based on whether
-    /// your predictions were accurate.
-    /// 
-    /// The covariance update uses:
-    /// - The previous uncertainty (predictedCovariance)
-    /// - How much the model learned from the new data (kalmanGain)
-    /// 
-    /// Generally, this update reduces uncertainty for components that were able to
-    /// learn effectively from the new observation. Components with higher Kalman gain
-    /// values will see larger reductions in uncertainty.
-    /// 
-    /// This adaptation of uncertainty is another key feature of Bayesian methods.
-    /// </remarks>
-    private void UpdateCovariance(Matrix<T> predictedCovariance, Vector<T> kalmanGain)
-    {
-        Vector<T> observationVector = CreateObservationVector();
-        Matrix<T> identity = Matrix<T>.CreateIdentity(predictedCovariance.Rows);
-        Matrix<T> kalmanGainMatrix = kalmanGain.ToColumnMatrix();
-        _stateCovariance = identity.Subtract(kalmanGainMatrix.Multiply(observationVector.ToRowMatrix())).Multiply(predictedCovariance);
-    }
-
-    /// <summary>
-    /// Gets the current state vector for all model components.
-    /// </summary>
-    /// <returns>The current state vector.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method creates a vector that represents the model's current understanding
-    /// of all time series components.
-    /// 
-    /// The state vector combines:
-    /// - The current level (baseline value)
-    /// - The trend (if included)
-    /// - All seasonal components
-    /// - Regression coefficients (if included)
-    /// 
-    /// This comprehensive state representation is what allows the model to track complex
-    /// patterns and relationships over time. It's used both during training and when
-    /// making predictions.
-    /// </remarks>
-    private Vector<T> GetCurrentState()
-    {
-        return PackState(_level, _trend);
-    }
-
-    /// <summary>
-    /// Performs backward smoothing to improve state estimates using future information.
-    /// </summary>
-    /// <param name="states">Matrix of state vectors for all time points.</param>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method refines the model's understanding of the past using information
-    /// from the future. It's like going back and reinterpreting earlier data in light of
-    /// what happened later.
-    /// 
-    /// The Kalman filter only looks at data up to the current time point, which means
-    /// early estimates don't benefit from later observations. Backward smoothing fixes this
-    /// by going back and adjusting those earlier estimates using all available information.
-    /// 
-    /// For example, if the model initially thought a spike in sales was random noise, but
-    /// later saw similar spikes every Friday, smoothing would help it recognize that the
-    /// earlier spike was probably also a Friday effect.
-    /// 
-    /// This typically produces more accurate and stable estimates of historical patterns.
-    /// </remarks>
-    private void PerformBackwardSmoothing(Matrix<T> states)
-    {
-        int n = states.Rows;
-        int stateSize = states.Columns;
-        Matrix<T> smoothedStates = new Matrix<T>(n, stateSize);
-        Matrix<T> transitionMatrix = CreateTransitionMatrix();
-
-        // Initialize with the last state
-        smoothedStates.SetRow(n - 1, states.GetRow(n - 1));
-
-        for (int t = n - 2; t >= 0; t--)
-        {
-            Vector<T> currentState = states.GetRow(t);
-            Vector<T> nextState = states.GetRow(t + 1);
-            Vector<T> smoothedNextState = smoothedStates.GetRow(t + 1);
-
-            Matrix<T> predictedCovariance = PredictCovariance();
-            Matrix<T> smoothingGain = _stateCovariance
-                .Multiply(transitionMatrix.Transpose())
-                .Multiply(predictedCovariance.Inverse());
-
-            Vector<T> stateDiff = smoothedNextState.Subtract(nextState);
-            Vector<T> smoothedState = currentState.Add(smoothingGain.Multiply(stateDiff));
-
-            smoothedStates.SetRow(t, smoothedState);
-        }
-
-        // Update model components with smoothed states
-        UpdateModelComponentsFromSmoothedStates(smoothedStates);
-    }
-
-    /// <summary>
-    /// Estimates optimal parameters for the model using an EM-like algorithm.
-    /// </summary>
-    /// <param name="x">Feature matrix of external variables.</param>
-    /// <param name="y">Target vector of time series values.</param>
-    /// <param name="states">Matrix of state vectors for all time points.</param>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method fine-tunes the model's parameters to better fit your data.
-    /// It's like adjusting the settings on a camera until the picture is in perfect focus.
-    /// 
-    /// The method uses an approach similar to the "Expectation-Maximization" algorithm, which:
-    /// 1. Runs the Kalman filter and smoother to get best estimates for all time points (E-step)
-    /// 2. Uses these estimates to update model parameters like variances (M-step)
-    /// 3. Repeats until the improvements become very small
-    /// 
-    /// This process helps the model find the optimal balance between:
-    /// - Fitting your historical data well
-    /// - Avoiding overfitting (being too sensitive to noise)
-    /// - Maintaining appropriate uncertainty estimates
-    /// 
-    /// These optimized parameters are crucial for making accurate predictions with
-    /// appropriate confidence intervals.
-    /// </remarks>
-    private void EstimateParameters(Matrix<T> x, Vector<T> y, Matrix<T> states)
-    {
-        T previousLogLikelihood = NumOps.MinValue;
-
-        for (int iteration = 0; iteration < _bayesianOptions.MaxIterations; iteration++)
-        {
-            // E-step: Run Kalman filter and smoother
-            Matrix<T> smoothedStates = RunKalmanFilterAndSmoother(x, y);
-
-            // M-step: Update model parameters
-            T currentLogLikelihood = UpdateModelParameters(x, y, smoothedStates);
-
-            // Check for convergence
-            if (CheckConvergence(previousLogLikelihood, currentLogLikelihood))
-            {
-                break;
-            }
-
-            previousLogLikelihood = currentLogLikelihood;
-        }
-    }
-
-    /// <summary>
-    /// Runs a single iteration of Kalman filter and smoother.
-    /// </summary>
-    /// <param name="x">Feature matrix of external variables.</param>
-    /// <param name="y">Target vector of time series values.</param>
-    /// <returns>Matrix of smoothed state vectors.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method performs one complete pass through your data, both forward and backward.
-    /// 
-    /// The forward pass (Kalman filter):
-    /// - Starts at the beginning of your time series
-    /// - Makes a prediction for each point, one at a time
-    /// - Updates the model based on how accurate each prediction was
-    /// 
-    /// The backward pass (smoother), if enabled:
-    /// - Goes back through the data in reverse
-    /// - Refines earlier estimates using information from later observations
-    /// 
-    /// This combined approach helps the model extract the maximum information from your data.
-    /// The result is a matrix containing the best estimate of each model component at each
-    /// time point in your data.
-    /// </remarks>
-    private Matrix<T> RunKalmanFilterAndSmoother(Matrix<T> x, Vector<T> y)
-    {
-        int n = y.Length;
-        int stateSize = GetStateSize();
-        Matrix<T> filteredStates = new Matrix<T>(n, stateSize);
-
-        // Forward pass (Kalman filter)
-        for (int t = 0; t < n; t++)
-        {
-            Vector<T> predictedState = PredictState(x.GetRow(t));
-            Matrix<T> predictedCovariance = PredictCovariance();
-            T innovation = CalculateInnovation(y[t], predictedState);
-            var kalmanGain = CalculateKalmanGain(predictedCovariance);
-            UpdateState(predictedState, kalmanGain, innovation);
-            UpdateCovariance(predictedCovariance, kalmanGain);
-            filteredStates.SetRow(t, GetCurrentState());
-        }
-
-        // Backward pass (smoother)
-        if (_bayesianOptions.PerformBackwardSmoothing)
-        {
-            PerformBackwardSmoothing(filteredStates);
-            return filteredStates;
-        }
-
-        return filteredStates;
-    }
-
-    /// <summary>
-    /// Updates model parameters based on smoothed states.
-    /// </summary>
-    /// <param name="x">Feature matrix of external variables.</param>
-    /// <param name="y">Target vector of time series values.</param>
-    /// <param name="smoothedStates">Matrix of smoothed state vectors.</param>
-    /// <returns>The log-likelihood of the current model.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method adjusts the model's parameters to better match your data.
-    /// It's like fine-tuning the model based on what it learned from analyzing the entire time series.
-    /// 
-    /// The method updates:
-    /// - Variances for level, trend, and seasonal components (how much they can change over time)
-    /// - Observation variance (how noisy the data is)
-    /// 
-    /// For each component, it looks at how much that component actually changed throughout
-    /// your time series, and sets the variance parameter accordingly. Components that changed
-    /// a lot will get higher variance, allowing them to adapt more quickly in the future.
-    /// 
-    /// The method also calculates how well the model fits your data overall, returning a
-    /// log-likelihood score that helps determine when to stop training.
-    /// </remarks>
-    private T UpdateModelParameters(Matrix<T> x, Vector<T> y, Matrix<T> smoothedStates)
-    {
-        int n = y.Length;
-        int steps = n - 1;
-
-        // Diagonal entries of the state covariance to overwrite, with their new values
-        var positions = new List<int>();
-        var variances = new List<T>();
-
-        // Update level and trend variances: Σ_t (s[t] - s[t - 1])² / (n - 1) per column
-        T levelVariance = NumOps.FromDouble(SquaredStepSum(smoothedStates, 0, 1, steps) / (n - 1));
-        positions.Add(0);
-        variances.Add(levelVariance);
-        if (_bayesianOptions.IncludeTrend)
-        {
-            T trendVariance = NumOps.FromDouble(SquaredStepSum(smoothedStates, 1, 1, steps) / (n - 1));
-            positions.Add(1);
-            variances.Add(trendVariance);
-        }
-
-        // Update seasonal variances: one shared variance per seasonal block
-        int seasonalIndex = _bayesianOptions.IncludeTrend ? 2 : 1;
-        foreach (var seasonalComponent in _seasonalComponents)
-        {
-            T seasonalVariance = NumOps.FromDouble(
-                SquaredStepSum(smoothedStates, seasonalIndex, seasonalComponent.Length, steps)
-                / ((double)(n - 1) * seasonalComponent.Length));
-            positions.AddRange(Enumerable.Range(seasonalIndex, seasonalComponent.Length));
-            variances.AddRange(Enumerable.Repeat(seasonalVariance, seasonalComponent.Length));
-            seasonalIndex += seasonalComponent.Length;
-        }
-
-        var covariance = Tensor<T>.FromMatrix(_stateCovariance);
-        var diagonal = new Tensor<int>(new[] { positions.Count }, new Vector<int>(positions.ToArray()));
-        Engine.TensorIndexPutInPlace(covariance, new[] { diagonal, diagonal },
-            Tensor<T>.FromVector(new Vector<T>(variances.ToArray())));
-        _stateCovariance = covariance.ToMatrix();
-
-        // Update observation variance: Σ e² / n, log-likelihood Σ log|e|
-        double totalVariance = 0.0;
-        T logLikelihood = NumOps.Zero;
-        if (n > 0)
-        {
-            Vector<T> predictions = TimeSeriesEngineOps<T>.PredictRows(
-                smoothedStates.GetSubMatrix(0, 0, n, smoothedStates.Columns), CalculatePrediction);
-            Vector<T> errors = Engine.Subtract(y, predictions);
-            totalVariance = TensorReductionHelper.SumOfSquaresAsDouble(Engine, errors.AsTensor());
-            logLikelihood = Engine.Sum(Engine.Log(Engine.Abs(errors)));
-        }
-
-        _observationVariance = NumOps.FromDouble(totalVariance / n);
-
-        return logLikelihood;
-    }
-
-    /// <summary>
-    /// <c>Σ_{t=1..steps} ‖s[t, c..c+w) - s[t-1, c..c+w)‖²</c> over the state rows (zero when there are no steps).
-    /// </summary>
-    private double SquaredStepSum(Matrix<T> states, int column, int width, int steps)
-    {
-        if (steps <= 0 || width <= 0)
-        {
-            return 0.0;
-        }
-
-        var current = states.GetSubMatrix(1, column, steps, width);
-        var previous = states.GetSubMatrix(0, column, steps, width);
-        return TensorReductionHelper.SumOfSquaresAsDouble(Engine, Tensor<T>.FromMatrix(Engine.MatrixSubtract(current, previous)));
-    }
-
-    /// <summary>
-    /// Checks if the parameter estimation has converged.
-    /// </summary>
-    /// <param name="previousLogLikelihood">The log-likelihood from the previous iteration.</param>
-    /// <param name="currentLogLikelihood">The log-likelihood from the current iteration.</param>
-    /// <returns>True if the estimation has converged, false otherwise.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method determines when to stop the parameter estimation process.
-    /// 
-    /// It compares how much the model improved from one iteration to the next.
-    /// If the improvement (measured by log-likelihood) is smaller than the
-    /// convergence tolerance, the method returns true, indicating that further
-    /// iterations would only provide minimal benefits.
-    /// 
-    /// This is similar to how you might stop adjusting a TV's picture settings
-    /// once additional tweaks stop making noticeable improvements.
-    /// </remarks>
-    private bool CheckConvergence(T previousLogLikelihood, T currentLogLikelihood)
-    {
-        T difference = NumOps.Abs(NumOps.Subtract(currentLogLikelihood, previousLogLikelihood));
-        T threshold = NumOps.FromDouble(_bayesianOptions.ConvergenceTolerance);
-
-        return NumOps.LessThanOrEquals(difference, threshold);
-    }
-
-    /// <summary>
-    /// Creates the transition matrix for the state-space model.
-    /// </summary>
-    /// <returns>The transition matrix.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method creates a matrix that defines how the model components
-    /// are expected to evolve from one time point to the next.
-    /// 
-    /// The transition matrix encodes rules like:
-    /// - The level updates based on previous level plus trend
-    /// - Seasonal components cycle through their pattern
-    /// - Regression coefficients persist with possible changes
-    /// 
-    /// Think of it as describing the natural evolution of the time series components
-    /// if no new information were observed. It's like predicting how a system will
-    /// behave if left to follow its current trajectory.
-    /// 
-    /// This matrix is a key part of the state-space representation used in Kalman filtering.
-    /// </remarks>
-    private Matrix<T> CreateTransitionMatrix()
-    {
-        int stateSize = GetStateSize();
-        Matrix<T> transitionMatrix = Matrix<T>.CreateIdentity(stateSize);
-
-        // Add trend component if included
-        if (_bayesianOptions.IncludeTrend)
-        {
-            transitionMatrix[0, 1] = NumOps.FromDouble(1.0);
-        }
-
-        // Add seasonal components: ones on the block superdiagonal, then -1 at [last, first] of each block
-        var rows = new List<int>();
-        var columns = new List<int>();
-        var values = new List<T>();
-        T one = NumOps.FromDouble(1.0);
-        T minusOne = NumOps.FromDouble(-1.0);
-        int index = _bayesianOptions.IncludeTrend ? 2 : 1;
-        foreach (var seasonalComponent in _seasonalComponents)
-        {
-            int length = seasonalComponent.Length;
-            rows.AddRange(Enumerable.Range(index, Math.Max(0, length - 1)));
-            columns.AddRange(Enumerable.Range(index + 1, Math.Max(0, length - 1)));
-            values.AddRange(Enumerable.Repeat(one, Math.Max(0, length - 1)));
-            rows.Add(index + length - 1);
-            columns.Add(index);
-            values.Add(minusOne);
-            index += length;
-        }
-
-        if (rows.Count == 0)
-        {
-            return transitionMatrix;
-        }
-
-        var transition = Tensor<T>.FromMatrix(transitionMatrix);
-        Engine.TensorIndexPutInPlace(transition,
-            new[]
-            {
-                new Tensor<int>(new[] { rows.Count }, new Vector<int>(rows.ToArray())),
-                new Tensor<int>(new[] { columns.Count }, new Vector<int>(columns.ToArray()))
-            },
-            Tensor<T>.FromVector(new Vector<T>(values.ToArray())));
-        return transition.ToMatrix();
-    }
-
-    /// <summary>
-    /// Creates the process noise matrix for the state-space model.
-    /// </summary>
-    /// <returns>The process noise matrix.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method creates a matrix that defines how much random variability
-    /// is expected in each model component from one time point to the next.
-    /// 
-    /// Higher values in this matrix allow components to change more rapidly in response to new data.
-    /// For example:
-    /// - A high noise value for level means the baseline can shift quickly
-    /// - A low noise value for trend means the trend changes gradually
-    /// 
-    /// The values come from the "smoothing priors" specified in the model options.
-    /// These act like settings for how stable vs. responsive each component should be:
-    /// - Lower values make components more stable (change slowly)
-    /// - Higher values make components more responsive (adapt quickly)
-    /// 
-    /// Finding the right balance is important for good forecasting performance.
-    /// </remarks>
-    private Matrix<T> CreateProcessNoiseMatrix()
-    {
-        int stateSize = GetStateSize();
-        Matrix<T> processNoiseMatrix = new Matrix<T>(stateSize, stateSize);
-
-        // Set variances for level and trend
-        processNoiseMatrix[0, 0] = NumOps.FromDouble(_bayesianOptions.LevelSmoothingPrior);
-        if (_bayesianOptions.IncludeTrend)
-        {
-            processNoiseMatrix[1, 1] = NumOps.FromDouble(_bayesianOptions.TrendSmoothingPrior);
-        }
-
-        // Set variances for seasonal components
-        int index = _bayesianOptions.IncludeTrend ? 2 : 1;
-        T seasonalPrior = NumOps.FromDouble(_bayesianOptions.SeasonalSmoothingPrior);
-        foreach (var seasonalComponent in _seasonalComponents)
-        {
-            // Diagonal block with the prior on its diagonal (the block starts as zeros)
-            if (seasonalComponent.Length > 0)
-            {
-                processNoiseMatrix.SetSubMatrix(index, index,
-                    Matrix<T>.CreateDiagonal(Engine.Fill(seasonalComponent.Length, seasonalPrior)));
-            }
-
-            index += seasonalComponent.Length;
-        }
-
-        return processNoiseMatrix;
-    }
-
-    /// <summary>
-    /// Creates the observation vector for the state-space model.
-    /// </summary>
-    /// <returns>The observation vector.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method creates a vector that defines how each component
-    /// of the state contributes to the observed value.
-    /// 
-    /// The observation vector maps the internal state (which might have many components)
-    /// to what we actually observe in the time series. It's like defining how all the
-    /// internal components combine to produce the final visible value.
-    /// 
-    /// For most components, the value is 1.0, meaning they directly contribute
-    /// to the observed value. However, some components might have different values
-    /// or even zeros if they don't directly affect observations.
-    /// 
-    /// This vector is used in the Kalman filter to connect the model's internal
-    /// representation with the actual data points in your time series.
-    /// </remarks>
-    private Vector<T> CreateObservationVector()
-    {
-        int stateSize = GetStateSize();
-
-        // Ones at the level, the trend, the first element of each seasonal component and every regression entry
-        var positions = new List<int> { 0 }; // Level component
-        int index = 1;
-        if (_bayesianOptions.IncludeTrend)
-        {
-            positions.Add(index); // Trend component
-            index++;
-        }
-
-        // Seasonal components
-        foreach (var seasonalComponent in _seasonalComponents)
-        {
-            positions.Add(index);
-            index += seasonalComponent.Length;
-        }
-
-        // Regression components
-        if (_bayesianOptions.IncludeRegression && _regression != null)
-        {
-            positions.AddRange(Enumerable.Range(index, _regression.Length));
-        }
-
-        var observation = new Tensor<T>(new[] { stateSize });
-        Engine.TensorIndexPutInPlace(observation,
-            new[] { new Tensor<int>(new[] { positions.Count }, new Vector<int>(positions.ToArray())) },
-            Tensor<T>.FromVector(Engine.Fill(positions.Count, NumOps.FromDouble(1.0))));
-        return observation.ToVector();
-    }
-
-    /// <summary>
-    /// Updates model components from the smoothed states.
-    /// </summary>
-    /// <param name="smoothedStates">Matrix of smoothed state vectors.</param>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method updates the model's components based on the smoother's results.
-    /// 
-    /// After running the backward smoother, which refines state estimates using future
-    /// information, this method extracts the final refined values for:
-    /// - Level (baseline value)
-    /// - Trend (if included)
-    /// - Seasonal components
-    /// - Regression coefficients (if included)
-    /// 
-    /// It uses the very last smoothed state, which represents the best estimate of
-    /// the model's current state incorporating all available information. These values
-    /// will be used as the starting point for future predictions.
-    /// </remarks>
-    private void UpdateModelComponentsFromSmoothedStates(Matrix<T> smoothedStates)
-    {
-        Vector<T> lastState = smoothedStates.GetRow(smoothedStates.Rows - 1);
-        UnpackState(lastState);
-    }
-
-    /// <summary>
     /// Makes predictions using the trained BSTS model.
     /// </summary>
     /// <param name="input">Matrix of exogenous variables for the periods to predict.</param>
@@ -1019,81 +241,351 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        int horizon = input.Rows;
-        int n = _trainingSeries.Length;
-
-        // In-sample: return training values (fitted values approach)
-        int fitted = n > 0 ? Math.Min(horizon, n) : 0;
-        Vector<T> inSample = _trainingSeries.GetSubVector(0, fitted);
-        if (horizon <= fitted)
+        if (!IsTrained || _variances.Length == 0)
         {
-            return inSample;
+            throw new InvalidOperationException("The model must be trained before making predictions.");
         }
 
-        // Out-of-sample: use structural components for forecasting
-        var outOfSample = TimeSeriesEngineOps<T>.PredictRows(
-            input.GetSubMatrix(fitted, 0, horizon - fitted, input.Columns),
-            row => CalculatePrediction(PredictState(row)));
-        return Vector<T>.Concatenate(inSample, outOfSample);
+        if (input is null)
+        {
+            throw new ArgumentNullException(nameof(input));
+        }
+
+        if (input.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        // Each row asks about a time: its own time index when training was given one, otherwise its row number.
+        // A time inside training gets the fitted signal (the smoothed one, or the one-step prediction when
+        // PerformBackwardSmoothing is off; this returned the training values themselves), and a time past the
+        // end gets the final state carried forward that many steps. Regressors of a future time are the ones
+        // its row carries.
+        int[] positions = TimePositions(input);
+        double[] series = ArimaEstimation.ToDoubles(_trainingSeries);
+        int n = series.Length;
+        double[][] training = RegressorColumns(_trainingRegressors, timeAxis: false);
+        double[][] given = RegressorColumns(input, HasTimeAxis);
+        if (given.Length != training.Length)
+        {
+            throw new ArgumentException(
+                $"The model was trained with {training.Length} regressor(s); the input carries {given.Length}.", nameof(input));
+        }
+
+        var trace = new FilterTrace(n);
+        Filter(series, training, _variances, trace, out double[] state, out _);
+        double[] inside = _bayesianOptions.PerformBackwardSmoothing ? SmoothedSignal(trace, training) : trace.Predictions;
+
+        int furthest = positions.Max();
+        var ahead = new double[Math.Max(furthest - n + 1, 0)];
+        if (ahead.Length > 0)
+        {
+            var rowOf = new Dictionary<int, int>();
+            for (int i = 0; i < positions.Length; i++) rowOf[positions[i]] = i;
+            for (int h = 0; h < ahead.Length; h++)
+            {
+                Advance(state);
+                double[] loading = Loading(state.Length, Array.Empty<double[]>(), 0);
+                if (given.Length > 0 && rowOf.TryGetValue(n + h, out int row))
+                {
+                    for (int c = 0; c < given.Length; c++) loading[state.Length - given.Length + c] = given[c][row];
+                }
+
+                // A future time no row was given for has no regressors here; its value only matters as a step
+                // on the way to the times that were asked about, and it is not returned.
+                ahead[h] = Dot(loading, state);
+            }
+        }
+
+        var values = new double[positions.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = positions[i] < n ? inside[positions[i]] : ahead[positions[i] - n];
+        return ArimaEstimation.ToVector<T>(values);
     }
 
     /// <summary>
-    /// Calculates a prediction from a state vector.
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
+    /// start where the training series started.
     /// </summary>
-    /// <param name="state">The state vector.</param>
-    /// <returns>The predicted value.</returns>
-    /// <remarks>
-    /// For Beginners:
-    /// This private method combines all the model components to produce a single predicted value.
-    /// 
-    /// It adds together:
-    /// - The level component (baseline value)
-    /// - The trend component (if included)
-    /// - The appropriate seasonal component for this time point
-    /// - The effects of external variables (if regression is included)
-    /// 
-    /// Think of it as assembling the different pieces of the forecast. For example,
-    /// a sales forecast might combine:
-    /// - Base sales level (100 units)
-    /// - Upward trend (+5 units per month)
-    /// - December holiday effect (+20 units)
-    /// - Effect of ongoing promotion (+15 units)
-    /// 
-    /// The result would be a prediction of 140 units for December during the promotion.
-    /// </remarks>
-    private T CalculatePrediction(Vector<T> state)
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The model has regressors, and a history of the series does not carry their values; use
+    /// <see cref="Predict"/> with one row per future time.
+    /// </exception>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        // In a Bayesian Structural Time Series model, the prediction is typically
-        // the sum of the level, trend, and seasonal components
-        T prediction = state[0]; // Level is always the first component
-
-        int index = 1;
-        if (_bayesianOptions.IncludeTrend)
+        if (!IsTrained || _variances.Length == 0)
         {
-            prediction = NumOps.Add(prediction, state[index]);
-            index++;
+            throw new InvalidOperationException("The model must be trained before forecasting.");
         }
 
-        // Add seasonal components: the first element of each
-        var starts = new List<int>(_seasonalComponents.Count);
-        foreach (var seasonalComponent in _seasonalComponents)
+        if (history is null)
         {
-            starts.Add(index);
-            index += seasonalComponent.Length;
+            throw new ArgumentNullException(nameof(history), "History cannot be null.");
         }
 
-        if (starts.Count > 0)
+        if (steps <= 0)
         {
-            prediction = NumOps.Add(prediction, Engine.Sum(TimeSeriesEngineOps<T>.Gather(state, starts)));
+            throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
         }
 
-        // Add regression component if present
-        if (_bayesianOptions.IncludeRegression && _regression != null && _regression.Length > 0)
+        if (_regressorScales.Length > 0)
         {
-            prediction = NumOps.Add(prediction, Engine.DotProduct(state.GetSubVector(index, _regression.Length), _regression));
+            throw new InvalidOperationException(
+                "The model has regressors, and a history of the series does not carry their values. " +
+                "Call Predict with one row per future time holding the regressors at that time.");
         }
 
-        return prediction;
+        int horizon = ArimaEstimation.EnsureHorizon(steps);
+        Filter(ArimaEstimation.ToDoubles(history), Array.Empty<double[]>(), _variances, null, out double[] state, out _);
+        double[] loading = Loading(state.Length, Array.Empty<double[]>(), 0);
+        var forecast = new double[horizon];
+        for (int h = 0; h < horizon; h++)
+        {
+            Advance(state);
+            forecast[h] = Dot(loading, state);
+        }
+
+        return ArimaEstimation.ToVector<T>(forecast);
+    }
+
+    // ----- The structural model: a level, a slope, a seasonal per period and regression coefficients as the
+    // state of a Kalman filter, with the variances at their posterior mode -----
+
+    // The seasonal periods the fit uses (those the training series completes twice), the variances
+    // [observation, level, slope when there is one, then one per period], the scale of the training series and
+    // of each regressor (they size the priors), and the training regressors.
+    private int[] _periods = Array.Empty<int>();
+    private double[] _variances = Array.Empty<double>();
+    private double _seriesScale = 1.0;
+    private double[] _regressorScales = Array.Empty<double>();
+    private Matrix<T> _trainingRegressors = new Matrix<T>(0, 0);
+
+    // The weight of each variance's prior, in observations (Scott and Varian's default).
+    private const double PriorWeight = 0.01;
+
+    private bool HasSlope => _bayesianOptions.IncludeTrend;
+
+    // Where the states of seasonal `index` start; with the number of periods, where the regression starts.
+    private int SeasonalStart(int index)
+    {
+        int start = HasSlope ? 2 : 1;
+        for (int i = 0; i < index; i++) start += _periods[i] - 1;
+        return start;
+    }
+
+    private static double Dot(double[] a, double[] b)
+    {
+        double total = 0.0;
+        for (int i = 0; i < a.Length; i++) total += a[i] * b[i];
+        return total;
+    }
+
+    // The regressors of each row, one array per regressor: every column, less the time index when the rows
+    // carry one. None unless IncludeRegression is on.
+    private double[][] RegressorColumns(Matrix<T> x, bool timeAxis)
+    {
+        if (!_bayesianOptions.IncludeRegression || x.Columns == 0)
+        {
+            return Array.Empty<double[]>();
+        }
+
+        int first = timeAxis ? 1 : 0;
+        var columns = new double[Math.Max(x.Columns - first, 0)][];
+        for (int c = 0; c < columns.Length; c++) columns[c] = ArimaEstimation.ToDoubles(x.GetColumn(first + c));
+        return columns;
+    }
+
+    // One step of the transition, in place: the level takes the slope, each seasonal's states shift down with
+    // minus their sum on top (so a season sums to zero), and the regression coefficients stay.
+    private void Advance(double[] state)
+    {
+        if (HasSlope) state[0] += state[1];
+        int k = HasSlope ? 2 : 1;
+        foreach (int period in _periods)
+        {
+            int width = period - 1;
+            double sum = 0.0;
+            for (int j = 0; j < width; j++) sum += state[k + j];
+            for (int j = width - 1; j >= 1; j--) state[k + j] = state[k + j - 1];
+            state[k] = -sum;
+            k += width;
+        }
+    }
+
+    // The transposed transition, in place.
+    private void AdvanceTransposed(double[] state)
+    {
+        if (HasSlope) state[1] += state[0];
+        int k = HasSlope ? 2 : 1;
+        foreach (int period in _periods)
+        {
+            int width = period - 1;
+            double head = state[k];
+            for (int j = 0; j < width - 1; j++) state[k + j] = state[k + j + 1] - head;
+            state[k + width - 1] = -head;
+            k += width;
+        }
+    }
+
+    // What an observation loads on: the level, the first state of each seasonal and the regressors at that time.
+    private double[] Loading(int size, double[][] regressors, int time)
+    {
+        var loading = new double[size];
+        loading[0] = 1.0;
+        for (int i = 0; i < _periods.Length; i++) loading[SeasonalStart(i)] = 1.0;
+        for (int c = 0; c < regressors.Length; c++) loading[size - regressors.Length + c] = regressors[c][time];
+        return loading;
+    }
+
+    // What a filter pass leaves for the smoother: per time, the one-step prediction, its error and variance, the
+    // gain, and the state and covariance before the observation.
+    private sealed class FilterTrace
+    {
+        internal FilterTrace(int length)
+        {
+            Predictions = new double[length];
+            Innovations = new double[length];
+            Spreads = new double[length];
+            Gains = new double[length][];
+            States = new double[length][];
+            Covariances = new double[length][][];
+        }
+
+        internal double[] Predictions { get; }
+        internal double[] Innovations { get; }
+        internal double[] Spreads { get; }
+        internal double[][] Gains { get; }
+        internal double[][] States { get; }
+        internal double[][][] Covariances { get; }
+    }
+
+    // The Kalman filter over a series that starts where training started. Returns the log-likelihood of the
+    // observations after the first `state size` (which only locate the vaguely known starting state), and the
+    // state and covariance after the last observation.
+    private double Filter(
+        double[] series, double[][] regressors, double[] variances, FilterTrace? trace, out double[] state, out double[][] covariance)
+    {
+        int size = SeasonalStart(_periods.Length) + regressors.Length;
+        int regression = size - regressors.Length;
+        state = new double[size];
+        state[0] = _bayesianOptions.InitialLevelValue;
+        if (HasSlope) state[1] = _bayesianOptions.InitialTrendValue;
+
+        // The starting state is all but unknown: a variance far above the data's. A regression coefficient has
+        // the ridge prior, in units that do not depend on the scale of its regressor.
+        double vague = 1e6 * (_seriesScale * _seriesScale + 1e-12);
+        covariance = new double[size][];
+        for (int i = 0; i < size; i++)
+        {
+            covariance[i] = new double[size];
+            covariance[i][i] = vague;
+        }
+
+        for (int c = 0; c < regressors.Length; c++)
+        {
+            double scale = c < _regressorScales.Length ? _regressorScales[c] : 1.0;
+            covariance[regression + c][regression + c] = _bayesianOptions.RidgeParameter > 0.0
+                ? _seriesScale * _seriesScale / (_bayesianOptions.RidgeParameter * scale * scale)
+                : vague / (scale * scale);
+        }
+
+        double likelihood = 0.0;
+        var column = new double[size];
+        var cross = new double[size];
+        for (int t = 0; t < series.Length; t++)
+        {
+            // Predict: state = T state, covariance = T covariance T' + Q.
+            Advance(state);
+            for (int i = 0; i < size; i++) Advance(covariance[i]);
+            for (int j = 0; j < size; j++)
+            {
+                for (int i = 0; i < size; i++) column[i] = covariance[i][j];
+                Advance(column);
+                for (int i = 0; i < size; i++) covariance[i][j] = column[i];
+            }
+
+            covariance[0][0] += variances[1];
+            if (HasSlope) covariance[1][1] += variances[2];
+            for (int i = 0; i < _periods.Length; i++)
+            {
+                int start = SeasonalStart(i);
+                covariance[start][start] += variances[(HasSlope ? 3 : 2) + i];
+            }
+
+            double[] loading = Loading(size, regressors, t);
+            double prediction = Dot(loading, state);
+            double innovation = series[t] - prediction;
+            for (int i = 0; i < size; i++) cross[i] = Dot(covariance[i], loading);
+            double spread = Dot(loading, cross) + variances[0];
+            if (!(spread > 0.0) || double.IsInfinity(spread))
+            {
+                return double.NegativeInfinity;
+            }
+
+            if (trace is not null)
+            {
+                trace.Predictions[t] = prediction;
+                trace.Innovations[t] = innovation;
+                trace.Spreads[t] = spread;
+                trace.States[t] = (double[])state.Clone();
+                trace.Covariances[t] = covariance.Select(row => (double[])row.Clone()).ToArray();
+                trace.Gains[t] = cross.Select(value => value / spread).ToArray();
+            }
+
+            // Update: state += K innovation, covariance -= K (loading' covariance).
+            for (int i = 0; i < size; i++) state[i] += cross[i] / spread * innovation;
+            for (int i = 0; i < size; i++)
+            {
+                double gain = cross[i] / spread;
+                for (int j = 0; j < size; j++) covariance[i][j] -= gain * cross[j];
+            }
+
+            if (t >= size) likelihood -= 0.5 * (Math.Log(2.0 * Math.PI * spread) + innovation * innovation / spread);
+        }
+
+        return double.IsNaN(likelihood) ? double.NegativeInfinity : likelihood;
+    }
+
+    // The signal (the observation less its noise) at every time given all the observations: the backward pass
+    // of de Jong's smoother over what the filter left.
+    private double[] SmoothedSignal(FilterTrace trace, double[][] regressors)
+    {
+        int n = trace.Predictions.Length;
+        var signal = new double[n];
+        if (n == 0)
+        {
+            return signal;
+        }
+
+        int size = trace.States[0].Length;
+        var carried = new double[size];
+        for (int t = n - 1; t >= 0; t--)
+        {
+            double[] loading = Loading(size, regressors, t);
+            AdvanceTransposed(carried);
+            double weight = trace.Innovations[t] / trace.Spreads[t] - Dot(trace.Gains[t], carried);
+            for (int i = 0; i < size; i++) carried[i] += loading[i] * weight;
+
+            double value = 0.0;
+            for (int i = 0; i < size; i++) value += loading[i] * (trace.States[t][i] + Dot(trace.Covariances[t][i], carried));
+            signal[t] = value;
+        }
+
+        return signal;
+    }
+
+    // The log prior of the variances: each an inverse gamma around its guess, with the weight of a hundredth of
+    // an observation, on the log scale the search works in.
+    private double LogPrior(double[] variances, double[] guesses)
+    {
+        double total = 0.0;
+        for (int i = 0; i < variances.Length; i++)
+        {
+            total -= 0.5 * PriorWeight * (Math.Log(variances[i]) + guesses[i] * guesses[i] / variances[i]);
+        }
+
+        return total;
     }
 
     /// <summary>
@@ -1296,8 +788,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
                 { "PerformBackwardSmoothing", bstsOptions.PerformBackwardSmoothing },
                 { "MaxIterations", bstsOptions.MaxIterations },
                 { "ConvergenceTolerance", bstsOptions.ConvergenceTolerance },
-                { "RidgeParameter", bstsOptions.RidgeParameter },
-                { "RegressionDecompositionType", bstsOptions.RegressionDecompositionType.ToString() }
+                { "RidgeParameter", bstsOptions.RidgeParameter }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
@@ -1336,46 +827,60 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// </remarks>
     public Vector<T> Forecast(Vector<T> history, int horizon, Matrix<T>? exogenousVariables = null)
     {
+        if (_regressorScales.Length == 0)
+        {
+            return ((TimeSeriesModelBase<T>)this).Forecast(history, horizon);
+        }
+
+        if (!IsTrained || _variances.Length == 0)
+        {
+            throw new InvalidOperationException("The model must be trained before forecasting.");
+        }
+
+        if (history is null)
+        {
+            throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        }
+
         if (horizon <= 0)
         {
             throw new ArgumentException("Forecast horizon must be greater than zero.", nameof(horizon));
         }
 
-        // Create default exogenous variables if not provided and needed
-        Matrix<T>? futureExog = exogenousVariables;
-        if (_bayesianOptions.IncludeRegression && _regression != null)
+        // The regressors of the future times have to be given (missing ones were taken as zeros), and those of
+        // the history are the training ones, so the history cannot run past the training series.
+        int count = _regressorScales.Length;
+        if (exogenousVariables is null || exogenousVariables.Rows != horizon || exogenousVariables.Columns != count)
         {
-            if (futureExog == null || futureExog.Rows != horizon || futureExog.Columns != _regression.Length)
-            {
-                // Create a zero matrix as fallback
-                futureExog = new Matrix<T>(horizon, _regression.Length);
-            }
+            throw new ArgumentException(
+                $"The model has {count} regressor(s): exogenousVariables must have {horizon} row(s), one per step, and {count} column(s).",
+                nameof(exogenousVariables));
         }
 
-        // Start with the level; with a trend, step t predicts level + (t + 1) · trend, accumulated one
-        // trend step at a time.
-        Vector<T> forecast = _bayesianOptions.IncludeTrend
-            ? TimeSeriesEngineOps<T>.Integrate(Engine.Fill(horizon, _trend), _level)
-            : Engine.Fill(horizon, _level);
-
-        // Add seasonal components: component i contributes s_i[t mod length], starting at position 0
-        foreach (var seasonalComponent in _seasonalComponents)
+        if (history.Length > _trainingRegressors.Rows)
         {
-            if (seasonalComponent.Length == 0)
-            {
-                throw new ArgumentOutOfRangeException("index"); // no value at position 0
-            }
-
-            forecast = Engine.Add(forecast, TimeSeriesEngineOps<T>.RepeatPeriodic(seasonalComponent, horizon));
+            throw new ArgumentException(
+                $"The history has {history.Length} values, but the regressors are known for the {_trainingRegressors.Rows} training times only.",
+                nameof(history));
         }
 
-        // Add regression component if included
-        if (_bayesianOptions.IncludeRegression && _regression != null && futureExog != null)
+        var past = new double[count][];
+        var future = new double[count][];
+        for (int c = 0; c < count; c++)
         {
-            forecast = Engine.Add(forecast, Engine.MatrixVectorMultiply(futureExog.GetSubMatrix(0, 0, horizon, futureExog.Columns), _regression));
+            past[c] = ArimaEstimation.ToDoubles(_trainingRegressors.GetColumn(c));
+            future[c] = ArimaEstimation.ToDoubles(exogenousVariables.GetColumn(c));
         }
 
-        return forecast;
+        Filter(ArimaEstimation.ToDoubles(history), past, _variances, null, out double[] state, out _);
+        var forecast = new double[horizon];
+        for (int h = 0; h < horizon; h++)
+        {
+            Advance(state);
+            forecast[h] = Dot(Loading(state.Length, future, h), state);
+        }
+
+        return ArimaEstimation.ToVector<T>(forecast);
     }
 
     /// <summary>
@@ -1400,6 +905,12 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// </remarks>
     public override void Reset()
     {
+        _periods = Array.Empty<int>();
+        _variances = Array.Empty<double>();
+        _regressorScales = Array.Empty<double>();
+        _trainingRegressors = new Matrix<T>(0, 0);
+        _seriesScale = 1.0;
+
         // Reset level and trend to initial values
         _level = NumOps.FromDouble(_bayesianOptions.InitialLevelValue);
         _trend = _bayesianOptions.IncludeTrend ? NumOps.FromDouble(_bayesianOptions.InitialTrendValue) : NumOps.Zero;
@@ -1449,61 +960,113 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
         int n = y.Length;
-        Matrix<T> states = new Matrix<T>(n, GetStateSize());
-
-        // Store training series for in-sample predictions
-        _trainingSeries = new Vector<T>(y.Length);
-        for (int i = 0; i < y.Length; i++)
-            _trainingSeries[i] = y[i];
-
-        // Initialize or update regression component if included
-        if (_bayesianOptions.IncludeRegression)
+        if (x.Rows != n)
         {
-            if (_regression == null || _regression.Length != x.Columns)
+            throw new ArgumentException("Input matrix rows must match output vector length.");
+        }
+
+        _trainingSeries = y.Clone();
+        double[] series = ArimaEstimation.ToDoubles(y);
+        double[][] regressors = RegressorColumns(x, HasTimeAxis);
+        _trainingRegressors = new Matrix<T>(n, regressors.Length);
+        for (int c = 0; c < regressors.Length; c++) _trainingRegressors.SetColumn(c, ArimaEstimation.ToVector<T>(regressors[c]));
+
+        // The configured periods; with none, the base SeasonalPeriod, and failing that the period the series
+        // itself shows when the trend option leaves the choice to the data: a slope that follows a cycle nobody
+        // modelled carries the cycle's last direction straight on. A period the series does not complete twice
+        // cannot be told from the trend and is left out.
+        var configured = new List<int>(_bayesianOptions.SeasonalPeriods);
+        if (configured.Count == 0)
+        {
+            configured.Add(Options.SeasonalPeriod >= 2
+                ? Options.SeasonalPeriod
+                : Options.Trend == AiDotNet.Enums.AutoRegressiveTrend.Auto ? ArimaEstimation.DetectSeasonalPeriod(series) : 0);
+        }
+
+        _periods = configured.Where(period => period >= 2 && 2 * period <= n).Distinct().OrderBy(period => period).ToArray();
+        int size = SeasonalStart(_periods.Length) + regressors.Length;
+        if (n < size + 3)
+        {
+            throw new ArgumentException(
+                $"The model has {size} states and needs at least {size + 3} observations; the series has {n}.", nameof(y));
+        }
+
+        double mean = series.Average();
+        double spread = 0.0, steps = 0.0;
+        for (int t = 0; t < n; t++) spread += (series[t] - mean) * (series[t] - mean) / n;
+        for (int t = 1; t < n; t++) steps += (series[t] - series[t - 1]) * (series[t] - series[t - 1]) / (n - 1);
+        _seriesScale = spread > 0.0 ? Math.Sqrt(spread) : 1.0;
+        _regressorScales = new double[regressors.Length];
+        for (int c = 0; c < regressors.Length; c++)
+        {
+            double square = 0.0;
+            for (int t = 0; t < n; t++) square += regressors[c][t] * regressors[c][t] / n;
+            _regressorScales[c] = square > 0.0 ? Math.Sqrt(square) : 1.0;
+        }
+
+        // Each variance has a prior around a guess: with automatic priors the guesses are in units of the
+        // series' standard deviation (the observation noise at one, the states at their smoothing priors, as
+        // Scott and Varian set them); otherwise they are the configured values themselves.
+        int count = (HasSlope ? 3 : 2) + _periods.Length;
+        var guesses = new double[count];
+        double unit = _bayesianOptions.UseAutomaticPriors ? _seriesScale : 1.0;
+        guesses[0] = _bayesianOptions.UseAutomaticPriors ? _seriesScale : Math.Sqrt(Math.Max(_bayesianOptions.InitialObservationVariance, 0.0));
+        guesses[1] = _bayesianOptions.LevelSmoothingPrior * unit;
+        if (HasSlope) guesses[2] = _bayesianOptions.TrendSmoothingPrior * unit;
+        for (int i = 0; i < _periods.Length; i++) guesses[(HasSlope ? 3 : 2) + i] = _bayesianOptions.SeasonalSmoothingPrior * unit;
+
+        // The variances are put at the mode of their posterior. (They were never estimated: the filter ran once
+        // with the priors as variances, summed the level twice, and predict returned the training values.)
+        double floor = 1e-12 * (_seriesScale * _seriesScale + 1e-300);
+        double NegativeLogPosterior(double[] logs)
+        {
+            var variances = new double[logs.Length];
+            for (int i = 0; i < logs.Length; i++)
             {
-                _regression = new Vector<T>(x.Columns);
+                if (!(Math.Abs(logs[i]) < 80.0)) return double.PositiveInfinity;
+                variances[i] = Math.Exp(logs[i]) + floor;
             }
 
-            // Initialize regression coefficients using Ordinary Least Squares (OLS)
-            InitializeRegressionCoefficients(x, y);
+            double likelihood = Filter(series, regressors, variances, null, out _, out _);
+            double value = -(likelihood + LogPrior(variances, guesses));
+            return double.IsNaN(value) ? double.PositiveInfinity : value;
         }
 
-        // Kalman filter
-        for (int t = 0; t < n; t++)
+        var start = new double[count];
+        var moves = new double[count];
+        start[0] = Math.Log(Math.Max(0.5 * steps, floor) + floor);
+        moves[0] = 2.0;
+        for (int i = 1; i < count; i++)
         {
-            // Prediction step
-            Vector<T> predictedState = PredictState(x.GetRow(t));
-            Matrix<T> predictedCovariance = PredictCovariance();
-
-            // Update step
-            T innovation = CalculateInnovation(y[t], predictedState);
-            var kalmanGain = CalculateKalmanGain(predictedCovariance);
-            UpdateState(predictedState, kalmanGain, innovation);
-            UpdateCovariance(predictedCovariance, kalmanGain);
-
-            // Store state
-            states.SetRow(t, GetCurrentState());
+            start[i] = Math.Log(Math.Max(guesses[i] * guesses[i], floor) + floor);
+            moves[i] = 2.0;
         }
 
-        // Backward smoothing (optional)
-        if (_bayesianOptions.PerformBackwardSmoothing)
+        double[] best = HoltWintersEstimation.Minimize(
+            NegativeLogPosterior, start, moves, Math.Max(1, _bayesianOptions.MaxIterations) * count,
+            Math.Max(_bayesianOptions.ConvergenceTolerance, 0.0));
+        _variances = best.Select(value => Math.Exp(value) + floor).ToArray();
+
+        Filter(series, regressors, _variances, null, out double[] state, out double[][] covariance);
+        _level = NumOps.FromDouble(state[0]);
+        _trend = NumOps.FromDouble(HasSlope ? state[1] : 0.0);
+        _observationVariance = NumOps.FromDouble(_variances[0]);
+        _seasonalComponents = new List<Vector<T>>(_periods.Length);
+        for (int i = 0; i < _periods.Length; i++)
         {
-            PerformBackwardSmoothing(states);
+            var seasonal = new double[_periods[i] - 1];
+            Array.Copy(state, SeasonalStart(i), seasonal, 0, seasonal.Length);
+            _seasonalComponents.Add(ArimaEstimation.ToVector<T>(seasonal));
         }
 
-        // Parameter estimation (e.g., EM algorithm or variational inference)
-        EstimateParameters(x, y, states);
+        var coefficients = new double[regressors.Length];
+        Array.Copy(state, size - regressors.Length, coefficients, 0, coefficients.Length);
+        _regression = ArimaEstimation.ToVector<T>(coefficients);
+        _stateCovariance = new Matrix<T>(size, size);
+        for (int i = 0; i < size; i++) _stateCovariance.SetRow(i, ArimaEstimation.ToVector<T>(covariance[i]));
 
-        // Populate ModelParameters for GetParameters()
-        int regLen = _regression?.Length ?? 0;
-        ModelParameters = new Vector<T>(2 + regLen); // level + trend + regression coefficients
-        ModelParameters[0] = _level;
-        ModelParameters[1] = _trend;
-        if (_regression != null)
-        {
-            for (int i = 0; i < regLen; i++)
-                ModelParameters[2 + i] = _regression[i];
-        }
+        // Populate ModelParameters for GetParameters(): level, trend, then the regression coefficients
+        ModelParameters = Vector<T>.Concatenate(new Vector<T>(new[] { _level, _trend }), _regression);
     }
 
     /// <summary>
@@ -1533,16 +1096,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        // Compute structural prediction: level + trend + regression
-        T prediction = NumOps.Add(_level, _trend);
-
-        // Add regression component if configured
-        if (_bayesianOptions.IncludeRegression && _regression != null)
-        {
-            int regLen = Math.Min(input.Length, _regression.Length);
-            prediction = NumOps.Add(prediction, Engine.DotProduct(_regression, input));
-        }
-
-        return GuardPrediction(prediction);
+        // One row: the time it asks about and the regressors at that time.
+        return Predict(Matrix<T>.CreateFromVector(input))[0];
     }
 }

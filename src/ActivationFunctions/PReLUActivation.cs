@@ -34,6 +34,9 @@ public class PReLUActivation<T> : ActivationFunctionBase<T>
     /// </summary>
     private T _alpha;
 
+    /// <summary>The slope for negative inputs.</summary>
+    internal T Alpha => _alpha;
+
     /// <summary>
     /// Initializes a new instance of the PReLU activation function with the specified alpha value.
     /// </summary>

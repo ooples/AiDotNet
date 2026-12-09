@@ -65,7 +65,7 @@ public class TargetScalingFacadeTests
 
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(new AiDotNet.TimeSeries.ARModel<double>(
-                new AiDotNet.Models.Options.ARModelOptions<double> { AROrder = 3, MaxIterations = 100 }))
+                new AiDotNet.Models.Options.ARModelOptions<double> { AROrder = 3 }))
             .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
             .ConfigureTargetScaling()
             .BuildAsync();
@@ -127,7 +127,7 @@ public class TargetScalingFacadeTests
 
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(new AiDotNet.TimeSeries.ARModel<double>(
-                new AiDotNet.Models.Options.ARModelOptions<double> { AROrder = 3, MaxIterations = 100 }))
+                new AiDotNet.Models.Options.ARModelOptions<double> { AROrder = 3 }))
             .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
             .ConfigureTargetScaling()
             .BuildAsync();

@@ -334,14 +334,14 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
     /// "two places to forget the same field" defect this base exists to remove, in the base itself.
     /// </remarks>
     public virtual byte[] Serialize()
-        => AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, BaseModel.Serialize());
+        => AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, BaseModel.Serialize());
 
     /// <inheritdoc/>
     public virtual void Deserialize(byte[] data)
     {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
-        data = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, data);
+        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
         Guard.NotNull(data);
         BaseModel.Deserialize(data);
     }

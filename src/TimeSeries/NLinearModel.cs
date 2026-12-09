@@ -112,6 +112,7 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
     /// <inheritdoc />
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
+        (x, y) = SeriesWindows(x, y, _l);
         int n = x.Rows;
         using var _ = Tensors.Helpers.TensorArena.Suspend();
 
@@ -273,6 +274,18 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
 
         return (mean, std);
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A one-column input is a time index, not a window: as many rows as training observations are those
+    /// observations (each predicted from the values before it), and any other number are the steps after them. A
+    /// matrix of windows gets the value after each row.
+    /// </remarks>
+    public override Vector<T> Predict(Matrix<T> input) =>
+        TryForecastSeriesWindows(input, _l, PredictSingle, out var forecasts) ? forecasts : base.Predict(input);
+
+    /// <inheritdoc />
+    public override Vector<T> Forecast(Vector<T> history, int steps) => ForecastFromWindows(history, steps, _l, PredictSingle);
 
     /// <inheritdoc />
     public override T PredictSingle(Vector<T> input)

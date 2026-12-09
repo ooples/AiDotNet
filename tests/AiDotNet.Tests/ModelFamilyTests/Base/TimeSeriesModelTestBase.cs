@@ -150,7 +150,92 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
             Assert.True(lateAvg >= earlyAvg - 5.0,
                 $"Trend recovery failed: early avg={earlyAvg:F4}, late avg={lateAvg:F4}. " +
                 "Later forecasts should reflect upward trend from training data.");
+
+            // The bound above allows a fall of 5: a flat forecast passes it and so does one that falls. A model
+            // that can follow a trend has to rise where the series does, by at least half as much. How much the
+            // series rises between the two halves is taken from the series itself (its trend and its cycle,
+            // without the noise), not assumed: the cycle can cancel most of the trend's rise over one horizon.
+            if (CanCaptureTrend)
+            {
+                double earlyActual = 0, lateActual = 0;
+                for (int i = 0; i < forecast.Length; i++)
+                {
+                    double t = TrainLength + i;
+                    double value = 0.5 * t + 3.0 * Math.Sin(2.0 * Math.PI * t / 20.0);
+                    if (i < half) earlyActual += value / half;
+                    else lateActual += value / (forecast.Length - half);
+                }
+
+                double rise = lateActual - earlyActual;
+                if (rise > 0.5)
+                {
+                    Assert.True(lateAvg - earlyAvg >= rise / 2.0,
+                        $"Trend not continued: early avg={earlyAvg:F4}, late avg={lateAvg:F4}. The series rises by " +
+                        $"{rise:F2} between the two halves of the horizon; the forecast rises by less than half of that.");
+                }
+            }
         }
+    }
+
+    // =====================================================
+    // INVARIANT: Forecast(history, steps) Continues the Series
+    // Every other test here goes through Predict, so Forecast, the call a user makes to look ahead, was
+    // never run for any model: one model's Forecast threw on every call and another's fell on a series
+    // that rises. Given the series it was trained on, a model must return that many finite values, and
+    // one that can follow a trend must beat repeating the last value on a series with a strong trend.
+    // =====================================================
+
+    /// <summary>
+    /// Upper bound on the forecast RMSE relative to repeating the last value, for a model that can capture a
+    /// trend, on a series that rises by 10 over the horizon. Below 1 beats persistence.
+    /// </summary>
+    protected virtual double MaxHistoryForecastTheilU => 1.0;
+
+    [Fact(Timeout = 120000)]
+    public async Task Forecast_FromTheTrainingSeries_ContinuesIt()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        if (!IsForecastingModel) return;
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var model = CreateModel();
+        if (model is not AiDotNet.TimeSeries.TimeSeriesModelBase<T> forecaster) return;
+        // A forecast of these needs future regressors or several series, which a single history does not carry.
+        if (model is IExogenousForecastModel<T>) return;
+        if (model is IMultivariateForecastModel<T> multivariate && multivariate.VariableCount > 1) return;
+
+        const int horizon = 20;
+        var (allX, allY) = ModelTestHelpers.GenerateTimeSeriesData(TrainLength + horizon, rng, noise: 0.1);
+        var trainX = new Matrix<double>(TrainLength, allX.Columns);
+        var trainY = new Vector<double>(TrainLength);
+        for (int i = 0; i < TrainLength; i++)
+        {
+            for (int j = 0; j < allX.Columns; j++) trainX[i, j] = allX[i, j];
+            trainY[i] = allY[i];
+        }
+
+        model.Train(ToT(trainX), ToT(trainY));
+
+        var forecast = ToD(forecaster.Forecast(ToT(trainY), horizon));
+
+        Assert.Equal(horizon, forecast.Length);
+        Assert.True(ModelTestHelpers.AllFinite(forecast), "Forecast contains NaN or Infinity.");
+
+        if (!CanCaptureTrend) return;
+
+        double model2 = 0.0, naive2 = 0.0;
+        for (int h = 0; h < horizon; h++)
+        {
+            double actual = allY[TrainLength + h];
+            model2 += (forecast[h] - actual) * (forecast[h] - actual);
+            naive2 += (trainY[TrainLength - 1] - actual) * (trainY[TrainLength - 1] - actual);
+        }
+
+        double theilU = Math.Sqrt(model2 / naive2);
+        Assert.True(theilU < MaxHistoryForecastTheilU,
+            $"Forecast(history, {horizon}) has Theil's U = {theilU:F2} against repeating the last value " +
+            $"(limit {MaxHistoryForecastTheilU}) on a series that keeps rising: first {forecast[0]:F2}, " +
+            $"last {forecast[horizon - 1]:F2}, where the series goes from {allY[TrainLength]:F2} to {allY[TrainLength + horizon - 1]:F2}.");
     }
 
     // =====================================================

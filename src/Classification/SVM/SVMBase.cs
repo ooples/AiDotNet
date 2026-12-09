@@ -262,6 +262,305 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     /// <summary>
     /// +1 for the positive class (the last class label) and -1 for every other label.
     /// </summary>
+    // The "scale" kernel coefficient of the last fit, 1 / (n_features * variance of the training values); zero
+    // before a fit and when the options give a coefficient.
+    private double _fitGamma;
+
+    // How a fit on more than two classes was decomposed: one machine per class against the rest, or (false) one
+    // per pair of classes.
+    private protected bool _fitOneVsRest;
+
+    /// <summary>
+    /// Learns the "scale" kernel coefficient the options document as the default: 1 / (n_features * variance of
+    /// every training value), and 1 when the data has no variance.
+    /// </summary>
+    private protected void FitGamma(Matrix<T> x)
+    {
+        _fitGamma = 0.0;
+        if (Options.Gamma.HasValue || x.Rows == 0 || x.Columns == 0)
+        {
+            return;
+        }
+
+        double[] values = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
+        double mean = 0.0;
+        foreach (double value in values) mean += value;
+        mean /= values.Length;
+        double variance = 0.0;
+        foreach (double value in values) variance += (value - mean) * (value - mean);
+        variance /= values.Length;
+        _fitGamma = variance > 0.0 ? 1.0 / (x.Columns * variance) : 1.0;
+    }
+
+    /// <summary>The training rows of each class, in class-label order.</summary>
+    private protected int[][] RowsByClass(Vector<T> y)
+    {
+        if (ClassLabels is null)
+        {
+            throw new InvalidOperationException("Model has not been trained.");
+        }
+
+        T[] labels = ClassLabels.ToArray();
+        var rows = new int[labels.Length][];
+        var targets = y.AsTensor();
+        T zero = NumOps.Zero;
+        for (int c = 0; c < labels.Length; c++)
+        {
+            rows[c] = y.Length == 0
+                ? Array.Empty<int>()
+                : IndicesAbove(Engine.TensorEquals(targets, labels[c]).ToVector(), zero);
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// The binary machines of a multi-class fit, each as the rows it calls positive and the rows it calls
+    /// negative: class against class for every pair in (first, second) order, or class against the rest.
+    /// </summary>
+    private protected List<(int[] Positive, int[] Negative)> Machines(int[][] rowsByClass)
+    {
+        var machines = new List<(int[] Positive, int[] Negative)>();
+        int classes = rowsByClass.Length;
+        if (_fitOneVsRest)
+        {
+            for (int c = 0; c < classes; c++)
+            {
+                var rest = new List<int>();
+                for (int other = 0; other < classes; other++)
+                {
+                    if (other != c) rest.AddRange(rowsByClass[other]);
+                }
+
+                machines.Add((rowsByClass[c], rest.ToArray()));
+            }
+
+            return machines;
+        }
+
+        for (int first = 0; first < classes; first++)
+        {
+            for (int second = first + 1; second < classes; second++)
+            {
+                machines.Add((rowsByClass[first], rowsByClass[second]));
+            }
+        }
+
+        return machines;
+    }
+
+    /// <summary>
+    /// Fits every binary machine of a multi-class problem. <paramref name="solve"/> is given a machine's training
+    /// rows and their +1/-1 targets and returns its multipliers (one per row given) and its intercept.
+    /// </summary>
+    /// <returns>
+    /// The multipliers as a [training rows, machines] table in row-major order (zero where a row is not in a
+    /// machine), and one intercept per machine.
+    /// </returns>
+    private protected (Vector<T> Alphas, Vector<T> Intercepts) FitMachines(
+        Vector<T> y, Func<int[], Vector<T>, (Vector<T> Alphas, T Bias)> solve)
+    {
+        int n = y.Length;
+        var machines = Machines(RowsByClass(y));
+        int count = machines.Count;
+        T[] table = FilledVector(n * count, NumOps.Zero).ToArray();
+        var intercepts = new T[count];
+        T one = NumOps.One;
+        T minusOne = NumOps.Negate(NumOps.One);
+        for (int m = 0; m < count; m++)
+        {
+            var (positive, negative) = machines[m];
+            var rows = new int[positive.Length + negative.Length];
+            positive.CopyTo(rows, 0);
+            negative.CopyTo(rows, positive.Length);
+            var targets = Vector<T>.Concatenate(FilledVector(positive.Length, one), FilledVector(negative.Length, minusOne));
+
+            var (alphas, bias) = solve(rows, targets);
+            T[] solved = alphas.ToArray();
+            for (int i = 0; i < rows.Length; i++) table[rows[i] * count + m] = solved[i];
+            intercepts[m] = bias;
+        }
+
+        return (new Vector<T>(table), new Vector<T>(intercepts));
+    }
+
+    /// <summary>
+    /// The signed coefficient (multiplier times target) of every training row in every machine, as a
+    /// [training rows, machines] tensor.
+    /// </summary>
+    private protected Tensor<T> MachineCoefficients(Vector<T> trainLabels, Vector<T> alphas)
+    {
+        int n = trainLabels.Length;
+        var machines = Machines(RowsByClass(trainLabels));
+        int count = machines.Count;
+        if (alphas.Length != n * count)
+        {
+            throw new InvalidOperationException(
+                $"The fitted multipliers hold {alphas.Length} values where {n} training rows and {count} machines need {n * count}.");
+        }
+
+        T[] signs = FilledVector(n * count, NumOps.Zero).ToArray();
+        T one = NumOps.One;
+        T minusOne = NumOps.Negate(NumOps.One);
+        for (int m = 0; m < count; m++)
+        {
+            foreach (int row in machines[m].Positive) signs[row * count + m] = one;
+            foreach (int row in machines[m].Negative) signs[row * count + m] = minusOne;
+        }
+
+        return Engine.Multiply(alphas, new Vector<T>(signs)).AsTensor().Reshape(n, count);
+    }
+
+    /// <summary>The decision value of every machine for every input row, row-major [rows, machines].</summary>
+    private protected double[] KernelMachineDecisions(
+        Matrix<T> input, Matrix<T> train, Vector<T> trainLabels, Vector<T> alphas, Vector<T> intercepts)
+    {
+        var coefficients = MachineCoefficients(trainLabels, alphas);
+        var sums = Engine.TensorMatMul(ComputeKernelMatrix(input, train), coefficients);
+        return AddIntercepts(sums, intercepts, input.Rows);
+    }
+
+    private protected static double[] AddIntercepts(Tensor<T> sums, Vector<T> intercepts, int rows)
+    {
+        double[] decisions = sums.Contiguous().Cast<double>().ToArray();
+        double[] bias = intercepts.AsTensor().Contiguous().Cast<double>().ToArray();
+        int count = bias.Length;
+        for (int i = 0; i < rows; i++)
+        {
+            for (int m = 0; m < count; m++) decisions[i * count + m] += bias[m];
+        }
+
+        return decisions;
+    }
+
+    /// <summary>
+    /// One score per class from the machines' decision values, row-major [rows, classes]. One-vs-rest decisions
+    /// are the scores. Pairwise decisions are turned into each class's votes plus a confidence term kept inside
+    /// (-1/3, 1/3), so it orders classes with equal votes and never outweighs a vote.
+    /// </summary>
+    private protected double[] ClassScores(double[] decisions, int rows)
+    {
+        int classes = NumClasses;
+        if (_fitOneVsRest)
+        {
+            return decisions;
+        }
+
+        int count = classes * (classes - 1) / 2;
+        var scores = new double[rows * classes];
+        var confidence = new double[classes];
+        var votes = new double[classes];
+        for (int i = 0; i < rows; i++)
+        {
+            Array.Clear(confidence, 0, classes);
+            Array.Clear(votes, 0, classes);
+            int m = 0;
+            for (int first = 0; first < classes; first++)
+            {
+                for (int second = first + 1; second < classes; second++, m++)
+                {
+                    double decision = decisions[i * count + m];
+                    confidence[first] += decision;
+                    confidence[second] -= decision;
+                    if (decision < 0.0) votes[second] += 1.0;
+                    else votes[first] += 1.0;
+                }
+            }
+
+            for (int c = 0; c < classes; c++)
+            {
+                scores[i * classes + c] = votes[c] + confidence[c] / (3.0 * (Math.Abs(confidence[c]) + 1.0));
+            }
+        }
+
+        return scores;
+    }
+
+    /// <summary>The scores as probabilities: a softmax over each row, so the likeliest class is the predicted one.</summary>
+    private protected static double[] SoftmaxRows(double[] scores, int rows, int classes)
+    {
+        var probabilities = new double[scores.Length];
+        for (int i = 0; i < rows; i++)
+        {
+            double largest = double.NegativeInfinity;
+            for (int c = 0; c < classes; c++) largest = Math.Max(largest, scores[i * classes + c]);
+            double total = 0.0;
+            for (int c = 0; c < classes; c++)
+            {
+                probabilities[i * classes + c] = Math.Exp(scores[i * classes + c] - largest);
+                total += probabilities[i * classes + c];
+            }
+
+            for (int c = 0; c < classes; c++) probabilities[i * classes + c] /= total;
+        }
+
+        return probabilities;
+    }
+
+    private protected static Matrix<T> ToMatrix(double[] values, int rows, int columns)
+    {
+        return rows == 0 || columns == 0
+            ? new Matrix<T>(rows, columns)
+            : new Vector<double>(values).AsTensor().Cast<T>().Reshape(rows, columns).ToMatrix();
+    }
+
+    /// <summary>The class label of the largest score in each row.</summary>
+    private protected Vector<T> LabelsOfLargest(Matrix<T> scores)
+    {
+        if (ClassLabels is null)
+        {
+            throw new InvalidOperationException("Model has not been trained.");
+        }
+
+        if (scores.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        var indices = ArgMaxRows(scores);
+        return Engine.TensorGather(ClassLabels.AsTensor(), indices.Reshape(indices.Length), 0).AsVector();
+    }
+
+    /// <summary>
+    /// Records the support vectors of a multi-class fit: the training rows with a multiplier in any machine, and
+    /// their signed coefficients as [machines, support vectors].
+    /// </summary>
+    private protected void SetMachineSupportVectors(Matrix<T> train, Vector<T> trainLabels, Vector<T> alphas, double threshold)
+    {
+        int n = train.Rows;
+        var coefficients = MachineCoefficients(trainLabels, alphas);
+        int count = n == 0 ? 0 : coefficients.Length / n;
+        double[] values = coefficients.Contiguous().Cast<double>().ToArray();
+        var support = new List<int>();
+        for (int row = 0; row < n; row++)
+        {
+            for (int m = 0; m < count; m++)
+            {
+                if (Math.Abs(values[row * count + m]) > threshold)
+                {
+                    support.Add(row);
+                    break;
+                }
+            }
+        }
+
+        _supportVectors = null;
+        _dualCoef = null;
+        if (support.Count == 0)
+        {
+            return;
+        }
+
+        _supportVectors = train.GetRows(support.ToArray());
+        var dual = new double[count * support.Count];
+        for (int m = 0; m < count; m++)
+        {
+            for (int k = 0; k < support.Count; k++) dual[m * support.Count + k] = values[support[k] * count + m];
+        }
+
+        _dualCoef = ToMatrix(dual, count, support.Count);
+    }
+
     private protected Vector<T> SignedTargets(Vector<T> y)
     {
         if (ClassLabels is null || y.Length == 0)
@@ -320,8 +619,8 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             return NumOps.FromDouble(Options.Gamma.Value);
         }
 
-        // Default: 1 / n_features (scale)
-        return NumOps.FromDouble(1.0 / NumFeatures);
+        // "scale", learned by FitGamma. A model saved before that existed has none and keeps 1 / n_features.
+        return NumOps.FromDouble(_fitGamma > 0.0 ? _fitGamma : 1.0 / NumFeatures);
     }
 
     /// <summary>

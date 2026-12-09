@@ -33,6 +33,15 @@ public class OnnxModelExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput
 
         // Build ONNX graph based on model type
         // IFullModel can be cast to more specific types for specialized export logic
+        // A model that writes its own operators (the classical regressors) needs no layer walk.
+        if (model is AiDotNet.Onnx.IOnnxExportableModel selfDescribing)
+        {
+            return AiDotNet.Onnx.OnnxClassicalModelExport.ToBytes(
+                selfDescribing,
+                new AiDotNet.Onnx.OnnxExportOptions { OpsetVersion = Math.Max(config.OpsetVersion, 13), ModelDescription = config.ModelDescription },
+                config.SelectedFeatureIndices);
+        }
+
         var onnxGraph = model switch
         {
             INeuralNetworkModel<T> neuralNetwork => BuildNeuralNetworkGraph(neuralNetwork, config),
@@ -52,6 +61,20 @@ public class OnnxModelExporter<T, TInput, TOutput> : ModelExporterBase<T, TInput
         if (model == null)
         {
             errors.Add("Model is null");
+            return errors;
+        }
+
+        if (model is AiDotNet.Onnx.IOnnxExportableModel selfDescribing)
+        {
+            if (selfDescribing.OnnxInputFeatureCount < 1)
+            {
+                errors.Add($"Model type {model.GetType().Name} has not been fitted; train it before exporting");
+            }
+            else if (!AiDotNet.Onnx.OnnxClassicalModelExport.CanExport(selfDescribing, out var reason))
+            {
+                errors.Add(reason);
+            }
+
             return errors;
         }
 
