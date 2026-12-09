@@ -2054,6 +2054,28 @@ def synthetic_batch(batch_size: int, shape: tuple[int, ...], device: torch.devic
     return x, y
 
 
+class MuonWithAdamW:
+    """torch.optim.Muon (lr 0.02, weight decay 0.01) on every 2-D weight except embeddings, fused AdamW (lr 1e-3,
+    weight decay 0.01) on the rest - the AiDotNet MuonOptimizer row's split."""
+
+    def __init__(self, model: nn.Module) -> None:
+        embeddings = {id(m.weight) for m in model.modules() if isinstance(m, nn.Embedding)}
+        params = [p for p in model.parameters() if p.requires_grad]
+        matrices = [p for p in params if p.ndim == 2 and id(p) not in embeddings]
+        rest = [p for p in params if p.ndim != 2 or id(p) in embeddings]
+        self.optimizers = [torch.optim.Muon(matrices, lr=0.02, weight_decay=0.01)] if matrices else []
+        if rest:
+            self.optimizers.append(torch.optim.AdamW(rest, lr=1e-3, weight_decay=0.01, fused=True))
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        for optimizer in self.optimizers:
+            optimizer.zero_grad(set_to_none=set_to_none)
+
+    def step(self) -> None:
+        for optimizer in self.optimizers:
+            optimizer.step()
+
+
 def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.device, epochs: int, batches: int, batch_size: int, breakdown: bool = False,
                        optimizer_impl: str = "default", cuda_graphs: bool = False, model_name: str = "") -> TrainingResult:
     criterion = nn.CrossEntropyLoss()
@@ -2061,9 +2083,10 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
     # A row whose step updates several networks (the GAN) owns its optimizers and its whole step (train_step).
     # optimizer_impl "fused" selects AdamW's single-kernel implementation (CPU and CUDA); "default" lets PyTorch pick
     # (foreach on CUDA).
-    adamw_options = {"fused": True} if optimizer_impl == "fused" else {}
+    adamw_options = {"fused": True} if optimizer_impl in ("fused", "muon") else {}
     optimizer = (None if hasattr(model, "train_step")
                  else model.make_optimizer() if hasattr(model, "make_optimizer")
+                 else MuonWithAdamW(model) if optimizer_impl == "muon"
                  else torch.optim.AdamW(model.parameters(), **getattr(model, "optimizer_settings", {"lr": 1e-3}), **adamw_options))
     epoch_seconds: list[float] = []
     gradient_seconds: list[float] = []
@@ -2486,8 +2509,9 @@ def main() -> None:
                                        "dataset and score its test split after each epoch, instead of synthetic batches.")
     parser.add_argument("--compile-rnn", action="store_true",
                         help="Under --compile, also trace nn.LSTM/nn.GRU (torch._dynamo.config.allow_rnn); otherwise they run eagerly.")
-    parser.add_argument("--optimizer-impl", default="default", choices=["default", "fused"],
-                        help="AdamW implementation: PyTorch's default choice (foreach on CUDA) or the fused kernel.")
+    parser.add_argument("--optimizer-impl", default="default", choices=["default", "fused", "muon"],
+                        help="AdamW implementation: PyTorch's default choice (foreach on CUDA) or the fused kernel; "
+                             "muon uses torch.optim.Muon on matrices and fused AdamW elsewhere.")
     parser.add_argument("--output", type=Path, default=Path("../results/pytorch.json"))
     parser.add_argument("--hifigan-fixture", type=Path)
     parser.add_argument("--hifigan-workload-receipt", type=Path)

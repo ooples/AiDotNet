@@ -19551,6 +19551,40 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return _forwardForTrainingOverridden == 0;
     }
 
+    private Training.CompiledGradientsStep<T>? _compiledGradients;
+
+    /// <summary>Steps that ran the compiled forward and backward with the optimizer's own update.</summary>
+    internal long CompiledGradientsStepCount => _compiledGradients?.CompiledStepCount ?? 0;
+
+    /// <summary>
+    /// The compiled forward and backward for an optimizer without a fused kernel: the plan computes the loss and the
+    /// gradients, and the optimizer's own <c>Step(TapeStepContext)</c> applies them after the same regularization and
+    /// clipping the eager tape applies. The optimizer keeps its state, so a declined step falls back to the eager tape
+    /// with nothing lost.
+    /// </summary>
+    private bool TryTrainWithCompiledGradients(Training.FusedTrainingStepRequest<T> request, Tensor<T> input, Tensor<T> expected)
+    {
+        if (request.Optimizer is not Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer
+            || request.ExtraParameters is { Count: > 0 } || _mixedPrecisionContext is not null || _distributedCoordinator is not null)
+            return false;
+        var step = _compiledGradients ??= new Training.CompiledGradientsStep<T>();
+        if (!step.TryStep(request, optimizer.PrepareLayerStatistics, out var parameters, out var gradients, out var lossTensor))
+        {
+            _pendingFusedMissReason = step.LastMissReason;
+            return false;
+        }
+
+        T lossValue = lossTensor.Length > 0 ? lossTensor[0] : NumOps.Zero;
+        LastLoss = lossValue;
+        CompleteAccumulatedUpdate(optimizer, parameters, gradients, lossValue,
+            createContext: () => new TapeStepContext<T>(
+                parameters, gradients, lossValue, input, expected,
+                (inp, _) => request.Forward(inp),
+                (pred, tgt) => request.ComputeLoss(pred, tgt),
+                parameterBuffer: null));
+        return true;
+    }
+
     private bool TryTrainWithFusedOptimizer(
         Tensor<T> input,
         Tensor<T> expected,
@@ -19877,7 +19911,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
 
         if (outcome == Training.FusedStepOutcome.Declined)
+        {
+            if (FusedSession.LastDeclineWasUnmappedOptimizer && TryTrainWithCompiledGradients(request, input, expected))
+                return true;
             return EmitFusedMissAndFallback(FusedSession.LastMissReason ?? "fused path declined the step");
+        }
 
         // Committed plan, failed step. The session's shared policy drops the plan after a device failure (which
         // says nothing about the model) and throws for anything else, since the plan's optimizer moments cannot

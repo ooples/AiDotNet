@@ -4357,7 +4357,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private void AttachLayerStatistics(TapeStepContext<T> context)
     {
         var capture = _layerStatistics ??= CreateLayerStatisticsCapture();
-        foreach (var p in context.Parameters)
+        WatchLayerStatisticsCandidates(capture, context.Parameters);
+        context.LayerStatistics ??= capture;
+    }
+
+    private void WatchLayerStatisticsCandidates(LayerStatisticsCapture<T> capture, IReadOnlyList<Tensor<T>> parameters)
+    {
+        foreach (var p in parameters)
         {
             // Matrix parameters are the candidate linear-map weights; one no linear op consumes is simply never captured.
             if (p.Rank != 2 || !_layerStatisticsCandidates.Add(p)) continue;
@@ -4370,7 +4376,25 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 // Watched by another optimizer's capture (two optimizers over shared weights): that one owns it.
             }
         }
-        context.LayerStatistics ??= capture;
+    }
+
+    /// <summary>
+    /// Watches <paramref name="parameters"/> before a compiled training plan is built over them. A plan compiled while a
+    /// capture watches its weights keeps the backward functions that feed the capture; one compiled without it bypasses
+    /// them for its whole life. Opens the first step's capture when it creates it. No-op unless
+    /// <see cref="RequiresLayerStatistics"/>.
+    /// </summary>
+    internal void PrepareLayerStatistics(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (!RequiresLayerStatistics) return;
+        bool created = _layerStatistics is null;
+        var capture = _layerStatistics ??= CreateLayerStatisticsCapture();
+        WatchLayerStatisticsCandidates(capture, parameters);
+        if (created)
+        {
+            capture.BeginStep();
+            OnLayerStatisticsStepBegin(capture);
+        }
     }
 
     /// <summary>Stops capturing layer statistics and forgets the watched weights.</summary>

@@ -86,6 +86,15 @@ ARMS = {
         protocol=dict(compile=True, compile_mode="reduce-overhead", optimizer_impl="fused", dynamic_shapes=False,
                       cuda_graphs=True, compile_rnn=True),
         description="torch.compile reduce-overhead (CUDA graphs) with fused AdamW, tracing nn.LSTM/nn.GRU (allow_rnn)"),
+    # Opt-in (--torch-configurations): the optimizer-comparison rows run with --aidotnet-optimizer.
+    "torch-maxautotune-fused": dict(
+        flags=["--compile", "--compile-mode", "max-autotune", "--optimizer-impl", "fused"], devices=("cuda",), optional=True,
+        protocol=dict(compile=True, compile_mode="max-autotune", optimizer_impl="fused", dynamic_shapes=False, cuda_graphs=True),
+        description="torch.compile max-autotune (Triton autotuning + CUDA graphs) with fused AdamW"),
+    "torch-cudagraphs-muon": dict(
+        flags=["--compile", "--compile-mode", "reduce-overhead", "--optimizer-impl", "muon"], devices=("cuda",), optional=True,
+        protocol=dict(compile=True, compile_mode="reduce-overhead", optimizer_impl="muon", dynamic_shapes=False, cuda_graphs=True),
+        description="torch.compile reduce-overhead (CUDA graphs) with torch.optim.Muon on matrices and fused AdamW elsewhere"),
 }
 # Models whose forward Dynamo skips unless allow_rnn is set, so a compiled arm without it legitimately compiles nothing.
 RNN_MODELS = ("lstm", "gru")
@@ -999,7 +1008,10 @@ def parse_arguments(argv=None):
     parser.add_argument("--batch-size", type=int, help="Training batch size for a single explicitly selected model")
     parser.add_argument("--inference-batches", metavar="B1,B2,...",
                         help="Comma-separated inference batch sizes for a single explicitly selected model")
-    parser.add_argument("--torch-configurations", nargs="+", choices=list(ARMS), default=list(ARMS),
+    parser.add_argument("--aidotnet-optimizer", choices=["adamw", "exactwrite", "muon"], default="adamw",
+                        help="Optimizer of the AiDotNet side (AIDOTNET_PARITY_OPTIMIZER); PyTorch sides keep their configuration's.")
+    parser.add_argument("--torch-configurations", nargs="+", choices=list(ARMS),
+                        default=[a for a in ARMS if not ARMS[a].get("optional")],
                         help="PyTorch configurations to run (each device runs those that apply to it)")
     parser.add_argument("--launches", type=int,
                         help=f"Independent launches of every process (default {DEFAULT_LAUNCHES}, smoke 1)")
@@ -1070,6 +1082,7 @@ def main():
     env = os.environ.copy()
     # A CUDA row must not fall back to OpenCL/HIP when CUDA fails to initialise. CPU launches never read this.
     env["AIDOTNET_DIRECTGPU_BACKENDS"] = "cuda"
+    env["AIDOTNET_PARITY_OPTIMIZER"] = args.aidotnet_optimizer
     for key in ("AIDOTNET_CPU_THREADS", "AIDOTNET_BLAS_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         env[key] = str(THREADS)
 
@@ -1117,7 +1130,7 @@ def main():
         info = dict(started=now(), models=args.models, devices=args.devices, launches=launches, smoke=args.smoke, common=common,
                     rowArguments={m: row_arguments(m, args.smoke, args.batch_size, args.inference_batches) for m in args.models},
                     families={m: FAMILIES[m]["family"] for m in args.models if m in FAMILIES},
-                    scale=scale, gpuClockLock=args.gpu_clock_lock,
+                    scale=scale, gpuClockLock=args.gpu_clock_lock, aidotnetOptimizer=args.aidotnet_optimizer,
                     threads=THREADS, referenceModels=[m for m in REFERENCE if m in args.models],
                     torchConfigurations={d: arms[d] for d in args.devices},
                     configurationDescriptions={a: ARMS[a]["description"] for a in args.torch_configurations},

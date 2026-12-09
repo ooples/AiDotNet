@@ -129,6 +129,40 @@ public class ExactWriteOptimizerFacadeTests
         return s / pred.Length;
     }
 
+    // The compiled forward and backward serve every gradient-based optimizer without a fused kernel, not only the exact
+    // write: each still trains through its own Step.
+    [Theory(Timeout = 180000)]
+    [InlineData("muon")]
+    [InlineData("adafactor")]
+    public async Task BuildAsync_UnfusedOptimizer_TrainsThroughTheCompiledGradients(string name)
+    {
+        var (_, _, sx, sy) = CreateDataset(seed: 7);
+        using var model = CreateMlp(seed: 3);
+        double before = Mse(model.Predict(sx), sy);
+        IOptimizer<float, Tensor<float>, Tensor<float>> optimizer = name == "muon"
+            ? new MuonOptimizer<float, Tensor<float>, Tensor<float>>(null, new MuonOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                MaxIterations = 30, BatchSize = BatchSize, InitialLearningRate = 0.02,
+                UseAdaptiveLearningRate = false, UseEarlyStopping = false,
+            })
+            : new AdafactorOptimizer<float, Tensor<float>, Tensor<float>>(null, new AdafactorOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                MaxIterations = 30, BatchSize = BatchSize, InitialLearningRate = 0.01,
+                UseAdaptiveLearningRate = false, UseEarlyStopping = false,
+            });
+
+        var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .BuildAsync(sx, sy);
+
+        var pred = result.Predict(sx);
+        for (int i = 0; i < pred.Length; i++) Assert.True(IsFinite(pred.GetFlat(i)));
+        double after = Mse(pred, sy);
+        Assert.True(after < before, $"{name} did not reduce the training MSE: before {before:G6}, after {after:G6}.");
+        Assert.True(model.CompiledGradientsStepCount > 0, $"{name} never trained through the compiled gradients.");
+    }
+
     [Fact(Timeout = 180000)]
     public async Task BuildAsync_InMemory_WritesEveryDenseWeight_TransportsAndReducesLoss()
     {
@@ -148,6 +182,9 @@ public class ExactWriteOptimizerFacadeTests
         Assert.True(after < before, $"Exact write did not reduce the training MSE: before {before:G6}, after {after:G6}.");
         Assert.Equal(3, optimizer.LastStepExactWriteCount);
         Assert.True(optimizer.TransportCount > 0, "The dense-to-dense statistics transport never ran.");
+        // The optimizer has no fused kernel: the compiled plan ran the forward and backward, the optimizer the update.
+        Assert.True(model.CompiledGradientsStepCount > 0,
+            $"No step ran the compiled forward and backward ({model.LastFusedGateMissReason}).");
     }
 
     [Fact]
