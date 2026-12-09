@@ -187,28 +187,6 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
     private Vector<T> _fitted;
 
     /// <summary>
-    /// The optimizer used to find the best model parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This component is responsible for finding the optimal values for the model parameters
-    /// (AR, MA, and intervention effects) by minimizing the prediction error on the training data.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is the tool that finds the best parameter values.
-    /// 
-    /// The optimizer:
-    /// - Tries different combinations of parameter values
-    /// - Measures how well each combination performs
-    /// - Adjusts parameters to improve performance
-    /// - Keeps going until it finds the best possible set of values
-    /// 
-    /// Think of it like tuning a radio dial to find the clearest signal.
-    /// The optimizer automatically turns the dials until the reception is optimal.
-    /// </para>
-    /// </remarks>
-    private readonly IOptimizer<T, Matrix<T>, Vector<T>> _optimizer;
-
-    /// <summary>
     /// The target values (observed time series data) used for training.
     /// </summary>
     /// <remarks>
@@ -253,186 +231,13 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
     public InterventionAnalysisModel(InterventionAnalysisOptions<T, Matrix<T>, Vector<T>>? options = null) : base(options ?? new())
     {
         _iaOptions = options ?? new InterventionAnalysisOptions<T, Matrix<T>, Vector<T>>();
-        _optimizer = _iaOptions.Optimizer ?? new LBFGSOptimizer<T, Matrix<T>, Vector<T>>(this);
         _interventionEffects = new List<InterventionEffect<T>>();
-        _arParameters = Vector<T>.Empty();
-        _maParameters = Vector<T>.Empty();
+        // At their fitted sizes from the start: a copy of a trained model has its coefficients written into these.
+        _arParameters = new Vector<T>(Math.Max(0, _iaOptions.AROrder));
+        _maParameters = new Vector<T>(Math.Max(0, _iaOptions.MAOrder));
         _residuals = Vector<T>.Empty();
         _fitted = Vector<T>.Empty();
         _y = Vector<T>.Empty();
-    }
-
-    /// <summary>
-    /// Initializes the model parameters with small random values.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method initializes the AR and MA parameters and the intervention effects with small random values
-    /// before optimization. This provides a starting point for the optimization process.
-    /// </para>
-    /// <para><b>For Beginners:</b> This sets starting values for the model before fine-tuning.
-    /// 
-    /// The method:
-    /// - Creates arrays of the right size for AR and MA parameters
-    /// - Fills them with small random values
-    /// - Sets up initial estimates for how much each intervention affected the data
-    /// 
-    /// These random starting values give the optimization process a place to begin.
-    /// They're like initial guesses that will be refined during training.
-    /// </para>
-    /// </remarks>
-    private void InitializeParameters()
-    {
-        int p = _iaOptions.AROrder;
-        int q = _iaOptions.MAOrder;
-
-        // Initialize with small random values in [0, 0.1): AR draws first, then MA
-        var rand = RandomHelper.CreateSecureRandom();
-        T scale = NumOps.FromDouble(0.1);
-        _arParameters = Engine.Multiply(Vector<T>.CreateRandom(rand, p), scale);
-        _maParameters = Engine.Multiply(Vector<T>.CreateRandom(rand, q), scale);
-
-        // Initialize intervention effects: u · 0.1 with u uniform in [0, 1), one draw per intervention
-        var initialEffects = Engine.Multiply(Vector<T>.CreateRandom(rand, _iaOptions.Interventions.Count), scale);
-        foreach (var (intervention, initialEffect) in _iaOptions.Interventions.Zip(initialEffects, (intervention, initialEffect) => (intervention, initialEffect)))
-        {
-            _interventionEffects.Add(new InterventionEffect<T>
-            {
-                StartIndex = intervention.StartIndex,
-                Duration = intervention.Duration,
-                Effect = initialEffect
-            });
-        }
-    }
-
-    /// <summary>
-    /// Optimizes the model parameters to minimize prediction error.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <remarks>
-    /// <para>
-    /// This method uses the specified optimizer to find the optimal values for the AR parameters,
-    /// MA parameters, and intervention effects that minimize the prediction error on the training data.
-    /// </para>
-    /// <para><b>For Beginners:</b> This finds the best settings for your model.
-    /// 
-    /// The optimization process:
-    /// - Packages your data for the optimizer
-    /// - Lets the optimizer try different parameter values
-    /// - Finds the combination that best explains your historical data
-    /// - Updates the model with these optimal values
-    /// 
-    /// It's like a chef adjusting a recipe through trial and error
-    /// until they find the perfect balance of ingredients.
-    /// </para>
-    /// </remarks>
-    private void OptimizeParameters(Matrix<T> x, Vector<T> y)
-    {
-        // Split data chronologically: 70% train, 15% val, 15% test
-        int n = x.Rows;
-        int trainEnd = (int)(n * 0.7);
-        int valEnd = (int)(n * 0.85);
-        if (trainEnd < 2) trainEnd = Math.Min(2, n);
-        if (valEnd <= trainEnd) valEnd = Math.Min(trainEnd + 1, n);
-
-        var xTrain = x.Slice(0, trainEnd);
-        var yTrain = y.Slice(0, trainEnd);
-        var xVal = valEnd > trainEnd ? x.Slice(trainEnd, valEnd - trainEnd) : x.Slice(0, 1);
-        var yVal = valEnd > trainEnd ? y.Slice(trainEnd, valEnd - trainEnd) : y.Slice(0, 1);
-        var xTest = n > valEnd ? x.Slice(valEnd, n - valEnd) : x.Slice(0, 1);
-        var yTest = n > valEnd ? y.Slice(valEnd, n - valEnd) : y.Slice(0, 1);
-
-        var inputData = new OptimizationInputData<T, Matrix<T>, Vector<T>>
-        {
-            XTrain = xTrain,
-            YTrain = yTrain,
-            XValidation = xVal,
-            YValidation = yVal,
-            XTest = xTest,
-            YTest = yTest
-        };
-
-        try
-        {
-            OptimizationResult<T, Matrix<T>, Vector<T>> result = _optimizer.Optimize(inputData);
-            UpdateModelParameters((result.BestSolution as IParameterizable<T, Matrix<T>, Vector<T>>)?.GetParameters() ?? Vector<T>.Empty());
-        }
-        catch
-        {
-            // If optimizer fails, keep current parameters (initialized during TrainCore)
-        }
-    }
-
-    /// <summary>
-    /// Updates the model parameters with the optimized values.
-    /// </summary>
-    /// <param name="optimizedParameters">The vector of optimized parameter values.</param>
-    /// <remarks>
-    /// <para>
-    /// This method updates the model's AR parameters, MA parameters, and intervention effects
-    /// with the optimized values found by the optimizer. The parameters are extracted from
-    /// the single vector of optimized values in the correct order.
-    /// </para>
-    /// <para><b>For Beginners:</b> This applies the best parameter values found by the optimizer.
-    /// 
-    /// The method:
-    /// - Takes the optimized values from the optimizer
-    /// - Separates them into the different parameter types
-    /// - Updates the AR parameters (which capture patterns in the values)
-    /// - Updates the MA parameters (which capture patterns in the errors)
-    /// - Updates the intervention effects (which measure the impact of special events)
-    /// 
-    /// It's like sorting groceries after shopping - putting each item in its proper place
-    /// so they can be used effectively.
-    /// </para>
-    /// </remarks>
-    private void UpdateModelParameters(Vector<T> optimizedParameters)
-    {
-        int paramIndex = 0;
-
-        // Update AR parameters
-        optimizedParameters.GetSubVector(paramIndex, _arParameters.Length).CopyTo(_arParameters.AsWritableSpan());
-        paramIndex += _arParameters.Length;
-
-        // Update MA parameters
-        optimizedParameters.GetSubVector(paramIndex, _maParameters.Length).CopyTo(_maParameters.AsWritableSpan());
-        paramIndex += _maParameters.Length;
-
-        // Update intervention effects
-        var effects = optimizedParameters.GetSubVector(paramIndex, _interventionEffects.Count);
-        foreach (var (effect, value) in _interventionEffects.Zip(effects, (effect, value) => (effect, value)))
-        {
-            effect.Effect = value;
-        }
-    }
-
-    /// <summary>
-    /// Computes the residuals between the actual and predicted values.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the differences between the actual time series values and the model's predictions.
-    /// These residuals are used for model evaluation and as inputs to the moving average component during prediction.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates how far off the model's predictions are from actual values.
-    /// 
-    /// The method:
-    /// - Gets predictions for the historical data points
-    /// - Compares each prediction to the actual value
-    /// - Calculates the difference (the error or residual)
-    /// - Stores these errors for later use
-    /// 
-    /// Residuals help evaluate how well the model fits the data and are also
-    /// used as inputs for future predictions (in the MA component).
-    /// </para>
-    /// </remarks>
-    private void ComputeResiduals(Matrix<T> x, Vector<T> y)
-    {
-        _fitted = Predict(x);
-        _residuals = (Vector<T>)Engine.Subtract(y, _fitted);
     }
 
     /// <summary>
@@ -461,93 +266,113 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        int n = input.Rows;
-        var trainY = _y;
-        int trainN = trainY?.Length ?? 0;
-        Vector<T> predictions = new Vector<T>(n);
-
-        for (int i = 0; i < n; i++)
+        if (!IsTrained || _y.Length == 0)
         {
-            if (i < trainN && trainY is not null)
-            {
-                // In-sample: return training values (fitted values approach)
-                predictions[i] = trainY[i];
-            }
-            else
-            {
-                // Out-of-sample: use AR/MA/intervention model
-                predictions[i] = PredictSingle(predictions, i);
-            }
+            throw new InvalidOperationException("Model has not been trained. Call Train() before Predict().");
         }
 
-        return predictions;
+        if (input is null)
+        {
+            throw new ArgumentNullException(nameof(input));
+        }
+
+        // Each row asks about a time: its own time index when training was given one, otherwise its row number.
+        // A time inside training gets the one-step prediction from the observations before it (this returned the
+        // training values themselves, which is the answer, not a prediction of it); a time past the end gets the
+        // forecast that many steps ahead.
+        int[] positions = TimePositions(input);
+        double[] values = ArimaEstimation.PredictAt(CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(_y)), positions);
+        for (int i = 0; i < values.Length; i++) values[i] += ExplainedAt(positions[i]);
+        return ArimaEstimation.ToVector<T>(values);
     }
 
     /// <summary>
-    /// Predicts a single value at the specified index.
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
+    /// start where the training series started (so the interventions fall where they were declared).
     /// </summary>
-    /// <param name="predictions">The vector of predictions made so far.</param>
-    /// <param name="index">The index to predict.</param>
-    /// <returns>The predicted value for the specified index.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method predicts a single value at the specified index by applying the AR and MA terms
-    /// and accounting for any active interventions. It uses previously computed predictions and residuals
-    /// as needed for the AR and MA components.
-    /// </para>
-    /// <para><b>For Beginners:</b> This generates a prediction for a single time point.
-    /// 
-    /// The method builds the prediction in three parts:
-    /// 1. Autoregressive (AR) part: Uses past predicted values
-    ///    - For example, if current sales depend on recent sales trends
-    /// 
-    /// 2. Moving Average (MA) part: Uses past prediction errors
-    ///    - For example, if the model consistently under-predicted recently,
-    ///      it will adjust the new prediction upward
-    /// 
-    /// 3. Intervention effects: Adds the impact of any active interventions
-    ///    - For example, if a marketing campaign is active at this time point,
-    ///      it adds the estimated sales boost from that campaign
-    /// 
-    /// The final prediction combines all these components.
-    /// </para>
-    /// </remarks>
-    private T PredictSingle(Vector<T> predictions, int index)
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <returns>The baseline and the intervention effects at each future time, plus the forecast of the noise.</returns>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        T prediction = NumOps.Zero;
-
-        // Add AR terms: φ_i · predictions[index - i - 1] for the lags inside the series
-        int arTerms = Math.Max(0, Math.Min(_arParameters.Length, index));
-        if (arTerms > 0)
+        if (!IsTrained)
         {
-            prediction = NumOps.Add(prediction, Engine.DotProduct(
-                _arParameters.GetSubVector(0, arTerms),
-                TimeSeriesEngineOps<T>.NewestFirst(predictions.GetSubVector(0, index), arTerms)));
+            throw new InvalidOperationException("The model must be trained before forecasting.");
         }
 
-        // Add MA terms: θ_i · residuals[index - i - 1] for the lags inside the residuals
-        if (_residuals != null)
+        if (history is null)
         {
-            int firstMa = Math.Max(0, index - _residuals.Length);
-            int lastMa = Math.Min(_maParameters.Length, index); // exclusive
-            if (lastMa > firstMa)
-            {
-                var lagged = TimeSeriesEngineOps<T>.Gather(_residuals, Enumerable.Range(firstMa, lastMa - firstMa).Select(i => index - i - 1));
-                prediction = NumOps.Add(prediction, Engine.DotProduct(_maParameters.GetSubVector(firstMa, lastMa - firstMa), lagged));
-            }
+            throw new ArgumentNullException(nameof(history), "History cannot be null.");
         }
 
-        // Add the effects of the interventions active at this index
-        T[] active = _interventionEffects
-            .Where(effect => index >= effect.StartIndex && (effect.Duration == 0 || index < effect.StartIndex + effect.Duration))
-            .Select(effect => effect.Effect)
-            .ToArray();
-        if (active.Length > 0)
+        if (steps <= 0)
         {
-            prediction = NumOps.Add(prediction, Engine.Sum(new Vector<T>(active)));
+            throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
         }
 
-        return prediction;
+        double[] forecast = ArimaEstimation.ForecastSeries(
+            CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(history)), ArimaEstimation.EnsureHorizon(steps));
+        for (int h = 0; h < forecast.Length; h++) forecast[h] += ExplainedAt(history.Length + h);
+        return ArimaEstimation.ToVector<T>(forecast);
+    }
+
+    // The differencing polynomial of a series that is not differenced.
+    private static readonly double[] NoDifferencing = { 1.0 };
+
+    // Whether an intervention is in force at a time counted from the first training observation. A duration of
+    // zero is an intervention that never ends.
+    private static bool IsActive(int start, int duration, int time) =>
+        time >= start && (duration == 0 || time < (long)start + duration);
+
+    // The fitted effect of every intervention in force at a time.
+    private double InterventionEffectAt(int time)
+    {
+        double total = 0.0;
+        double[] effects = ArimaEstimation.ToDoubles(new Vector<T>(_interventionEffects.Select(effect => effect.Effect).ToArray()));
+        for (int k = 0; k < effects.Length; k++)
+        {
+            if (IsActive(_interventionEffects[k].StartIndex, _interventionEffects[k].Duration, time)) total += effects[k];
+        }
+
+        return total;
+    }
+
+    // What the baseline and the interventions explain at a time.
+    private double ExplainedAt(int time) => DeterministicBaselineAt(time) + InterventionEffectAt(time);
+
+    // A series that starts where training started, less what the baseline and the interventions explain: the
+    // noise the ARMA part describes.
+    private double[] NoiseOf(double[] series)
+    {
+        double[] noise = WithoutBaseline(series);
+        if (_interventionEffects.Count > 0)
+        {
+            for (int t = 0; t < noise.Length; t++) noise[t] -= InterventionEffectAt(t);
+        }
+
+        return noise;
+    }
+
+    // The fitted noise model in the form the shared ARMA recursion takes it.
+    private ArmaFit CurrentNoise() => new ArmaFit
+    {
+        ArLags = Enumerable.Range(1, _arParameters.Length).ToArray(),
+        Ar = ArimaEstimation.ToDoubles(_arParameters),
+        MaLags = Enumerable.Range(1, _maParameters.Length).ToArray(),
+        Ma = ArimaEstimation.ToDoubles(_maParameters),
+    };
+
+    // A fit that drops a lag it could not use returns fewer coefficients than the order; the rest are zero.
+    private static double[] PadTo(double[] values, int length)
+    {
+        if (values.Length == length)
+        {
+            return values;
+        }
+
+        var padded = new double[length];
+        Array.Copy(values, padded, Math.Min(values.Length, length));
+        return padded;
     }
 
     /// <summary>
@@ -714,8 +539,9 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override void Reset()
     {
-        _arParameters = Vector<T>.Empty();
-        _maParameters = Vector<T>.Empty();
+        // At their fitted sizes from the start: a copy of a trained model has its coefficients written into these.
+        _arParameters = new Vector<T>(Math.Max(0, _iaOptions.AROrder));
+        _maParameters = new Vector<T>(Math.Max(0, _iaOptions.MAOrder));
         _interventionEffects = new List<InterventionEffect<T>>();
         _residuals = Vector<T>.Empty();
         _fitted = Vector<T>.Empty();
@@ -825,17 +651,60 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        // Store the target values for later use
-        _y = y;
+        int p = Math.Max(0, _iaOptions.AROrder);
+        int q = Math.Max(0, _iaOptions.MAOrder);
+        _y = y.Clone();
+        double[] series = ArimaEstimation.ToDoubles(y);
+        int n = series.Length;
 
-        // Initialize the model parameters with small random values
-        InitializeParameters();
+        // Box and Tiao's intervention model: the series is a baseline (level, and trend and seasonal levels when
+        // the data has them), plus a step of unknown height while each intervention is in force, plus ARMA noise.
+        // The baseline and the heights are fitted together by least squares and the noise model on what is left.
+        // (This started every coefficient at a random value and handed the model to a general optimizer whose
+        // failure was swallowed, so the fitted effects were whatever the random start was.)
+        var declared = _iaOptions.Interventions;
+        var indicators = new List<double[]>();
+        var fittedIndex = new int[declared.Count];
+        for (int k = 0; k < declared.Count; k++)
+        {
+            var indicator = new double[n];
+            int active = 0;
+            for (int t = 0; t < n; t++)
+            {
+                if (IsActive(declared[k].StartIndex, declared[k].Duration, t))
+                {
+                    indicator[t] = 1.0;
+                    active++;
+                }
+            }
 
-        // Find the optimal parameter values using the optimizer
-        OptimizeParameters(x, y);
+            // An intervention in force for all of training, or for none of it, cannot be told from the level:
+            // its height is not estimable and is left at zero rather than made up.
+            fittedIndex[k] = active > 0 && active < n ? indicators.Count : -1;
+            if (fittedIndex[k] >= 0) indicators.Add(indicator);
+        }
 
-        // Calculate the residuals (errors) between actual and predicted values
-        ComputeResiduals(x, y);
+        double[] noise = FitBaselineAndRemove(series, Math.Max(1, p), indicators.ToArray());
+        double[] heights = BaselineRegressorCoefficients;
+        var effects = new double[declared.Count];
+        for (int k = 0; k < declared.Count; k++) effects[k] = fittedIndex[k] >= 0 ? heights[fittedIndex[k]] : 0.0;
+        T[] effectValues = declared.Count == 0 ? Array.Empty<T>() : ArimaEstimation.ToVector<T>(effects).ToArray();
+        _interventionEffects = new List<InterventionEffect<T>>(declared.Count);
+        for (int k = 0; k < declared.Count; k++)
+        {
+            _interventionEffects.Add(new InterventionEffect<T>
+            {
+                StartIndex = declared[k].StartIndex,
+                Duration = declared[k].Duration,
+                Effect = effectValues[k],
+            });
+        }
+
+        var fit = ArimaEstimation.FitArma(noise, Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: false);
+        _arParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, p));
+        _maParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, q));
+        _residuals = ArimaEstimation.ToVector<T>(fit.Residuals);
+        _fitted = (Vector<T>)Engine.Subtract(y, _residuals);
 
         // Populate ModelParameters for GetParameters()
         ModelParameters = Vector<T>.Concatenate(_arParameters, _maParameters);

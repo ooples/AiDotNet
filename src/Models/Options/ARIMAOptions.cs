@@ -35,22 +35,20 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     public int P { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the order of differencing (Integration).
+    /// Gets or sets the differencing order, or -1 to let the model choose it from the data.
     /// </summary>
-    /// <value>The differencing order, defaulting to 1.</value>
+    /// <value>The order, 0 or more, or -1 (the default) for a data-driven choice.</value>
     /// <remarks>
     /// <para>
-    /// The differencing order (D) specifies how many times the data is differenced to achieve stationarity.
-    /// Differencing helps remove trends and seasonal patterns from the data.
+    /// With -1, the series is differenced while the KPSS test rejects level stationarity at 5%, at most twice (the rule of R's <c>forecast::ndiffs</c>), after any seasonal difference has been taken. Any value of 0 or more is used exactly as given; 0 means no differencing of this kind.
+    /// This setting covers only the regular order: <see cref="SeasonalD"/> is
+    /// settled separately, so pin both to fix the differencing completely. The order the fit used is reported
+    /// in the model metadata.
     /// </para>
-    /// <para><b>For Beginners:</b> This determines how many times the model subtracts consecutive values to remove trends.
-    /// With the default value of 1, the model works with the changes between consecutive values rather than the raw values themselves.
-    /// For example, instead of using temperatures like [70°F, 72°F, 75°F], it would use the differences [2°F, 3°F].
-    /// This helps the model focus on how values are changing rather than their absolute values, which is useful when data has
-    /// an upward or downward trend. Think of it like focusing on how much warmer or cooler it gets each day rather than the
-    /// actual temperature.</para>
+    /// <para><b>For Beginners:</b> Differencing subtracts from each value the one before it, which removes a trend. Leave this at -1 and the model works out whether
+    /// it is needed. Set 0 to switch it off, or 1 when you already know the series needs it.</para>
     /// </remarks>
-    public int D { get; set; } = 1;
+    public int D { get; set; } = -1;
 
     /// <summary>
     /// Gets or sets the order of the Moving Average (MA) component.
@@ -87,20 +85,20 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     public int SeasonalP { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the seasonal differencing order for seasonal ARIMA models.
+    /// Gets or sets the seasonal differencing order, or -1 to let the model choose it from the data.
     /// </summary>
-    /// <value>The seasonal differencing order, defaulting to 1.</value>
+    /// <value>The order, 0 or more, or -1 (the default) for a data-driven choice.</value>
     /// <remarks>
     /// <para>
-    /// The seasonal differencing order specifies how many times the data is differenced at the seasonal level
-    /// to remove seasonal trends.
+    /// With -1, one seasonal difference is taken when the seasonal pattern is strong (seasonal strength above 0.64, the rule of R's <c>forecast::nsdiffs</c>). Any value of 0 or more is used exactly as given; 0 means no differencing of this kind.
+    /// This setting covers only the seasonal order: <see cref="D"/> is
+    /// settled separately, so pin both to fix the differencing completely. The order the fit used is reported
+    /// in the model metadata.
     /// </para>
-    /// <para><b>For Beginners:</b> This is like the regular D value, but for seasonal differences.
-    /// With the default value of 1, the model compares each value to the same period in the previous season.
-    /// For example, it might look at the difference between this December's sales and last December's sales.
-    /// This helps remove predictable seasonal patterns, allowing the model to focus on other factors affecting the data.</para>
+    /// <para><b>For Beginners:</b> Differencing subtracts from each value the value one full season earlier (the same month last year), which removes a repeating yearly pattern. Leave this at -1 and the model works out whether
+    /// it is needed. Set 0 to switch it off, or 1 when you already know the series needs it.</para>
     /// </remarks>
-    public int SeasonalD { get; set; } = 1;
+    public int SeasonalD { get; set; } = -1;
 
     /// <summary>
     /// Gets or sets the seasonal Moving Average order for seasonal ARIMA models.
@@ -117,23 +115,6 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// This helps the model learn from seasonal forecasting mistakes.</para>
     /// </remarks>
     public int SeasonalQ { get; set; } = 1;
-
-    /// <summary>
-    /// Gets or sets the learning rate for the optimization algorithm.
-    /// </summary>
-    /// <value>The learning rate, defaulting to 0.01.</value>
-    /// <remarks>
-    /// <para>
-    /// The learning rate controls how quickly the model parameters are updated during training.
-    /// A smaller value leads to slower but potentially more precise convergence.
-    /// </para>
-    /// <para><b>For Beginners:</b> This controls how quickly the model adjusts its predictions based on errors.
-    /// The default value of 0.01 means the model makes small, cautious adjustments. Think of it like turning a steering
-    /// wheel - a small learning rate makes tiny adjustments (good for fine-tuning), while a larger value makes bigger
-    /// adjustments (which might help learn faster but could overshoot the optimal solution). For most cases, the default
-    /// small value works well because it helps the model find more accurate predictions, even if it takes a bit longer.</para>
-    /// </remarks>
-    public double LearningRate { get; set; } = 0.01;
 
     /// <summary>
     /// Gets or sets the maximum number of iterations for the optimization algorithm.
@@ -182,6 +163,11 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// Think of it like setting a thermostat - the intercept is like the base temperature setting, and the other
     /// parameters make adjustments from there. Having an intercept usually improves predictions, especially when
     /// your data doesn't naturally center around zero.</para>
+    /// <para>
+    /// The constant is the level of an undifferenced series and the drift of a once-differenced one. It is fitted
+    /// only while the regular and seasonal differencing orders sum to at most one: past that it would be a
+    /// quadratic trend, which is not fitted (the rule <c>forecast::auto.arima</c> applies).
+    /// </para>
     /// </remarks>
     public bool FitIntercept { get; set; } = true;
 
@@ -224,4 +210,16 @@ public class ARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public double AnomalyThresholdSigma { get; set; } = 3.0;
+
+    /// <summary>
+    /// Gets or sets whether a seasonal period is looked for when <c>SeasonalPeriod</c> is 0.
+    /// </summary>
+    /// <value><c>true</c> (the default) to detect the period from the data; <c>false</c> to treat a period of 0 as
+    /// no seasonality.</value>
+    /// <remarks>
+    /// <para>The period is the lag at which the autocorrelation of the differenced series peaks, when that peak is
+    /// strong and the series holds at least three full cycles.</para>
+    /// <para><b>For Beginners:</b> Monthly data with a yearly cycle has period 12. Left on, the model finds it.</para>
+    /// </remarks>
+    public bool AutoDetectSeasonality { get; set; } = true;
 }

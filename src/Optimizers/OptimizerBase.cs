@@ -2200,7 +2200,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         SerializeAdditionalData(writer);
         SerializeExtensionData(writer);
 
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, memoryStream.ToArray());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, memoryStream.ToArray());
     }
 
     /// <summary>

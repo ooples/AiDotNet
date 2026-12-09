@@ -116,29 +116,4 @@ public class InterventionAnalysisOptions<T, TInput, TOutput> : TimeSeriesRegress
     /// accounting for other factors like seasonal patterns and existing trends.</para>
     /// </remarks>
     public List<InterventionInfo> Interventions { get; set; } = new List<InterventionInfo>();
-
-    /// <summary>
-    /// Gets or sets the optimizer used to find the best parameters for the intervention analysis model.
-    /// </summary>
-    /// <value>The optimizer instance, defaulting to null (which will use a default optimizer).</value>
-    /// <remarks>
-    /// <para>
-    /// The optimizer is responsible for finding the parameter values that minimize the error between the
-    /// model's predictions and the actual time series values. Different optimizers may have different
-    /// performance characteristics depending on the specific time series and interventions being analyzed.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting lets you choose the algorithm that will be used to find
-    /// the best possible model parameters. If you leave it as null (the default), the system will choose
-    /// an appropriate optimizer for you.
-    /// 
-    /// Think of the optimizer as the "learner" that figures out exactly how much each intervention affected
-    /// your time series and how strong the time series patterns are. Different optimizers use different
-    /// strategies to find these values, similar to how different people might use different strategies to
-    /// find the lowest price for a product.
-    /// 
-    /// Most beginners should leave this as null and let the system choose an appropriate optimizer.
-    /// Advanced users might want to specify a particular optimizer if they have specific requirements
-    /// regarding speed, precision, or if they're dealing with unusual time series patterns.</para>
-    /// </remarks>
-    public IOptimizer<T, TInput, TOutput>? Optimizer { get; set; }
 }

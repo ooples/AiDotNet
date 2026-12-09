@@ -135,6 +135,12 @@ public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
             : RandomHelper.CreateSeededRandom(42);
 
         // Convert labels to +1/-1 for binary classification
+        if (NumClasses > 2)
+        {
+            TrainOneVsRest(x, y);
+            return;
+        }
+
         T positiveClass = ClassLabels[ClassLabels.Length - 1];
         var yBinary = y.Length == 0
             ? new Vector<T>(0)
@@ -154,6 +160,51 @@ public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
     /// <summary>
     /// Trains using Stochastic Gradient Descent with hinge loss.
     /// </summary>
+    // More than two classes: one linear machine per class against the rest, as LIBLINEAR-based linear SVMs do.
+    // The weights are a [features, classes] table in row-major order and the intercepts one per class.
+    private void TrainOneVsRest(Matrix<T> x, Vector<T> y)
+    {
+        if (ClassLabels is null)
+        {
+            throw new InvalidOperationException("Class labels have not been initialized.");
+        }
+
+        _fitOneVsRest = true;
+        int classes = NumClasses;
+        int features = x.Columns;
+        T[] labels = ClassLabels.ToArray();
+        T[] table = FilledVector(features * classes, NumOps.Zero).ToArray();
+        var biases = new T[classes];
+        T two = NumOps.FromDouble(2.0);
+        T one = NumOps.One;
+        var targets = y.AsTensor();
+        for (int c = 0; c < classes; c++)
+        {
+            var signed = Engine.TensorSubtractScalar(
+                Engine.TensorMultiplyScalar(Engine.TensorEquals(targets, labels[c]), two), one).ToVector();
+            TrainSGD(x, signed);
+            T[] weights = _weights is null ? Array.Empty<T>() : _weights.ToArray();
+            for (int j = 0; j < weights.Length; j++) table[j * classes + c] = weights[j];
+            biases[c] = _bias;
+        }
+
+        _weights = new Vector<T>(table);
+        _bias = NumOps.Zero;
+        _intercept = new Vector<T>(biases);
+    }
+
+    // One score per class for a fit on more than two classes, row-major [rows, classes].
+    private double[] MultiClassScores(Matrix<T> input)
+    {
+        if (_weights is null || _intercept is null || _weights.Length != NumFeatures * NumClasses)
+        {
+            throw new InvalidOperationException("Model has not been trained.");
+        }
+
+        var sums = Engine.TensorMatMul(Tensor<T>.FromMatrix(input), _weights.AsTensor().Reshape(NumFeatures, NumClasses));
+        return AddIntercepts(sums, _intercept, input.Rows);
+    }
+
     private void TrainSGD(Matrix<T> x, Vector<T> y)
     {
         if (_random is null)
@@ -301,6 +352,13 @@ public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
         }
 
         // w · x + b for every row
+        if (NumClasses > 2)
+        {
+            return input.Rows == 0
+                ? new Matrix<T>(0, NumClasses)
+                : ToMatrix(MultiClassScores(input), input.Rows, NumClasses);
+        }
+
         if (input.Rows == 0)
         {
             return new Matrix<T>(0, 1);
@@ -326,6 +384,11 @@ public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
         }
 
         // Positive decision -> positive class, negative -> negative class
+        if (NumClasses > 2)
+        {
+            return LabelsOfLargest(decisions);
+        }
+
         var engine = Engine;
         var isPositive = AtLeast(decisions.GetColumn(0), NumOps.Zero);
         var positive = FilledVector(input.Rows, ClassLabels[ClassLabels.Length - 1]).AsTensor();
@@ -336,6 +399,13 @@ public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
     /// <inheritdoc/>
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
+        if (NumClasses > 2)
+        {
+            return input.Rows == 0
+                ? new Matrix<T>(0, NumClasses)
+                : ToMatrix(SoftmaxRows(MultiClassScores(input), input.Rows, NumClasses), input.Rows, NumClasses);
+        }
+
         // Use Platt scaling approximation for probability estimates
         var decisions = DecisionFunction(input);
         if (input.Rows == 0 || NumClasses == 0)

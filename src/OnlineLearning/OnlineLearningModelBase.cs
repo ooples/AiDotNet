@@ -369,7 +369,7 @@ public abstract partial class OnlineLearningModelBase<T> : IOnlineLearningModel<
     public virtual byte[] Serialize()
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, SerializeInternalUnchecked());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
     }
 
     /// <summary>
@@ -414,8 +414,8 @@ public abstract partial class OnlineLearningModelBase<T> : IOnlineLearningModel<
     {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
-        modelData = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, modelData);
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         DeserializeInternalUnchecked(modelData);
     }
 
@@ -572,11 +572,14 @@ public abstract partial class OnlineLearningModelBase<T> : IOnlineLearningModel<
         // clone path (closes the subclass-override bypass surface).
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] serialized = SerializeInternalUnchecked();
+            // The declared state travels with the copy as it does with a saved model. Without it a copy kept the
+            // parameters and lost everything else the model had learned (a classifier's classes, for one).
+            byte[] serialized = AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
             var copy = CreateNewInstance();
             if (copy is OnlineLearningModelBase<T> copyBase)
             {
-                copyBase.DeserializeInternalUnchecked(serialized);
+                copyBase.DeserializeInternalUnchecked(
+                    AiDotNet.Models.ModelStateEnvelope.ExtractOwned(copyBase.DeclaredState, serialized));
             }
             else
             {
