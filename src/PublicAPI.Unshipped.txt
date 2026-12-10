@@ -21652,6 +21652,8 @@ AiDotNet.ReinforcementLearning.Policies.MultiModalPolicy<T>.MultiModalPolicy(AiD
 *REMOVED*AiDotNet.Models.Options.TabuSearchOptions<T, TInput, TOutput>.MutationRate.set -> void
 *REMOVED*AiDotNet.Models.Options.TradingAgentOptions<T>.Seed.get -> int?
 *REMOVED*AiDotNet.Models.Options.TradingAgentOptions<T>.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>?
+*REMOVED*AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.Optimizer.set -> void
 *REMOVED*AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.SeasonalPeriod.get -> int
 *REMOVED*AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.SeasonalPeriod.set -> void
 *REMOVED*AiDotNet.Models.ResidualBootstrapFitDetectorOptions.Seed.get -> int?

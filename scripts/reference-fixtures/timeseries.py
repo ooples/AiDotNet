@@ -27,6 +27,7 @@ import scipy.signal
 import sklearn
 import statsmodels
 import statsmodels.api as sm
+import statsmodels.tsa.statespace.mlemodel
 from statsmodels.tsa.ar_model import AutoReg
 from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.holtwinters import ExponentialSmoothing, SimpleExpSmoothing
@@ -446,7 +447,123 @@ def build():
                                 TOL_CLOSED_FORM, frequencies=f, power=pxx)]
     cases["scipy.signal.periodogram(window='boxcar', detrend='constant')"] = case
 
+    state_space_cases(cases, data)
     return cases
+
+
+# ---------------- linear Gaussian state space (EM) and Bayesian structural (posterior mode) ----------------
+TOL_EM = (
+    1e-3, "the model's EM stops when a pass raises the log-likelihood by no more than its tolerance times "
+          "(|log-likelihood| + 1); EM converges linearly along the weakly identified scale of the state, and at a "
+          "tolerance of 1e-10 its forecast is within 2e-4 standard deviations of the maximum of the same likelihood")
+TOL_MAP_OPTIMIZER = (
+    1e-3, "both sides maximise the same log posterior (statsmodels' Kalman-filter likelihood plus the inverse-gamma "
+          "priors) over the variances; the reference refines Nelder-Mead with BFGS to a gradient of 1e-10, the model "
+          "stops its search at a relative improvement of 1e-12, within 1e-3 standard deviations of the mode")
+
+
+class _KnownStartStateSpace(statsmodels.tsa.statespace.mlemodel.MLEModel):
+    """x_t = a x_{t-1} + w_t (var q), y_t = h x_t + v_t (var r), x_0 ~ N(0, 1): the first state is predicted as
+    N(0, a^2 + q)."""
+
+    def __init__(self, endog):
+        super().__init__(endog, k_states=1, k_posdef=1)
+        self.ssm["selection", 0, 0] = 1.0
+
+    @property
+    def param_names(self):
+        return ["transition", "design", "state_var", "obs_var"]
+
+    @property
+    def start_params(self):
+        v = float(np.var(self.endog))
+        return np.array([0.5, 1.0, v / 2, v / 2])
+
+    def transform_params(self, unconstrained):
+        p = np.array(unconstrained, float)
+        p[2:] = p[2:] ** 2
+        return p
+
+    def untransform_params(self, constrained):
+        p = np.array(constrained, float)
+        p[2:] = np.sqrt(p[2:])
+        return p
+
+    def update(self, params, **kwargs):
+        params = super().update(params, **kwargs)
+        a, h, q, r = params
+        self.ssm["transition", 0, 0] = a
+        self.ssm["design", 0, 0] = h
+        self.ssm["state_cov", 0, 0] = q
+        self.ssm["obs_cov", 0, 0] = r
+        self.ssm.initialize_known(np.zeros(1), np.array([[a * a + q]]))
+
+
+def state_space_cases(cases, data):
+    growth, airline = data["growth"], data["airline"]
+
+    # StateSpaceModel (one state, one series, Trend=Constant): the series less its mean, by maximum likelihood.
+    tr, ho = growth[:190, 0], growth[190:, 0]
+    case = series_case(tr, ho)
+    case["dataset"] = ("US quarterly growth of real GDP (statsmodels.datasets.macrodata), 190 train, 12 holdout; the "
+                       "training mean removed first")
+    mean = float(tr.mean())
+    model = _KnownStartStateSpace(tr - mean)
+    starts = [model.start_params, np.array([0.9, 1.0, 0.1, 1.0]), np.array([0.2, 2.0, 1.0, 0.1]),
+              np.array([-0.5, 1.0, 1.0, 1.0]), np.array([0.5, 0.3, 5.0, 1.0])]
+    best = None
+    for start in starts:
+        r = model.fit(start_params=start, disp=False, maxiter=5000)
+        r = model.fit(start_params=r.params, method="nm", disp=False, maxiter=50000, xtol=1e-12, ftol=1e-14)
+        r = model.fit(start_params=r.params, method="bfgs", disp=False, maxiter=10000, gtol=1e-10)
+        if best is None or r.llf > best.llf:
+            best = r
+    params, se = fitted(best)
+    # The state's sign is not identified (h and x can both flip): the design is stored by its magnitude.
+    params["design"] = abs(params["design"])
+    case["alternatives"] = [alt("exact maximum likelihood (statsmodels MLEModel, x_0 ~ N(0, 1)); EM's fixed point",
+                                best.forecast(len(ho)) + mean, params, TOL_EM, PARAM_MLE, se)]
+    cases["statsmodels MLEModel(x_t = a x_{t-1} + w, y_t - mean = h x_t + v, x_0 ~ N(0, 1))"] = case
+
+    # BayesianStructuralTimeSeriesModel: the variances at the mode of their posterior (inverse-gamma priors of a
+    # hundredth of an observation around 0.01 sd for the states and 1 sd for the noise, on the log-variance scale),
+    # the Kalman filter from a start of variance 1e6 x the series' variance with the first k_states observations
+    # burned; statsmodels' UnobservedComponents computes the likelihood.
+    tr, ho = airline[:120], airline[120:]
+    case = series_case(tr, ho)
+    case["dataset"] = "airline passengers 1949-1958 train, 1959-1960 holdout"
+    model = UnobservedComponents(tr, level="local linear trend", seasonal=12)
+    sd = float(np.std(tr))
+    model.ssm.initialize_approximate_diffuse(1e6 * (sd * sd + 1e-12))
+    model.ssm.loglikelihood_burn = model.k_states
+    guesses = np.array([sd, 0.01 * sd, 0.01 * sd, 0.01 * sd])
+    floor = 1e-12 * sd * sd
+
+    def negative_log_posterior(u):
+        if np.any(np.abs(u) >= 80.0):
+            return np.inf
+        v = np.exp(u) + floor
+        value = -(model.loglike(v) - 0.5 * 0.01 * np.sum(np.log(v) + guesses ** 2 / v))
+        return value if np.isfinite(value) else np.inf
+
+    diffs = np.diff(tr)
+    starts = [np.log(model.start_params), np.log(np.full(4, np.var(diffs) / 2)),
+              np.log(np.r_[0.5 * np.mean(diffs ** 2), guesses[1:] ** 2])]
+    best = None
+    for start in starts:
+        r = scipy.optimize.minimize(negative_log_posterior, start, method="Nelder-Mead",
+                                    options={"maxiter": 50000, "xatol": 1e-12, "fatol": 1e-14})
+        r = scipy.optimize.minimize(negative_log_posterior, r.x, method="BFGS", options={"gtol": 1e-10})
+        if best is None or r.fun < best.fun:
+            best = r
+    variances = np.exp(best.x) + floor
+    forecast = model.smooth(variances).forecast(len(ho))
+    names = ["sigma2.irregular", "sigma2.level", "sigma2.trend", "sigma2.seasonal"]
+    case["alternatives"] = [alt("posterior mode (statsmodels UnobservedComponents likelihood + inverse-gamma priors)",
+                                forecast, dict(zip(names, variances)), TOL_MAP_OPTIMIZER)]
+    cases["statsmodels UnobservedComponents(level='local linear trend', seasonal=12) + bsts inverse-gamma priors "
+          "(posterior mode)"] = case
+
 
 
 def versions():
