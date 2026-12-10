@@ -20,6 +20,10 @@ public class RegressionReferenceCoverageTests
     /// </summary>
     private static readonly Dictionary<string, (string Reason, string ExactAnswerTest)> Exemptions = new(StringComparer.Ordinal)
     {
+        ["ExplainableBoostingMachineRegression"] = (
+            "InterpretML (the EBM reference) grows shallow trees per feature; AiDotNet's EBM boosts per-bin shape "
+            + "functions cyclically, which no installed library (scikit-learn, statsmodels, SciPy) implements.",
+            "ExplainableBoostingMachineRegressionTests.CyclicBinBoosting_MatchesClosedForm"),
     };
 
     /// <summary>
