@@ -642,6 +642,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             teacher, strategy, kd.PrivilegedDistillation);
         trainer.FitTeacher(observable, privileged, targets);
         trainer.DistillStudent(network, observable, privileged, targets, gradientOptimizer);
+        _privilegedTrainFeatures = null; // not kept alive past the build
     }
 
     private void RunKnowledgeDistillationTraining(
