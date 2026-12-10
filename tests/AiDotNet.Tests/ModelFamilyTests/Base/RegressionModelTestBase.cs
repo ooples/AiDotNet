@@ -143,6 +143,48 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     }
 
     /// <summary>
+    /// Maps a continuous target to a strictly positive one, monotone in <paramref name="y"/>: exp of the standardized
+    /// target. For models whose response must be positive (Gamma, inverse Gaussian, Tweedie).
+    /// </summary>
+    protected static Vector<double> ToPositive(Vector<double> y)
+    {
+        var (mean, sd) = MeanAndSd(y);
+        var positive = new Vector<double>(y.Length);
+        for (int i = 0; i < y.Length; i++)
+        {
+            positive[i] = Math.Exp(0.5 * (y[i] - mean) / sd);
+        }
+
+        return positive;
+    }
+
+    /// <summary>
+    /// Maps a continuous target to non-negative counts, monotone in <paramref name="y"/>: the rounded
+    /// <c>3 exp(z / 2)</c> of the standardized target. For count models (Poisson, negative binomial).
+    /// </summary>
+    protected static Vector<double> ToCounts(Vector<double> y)
+    {
+        var (mean, sd) = MeanAndSd(y);
+        var counts = new Vector<double>(y.Length);
+        for (int i = 0; i < y.Length; i++)
+        {
+            counts[i] = Math.Round(3.0 * Math.Exp(0.5 * (y[i] - mean) / sd));
+        }
+
+        return counts;
+    }
+
+    private static (double Mean, double Sd) MeanAndSd(Vector<double> y)
+    {
+        double mean = 0.0;
+        for (int i = 0; i < y.Length; i++) mean += y[i] / y.Length;
+        double variance = 0.0;
+        for (int i = 0; i < y.Length; i++) variance += (y[i] - mean) * (y[i] - mean) / y.Length;
+        double sd = Math.Sqrt(variance);
+        return (mean, sd > 1e-12 ? sd : 1.0);
+    }
+
+    /// <summary>
     /// Bins a continuous target into <paramref name="classCount"/> equal-width, ordered classes.
     /// </summary>
     /// <param name="y">The continuous target.</param>
@@ -243,9 +285,9 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     /// equivariance, residual-mean-zero on the response scale, or R-squared against that data
     /// measures the mismatch rather than the estimator.
     ///
-    /// These models are exercised on domain-appropriate data by
-    /// <c>GLMFamilyRegressionIntegrationTests</c> instead, which is where their correctness is
-    /// actually established. Override to <c>false</c> for any non-identity-link GLM.
+    /// These models are checked instead by <see cref="ReferenceImplementation_ReproducesHeldOutPredictions"/>
+    /// against statsmodels' GLM fit on real data in the model's own domain (issue #2809), and by
+    /// <c>GLMFamilyRegressionIntegrationTests</c>. Override to <c>false</c> for any non-identity-link GLM.
     /// </remarks>
     protected virtual bool IdentityLinkInvariantsApplicable => true;
 

@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -9,6 +10,11 @@ public class KNearestNeighborsRegressionTests : RegressionModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new KNearestNeighborsRegression<double>();
+
+    protected override string? Reference => "sklearn.neighbors.KNeighborsRegressor(n_neighbors=5)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new KNearestNeighborsRegression<double>(new KNearestNeighborsOptions { K = 5, Weights = WeightingScheme.Uniform });
 
     /// <summary>
     /// KNN averages the targets of the nearest training rows, so it cannot extrapolate: the probes at -5 and 15
