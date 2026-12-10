@@ -160,10 +160,18 @@ public class PrivilegedOracleDistillationTests
                 engine.ReduceSum(engine.TensorMultiply(y, logProbs), new[] { 0, 1 }, keepDims: false), -1.0 / rows.Length);
         });
 
+        // Full imitation: Hinton distillation at temperature 1 with no hard-label term, the mean KL(teacher || student)
+        // of the teacher's privileged calls, written in engine primitives.
         var fullImitation = Student();
-        var hinton = new DistillationLoss<double>(temperature: 1.0, alpha: 0.0);
         TrainBaseline(fullImitation, train.Observable, 40, 6, (rows, prediction) =>
-            hinton.ComputeLossTensor(prediction, engine.TensorIndexSelect(teacherLogits, rows, 0)));
+        {
+            var teacherRows = engine.TensorIndexSelect(teacherLogits, rows, 0);
+            var teacherLogProbs = engine.TensorLogSoftmax(teacherRows, 1);
+            var kl = engine.TensorMultiply(
+                engine.TensorExp(teacherLogProbs),
+                engine.TensorSubtract(teacherLogProbs, engine.TensorLogSoftmax(prediction, 1)));
+            return engine.TensorMultiplyScalar(engine.ReduceSum(kl, new[] { 0, 1 }, keepDims: false), 1.0 / rows.Length);
+        });
 
         double advisorProfit = test.MeanProfit(advisor);
         double hardProfit = test.MeanProfit(hardLabel);
