@@ -13156,9 +13156,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             types: new[] { typeof(bool) },
             modifiers: null);
 
+    // Every training step toggles this twice: the argument arrays are built once rather than boxed and allocated per call.
+    // The method only reads its argument, so sharing the arrays across calls and threads is safe.
+    private static readonly object?[] StreamingExecutionTrainingTrueArgs = { true };
+    private static readonly object?[] StreamingExecutionTrainingFalseArgs = { false };
+
     private static void SetStreamingExecutionTrainingIfSupported(bool isTraining)
     {
-        StreamingExecutionTrainingMethod?.Invoke(null, new object?[] { isTraining });
+        StreamingExecutionTrainingMethod?.Invoke(
+            null, isTraining ? StreamingExecutionTrainingTrueArgs : StreamingExecutionTrainingFalseArgs);
     }
 
     private static void CollectStreamingHandles(ILayer<T> layer, System.Collections.Generic.List<long> order)
@@ -19372,7 +19378,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private Func<Tensor<T>, Tensor<T>>? _cachedCompiledLocalForward;
     private Func<Tensor<T>, Tensor<T>, Tensor<T>>? _cachedCompiledLocalLoss;
 
-    private Tensor<T>? _lastFusedForwardInput;
+    // The batch the fused step is running on, for its objective: scratch, so a deep copy, a snapshot or a saved model
+    // never serializes a training batch (it was written and read back on every model snapshot).
+    [AiDotNet.Attributes.Scratch] private Tensor<T>? _lastFusedForwardInput;
     private Func<IReadOnlyList<ITrainableLayer<T>>>? _layersAfterLazyInitDelegate;
     private Func<bool>? _excludesWeightDecayDelegate;
     private Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? _scatterFusedGradientsDelegate;
