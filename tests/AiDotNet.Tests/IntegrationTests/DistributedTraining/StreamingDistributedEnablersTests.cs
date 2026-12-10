@@ -70,7 +70,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
 
     #region Deterministic Fixtures & Helpers
 
-    private static (Tensor<float>[] Inputs, Tensor<float>[] Targets) CreateRegressionDataset(int sampleCount, int seed = 101)
+    internal static (Tensor<float>[] Inputs, Tensor<float>[] Targets) CreateRegressionDataset(int sampleCount, int seed = 101)
     {
         var rng = RandomHelper.CreateSeededRandom(seed);
         var inputs = new Tensor<float>[sampleCount];
@@ -104,7 +104,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return (inputs, targets);
     }
 
-    private static StreamingDataLoader<float, Tensor<float>, Tensor<float>> CreateStreamingLoader(
+    internal static StreamingDataLoader<float, Tensor<float>, Tensor<float>> CreateStreamingLoader(
         Tensor<float>[] inputs,
         Tensor<float>[] targets,
         int batchSize,
@@ -126,7 +126,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
             numWorkers: 1);
     }
 
-    private static AdamOptimizer<float, Tensor<float>, Tensor<float>> CreateAdamOptimizer(
+    internal static AdamOptimizer<float, Tensor<float>, Tensor<float>> CreateAdamOptimizer(
         double lr = 0.01,
         int epochs = 50,
         bool enableClipping = true,
@@ -149,7 +149,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, opts);
     }
 
-    private static FeedForwardNeuralNetwork<float> CreateMlp(
+    internal static FeedForwardNeuralNetwork<float> CreateMlp(
         IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>? optimizer = null)
     {
         var layers = new List<ILayer<float>>
@@ -173,7 +173,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return net;
     }
 
-    private static Vector<float> CreateInitialWeights(int seed = 77)
+    internal static Vector<float> CreateInitialWeights(int seed = 77)
     {
         var probe = CreateMlp(CreateAdamOptimizer());
         int len = probe.GetParameters().Length;
@@ -245,7 +245,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return new Tensor<float>(new[] { count, width }, new Vector<float>(flat));
     }
 
-    private static double MaxAbsDiff(Vector<float> a, Vector<float> b)
+    internal static double MaxAbsDiff(Vector<float> a, Vector<float> b)
     {
         Assert.Equal(a.Length, b.Length);
         double max = 0.0;
@@ -281,7 +281,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return sumSq / pSpan.Length;
     }
 
-    private static ICommunicationBackend<float>[] CreateBackends(int worldSize, bool useSharedMemory)
+    internal static ICommunicationBackend<float>[] CreateBackends(int worldSize, bool useSharedMemory)
     {
         string sessionId = "dist_" + Guid.NewGuid().ToString("N");
         var backends = new ICommunicationBackend<float>[worldSize];
@@ -295,7 +295,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return backends;
     }
 
-    private static void ShutdownBackends(IEnumerable<ICommunicationBackend<float>> backends)
+    internal static void ShutdownBackends(IEnumerable<ICommunicationBackend<float>> backends)
     {
         foreach (var backend in backends)
         {
