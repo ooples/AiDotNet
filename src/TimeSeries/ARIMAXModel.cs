@@ -314,10 +314,10 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         var ones = Engine.TensorOnesLike(new Tensor<T>(new[] { n, 1 }));
         var xWithInt = Engine.TensorConcatenate(new[] { ones, Tensor<T>.FromMatrix(x) }, 1).ToMatrix();
 
-        // OLS with a small ridge on the diagonal: (XᵀX + 1e-6·I) β = Xᵀy
+        // Ordinary least squares: (XᵀX) β = Xᵀy. (A fixed ridge of 1e-6 on the diagonal used to bias every coefficient
+        // toward zero by an amount that depends on the scale of the regressors.)
         var xT = xWithInt.Transpose();
-        var xTx = Engine.MatrixAdd(xT * xWithInt,
-            Engine.MatrixMultiplyScalar(Matrix<T>.CreateIdentity(k + 1), NumOps.FromDouble(1e-6)));
+        var xTx = xT * xWithInt;
         var xTy = xT * y;
 
         var solution = MatrixSolutionHelper.SolveLinearSystem(xTx, xTy, _arimaxOptions.DecompositionType);
@@ -361,7 +361,11 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         Matrix<T> R = TimeSeriesEngineOps<T>.Toeplitz(autocorrelations, p);
         Vector<T> r = autocorrelations.GetSubVector(1, p);
 
-        _arCoefficients = MatrixSolutionHelper.SolveLinearSystem(R, r, _arimaxOptions.DecompositionType);
+        // AROrder 0 is a regression with white-noise (or pure MA) errors: there is no Yule-Walker system to solve, and
+        // solving the empty one threw.
+        _arCoefficients = p > 0
+            ? MatrixSolutionHelper.SolveLinearSystem(R, r, _arimaxOptions.DecompositionType)
+            : new Vector<T>(0);
 
         // MA starting values: θ_i = 0.5 · ρ(i + 1), written into the existing coefficient vector
         if (q > 0)
