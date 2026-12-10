@@ -138,16 +138,26 @@ public partial class DBSCAN<T> : ClusteringBase<T>
     {
         ValidateInputData(x);
 
-        // Normalize features to zero-mean unit-variance for scale-invariant distance.
-        // Without normalization, epsilon is scale-dependent: data scaled 100x needs
-        // epsilon scaled 100x. Normalization makes epsilon a universal threshold.
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
 
-        x = ClusteringTensorOps.StandardizeColumns(x, out var featureMeans, out var featureStds);
-        _featureMeans = featureMeans;
-        _featureStds = featureStds;
+        // Epsilon is a distance between the caller's rows (DBSCAN as Ester et al. 1996 and scikit-learn define it).
+        // Only AutoEpsilon, which picks the radius itself, works on standardized features, so its radius does not
+        // depend on the scale of each feature.
+        if (_options.AutoEpsilon)
+        {
+            x = ClusteringTensorOps.StandardizeColumns(x, out var featureMeans, out var featureStds);
+            _featureMeans = featureMeans;
+            _featureStds = featureStds;
+        }
+        else
+        {
+            _featureMeans = null;
+            _featureStds = null;
+        }
+
+        _normalizedClusterCenters = null;
 
         var labels = new int[n];
         _corePointMask = new bool[n];
@@ -161,13 +171,11 @@ public partial class DBSCAN<T> : ClusteringBase<T>
         // Build spatial index for efficient neighbor queries
         var neighborFinder = CreateNeighborFinder(x);
 
-        // Auto-estimate epsilon from the normalized data.
-        // Since we normalize features, the user's Epsilon was tuned for original scale
-        // and is no longer meaningful. Always re-estimate on the normalized data.
-        // Uses k-distance method: compute the MinPoints-nearest-neighbor distance for each point,
-        // then use the mean * scaling factor as epsilon.
+        // AutoEpsilon estimates the radius from the k-distances of the standardized rows; otherwise Epsilon is used
         var metric = _options.DistanceMetric ?? new AiDotNet.Clustering.DistanceMetrics.EuclideanDistance<T>();
-        T epsilonT = TryEstimateEpsilon(x, metric, out T estimated) ? estimated : NumOps.FromDouble(_options.Epsilon);
+        T epsilonT = _options.AutoEpsilon && TryEstimateEpsilon(x, metric, out T estimated)
+            ? estimated
+            : NumOps.FromDouble(_options.Epsilon);
         _fittedEpsilon = epsilonT;
 
         // Find neighbors for each point and identify core points

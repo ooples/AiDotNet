@@ -50,7 +50,8 @@ public class HDBSCANOptions<T> : ClusteringOptions<T>
     /// <remarks>
     /// <para>
     /// Controls how conservative cluster formation is.
-    /// Higher values make the algorithm more conservative.
+    /// Higher values make the algorithm more conservative. A point's core distance is the distance to its
+    /// MinSamples-th nearest point, counting the point itself (as scikit-learn and Campello et al. 2013 count it).
     /// </para>
     /// </remarks>
     public int? MinSamples { get; set; }
