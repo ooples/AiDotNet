@@ -2986,6 +2986,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IStreamingDataLoader<T, TInput, TOutput> streamingLoader,
         CancellationToken cancellationToken = default)
     {
+        var profilerSession = CreateProfilerSession();
+        using var profilerScope = profilerSession?.Scope(nameof(BuildStreamingSupervisedAsync));
+        ValidateLossAttributionConfiguration();
         RejectBuildTimeAdversarialTraining(RobustnessBuildPath.StreamingSupervised);
         RejectTrainingConfigurationUnsupportedOnStreaming();
         EnsureStreamingRegularizationCanBeApplied();
@@ -4056,6 +4059,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // a clear redirect to the supervised batch path (review #1368 C6WJG).
         FitPostprocessingIfNeeded(optimizationResult.BestSolution, default, nameof(BuildStreamingSupervisedAsync));
 
+        // Loss attribution on the stream-trained model with the streaming validation loader's held-out samples.
+        if (IsLossAttributionRequested)
+        {
+            var (lossAttributionX, lossAttributionY) = await CollectStreamingLossAttributionDataAsync().ConfigureAwait(false);
+            AttachLossAttribution(profilerSession, _model, lossAttributionX, lossAttributionY);
+        }
+
         // Build result using options pattern like other Build methods
         var options = new AiModelResultOptions<T, TInput, TOutput>
         {
@@ -4113,7 +4123,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // path doesn't silently miss the report when the
             // user trained a streaming-eligible model via the streaming
             // loader. Closes review-comment #1271.s-Nc.
-            WeightStreamingReport = BuildWeightStreamingReport()
+            WeightStreamingReport = BuildWeightStreamingReport(),
+            ProfilingReport = profilerSession?.GetReport()
         };
 
         var nnResult = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>(options));
@@ -4644,6 +4655,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Create profiler session if profiling is enabled
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildSupervisedInternalAsync");
+        ValidateLossAttributionConfiguration();
 
         // Apply GPU configuration first (before any operations that might use GPU)
         ApplyGpuConfiguration();
@@ -6528,6 +6540,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // the shared FitPostprocessingIfNeeded helper so every Build*
         // path applies identical fit/fail logic (review #1368 C6WJG).
         FitPostprocessingIfNeeded(optimizationResult.BestSolution, XTrain, nameof(BuildSupervisedInternalAsync));
+
+        // Loss attribution (ProfilingConfig.EnableLossAttribution / EnableWeightBitEntropy / EnableBitPlaneSensitivity),
+        // measured on the returned model with the held-out validation split, or the test split when there is none.
+        bool hasValidationSplit = XVal is Tensor<T> { Length: > 0 } && yVal is not null;
+        AttachLossAttribution(
+            profilerSession,
+            optimizationResult.BestSolution,
+            hasValidationSplit ? XVal : XTest,
+            hasValidationSplit ? yVal : yTest);
 
         // Return AiModelResult with CV results, agent data, JIT compilation, reasoning config, and training infrastructure
         var options = new AiModelResultOptions<T, TInput, TOutput>

@@ -139,4 +139,49 @@ public class ProfilingConfig
     /// </para>
     /// </remarks>
     public Dictionary<string, string> CustomTags { get; set; } = new();
+    /// <summary>
+    /// Gets or sets whether to measure the loss-attribution report at the end of training (default: false).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Requires <see cref="Enabled"/>. On the held-out data the builder already holds (the validation split on the
+    /// in-memory path, the streaming validation loader on the streaming path), measures the per-token NLL, the
+    /// unclipped information the model stores about the targets, NLL by target frequency rank and by context
+    /// position, and the NLL increase when each layer's parameters are set to zero (up to
+    /// <see cref="LossAttributionMaxLayers"/> layers). The result is <see cref="AiDotNet.Diagnostics.ProfileReport.LossAttribution"/>.
+    /// Token-level sections need a neural network trained with a categorical cross-entropy loss; they are
+    /// <c>null</c> otherwise.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on to see where your classifier's or language model's loss comes from.
+    /// </para>
+    /// </remarks>
+    public bool EnableLossAttribution { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether to measure the exact empirical entropy of each parameter tensor's FP16 bit patterns at
+    /// the end of training (default: false). Requires <see cref="Enabled"/>.
+    /// </summary>
+    public bool EnableWeightBitEntropy { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether to measure FP16 bit-plane sensitivity at the end of training (default: false).
+    /// </summary>
+    /// <remarks>
+    /// For each probed layer and each of the 16 bit positions, that bit of every FP16 weight of the layer is
+    /// randomized and the held-out NLL is re-measured, then the exact weights are restored: 17 forward passes per
+    /// layer over up to <see cref="LossAttributionMaxEvalSamples"/> samples, for up to
+    /// <see cref="LossAttributionMaxLayers"/> layers. Requires <see cref="Enabled"/>.
+    /// </remarks>
+    public bool EnableBitPlaneSensitivity { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the maximum number of parameterized layers (in layer order) probed by zero-ablation and bit-plane
+    /// sensitivity (default: 8).
+    /// </summary>
+    public int LossAttributionMaxLayers { get; set; } = 8;
+
+    /// <summary>
+    /// Gets or sets the maximum number of held-out samples evaluated by the loss-attribution report (default: 256).
+    /// </summary>
+    public int LossAttributionMaxEvalSamples { get; set; } = 256;
 }
