@@ -385,7 +385,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.MTGNNOptions<T>.DropoutRate",
             "AiDotNet.Models.Options.MiniRocketOptions<T>.UseBias",
             "AiDotNet.Models.Options.NGBoostClassifierOptions<T>.ColumnSubsampleRatio",
-            "AiDotNet.Models.Options.NGBoostClassifierOptions<T>.MinSamplesLeaf",
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.ColumnSubsampleRatio",
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.Verbose",
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.VerboseEval",
