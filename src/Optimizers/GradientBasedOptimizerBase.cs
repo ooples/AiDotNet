@@ -6479,6 +6479,190 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         return allocated;
     }
 
+    // ---- Device step graphs -------------------------------------------------------------------------------------------
+    // An optimizer whose device work is a fixed op sequence for a given set of host decisions (its plan key) records that
+    // work once as a device graph and replays it as one launch: the per-op host cost (launch, allocation, bookkeeping) of
+    // an unfused update is paid once per plan instead of once per step.
+    private const int MaxStepGraphs = 16;
+    private readonly Dictionary<string, StepGraph> _stepGraphs = new(StringComparer.Ordinal);
+    private bool _stepGraphsDisabled;
+
+    /// <summary>When false, <see cref="RunDeviceStep"/> always runs its work eagerly (tests compare the two).</summary>
+    internal bool StepGraphsEnabled { get; set; } = true;
+
+    /// <summary>Plans recorded as device graphs and graph replays so far (diagnostics).</summary>
+    internal int StepGraphCount => _stepGraphs.Values.Count(g => g.Exec != IntPtr.Zero);
+
+    /// <summary>Device step graph replays so far (diagnostics).</summary>
+    internal long StepGraphReplays { get; private set; }
+
+    private sealed class StepGraph
+    {
+        public IntPtr Exec;
+        public int EagerRuns;
+        public Tensor<T>[] Bound = Array.Empty<Tensor<T>>();
+    }
+
+
+    private readonly Dictionary<string, Tensor<T>> _stepStaging = new(StringComparer.Ordinal);
+    private int _stepStagingCursor;
+
+    /// <summary>Starts a step's input staging (see <see cref="StageStepInput"/>).</summary>
+    private protected void BeginStepStaging() => _stepStagingCursor = 0;
+
+    /// <summary>
+    /// The tensor a step's device work should read for <paramref name="input"/> (a gradient, a captured statistic): when the
+    /// work may run as a recorded device graph, a copy in a buffer the optimizer owns, refreshed on the device each step,
+    /// so the graph always reads a fixed address that holds this step's value whoever produced it; otherwise the input.
+    /// </summary>
+    private protected Tensor<T> StageStepInput(Tensor<T> input)
+    {
+        if (!StepGraphsEnabled || _stepGraphsDisabled || typeof(T) != typeof(float)
+            || Engine is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine)
+            return input;
+        // One slot per (position in the step, shape): steps of different batch sizes each keep their own fixed buffers.
+        string key = (_stepStagingCursor++).ToString(System.Globalization.CultureInfo.InvariantCulture) + ":"
+            + string.Join("x", input._shape);
+        if (!_stepStaging.TryGetValue(key, out var slot))
+            _stepStaging[key] = slot = CreateOptimizerStateTensor((int[])input._shape.Clone(), true);
+        Engine.TensorCopy(input.IsContiguous ? input : input.Contiguous(), slot);
+        return slot;
+    }
+
+    /// <summary>
+    /// Runs one step's device work. On a CUDA engine the work for a plan key seen before is recorded as a device graph (on
+    /// a step that applies it, so the update still happens exactly once) and replayed as a single launch afterwards.
+    /// </summary>
+    /// <param name="planKey">Identifies the host decisions the work encodes: equal keys must issue the same op sequence.
+    /// Values that change from step to step must reach the work through tensors set with <see cref="SetStepScalar"/>.</param>
+    /// <param name="bound">Every input tensor the work reads (staged inputs, step scalars); a different tensor object in
+    /// any slot re-records.</param>
+    /// <param name="parameters">The parameters the work updates in place.</param>
+    /// <param name="state">The optimizer state the work writes.</param>
+    /// <param name="work">The device work: engine ops only, no host reads or host-side decisions.</param>
+    private protected void RunDeviceStep(string planKey, IReadOnlyList<Tensor<T>> bound, IReadOnlyList<Tensor<T>> parameters,
+        IReadOnlyList<Tensor<T>> state, Action work)
+    {
+        if (!StepGraphsEnabled || _stepGraphsDisabled || typeof(T) != typeof(float)
+            || Engine is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine
+            || !gpuEngine.SupportsInferenceGraphCapture || gpuEngine.GetBackend() is not { } gpuBackend)
+        {
+            work();
+            return;
+        }
+
+        if (!_stepGraphs.TryGetValue(planKey, out var graph))
+        {
+            if (_stepGraphs.Count >= MaxStepGraphs)
+            {
+                using (GradientBasedOptimizerGpuStepBatch.Begin(gpuEngine)) work();
+                return;
+            }
+            _stepGraphs[planKey] = graph = new StepGraph();
+        }
+        if (graph.Exec != IntPtr.Zero && !SameTensors(graph.Bound, bound))
+            DestroyStepGraph(gpuEngine, graph);
+
+        if (graph.Exec != IntPtr.Zero)
+        {
+            using (GradientBasedOptimizerGpuStepBatch.Begin(gpuEngine))
+            {
+                gpuEngine.LaunchGpuGraph(graph.Exec);
+                foreach (var p in parameters)
+                {
+                    var pf = (Tensor<float>)(object)p;
+                    if (pf.TryGetGpuBuffer() is { } buffer) CommitGpuParameterUpdated(gpuEngine, gpuBackend, pf, buffer);
+                }
+                foreach (var t in state) MarkGpuTensorUpdated(gpuBackend, (Tensor<float>)(object)t);
+            }
+            StepGraphReplays++;
+            return;
+        }
+
+        // First sight of a plan: lazily created state and constants settle on an ordinary eager run.
+        if (graph.EagerRuns++ == 0)
+        {
+            using (GradientBasedOptimizerGpuStepBatch.Begin(gpuEngine)) work();
+            return;
+        }
+
+        // Second sight: this step's update runs on the capture path (binding the buffers the graph will name), then the
+        // same work is recorded without executing.
+        gpuEngine.BeginGraphLifetime();
+        IntPtr exec = IntPtr.Zero;
+        try
+        {
+            using (GradientBasedOptimizerGpuStepBatch.Begin(gpuEngine))
+            using (gpuEngine.EnterCompiledCapturePath())
+            {
+                gpuEngine.BeginInferenceCapture();
+                try
+                {
+                    work();
+                    exec = gpuEngine.CaptureGpuGraph(work);
+                }
+                finally
+                {
+                    gpuEngine.EndInferenceCapture();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException)
+        {
+            exec = IntPtr.Zero;
+        }
+        if (exec == IntPtr.Zero)
+        {
+            // The work is not capturable on this engine: every step runs it eagerly from here.
+            gpuEngine.EndGraphLifetime();
+            _stepGraphsDisabled = true;
+            ReleaseStepGraphs();
+            return;
+        }
+        graph.Exec = exec;
+        graph.Bound = bound.ToArray();
+    }
+
+    /// <summary>Frees every recorded device step graph (on a reset, or when the options the work bakes in change).</summary>
+    private protected void ReleaseStepGraphs()
+    {
+        if (Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine)
+            foreach (var graph in _stepGraphs.Values) DestroyStepGraph(gpuEngine, graph);
+        _stepGraphs.Clear();
+    }
+
+    private static void DestroyStepGraph(AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine, StepGraph graph)
+    {
+        if (graph.Exec == IntPtr.Zero) return;
+        gpuEngine.DestroyGpuGraph(graph.Exec);
+        gpuEngine.EndGraphLifetime();
+        graph.Exec = IntPtr.Zero;
+        graph.EagerRuns = 0;
+        graph.Bound = Array.Empty<Tensor<T>>();
+    }
+
+    private static bool SameTensors(Tensor<T>[] recorded, IReadOnlyList<Tensor<T>> current)
+    {
+        if (recorded.Length != current.Count) return false;
+        for (int i = 0; i < recorded.Length; i++)
+            if (!ReferenceEquals(recorded[i], current[i])) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// Sets a per-step scalar that device ops read (a learning-rate multiplier, a step-dependent coefficient). The value lives
+    /// in a tensor rather than in an op's scalar argument, and a device copy already bound is rewritten in place, so a step
+    /// recorded once as a device graph reads the current value on every replay.
+    /// </summary>
+    private protected void SetStepScalar(Tensor<T> scalar, double value)
+    {
+        scalar.AsWritableSpan()[0] = NumOps.FromDouble(value);
+        scalar.MarkModified();
+        // Bound to a stable device buffer and rewritten in place: an upload inside a graph capture would abort it.
+        if (typeof(T) == typeof(float) && Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine)
+            gpuEngine.EnsureResidentInput((Tensor<float>)(object)scalar);
+    }
+
     /// <summary>
     /// <paramref name="parameter"/> −= <paramref name="delta"/> on the device, for an optimizer whose update is a
     /// computed step rather than a fused kernel: the parameter's device buffer is written in place and its host copy

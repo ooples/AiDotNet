@@ -327,6 +327,63 @@ public class ExactWriteOptimizerFacadeTests
         Assert.True(maxDiff <= 2e-3 * scale, $"GPU exact write diverged from the CPU run: maxDiff = {maxDiff:E3}.");
     }
 
+    [Fact(Timeout = 300000)]
+    [Trait("Category", "GPU")]
+    public async Task BuildAsync_OnTheGpuEngine_ReplaysTheRecordedStepGraphLikeTheEagerStep()
+    {
+        var (_, _, sx, sy) = CreateDataset(seed: 23);
+
+        async Task<(float[] Params, ExactWriteOptimizer<float, Tensor<float>, Tensor<float>> Opt)> Train(bool graphs)
+        {
+            using var model = CreateMlp(seed: 8);
+            var opt = CreateExactWrite(epochs: 30);
+            opt.StepGraphsEnabled = graphs;
+            await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(model)
+                .ConfigureOptimizer(opt)
+                .ConfigureGpuAcceleration(new AiDotNet.Engines.GpuAccelerationConfig
+                {
+                    DeviceType = AiDotNet.Engines.GpuDeviceType.CUDA,
+                    UsageLevel = AiDotNet.Engines.GpuUsageLevel.AlwaysGpu,
+                })
+                .BuildAsync(sx, sy);
+            return (model.GetParameters().ToArray(), opt);
+        }
+
+        var previous = AiDotNetEngine.Current;
+        var disableGpu = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
+        (float[] Params, ExactWriteOptimizer<float, Tensor<float>, Tensor<float>> Opt) eager, graphed;
+        try
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            using var gpu = new RequiredGpuTestContract(_output);
+            AiDotNetEngine.Current = gpu.Engine;
+            eager = await Train(graphs: false);
+            graphed = await Train(graphs: true);
+            gpu.AssertExecuted();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disableGpu);
+            AiDotNetEngine.Current = previous;
+        }
+
+        _output.WriteLine($"graphs recorded = {graphed.Opt.StepGraphCount}, replays = {graphed.Opt.StepGraphReplays}");
+        Assert.Equal(0, eager.Opt.StepGraphReplays);
+        Assert.True(graphed.Opt.StepGraphCount > 0, "No exact-write step was recorded as a device graph.");
+        Assert.True(graphed.Opt.StepGraphReplays > 0, "No recorded exact-write step graph was replayed.");
+        Assert.Equal(eager.Opt.TransportCount, graphed.Opt.TransportCount);
+        double maxDiff = 0, scale = 0;
+        for (int i = 0; i < eager.Params.Length; i++)
+        {
+            Assert.True(IsFinite(graphed.Params[i]));
+            maxDiff = Math.Max(maxDiff, Math.Abs(eager.Params[i] - graphed.Params[i]));
+            scale = Math.Max(scale, Math.Abs(eager.Params[i]));
+        }
+        _output.WriteLine($"max |eager - graphed| = {maxDiff:E3} (max |w| = {scale:G4})");
+        Assert.True(maxDiff <= 1e-4 * scale, $"Replayed step graphs diverged from the eager steps: maxDiff = {maxDiff:E3}.");
+    }
+
     [Theory]
     [InlineData(nameof(ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>>.PriorSteps))]
     [InlineData(nameof(ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>>.Eta))]
