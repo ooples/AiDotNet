@@ -227,7 +227,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
         int[] positions = ArimaEstimation.ResolvePositions(
             ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, _trainingSeries.Length);
         return Guarded(ArimaEstimation.PredictAt(
-            CurrentFit(), DifferencingPolynomial(), ArimaEstimation.ToDoubles(_trainingSeries), positions));
+            CurrentFit(), DifferencingPolynomial(), ArimaEstimation.ToDoubles(_trainingSeries), positions, exact: true));
     }
 
     /// <summary>
@@ -314,9 +314,8 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
     /// This method contains the core implementation of the training process. It:</para>
     /// <list type="number">
     /// <item>Differences the data to remove trends (the "I" in ARIMA)</item>
-    /// <item>Estimates the AR coefficients that capture how past values affect future values</item>
-    /// <item>Calculates residuals and uses them to estimate the MA coefficients</item>
-    /// <item>Estimates the constant term that serves as the baseline prediction</item>
+    /// <item>Estimates the AR and MA coefficients (regular and seasonal, multiplied together) and the constant
+    /// jointly by exact maximum likelihood, the estimator statsmodels' ARIMA uses by default</item>
     /// </list>
     /// <para>This implementation follows the same process as the public Train method but
     /// provides the actual mechanism that fits the model to your data.</para>
@@ -346,26 +345,25 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
 
         double[] differenced = ArimaEstimation.ApplyDifferencing(series, DifferencingPolynomial());
 
-        // Step 3: fit every coefficient together by the Hannan-Rissanen regression. The constant is the level of
-        // an undifferenced series and the drift of a once-differenced one; past one difference it would be a
-        // quadratic trend, which is not fitted.
+        // Step 3: fit every coefficient together by exact maximum likelihood (the estimator statsmodels' ARIMA and
+        // SARIMAX use by default), starting from the Hannan-Rissanen regression. The regular and seasonal
+        // polynomials multiply. The constant is the mean of an undifferenced series and the drift of a
+        // once-differenced one; past one difference it would be a quadratic trend, which is not fitted.
         int p = Math.Max(0, _arimaOptions.P);
         int q = Math.Max(0, _arimaOptions.Q);
         int seasonalP = _fitPeriod >= 2 ? Math.Max(0, _arimaOptions.SeasonalP) : 0;
         int seasonalQ = _fitPeriod >= 2 ? Math.Max(0, _arimaOptions.SeasonalQ) : 0;
-        var fit = ArimaEstimation.FitArma(
-            differenced,
-            ArimaEstimation.Lags(p, seasonalP, _fitPeriod),
-            ArimaEstimation.Lags(q, seasonalQ, _fitPeriod),
+        var (ar, seasonalAr, ma, seasonalMa, intercept, fit) = ArimaMaximumLikelihood.FitSeasonal(
+            differenced, p, q, seasonalP, seasonalQ, _fitPeriod,
             constant: _arimaOptions.FitIntercept && _fitD + _fitSeasonalD <= 1,
             _arimaOptions.MaxIterations,
             _arimaOptions.Tolerance);
 
-        _arCoefficients = ArimaEstimation.ToVector<T>(fit.Ar.Take(p).ToArray());
-        _seasonalArCoefficients = fit.Ar.Skip(p).ToArray();
-        _maCoefficients = ArimaEstimation.ToVector<T>(fit.Ma.Take(q).ToArray());
-        _seasonalMaCoefficients = fit.Ma.Skip(q).ToArray();
-        _constant = NumOps.FromDouble(fit.Constant);
+        _arCoefficients = ArimaEstimation.ToVector<T>(ar);
+        _seasonalArCoefficients = seasonalAr;
+        _maCoefficients = ArimaEstimation.ToVector<T>(ma);
+        _seasonalMaCoefficients = seasonalMa;
+        _constant = NumOps.FromDouble(intercept);
 
         // Step 4: If anomaly detection is enabled, compute threshold from the one-step innovations
         if (_arimaOptions.EnableAnomalyDetection)
@@ -447,22 +445,15 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
         // The input holds the most recent values of the (differenced) series, newest first: input[0] is one step
         // back, input[k - 1] is k steps back. No innovations are passed, so the moving-average terms contribute
         // nothing here.
-        // Add AR component using input as recent observations (reverse order)
-        int count = Math.Min(_arCoefficients.Length, input.Length);
-        if (count > 0)
+        // The autoregressive part is the product φ(L) Φ(L^s): every lag of it the input reaches, the value k steps
+        // back being input[k - 1].
+        var fit = CurrentFit();
+        int[] reached = Enumerable.Range(0, fit.ArLags.Length).Where(i => fit.ArLags[i] <= input.Length).ToArray();
+        if (reached.Length > 0)
         {
-            prediction = NumOps.Add(prediction,
-                Engine.DotProduct(_arCoefficients.GetSubVector(0, count), input.GetSubVector(0, count)));
-        }
-
-        // Seasonal AR component: the value j seasons back is input[j * period - 1], while the input reaches it.
-        int seasonalCount = _fitPeriod >= 2 ? Math.Min(_seasonalArCoefficients.Length, input.Length / _fitPeriod) : 0;
-        if (seasonalCount > 0)
-        {
-            int period = _fitPeriod;
-            var seasonalLags = TimeSeriesEngineOps<T>.Gather(input, Enumerable.Range(0, seasonalCount).Select(j => (j + 1) * period - 1));
-            var seasonalCoefficients = ArimaEstimation.ToVector<T>(_seasonalArCoefficients.Take(seasonalCount).ToArray());
-            prediction = NumOps.Add(prediction, Engine.DotProduct(seasonalCoefficients, seasonalLags));
+            var lagged = TimeSeriesEngineOps<T>.Gather(input, reached.Select(i => fit.ArLags[i] - 1));
+            var coefficients = ArimaEstimation.ToVector<T>(reached.Select(i => fit.Ar[i]).ToArray());
+            prediction = NumOps.Add(prediction, Engine.DotProduct(coefficients, lagged));
         }
 
         return prediction;
@@ -494,7 +485,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>
         // Difference the history, run the fitted recursion forward from the innovations the history implies
         // (the moving-average terms carry them into the first steps), and integrate back.
         return Guarded(ArimaEstimation.ForecastSeries(
-            CurrentFit(), DifferencingPolynomial(), ArimaEstimation.ToDoubles(history), steps));
+            CurrentFit(), DifferencingPolynomial(), ArimaEstimation.ToDoubles(history), steps, exact: true));
     }
 
     /// <summary>
