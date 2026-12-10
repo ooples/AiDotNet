@@ -27602,3 +27602,5 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrust
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.set -> void
 *REMOVED*AiDotNet.NeuralNetworks.Layers.AttentionLayer<T>.AttentionLayer(int attentionSize, AiDotNet.Interfaces.IVectorActivationFunction<T>? activation = null) -> void
 AiDotNet.NeuralNetworks.Layers.AttentionLayer<T>.AttentionLayer(int attentionSize, AiDotNet.Interfaces.IVectorActivationFunction<T>? activation) -> void
+*REMOVED*AiDotNet.Training.Memory.TrainingMemoryConfig.UseGradientCheckpointing.get -> bool
+AiDotNet.Training.Memory.TrainingMemoryConfig.UseGradientCheckpointing.get -> bool?
