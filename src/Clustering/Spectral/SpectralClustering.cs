@@ -94,7 +94,7 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        TrainingDataRef = x;
+        RetainLabelledTrainingRows(x);
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -261,17 +261,32 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     }
 
     /// <summary>
-    /// Flips the sign of each column so that its largest-magnitude entry is positive (scikit-learn's
+    /// Flips the sign of each column so that its first largest-magnitude entry is positive (scikit-learn's
     /// <c>_deterministic_vector_sign_flip</c>), making the embedding independent of the solver's sign choice.
     /// </summary>
-    private Matrix<T> DeterministicSignFlip(Matrix<T> embedding)
+    internal Matrix<T> DeterministicSignFlip(Matrix<T> embedding)
     {
-        // The largest-magnitude entry of a column is positive exactly when max + min >= 0
+        if (embedding.Rows == 0 || embedding.Columns == 0)
+        {
+            return embedding;
+        }
+
+        // Multiply each column by the sign of its first largest-magnitude entry. Comparing max + min against
+        // zero cannot resolve a column such as [-1, 1], whose largest magnitudes tie with opposite signs.
         var columns = Tensor<T>.FromMatrix(embedding);
-        var extremes = Engine.TensorAdd(
-            Engine.ReduceMax(columns, new[] { 0 }, true), Engine.TensorAmin(columns, new[] { 0 }, keepDims: true));
-        var ones = Engine.TensorOnesLike(extremes);
-        var signs = Engine.TensorWhere(Engine.TensorLessThan(extremes, NumOps.Zero), Engine.TensorNegate(ones), ones);
+        int k = embedding.Columns;
+        var firstLargest = Engine.TensorArgMax(Engine.TensorAbs(columns), 0).ToArray();
+        var flatIndex = new int[k];
+        for (int j = 0; j < k; j++)
+        {
+            flatIndex[j] = firstLargest[j] * k + j; // row-major position of (firstLargest[j], j)
+        }
+
+        var pivotRow = Engine.Reshape(
+            Engine.TensorGather(Engine.Reshape(columns, new[] { embedding.Rows * k }), new Tensor<int>(flatIndex, new[] { k }), 0),
+            new[] { 1, k });
+        var ones = Engine.TensorOnesLike(pivotRow);
+        var signs = Engine.TensorWhere(Engine.TensorLessThan(pivotRow, NumOps.Zero), Engine.TensorNegate(ones), ones);
         return Engine.TensorMultiply(columns, Engine.TensorBroadcastTo(signs, new[] { embedding.Rows, embedding.Columns })).ToMatrix();
     }
 
