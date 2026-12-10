@@ -17,6 +17,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/AiDotNet.csproj" />
+    <ProjectReference Include="../../src/AiDotNet.CodeAnalysis.TreeSitter/AiDotNet.CodeAnalysis.TreeSitter.csproj" />
     <Reference Include="AiDotNet.Generators" HintPath="$(GeneratorAssemblyPath)" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
@@ -26,10 +27,14 @@
     <Compile Include="../../tests/AiDotNet.Tests/GlobalUsings.cs" />
     <Compile Include="../../tests/AiDotNet.Tests/Helpers/LicenseTestSupport.cs" />
     <Compile Include="../../tests/AiDotNet.Tests/Helpers/GeneratedTestTrace.cs" />
+    <Compile Include="../../tests/AiDotNet.Tests/Helpers/GeneratedTestContext.cs" />
     <Compile Include="../../tests/AiDotNet.Tests/ModelFamilyTests/Base/DetectionModelTestBase.cs" />
     <Compile Include="../../tests/AiDotNet.Tests/ModelFamilyTests/Base/TextDetectionTestBase.cs" />
     <Compile Include="../../tests/AiDotNet.Tests/ModelFamilyTests/Base/ModelTestHelpers.cs" />
     <Compile Include="../../tests/AiDotNet.Tests/Generators/GeneratedTextDetectionPositiveFixtureTests.cs" />
+    <Compile Include="../../tests/AiDotNet.Tests/ModelFamilyTests/Base/BatchNormRecalibration.cs" />
+    <Compile Include="../../tests/AiDotNet.Tests/Generators/CachedMetadataReference.cs" />
+    <Compile Include="../../tests/AiDotNet.Tests/ModelFamilyTests/Base/SyntheticTextImages.cs" />
     <None Include="../../tests/AiDotNet.Tests/xunit.runner.json" Link="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Import Project="../Pr2154.ManagedTestClosure.targets" />

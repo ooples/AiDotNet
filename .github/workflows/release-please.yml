@@ -189,18 +189,31 @@ jobs:
         # offline aidn2 tokens + honour the deny-list. Both are public/signed. The repo already commits a
         # LicensePublicKey.json, but injecting from the var lets a key ROTATION ship without a code change; a
         # non-empty var overrides the committed file, and an unset var leaves the committed one in place.
+        # THROUGH env, NOT INLINE. Expanding the expression inside the double-quoted printf argument let the JSON's
+        # own quotes end the shell string, so the file became {keys:[{kty:OKP,...}]} and every license
+        # test that parsed the embedded manifest failed with "Unexpected character ... O".
+        env:
+          LICENSE_PUBLIC_KEY_JSON: ${{ vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON || secrets.AIDOTNET_LICENSE_PUBLIC_KEY_JSON }}
+          LICENSE_REVOCATION_JSON: ${{ vars.AIDOTNET_LICENSE_REVOCATION_JSON || secrets.AIDOTNET_LICENSE_REVOCATION_JSON }}
         run: |
           mkdir -p src/BuildKey
-          if [ -n "${{ vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON || secrets.AIDOTNET_LICENSE_PUBLIC_KEY_JSON }}" ]; then
-            printf '%s' "${{ vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON || secrets.AIDOTNET_LICENSE_PUBLIC_KEY_JSON }}" > src/BuildKey/LicensePublicKey.json
+          if [ -n "$LICENSE_PUBLIC_KEY_JSON" ]; then
+            printf '%s' "$LICENSE_PUBLIC_KEY_JSON" > src/BuildKey/LicensePublicKey.json
             echo "Injected LicensePublicKey.json ($(wc -c < src/BuildKey/LicensePublicKey.json) bytes)"
           else
             echo "AIDOTNET_LICENSE_PUBLIC_KEY_JSON not set — using the committed src/BuildKey/LicensePublicKey.json."
           fi
-          if [ -n "${{ vars.AIDOTNET_LICENSE_REVOCATION_JSON || secrets.AIDOTNET_LICENSE_REVOCATION_JSON }}" ]; then
-            printf '%s' "${{ vars.AIDOTNET_LICENSE_REVOCATION_JSON || secrets.AIDOTNET_LICENSE_REVOCATION_JSON }}" > src/BuildKey/LicenseRevocation.json
+          if [ -n "$LICENSE_REVOCATION_JSON" ]; then
+            printf '%s' "$LICENSE_REVOCATION_JSON" > src/BuildKey/LicenseRevocation.json
             echo "Injected LicenseRevocation.json ($(wc -c < src/BuildKey/LicenseRevocation.json) bytes)"
           fi
+          # Refuse a value that is not JSON rather than embed a manifest no build can parse.
+          for f in src/BuildKey/LicensePublicKey.json src/BuildKey/LicenseRevocation.json; do
+            if [ -f "$f" ] && ! python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=lambda c: sys.exit("not valid JSON: " + c))' "$f"; then
+              echo "::error::$f is not valid JSON"
+              exit 1
+            fi
+          done
 
       - name: Generate integrity hash
         run: |
@@ -321,7 +334,7 @@ jobs:
     # SUCCEEDED, and a cancelled run must stop here: always() would let the NuGet push continue after a
     # cancellation once the build had already succeeded.
     if: "!cancelled() && needs.release-target.result == 'success' && needs.build-release.result == 'success' && needs.release-target.outputs.publish == 'true'"
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -393,8 +406,11 @@ jobs:
             # No --skip-duplicate: a conflict here means another build published this version after
             # the check above (it is not indexed yet), and silently skipping would attach this
             # different rebuild to the release. Fail instead; a re-run then takes the published copy.
+            # --timeout: the core package is over 200 MB, and the default 300 seconds cancelled the 0.237.0 upload
+            # midway, so every package but AiDotNet itself was published.
             if ! dotnet nuget push "$pkg" \
               --api-key "$NUGET_API_KEY" \
+              --timeout 1800 \
               --source https://api.nuget.org/v3/index.json; then
               echo "::error::Pushing $id $version failed. If NuGet reports it already exists, another build published it; re-run once it is indexed."
               exit 1

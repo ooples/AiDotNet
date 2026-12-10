@@ -152,8 +152,16 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = NumOps.FromDouble(n);
         // Row s of [windows, T + 1] is window s: z₀ (the value before it, or 0 at the series start), then z₁ … z_T.
+        // The network is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend;
+        // None leaves the series as it is): a window shows it a level and a short stretch of movement, and the
+        // forecast of a rising series was flat.
+        // Counts are left as they are: taking a trend out of them leaves values the negative binomial has no
+        // probability for.
+        Vector<T> detrended = y;
+        if (_likelihood == DeepARLikelihood.NegativeBinomial) KeepSeriesAsIs();
+        else detrended = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
         var series = Engine.TensorUnfold(
-            Engine.TensorConcatenate(new[] { new Tensor<T>(new[] { 1 }), Tensor<T>.FromVector(y) }, 0), 0, steps + 1, 1);
+            Engine.TensorConcatenate(new[] { new Tensor<T>(new[] { 1 }), Tensor<T>.FromVector(detrended) }, 0), 0, steps + 1, 1);
         Matrix<T> covariateSource = x ?? new Matrix<T>(0, 0);
 
         _ageMean = (n - 1) / 2.0;
@@ -275,8 +283,18 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
     private double[][] Paths(IReadOnlyList<double> series, int endIndex, Func<int, int, double>? historyCovariate,
         Func<int, int, double>? futureCovariate, int horizon)
     {
-        var (history, covariates) = History(series, endIndex, historyCovariate);
-        return _network.Sample(history, covariates, Future(endIndex, horizon, futureCovariate), horizon, _options.NumSamples, InferenceRandom())[0];
+        // The series ends just before `endIndex`: the trend of its times comes out before the network
+        // sees it, and those of the forecast times go back onto every path.
+        var detrended = new double[series.Count];
+        for (int i = 0; i < detrended.Length; i++) detrended[i] = series[i] - TrendOffsetAt(endIndex - detrended.Length + i);
+        var (history, covariates) = History(detrended, endIndex, historyCovariate);
+        double[][] paths = _network.Sample(history, covariates, Future(endIndex, horizon, futureCovariate), horizon, _options.NumSamples, InferenceRandom())[0];
+        foreach (double[] path in paths)
+        {
+            for (int h = 0; h < path.Length; h++) path[h] += TrendOffsetAt(endIndex + h);
+        }
+
+        return paths;
     }
 
     private static double Quantile(double[] sorted, double q)
@@ -327,25 +345,76 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         if (_options.CovariateSize > 0)
             throw new InvalidOperationException(
                 "This DeepAR model was trained with covariates (CovariateSize > 0). Use ForecastWithCovariates(...) or PredictNextWithCovariates(...).");
-        int n = input.Rows;
-        var series = _trainingSeries.Select(v => NumOps.ToDouble(v)).ToArray();
-        var predictions = new Vector<T>(n);
-        if (n == series.Length)
+
+        // Several columns: each row is a history window, and gets the median of the value after it.
+        if (input.Columns != 1) return NextMedians(input);
+
+        // One column: each row asks about a time (ForecastPositions). A time inside training gets the median
+        // one-step prediction from the observations before it, and a time past the end the median of the
+        // sampled paths that many steps ahead.
+        int[] positions = ForecastPositions(input, _trainingSeries.Length);
+        double[] series = ArimaEstimation.ToDoubles(_trainingSeries);
+        int n = series.Length;
+        int beyond = positions.Length == 0 ? 0 : Math.Max(positions.Max() - n + 1, 0);
+        double[][] paths = beyond > 0 ? Paths(series, n, null, null, beyond) : Array.Empty<double[]>();
+        var medians = new double[beyond];
+        for (int h = 0; h < beyond; h++)
         {
-            for (int i = 0; i < n; i++)
-                predictions[i] = i == 0
-                    ? FirstStepMedian()
-                    : NextMedian(new ArraySegment<double>(series, 0, i), i, null, null);
-            return predictions;
+            int step = h;
+            medians[h] = Quantile(paths.Select(p => p[step]).OrderBy(v => v).ToArray(), 0.5);
         }
-        if (input.Columns == 1)
+
+        T[] ahead = beyond > 0
+            ? GuardPredictions(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(medians))).ToArray()
+            : Array.Empty<T>();
+        var inside = new Dictionary<int, T>();
+        var predictions = new T[positions.Length];
+        for (int i = 0; i < positions.Length; i++)
         {
-            var paths = Paths(series, series.Length, null, null, n);
-            for (int h = 0; h < n; h++)
-                predictions[h] = GuardPrediction(NumOps.FromDouble(Quantile(paths.Select(p => p[h]).OrderBy(v => v).ToArray(), 0.5)));
-            return predictions;
+            int position = positions[i];
+            if (position >= n)
+            {
+                predictions[i] = ahead[position - n];
+                continue;
+            }
+
+            if (!inside.ContainsKey(position))
+            {
+                inside[position] = position == 0 ? FirstStepMedian() : NextMedian(new ArraySegment<double>(series, 0, position), position, null, null);
+            }
+
+            predictions[i] = inside[position];
         }
-        return NextMedians(input);
+
+        return new Vector<T>(predictions);
+    }
+
+    /// <summary>
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
+    /// end where the training series ended (or to run past it, when it is longer): the median of the sampled paths at each step.
+    /// </summary>
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        Guard.NotNull(history);
+        if (_trainingSeries.Length == 0) throw new InvalidOperationException("The model must be trained before forecasting.");
+        if (steps <= 0) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        if (_options.CovariateSize > 0)
+            throw new InvalidOperationException("This DeepAR model has covariates; use ForecastWithCovariates(...).");
+
+        // (The base forecast handed PredictSingle lag features, newest first with a step counter, and
+        // PredictSingle read them as a history.)
+        double[] series = ArimaEstimation.ToDoubles(history);
+        double[][] paths = Paths(series, EndOf(series.Length), null, null, steps);
+        var forecast = new double[steps];
+        for (int h = 0; h < steps; h++)
+        {
+            int step = h;
+            forecast[h] = Quantile(paths.Select(p => p[step]).OrderBy(v => v).ToArray(), 0.5);
+        }
+
+        return GuardPredictions(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(forecast)));
     }
 
     // The median next value after each row of `rows` (a history window per row), sampled for all rows at once: the
@@ -364,10 +433,10 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         var randoms = new Random[count];
         for (int r = 0; r < count; r++)
         {
-            history[r, 0] = first > 0 ? NumOps.ToDouble(rows[r, first - 1]) : 0.0;
+            history[r, 0] = first > 0 ? NumOps.ToDouble(rows[r, first - 1]) - TrendOffsetAt(end - width + first - 1) : 0.0;
             for (int t = 0; t < length; t++)
             {
-                history[r, t + 1] = NumOps.ToDouble(rows[r, first + t]);
+                history[r, t + 1] = NumOps.ToDouble(rows[r, first + t]) - TrendOffsetAt(end - width + first + t);
                 if (covariates is not null) FillCovariates(covariates, r, t, end - width + first + t, null);
             }
             if (future is not null) FillCovariates(future, r, 0, end, null);
@@ -375,7 +444,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         }
         var paths = _network.Sample(history, covariates, future, 1, _options.NumSamples, InferenceRandom(), rowRandoms: randoms);
         for (int r = 0; r < count; r++)
-            predictions[r] = GuardPrediction(NumOps.FromDouble(Quantile(paths[r].Select(p => p[0]).OrderBy(v => v).ToArray(), 0.5)));
+            predictions[r] = GuardPrediction(NumOps.FromDouble(Quantile(paths[r].Select(p => p[0]).OrderBy(v => v).ToArray(), 0.5) + TrendOffsetAt(end)));
         return predictions;
     }
 
@@ -385,7 +454,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         var covariates = Covariates > 0 ? new double[1, 1, Covariates] : null;
         if (covariates is not null) FillCovariates(covariates, 0, 0, 0, null);
         var paths = _network.Sample(history, covariates, Future(1, 1, null), 1, _options.NumSamples, InferenceRandom())[0];
-        return GuardPrediction(NumOps.FromDouble(Quantile(paths.Select(p => p[0]).OrderBy(v => v).ToArray(), 0.5)));
+        return GuardPrediction(NumOps.FromDouble(Quantile(paths.Select(p => p[0]).OrderBy(v => v).ToArray(), 0.5) + TrendOffsetAt(0)));
     }
 
     /// <summary>

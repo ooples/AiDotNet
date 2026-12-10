@@ -39,21 +39,6 @@ namespace AiDotNet.Models.Options;
 public class NeuralNetworkARIMAOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>
-    /// Gets or sets a value indicating whether the model should attempt to optimize its parameters during training.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// When enabled, the model may use the configured <see cref="Optimizer"/> (or a default optimizer) to refine
-    /// AR/MA coefficients and neural network parameters beyond their initial estimates.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// Turning this on tells the model to spend extra time trying to find better parameter values. This can
-    /// improve accuracy, but it can also make training take longer.
-    /// </para>
-    /// </remarks>
-    public bool OptimizeParameters { get; set; } = false;
-
-    /// <summary>
     /// Gets or sets the AutoRegressive (AR) order, which determines how many previous time steps
     /// are used as inputs to predict the current value.
     /// </summary>
@@ -279,43 +264,18 @@ public class NeuralNetworkARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     public INeuralNetwork<T>? NeuralNetwork { get; set; }
 
     /// <summary>
-    /// Gets or sets the optimizer to use for training the neural network component.
+    /// Gets or sets the number of passes the neural network makes over the linear part's residuals.
     /// </summary>
-    /// <value>The optimizer instance, defaulting to null (in which case a default optimizer will be used).</value>
+    /// <value>The number of training passes. The default is 200.</value>
     /// <remarks>
     /// <para>
-    /// This property allows specification of the optimization algorithm to be used when training the
-    /// neural network portion of the model. The optimizer controls how the network's weights are updated
-    /// based on the calculated gradients during backpropagation. Different optimizers have various
-    /// properties regarding convergence speed, likelihood of finding global optima, and behavior in the
-    /// presence of noisy gradients. If left null, a default optimizer (typically a variant of stochastic
-    /// gradient descent with momentum) will be used.
+    /// The network is trained on the earlier four fifths of the residuals for this many passes, kept only when
+    /// it predicts the remaining fifth better than no correction does, and then trained for the same number of
+    /// passes on all of them. Zero leaves the model as its linear ARIMA part alone.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting determines the method used to train
-    /// the neural network part of your model.
-    /// 
-    /// Think of training a neural network like descending a mountain to find the lowest point:
-    /// - The optimizer is the strategy you use to navigate downhill
-    /// - Different strategies have different tradeoffs in speed, accuracy, and reliability
-    /// 
-    /// The default value of null means:
-    /// - The system will choose a standard optimizer for you
-    /// - This is usually Adam or SGD with momentum, which work well for many problems
-    /// 
-    /// You might want to provide your own optimizer if:
-    /// - Your model is getting stuck in training
-    /// - You need faster convergence
-    /// - You're dealing with a particularly challenging dataset
-    /// 
-    /// Common optimizer options include:
-    /// - Adam: Good all-around performer that adapts learning rates
-    /// - SGD with momentum: Simple but effective, especially with proper tuning
-    /// - RMSProp: Good for non-stationary objectives
-    /// - Nesterov Accelerated Gradient: Helps avoid overshooting minima
-    /// 
-    /// If you're new to time series forecasting, start with the default (null) optimizer
-    /// and only change it if you encounter specific training issues.
+    /// <para><b>For Beginners:</b> More passes let the network fit the leftover patterns more closely and take
+    /// longer. The check against held-back data keeps a network that has only memorised noise from being used.
     /// </para>
     /// </remarks>
-    public IOptimizer<T, Matrix<T>, Vector<T>>? Optimizer { get; set; }
+    public int TrainingEpochs { get; set; } = 200;
 }

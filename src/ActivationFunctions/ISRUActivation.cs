@@ -37,6 +37,9 @@ public class ISRUActivation<T> : ActivationFunctionBase<T>
     /// </summary>
     private readonly T _alpha;
 
+    /// <summary>The coefficient of the squared input.</summary>
+    internal T Alpha => _alpha;
+
     /// <summary>
     /// Initializes a new instance of the ISRU activation function with the specified alpha parameter.
     /// </summary>

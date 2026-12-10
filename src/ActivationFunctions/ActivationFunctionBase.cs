@@ -230,6 +230,42 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     private protected bool UseScalarJacobian(int n) => n <= ScalarJacobianMaxLength || Engine.SupportsGpu;
 
     /// <summary>
+    /// The magnitude the <c>x</c> factor of a sigmoid-gated derivative is clamped to. Beyond it, <c>x σ(x) (1 - σ(x))</c>
+    /// underflows to zero in both float and double (e^-750 is below the smallest double), so clamping changes no
+    /// finite result. It keeps the factor finite at ±∞, where the textbook form multiplies ∞ by a zero gate and
+    /// returns NaN (or ∞ when the engine's fast exp leaves the gate a subnormal instead of zero).
+    /// </summary>
+    private const double SigmoidGateClamp = 750.0;
+
+    /// <summary>
+    /// d/dx [x σ(x)] = σ(x) + x σ(x) (1 - σ(x)), the derivative shared by Swish (β = 1) and SiLU, evaluated with
+    /// its limits at the infinities: 0 at -∞ and 1 at +∞. NaN stays NaN through the σ(x) term.
+    /// </summary>
+    private protected T SigmoidGatedDerivative(T x)
+    {
+        T limit = NumOps.FromDouble(SigmoidGateClamp);
+        T clamped = NumOps.GreaterThan(x, limit) ? limit
+            : NumOps.LessThan(x, NumOps.Negate(limit)) ? NumOps.Negate(limit) : x;
+        T gate = MathHelper.Sigmoid(clamped);
+        T slope = NumOps.Multiply(clamped, NumOps.Multiply(gate, NumOps.Subtract(NumOps.One, gate)));
+        return NumOps.Add(MathHelper.Sigmoid(x), slope);
+    }
+
+    /// <summary>
+    /// The engine form of <see cref="SigmoidGatedDerivative(T)"/>, elementwise over <paramref name="x"/>.
+    /// </summary>
+    private protected Tensor<T> SigmoidGatedDerivative(Tensor<T> x)
+    {
+        var engine = Engine;
+        T limit = NumOps.FromDouble(SigmoidGateClamp);
+        var clamped = engine.TensorClamp(x, NumOps.Negate(limit), limit);
+        var gate = engine.Sigmoid(clamped);
+        var oneMinusGate = engine.TensorAddScalar(engine.TensorNegate(gate), NumOps.One);
+        var slope = engine.TensorMultiply(clamped, engine.TensorMultiply(gate, oneMinusGate));
+        return engine.TensorAdd(engine.Sigmoid(x), slope);
+    }
+
+    /// <summary>
     /// <c>factor * (diag(p) - p p^T)</c> in scalar arithmetic: the softmax Jacobian for factor 1, the softmin
     /// Jacobian for factor -1, a tempered softmax for factor 1/temperature.
     /// </summary>

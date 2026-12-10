@@ -273,14 +273,24 @@ public class Pr2010ReviewFollowUpTests
         model.Train(x, y);
 
         byte[] current = model.Serialize();
+
+        // The payload ends with two append-only trailers: the recursive state, then the autocorrelation-correction
+        // state added after it. The legacy payload this test is about predates both.
+        int correctionBytes = model.SerializedCorrectionStateLength;
         int appendedBytes = sizeof(int) + options.LagOrder * sizeof(double) + sizeof(int);
-        byte[] legacy = current.Take(current.Length - appendedBytes).ToArray();
+        byte[] legacy = current.Take(current.Length - correctionBytes - appendedBytes).ToArray();
         var restored = new TimeSeriesRegression<double>();
 
         restored.Deserialize(legacy);
         Vector<double> prediction = restored.Predict(Column(new[] { 12.0 }));
 
         Assert.True(!double.IsNaN(prediction[0]) && !double.IsInfinity(prediction[0]));
+
+        // A payload with the recursive state but written before the correction state also loads.
+        var beforeCorrection = new TimeSeriesRegression<double>();
+        beforeCorrection.Deserialize(current.Take(current.Length - correctionBytes).ToArray());
+        Vector<double> earlier = beforeCorrection.Predict(Column(new[] { 12.0 }));
+        Assert.True(!double.IsNaN(earlier[0]) && !double.IsInfinity(earlier[0]));
     }
 
     [Fact(Timeout = 120000)]

@@ -222,6 +222,10 @@ public class QuantizationConfiguration
     private double _qatTrustClipFactor = 1.0;
     private int _qatTopKLogitCount = 100;
     private int _pvTuningScaleStepInterval = 1;
+    private int _sensitivityMinBitWidth = 2;
+    private int _sensitivityMaxBitWidth = 8;
+    private int _steRequantizeInterval = 10;
+    private double _steTrustRegionRadius = 0.1;
 
     /// <summary>
     /// Gets or sets the QuEST trust-region clip multiplier (default: 1.0). Must be positive and finite.
@@ -294,6 +298,104 @@ public class QuantizationConfiguration
                 throw new ArgumentOutOfRangeException(nameof(value), value, "PVTuningScaleStepInterval must be at least 1.");
             }
             _pvTuningScaleStepInterval = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether to profile per-layer quantization sensitivity before quantizing and allocate
+    /// budget-preserving non-uniform per-layer bit widths into <see cref="CustomLayerParams"/> (default: false).
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Not every layer in a neural network is equally sensitive to low-bit quantization.
+    /// Enabling this option measures each layer's swap-in quantization sensitivity and assigns higher bit widths
+    /// to sensitive outlier or bookend layers while compressing tolerant middle layers so the average bit width
+    /// still meets <see cref="EffectiveBitWidth"/>.</para>
+    /// </remarks>
+    public bool EnableLayerSensitivityProfiling { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the minimum bit width allowed during sensitivity-guided non-uniform per-layer bit allocation
+    /// (default: 2). Must be between 2 and 16 inclusive.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is outside [2, 16].</exception>
+    public int SensitivityMinBitWidth
+    {
+        get => _sensitivityMinBitWidth;
+        set
+        {
+            if (value < 2 || value > 16)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "SensitivityMinBitWidth must be between 2 and 16.");
+            }
+            _sensitivityMinBitWidth = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the maximum bit width allowed during sensitivity-guided non-uniform per-layer bit allocation
+    /// (default: 8). Must be between 2 and 16 inclusive: past 16 bits integer codes buy nothing over the stored value,
+    /// and the quantizers leave such a layer in full precision.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is outside [2, 16].</exception>
+    public int SensitivityMaxBitWidth
+    {
+        get => _sensitivityMaxBitWidth;
+        set
+        {
+            if (value < 2 || value > 16)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "SensitivityMaxBitWidth must be between 2 and 16.");
+            }
+            _sensitivityMaxBitWidth = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether to enable 2-stage scale-invariant multiplicative QAT followed by zero-state
+    /// trust-region Straight-Through Estimator (STE) discrete-code co-adaptation (default: false).
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> In Stage 1, quantized integer codes stay frozen while per-channel/per-block scales
+    /// are parameterized multiplicatively as <c>scale = initScale * exp(logMult)</c>, starting at exact identity
+    /// (<c>logMult = 0</c>) so learning rates stay invariant to each layer's scale magnitude. In Stage 2, latent
+    /// weights co-adapt discrete codes with trust-region-bounded STE updates and periodic re-quantization every
+    /// <see cref="SteRequantizeInterval"/> steps without allocating extra per-weight optimizer moment buffers.</para>
+    /// </remarks>
+    public bool EnableTwoStageScaleInvariantSte { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the number of training steps between discrete code re-quantizations during Stage 2
+    /// trust-region STE (default: 10). Must be at least 1.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is less than 1.</exception>
+    public int SteRequantizeInterval
+    {
+        get => _steRequantizeInterval;
+        set
+        {
+            if (value < 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "SteRequantizeInterval must be at least 1.");
+            }
+            _steRequantizeInterval = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the relative trust-region radius (in units of the local quantization step) bounding latent
+    /// weight updates per step during Stage 2 zero-state trust-region STE (default: 0.1). Must be positive and finite.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not positive and finite.</exception>
+    public double SteTrustRegionRadius
+    {
+        get => _steTrustRegionRadius;
+        set
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value) || value <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "SteTrustRegionRadius must be positive and finite.");
+            }
+            _steTrustRegionRadius = value;
         }
     }
 
@@ -405,6 +507,16 @@ public class QuantizationConfiguration
     /// Gets or sets custom quantization parameters per layer (by layer name).
     /// </summary>
     public Dictionary<string, LayerQuantizationParams> CustomLayerParams { get; set; } = new();
+
+    /// <summary>
+    /// Bit widths assigned by sensitivity profiling, by layer index (<see cref="AiDotNet.Interfaces.LayerInfo{T}.Index"/>).
+    /// Kept apart from <see cref="CustomLayerParams"/>: layers of one type share a name, so only the index tells them
+    /// apart, and the caller's name-based overrides keep priority over the allocation.
+    /// </summary>
+    internal Dictionary<int, int> AllocatedLayerBitWidths { get; } = new();
+
+    /// <summary>Whether any layer has a width of its own, by name or by sensitivity allocation.</summary>
+    internal bool HasPerLayerBitWidths => CustomLayerParams.Count > 0 || AllocatedLayerBitWidths.Count > 0;
 
     /// <summary>
     /// Gets or sets per-category bit-width overrides for mixed-precision quantization.
@@ -667,6 +779,12 @@ public class QuantizationConfiguration
         if (SkipLayers.Contains(layerInfo.Name))
         {
             return GetFullPrecisionBitWidth();
+        }
+
+        // Then the width sensitivity profiling allocated to this layer.
+        if (AllocatedLayerBitWidths.TryGetValue(layerInfo.Index, out int allocated))
+        {
+            return allocated;
         }
 
         // Category-based override

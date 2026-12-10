@@ -47,6 +47,9 @@ public class SQRBFActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
     /// </remarks>
     private readonly T _beta;
 
+    /// <summary>The width coefficient.</summary>
+    internal T Beta => _beta;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="SQRBFActivation{T}"/> class with the specified beta parameter.
     /// </summary>

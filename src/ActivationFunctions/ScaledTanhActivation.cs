@@ -37,6 +37,9 @@ public class ScaledTanhActivation<T> : ActivationFunctionBase<T>
     /// The steepness parameter that controls how quickly the function transitions between -1 and 1.
     /// </summary>
     private readonly T _beta;
+
+    /// <summary>The steepness.</summary>
+    internal T Beta => _beta;
     private readonly double _saturationThreshold;
 
     // Precomputed constants for the tensor hot path to avoid repeated NumOps.FromDouble

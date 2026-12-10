@@ -1,6 +1,7 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Parameters;
 
 namespace AiDotNet.Classification.Linear;
 
@@ -18,9 +19,12 @@ namespace AiDotNet.Classification.Linear;
 /// Ridge Classifier treats classification as a regression problem:
 ///
 /// How it works:
-/// 1. Convert class labels to numbers (-1 and +1 for binary)
+/// 1. Convert class labels to numbers (-1 and +1 for two classes; with more, one -1/+1 column per class)
 /// 2. Fit a ridge regression to these numbers
-/// 3. For prediction, output whichever class the regression is closest to
+/// 3. For prediction, output whichever class the regression scores highest
+///
+/// Any number of classes works: with more than two, each class gets its own set of weights ("one versus
+/// all"), all solved together, which is what scikit-learn's RidgeClassifier does.
 ///
 /// Why use Ridge Classifier:
 /// - Very fast training (closed-form solution)
@@ -62,7 +66,7 @@ namespace AiDotNet.Classification.Linear;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Ridge Regression: Biased Estimation for Nonorthogonal Problems", "https://doi.org/10.1080/00401706.1970.10488634")]
-public class RidgeClassifier<T> : LinearClassifierBase<T>
+public partial class RidgeClassifier<T> : LinearClassifierBase<T>
 {
     /// <summary>
     /// Initializes a new instance of the RidgeClassifier class.
@@ -90,12 +94,18 @@ public class RidgeClassifier<T> : LinearClassifierBase<T>
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(y);
 
-        // Validate binary classification
-        if (NumClasses != 2)
+        if (NumClasses < 2)
         {
-            throw new NotSupportedException(
-                "RidgeClassifier currently supports binary classification. " +
-                "Use OneVsRestClassifier for multi-class problems.");
+            throw new ArgumentException(
+                $"RidgeClassifier needs at least two classes to separate; the labels hold {NumClasses}.", nameof(y));
+        }
+
+        _classWeights = null;
+        _classIntercepts = null;
+        if (NumClasses > 2)
+        {
+            TrainOneVsAll(x, y);
+            return;
         }
 
         // Convert labels to +1/-1 for binary classification
@@ -146,6 +156,48 @@ public class RidgeClassifier<T> : LinearClassifierBase<T>
         {
             Intercept = NumOps.Zero;
         }
+    }
+
+    /// <summary>
+    /// Fits more than two classes as scikit-learn's RidgeClassifier does: each class becomes a +1/-1 target and all
+    /// of them are solved against the same regularized system, W = (X'X + alpha I)^-1 X'Y, factored once.
+    /// </summary>
+    private void TrainOneVsAll(Matrix<T> x, Vector<T> y)
+    {
+        var engine = Engine;
+        int classes = NumClasses;
+
+        // +1 where a row belongs to the class, -1 elsewhere: [rows, classes].
+        var targets = engine.TensorSubtractScalar(engine.TensorMultiplyScalar(ClassMembership(y), NumOps.FromDouble(2)), NumOps.One);
+
+        var xTensor = Tensor<T>.FromMatrix(x);
+        Tensor<T>? xMean = null;
+        Tensor<T>? yMean = null;
+        if (Options.FitIntercept)
+        {
+            xMean = engine.ReduceMean(xTensor, new[] { 0 }, true);
+            yMean = engine.ReduceMean(targets, new[] { 0 }, true);
+            xTensor = engine.TensorSubtract(xTensor, xMean);
+            targets = engine.TensorSubtract(targets, yMean);
+        }
+
+        var xTranspose = xTensor.Transpose([1, 0]);
+        var gram = engine.TensorAdd(engine.TensorMatMul(xTranspose, xTensor),
+            engine.TensorMultiplyScalar(engine.TensorEye<T>(NumFeatures), NumOps.FromDouble(Options.Alpha))).ToMatrix();
+
+        // [features, classes] = (X'X + alpha I)^-1 X'Y
+        var solution = engine.TensorMatMul(Tensor<T>.FromMatrix(InvertMatrix(gram)), engine.TensorMatMul(xTranspose, targets));
+        var weights = solution.Transpose([1, 0]);
+        _classWeights = weights.ToMatrix();
+
+        // intercept_c = mean(y_c) - w_c . mean(x)
+        _classIntercepts = xMean is not null && yMean is not null
+            ? engine.TensorSubtract(yMean.Reshape(classes), engine.TensorMatMul(weights, xMean.Reshape(NumFeatures, 1)).Reshape(classes)).ToVector()
+            : new Vector<T>(classes);
+
+        // The single weight vector belongs to the binary fit.
+        Weights = null;
+        Intercept = NumOps.Zero;
     }
 
     /// <summary>

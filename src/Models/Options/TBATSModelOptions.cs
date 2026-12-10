@@ -78,7 +78,7 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// you might set this to 0 to apply a log transformation.
     /// </para>
     /// </remarks>
-    public int BoxCoxLambda { get; set; } = 1;
+    public double BoxCoxLambda { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the order of the ARMA (AutoRegressive Moving Average) component.
@@ -160,7 +160,7 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// you might set this to 0.9 to gradually flatten the growth curve.
     /// </para>
     /// </remarks>
-    public int TrendDampingFactor { get; set; } = 1;
+    public double TrendDampingFactor { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the seasonal periods to model.
@@ -285,46 +285,4 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
-
-    /// <summary>
-    /// Gets or sets the type of matrix decomposition used in the optimization algorithm.
-    /// </summary>
-    /// <value>A value from the MatrixDecompositionType enumeration, defaulting to MatrixDecompositionType.Cholesky.</value>
-    /// <remarks>
-    /// <para>
-    /// This property specifies the type of matrix decomposition used in the optimization algorithm for estimating 
-    /// the TBATS model parameters. Matrix decomposition is used to solve linear systems that arise during the 
-    /// optimization process. Different decomposition methods have different numerical properties and computational 
-    /// requirements. Cholesky decomposition (the default) is efficient and numerically stable for positive definite 
-    /// matrices, which are common in many statistical models. Other options might include QR decomposition, which is 
-    /// more stable for ill-conditioned matrices, or SVD (Singular Value Decomposition), which is the most stable but 
-    /// also the most computationally expensive. The optimal choice depends on the numerical properties of the specific 
-    /// problem and the desired trade-off between numerical stability and computational efficiency.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting determines the mathematical method used to solve equations during model fitting.
-    /// 
-    /// The matrix decomposition type:
-    /// - Affects how certain mathematical operations are performed during optimization
-    /// - Different methods have different trade-offs between speed and numerical stability
-    /// - Most users don't need to change this setting
-    /// 
-    /// The default value of Cholesky means:
-    /// - The algorithm uses Cholesky decomposition for matrix operations
-    /// - This method is efficient and works well for most time series problems
-    /// 
-    /// Common alternatives include:
-    /// - QR: More stable for difficult numerical problems, but slower
-    /// - SVD: Most numerically stable, but significantly slower
-    /// - LU: Another alternative with different numerical properties
-    /// 
-    /// When to adjust this value:
-    /// - Change to QR or SVD if you encounter numerical stability issues
-    /// - Keep the default for most applications
-    /// - This is an advanced setting that rarely needs adjustment
-    /// 
-    /// For example, if your model fitting process fails with numerical errors,
-    /// you might try changing this to MatrixDecompositionType.SVD for better stability.
-    /// </para>
-    /// </remarks>
-    public MatrixDecompositionType DecompositionType { get; set; } = MatrixDecompositionType.Cholesky;
 }

@@ -30,8 +30,11 @@ namespace AiDotNet.Classification;
 /// functionality.
 /// </para>
 /// </remarks>
-public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>, IDirectFitModel
 {
+    /// <inheritdoc/>
+    public virtual bool FitsInTrain => true;
+
     /// <summary>Enumerates canonical persistent state without flattening tensor-backed components.</summary>
     public virtual IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>> GetParameterStateChunks()
         => AiDotNet.Models.Parameters.ParameterChunkRestore<T>.Read(this, typeof(ClassifierBase<T>), Registry, GetParameters);
@@ -1479,7 +1482,7 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableM
     public virtual byte[] Serialize()
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, SerializeInternalUnchecked());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
     }
 
     /// <summary>
@@ -1525,8 +1528,8 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableM
     {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
-        modelData = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, modelData);
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         DeserializeInternalUnchecked(modelData);
     }
 

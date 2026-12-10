@@ -502,6 +502,10 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
         if (double.IsNaN(MultiTokenLossWeight) || double.IsInfinity(MultiTokenLossWeight) || MultiTokenLossWeight < 0)
             throw new ArgumentOutOfRangeException(nameof(MultiTokenLossWeight), MultiTokenLossWeight, "MultiTokenLossWeight must be finite and non-negative.");
         ValidateTeacherSources();
+        if (OnPolicyRolloutInterval < 1)
+            throw new ArgumentOutOfRangeException(nameof(OnPolicyRolloutInterval), OnPolicyRolloutInterval, "OnPolicyRolloutInterval must be at least 1.");
+        if (OnPolicyRolloutTokens < 1)
+            throw new ArgumentOutOfRangeException(nameof(OnPolicyRolloutTokens), OnPolicyRolloutTokens, "OnPolicyRolloutTokens must be at least 1.");
 
         // Validate validation data consistency
         if (ValidationInputs != null || ValidationLabels != null)
@@ -529,4 +533,52 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
         if (ValidateAfterEpoch && ValidationInputs == null)
             throw new ArgumentException("Validation data must be provided when ValidateAfterEpoch is true");
     }
+
+    /// <summary>
+    /// Gets or sets whether some distillation batches train on sequences the student generated itself (on-policy
+    /// distillation) instead of the dataset's.
+    /// </summary>
+    /// <value><c>false</c> by default.</value>
+    /// <remarks>
+    /// <para>
+    /// When on, every <see cref="OnPolicyRolloutInterval"/>-th distillation batch is replaced by a rollout: the student
+    /// continues each sequence in the batch with <see cref="OnPolicyRolloutTokens"/> tokens sampled from its own
+    /// next-token distribution, the teacher scores that sequence, and the step distills on it. The rolled-out batch has
+    /// no ground-truth labels, so it trains on the teacher term alone. Both the in-memory and the streaming
+    /// distillation loops apply it, and with a streaming seed (<c>StreamingTrainingOptions.Seed</c>) the sampled tokens
+    /// are reproducible, including across a resume from a checkpoint.
+    /// </para>
+    /// <para>
+    /// It needs a token-sequence student: batches of token ids shaped <c>[batch, length]</c> and next-token logits
+    /// <c>[batch, length, vocabulary]</c> out. Any other shape stops training with a <see cref="NotSupportedException"/>
+    /// at the first rollout.
+    /// </para>
+    /// <para><b>For Beginners:</b> A student trained only on the dataset's text never sees its own mistakes, so at
+    /// generation time one wrong word can lead it somewhere it has never been. Turning this on lets the student write a
+    /// few words of its own now and then, and the teacher shows it how to continue from there.</para>
+    /// </remarks>
+    public bool EnableOnPolicyRollouts { get; set; }
+
+    /// <summary>
+    /// Gets or sets how often a distillation batch is a rollout when <see cref="EnableOnPolicyRollouts"/> is on.
+    /// </summary>
+    /// <value>Every <c>4</c>th batch by default; at least <c>1</c> (every batch).</value>
+    /// <remarks>
+    /// <para>Counted in distillation batches (each loader batch is split into <see cref="BatchSize"/>-row batches, and with
+    /// gradient accumulation several of them make one optimizer step).</para>
+    /// <para><b>For Beginners:</b> 4 means one batch in four uses the student's own text and three use the dataset.</para>
+    /// </remarks>
+    public int OnPolicyRolloutInterval { get; set; } = 4;
+
+    /// <summary>
+    /// Gets or sets how many tokens the student generates for each sequence of a rollout batch.
+    /// </summary>
+    /// <value><c>16</c> by default; at least <c>1</c>.</value>
+    /// <remarks>
+    /// <para>Each generated token is appended and the oldest one dropped, so the batch keeps its length; a value at or
+    /// above the sequence length replaces the whole sequence with generated tokens. Each token costs one student forward
+    /// over the batch.</para>
+    /// <para><b>For Beginners:</b> How many words the student writes on its own before the teacher grades them.</para>
+    /// </remarks>
+    public int OnPolicyRolloutTokens { get; set; } = 16;
 }

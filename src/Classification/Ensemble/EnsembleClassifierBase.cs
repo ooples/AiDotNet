@@ -41,7 +41,7 @@ public abstract partial class EnsembleClassifierBase<T> : ProbabilisticClassifie
     /// <summary>
     /// The number of estimators in the ensemble.
     /// </summary>
-    public int NEstimators => Estimators.Count;
+    public virtual int NEstimators => Estimators.Count;
 
     /// <summary>
     /// Gets or sets the feature importances aggregated across all estimators.

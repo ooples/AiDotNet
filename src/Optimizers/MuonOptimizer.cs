@@ -220,6 +220,8 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
         bool gpuResident = typeof(T) == typeof(float)
             && AiDotNetEngine.Current is DirectGpuTensorEngine;
+        var gpuEngine = gpuResident ? AiDotNetEngine.Current as DirectGpuTensorEngine : null;
+        var gpuBackend = gpuEngine?.GetBackend();
 
         double lr = GetCurrentLearningRate();
         double wd = _options.WeightDecay;
@@ -229,6 +231,8 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         // are looked up or read out one at a time, which the whole-matrix orthogonalization does not suit.
         var adamOnly = GetEmbeddingAndOutputHeadParameters();
 
+        using var gpuOp = gpuEngine?.EnterGpuOp();
+
         foreach (var param in context.Parameters)
         {
             if (param.Length == 0)
@@ -237,17 +241,38 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
             if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, param, Engine, out var grad))
                 continue;
 
-            var g = grad._shape.SequenceEqual(param._shape) ? grad : Engine.Reshape(grad, param._shape);
-
             if ((adamOnly is null || !adamOnly.Contains(param)) && ShouldOrthogonalizeShape(param.Shape))
             {
                 var mom = _tapeMuonMomentum.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
+                using var scope = TensorScope.Begin();
+                var g = grad._shape.SequenceEqual(param._shape) ? grad : Engine.Reshape(grad, param._shape);
                 ApplyMuonMatrixUpdateInPlace(param, g, mom, lr, wd, hasWd);
             }
             else
             {
                 var m1 = _tapeAdamFirstMoment.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
                 var m2 = _tapeAdamSecondMoment.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
+                if (gpuEngine is not null
+                    && gpuBackend is not null
+                    && param is Tensor<float> pf
+                    && grad is Tensor<float> gfRaw
+                    && m1 is Tensor<float> mf
+                    && m2 is Tensor<float> vf)
+                {
+                    var gf = grad._shape.SequenceEqual(param._shape)
+                        ? gfRaw
+                        : (Tensor<float>)(object)Engine.Reshape(grad, param._shape);
+                    if (TryExecuteGpuAdamOrAdamWStep(
+                        gpuEngine, gpuBackend, param, pf, gf, mf, vf,
+                        (float)lr, (float)_options.AuxiliaryBeta1, (float)_options.AuxiliaryBeta2,
+                        (float)_options.Epsilon, (float)wd, _tapeStep, decoupledWeightDecay: true))
+                    {
+                        continue;
+                    }
+                }
+
+                using var scope = TensorScope.Begin();
+                var g = grad._shape.SequenceEqual(param._shape) ? grad : Engine.Reshape(grad, param._shape);
                 ApplyAuxiliaryAdamWUpdateInPlace(param, g, m1, m2, _tapeStep, lr, wd, hasWd);
             }
         }
@@ -309,9 +334,10 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         int m = g.Shape[0];
         int n = g.Shape[1];
 
-        T sumSq = engine.TensorSum(engine.TensorMultiply(g, g));
-        double norm = Math.Sqrt(Math.Max(0.0, numOps.ToDouble(sumSq)));
-        var x = engine.TensorMultiplyScalar(g, numOps.FromDouble(1.0 / (norm + epsilon)));
+        // Compute Frobenius norm on-device without a host TensorSum synchronization per matrix.
+        var sumSq = ComputeOnDeviceSumOfSquares(engine, g);
+        var denom = engine.TensorAddScalar(engine.TensorSqrt(sumSq), numOps.FromDouble(epsilon));
+        var x = engine.TensorDivide(g, denom);
 
         bool transposed = m > n;
         if (transposed)

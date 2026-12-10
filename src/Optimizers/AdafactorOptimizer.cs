@@ -116,6 +116,10 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         return (rows, columns);
     }
 
+    private static readonly int[] s_rowSumAxis = [1];
+    private static readonly int[] s_colSumAxis = [0];
+    private static readonly int[] s_scalar2DShape = [1, 1];
+
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
@@ -130,14 +134,42 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         bool keepMomentum = !double.IsNaN(_options.Beta1);
         double beta1 = keepMomentum ? _options.Beta1 : 0.0;
 
+        bool gpuResident = typeof(T) == typeof(float)
+            && AiDotNetEngine.Current is DirectGpuTensorEngine;
+        var gpuEngine = gpuResident ? AiDotNetEngine.Current as DirectGpuTensorEngine : null;
+        using var gpuOp = gpuEngine?.EnterGpuOp();
+
         foreach (var param in context.Parameters)
         {
+            if (param.Length == 0)
+                continue;
+
             if (SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(
                     context, param, Engine, out var gradient))
             {
+                bool factored = _options.Factored && IsFactorable(param._shape);
+                Tensor<T>? rowState = null;
+                Tensor<T>? columnState = null;
+                Tensor<T>? fullState = null;
+                if (factored)
+                {
+                    (int rows, int columns) = AsMatrix(param._shape);
+                    rowState = _rows.GetOrAdd(param, _ => CreateOptimizerStateTensor([rows], gpuResident));
+                    columnState = _columns.GetOrAdd(param, _ => CreateOptimizerStateTensor([columns], gpuResident));
+                }
+                else
+                {
+                    fullState = _full.GetOrAdd(param, _ => CreateOptimizerStateTensor(param._shape, gpuResident));
+                }
+
+                Tensor<T>? momentState = keepMomentum
+                    ? _momentum.GetOrAdd(param, _ => CreateOptimizerStateTensor(param._shape, gpuResident))
+                    : null;
+
+                using var scope = TensorScope.Begin();
                 StepParameter(
                     param, gradient, beta2, epsilon, clip, decay, applyWeightDecay,
-                    keepMomentum, beta1);
+                    keepMomentum, beta1, factored, rowState, columnState, fullState, momentState);
             }
         }
     }
@@ -151,7 +183,12 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         double decay,
         bool applyWeightDecay,
         bool keepMomentum,
-        double beta1)
+        double beta1,
+        bool factored,
+        Tensor<T>? rowState,
+        Tensor<T>? columnState,
+        Tensor<T>? fullState,
+        Tensor<T>? momentState)
     {
         int length = parameter.Length;
         if (length == 0) return;
@@ -165,26 +202,48 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         var g = gradient._shape.SequenceEqual(parameter._shape) ? gradient : engine.Reshape(gradient, parameter._shape);
 
         // The reconstructed second moment for each element, however it was estimated.
-        var estimate = _options.Factored && IsFactorable(parameter._shape)
-            ? UpdateFactoredSecondMoment(parameter, g, beta2, epsilon)
-            : UpdateFullSecondMoment(parameter, g, beta2, epsilon);
+        var estimate = factored && rowState is not null && columnState is not null
+            ? UpdateFactoredSecondMoment(parameter, g, rowState, columnState, beta2, epsilon)
+            : UpdateFullSecondMoment(g, fullState ?? CreateOptimizerStateTensor(parameter._shape, onDevice: false), beta2, epsilon);
 
         // U = G / sqrt(V), then scaled down if its RMS exceeds the threshold. Clipping the
         // UPDATE rather than the gradient is what keeps this stable without a warmup.
         var update = engine.TensorDivide(
             g, engine.TensorSqrt(engine.TensorMax(estimate, NumOps.FromDouble(epsilon))));
-        double updateRms = Math.Sqrt(SparseEmbeddingOptimizerHelpers.SumOfSquares(update) / length);
-        double scale = updateRms > clip && clip > 0 ? clip / updateRms : 1.0;
+        if (clip > 0.0)
+        {
+            // Scale by min(1, clip / rms(update)) = 1 / max(1, rms(update) / clip) on-device.
+            var updateRms = OverflowSafeRms(engine, update, length);
+            var clipDivisor = engine.TensorMax(engine.TensorDivideScalar(updateRms, NumOps.FromDouble(clip)), NumOps.One);
+            update = engine.TensorDivide(update, clipDivisor);
+        }
+
         // The first moment averages the clipped update already multiplied by this step's size, as the reference
         // implementations do (transformers' Adafactor: clip, multiply by lr, then average).
-        double alpha = StepSize(_step, Rms(parameter));
-        update = engine.TensorMultiplyScalar(update, NumOps.FromDouble(scale * alpha));
+        double rate = _options.UseRelativeStepSize
+            ? Math.Min(1e-2, 1.0 / Math.Sqrt(_step))
+            : _options.InitialLearningRate > 0 ? _options.InitialLearningRate : NumOps.ToDouble(CurrentLearningRate);
+        bool scaleByParameters = _options.MultiplyByParameterScale is bool explicitScale
+            ? explicitScale
+            : _options.UseRelativeStepSize;
 
-        if (keepMomentum)
+        Tensor<T>? alphaTensor = null;
+        if (scaleByParameters)
         {
-            var moment = _momentum.GetOrAdd(parameter, _ => new Tensor<T>(parameter._shape));
-            var m = engine.TensorAddScaled(moment, update, NumOps.FromDouble(beta1), NumOps.FromDouble(1 - beta1));
-            engine.TensorCopy(m, moment);
+            var paramRms = OverflowSafeRms(engine, parameter, length);
+            var paramScale = engine.TensorMax(paramRms, NumOps.FromDouble(_options.ParameterScaleFloor));
+            alphaTensor = engine.TensorMultiplyScalar(paramScale, NumOps.FromDouble(rate));
+            update = engine.TensorMultiply(update, alphaTensor);
+        }
+        else
+        {
+            update = engine.TensorMultiplyScalar(update, NumOps.FromDouble(rate));
+        }
+
+        if (keepMomentum && momentState is not null)
+        {
+            var m = engine.TensorAddScaled(momentState, update, NumOps.FromDouble(beta1), NumOps.FromDouble(1 - beta1));
+            engine.TensorCopy(m, momentState);
             update = m;
         }
 
@@ -193,7 +252,12 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         // Decoupled: applied to the weight, not folded into the gradient, so it does not
         // enter the second-moment estimate.
         if (applyWeightDecay)
-            next = engine.TensorSubtract(next, engine.TensorMultiplyScalar(parameter, NumOps.FromDouble(alpha * decay)));
+        {
+            var decayTerm = alphaTensor is not null
+                ? engine.TensorMultiply(parameter, engine.TensorMultiplyScalar(alphaTensor, NumOps.FromDouble(decay)))
+                : engine.TensorMultiplyScalar(parameter, NumOps.FromDouble(rate * decay));
+            next = engine.TensorSubtract(next, decayTerm);
+        }
 
         engine.TensorCopy(next, parameter);
     }
@@ -201,42 +265,42 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
     private Tensor<T> UpdateFactoredSecondMoment(
         Tensor<T> parameter,
         Tensor<T> gradient,
+        Tensor<T> rowState,
+        Tensor<T> columnState,
         double beta2,
         double epsilon)
     {
         var engine = Engine;
         (int rows, int columns) = AsMatrix(parameter._shape);
-        var rowState = _rows.GetOrAdd(parameter, _ => new Tensor<T>(new[] { rows }));
-        var columnState = _columns.GetOrAdd(parameter, _ => new Tensor<T>(new[] { columns }));
 
         // Row and column sums of the squared gradient (plus epsilon) over the (rows, columns) view.
         var squared = engine.TensorAddScalar(
             engine.TensorMultiply(gradient, gradient), NumOps.FromDouble(epsilon));
-        var asMatrix = engine.Reshape(squared, new[] { rows, columns });
-        var rowSums = engine.ReduceSum(asMatrix, new[] { 1 }, keepDims: false);
-        var columnSums = engine.ReduceSum(asMatrix, new[] { 0 }, keepDims: false);
+        var asMatrix = engine.Reshape(squared, [rows, columns]);
+        var rowSums = engine.ReduceSum(asMatrix, s_rowSumAxis, keepDims: false);
+        var columnSums = engine.ReduceSum(asMatrix, s_colSumAxis, keepDims: false);
 
         T decay = NumOps.FromDouble(beta2);
         T oneMinusDecay = NumOps.FromDouble(1 - beta2);
         engine.TensorCopy(engine.TensorAddScaled(rowState, rowSums, decay, oneMinusDecay), rowState);
         engine.TensorCopy(engine.TensorAddScaled(columnState, columnSums, decay, oneMinusDecay), columnState);
-        double total = NumOps.ToDouble(engine.TensorSum(rowState));
 
-        // V ~= outer(R, C) / sum(R). The normalisation is what makes the rank-one
-        // reconstruction agree with the true second moment in total mass.
-        if (total <= 0.0) total = epsilon;
-        var reconstructed = engine.TensorDivideScalar(engine.TensorOuter(rowState, columnState), NumOps.FromDouble(total));
+        // V ~= outer(R, C) / sum(R), computed on-device without a host TensorSum sync.
+        var total = engine.TensorMax(
+            engine.ReduceSum(rowState, GetAllAxes(1), keepDims: true),
+            NumOps.FromDouble(epsilon));
+        var total2D = engine.Reshape(total, s_scalar2DShape);
+        var reconstructed = engine.TensorDivide(engine.TensorOuter(rowState, columnState), total2D);
         return engine.Reshape(reconstructed, parameter._shape);
     }
 
     private Tensor<T> UpdateFullSecondMoment(
-        Tensor<T> parameter,
         Tensor<T> gradient,
+        Tensor<T> state,
         double beta2,
         double epsilon)
     {
         var engine = Engine;
-        var state = _full.GetOrAdd(parameter, _ => new Tensor<T>(parameter._shape));
         var squared = engine.TensorAddScalar(
             engine.TensorMultiply(gradient, gradient), NumOps.FromDouble(epsilon));
         var updated = engine.TensorAddScaled(state, squared, NumOps.FromDouble(beta2), NumOps.FromDouble(1 - beta2));
@@ -377,5 +441,25 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         var parameterized = InterfaceGuard.Parameterizable(currentSolution);
         var updated = UpdateParameters(parameterized.GetParameters(), gradient);
         return parameterized.WithParameters(updated);
+    }
+
+    /// <summary>
+    /// The root mean square of <paramref name="tensor"/> on the device. Squaring in <typeparamref name="T"/> overflows
+    /// to infinity past sqrt(MaxValue), about 1.8e19 for float, though the RMS itself is finite. Where that happens the
+    /// RMS is taken of the tensor scaled by its largest magnitude, max|x| * rms(x / max|x|), which cannot overflow; a
+    /// tensor whose squares fit keeps the direct value exactly.
+    /// </summary>
+    private Tensor<T> OverflowSafeRms(IEngine engine, Tensor<T> tensor, int length)
+    {
+        var count = NumOps.FromDouble(length);
+        var direct = engine.TensorSqrt(engine.TensorDivideScalar(ComputeOnDeviceSumOfSquares(engine, tensor), count));
+        var magnitude = engine.TensorAbs(tensor);
+        var peak = tensor.Rank == 0 ? magnitude : engine.ReduceMax(magnitude, Enumerable.Range(0, tensor.Rank).ToArray(), keepDims: true);
+        // A tensor this small never overflows, so its direct RMS is kept; the floor only avoids 0 / 0 in the unused branch.
+        var divisor = engine.TensorMax(peak, NumOps.FromDouble(1e-30));
+        var unit = engine.TensorDivide(tensor, divisor);
+        var scaled = engine.TensorMultiply(
+            engine.TensorSqrt(engine.TensorDivideScalar(ComputeOnDeviceSumOfSquares(engine, unit), count)), peak);
+        return engine.TensorWhere(engine.TensorIsFinite(direct), direct, scaled);
     }
 }

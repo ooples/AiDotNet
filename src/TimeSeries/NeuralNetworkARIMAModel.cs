@@ -69,15 +69,6 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     private readonly NeuralNetworkARIMAOptions<T> _nnarimaOptions;
 
     /// <summary>
-    /// Gets whether parameter optimization succeeded during the most recent training run.
-    /// </summary>
-    /// <remarks>
-    /// When <see cref="NeuralNetworkARIMAOptions{T}.OptimizeParameters"/> is disabled or optimization fails,
-    /// this value is <see langword="false"/>.
-    /// </remarks>
-    public bool IsOptimized { get; private set; }
-
-    /// <summary>
     /// Coefficients for the Autoregressive (AR) component of the model.
     /// </summary>
     /// <remarks>
@@ -95,7 +86,6 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// which past values are most important for making accurate predictions.
     /// </para>
     /// </remarks>
-    [AiDotNet.Attributes.Scratch]
     private Vector<T> _arParameters;
 
     /// <summary>
@@ -116,7 +106,6 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// the MA component might suggest adding some correction to today's prediction.
     /// </para>
     /// </remarks>
-    [AiDotNet.Attributes.Scratch]
     private Vector<T> _maParameters;
 
     /// <summary>
@@ -166,27 +155,6 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     [Scratch]
     private Vector<T> _fitted;
-
-    /// <summary>
-    /// The optimization algorithm used to find the best parameter values.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This component searches for the optimal values of the model parameters during training.
-    /// It tries to minimize the prediction error by adjusting the parameters systematically.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is the "learner" that finds the best settings for your model.
-    /// 
-    /// Imagine you're adjusting the volume and bass on a speaker to get the best sound:
-    /// - The optimizer tries different combinations of settings
-    /// - It measures how good each combination is
-    /// - It gradually homes in on the best possible settings
-    /// 
-    /// Instead of you having to try thousands of different combinations manually,
-    /// the optimizer does this automatically and efficiently finds the best parameters.
-    /// </para>
-    /// </remarks>
-    private readonly IOptimizer<T, Matrix<T>, Vector<T>> _optimizer;
 
     /// <summary>
     /// The target values used during training.
@@ -255,9 +223,9 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     public NeuralNetworkARIMAModel(NeuralNetworkARIMAOptions<T>? options = null) : base(options ?? new())
     {
         _nnarimaOptions = options ?? new NeuralNetworkARIMAOptions<T>();
-        _optimizer = _nnarimaOptions.Optimizer ?? new LBFGSOptimizer<T, Matrix<T>, Vector<T>>(this);
-        _arParameters = Vector<T>.Empty();
-        _maParameters = Vector<T>.Empty();
+        // At their fitted sizes from the start: a copy of a trained model has its coefficients written into these.
+        _arParameters = new Vector<T>(Math.Max(0, _nnarimaOptions.AROrder));
+        _maParameters = new Vector<T>(Math.Max(0, _nnarimaOptions.MAOrder));
         _residuals = Vector<T>.Empty();
         _fitted = Vector<T>.Empty();
         _y = Vector<T>.Empty();
@@ -321,153 +289,12 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
         return new NeuralNetwork<T>(architecture: defaultArchitecture);
     }
 
-    /// <summary>
-    /// Initializes the AR and MA parameters of the model with small random values.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method sets up initial values for the Autoregressive (AR) and Moving Average (MA) parameters.
-    /// These parameters are initialized with small random values to provide a starting point for optimization.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like giving your model a starting guess before it begins learning.
-    /// 
-    /// AR parameters: Help the model use past values to predict future ones.
-    /// MA parameters: Help the model use past prediction errors to improve future predictions.
-    /// 
-    /// By starting with small random values:
-    /// - The model doesn't start with any preconceived notions
-    /// - It can more easily find the best values during training
-    /// 
-    /// It's similar to starting a game of "Hot and Cold" in a neutral position, 
-    /// allowing you to move in any direction to find the hidden object.
-    /// </para>
-    /// </remarks>
-    private void InitializeParameters()
-    {
-        int p = _nnarimaOptions.AROrder;
-        int q = _nnarimaOptions.MAOrder;
-
-        // Initialize with small random values in [0, 0.1): AR draws first, then MA
-        var rand = RandomHelper.CreateSecureRandom();
-        T scale = NumOps.FromDouble(0.1);
-        _arParameters = Engine.Multiply(Vector<T>.CreateRandom(rand, p), scale);
-        _maParameters = Engine.Multiply(Vector<T>.CreateRandom(rand, q), scale);
-
-        SyncModelParametersFromState();
-    }
-
     private void SyncModelParametersFromState()
     {
         var nnParameters = _neuralNetwork.GetParameters();
         var combined = Vector<T>.Concatenate(_arParameters, _maParameters, nnParameters);
 
         base.ApplyParameters(combined);
-    }
-
-    /// <summary>
-    /// Optimizes the model parameters using the provided input data and target values.
-    /// </summary>
-    /// <param name="x">The input matrix containing features or past values.</param>
-    /// <param name="y">The target vector containing the values to be predicted.</param>
-    /// <remarks>
-    /// <para>
-    /// This method uses the configured optimizer to find the best values for the model parameters.
-    /// It prepares the input data for optimization, runs the optimization process, and updates the model parameters with the best solution found.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is where the model fine-tunes its predictions to match the data as closely as possible.
-    /// 
-    /// Imagine you're adjusting the dials on a radio to get the clearest signal:
-    /// 1. You start with some initial dial positions (your current parameters)
-    /// 2. You listen to the signal quality (how well the model predicts)
-    /// 3. You adjust the dials slightly (change parameters)
-    /// 4. You repeat steps 2-3 until you get the best signal possible
-    /// 
-    /// The optimizer automates this process, trying many different "dial positions" 
-    /// to find the ones that make the model's predictions most accurate.
-    /// </para>
-    /// </remarks>
-    private void OptimizeParameters(Matrix<T> x, Vector<T> y)
-    {
-        var inputData = new OptimizationInputData<T, Matrix<T>, Vector<T>>
-        {
-            XTrain = x,
-            YTrain = y
-        };
-
-        OptimizationResult<T, Matrix<T>, Vector<T>> result = _optimizer.Optimize(inputData);
-        UpdateModelParameters((result.BestSolution as IParameterizable<T, Matrix<T>, Vector<T>>)?.GetParameters() ?? Vector<T>.Empty());
-    }
-
-    /// <summary>
-    /// Updates the model parameters with the optimized values.
-    /// </summary>
-    /// <param name="optimizedParameters">A vector containing the optimized parameter values.</param>
-    /// <remarks>
-    /// <para>
-    /// This method takes the optimized parameters and updates the AR parameters, MA parameters, and neural network parameters of the model.
-    /// It ensures that each component of the model is updated with its corresponding optimized values.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like updating your model with the best settings it has found.
-    /// 
-    /// After the optimization process:
-    /// 1. The AR parameters are updated (like adjusting how much past values influence predictions)
-    /// 2. The MA parameters are updated (like adjusting how much past errors influence predictions)
-    /// 3. The neural network's internal values are updated
-    /// 
-    /// It's similar to a chef adjusting their recipe based on taste tests to make the perfect dish.
-    /// </para>
-    /// </remarks>
-    private void UpdateModelParameters(Vector<T> optimizedParameters)
-    {
-        if (optimizedParameters.Length == 0)
-        {
-            return;
-        }
-
-        int paramIndex = 0;
-
-        // Update AR parameters
-        optimizedParameters.GetSubVector(paramIndex, _arParameters.Length).CopyTo(_arParameters.AsWritableSpan());
-        paramIndex += _arParameters.Length;
-
-        // Update MA parameters
-        optimizedParameters.GetSubVector(paramIndex, _maParameters.Length).CopyTo(_maParameters.AsWritableSpan());
-        paramIndex += _maParameters.Length;
-
-        // Calculate the length of neural network parameters
-        int nnParamsLength = optimizedParameters.Length - paramIndex;
-
-        // Update neural network parameters
-        _neuralNetwork.UpdateParameters(optimizedParameters.Slice(paramIndex, nnParamsLength));
-
-        SyncModelParametersFromState();
-    }
-
-    /// <summary>
-    /// Computes the residuals (errors) of the model predictions.
-    /// </summary>
-    /// <param name="x">The input matrix containing features or past values.</param>
-    /// <param name="y">The actual target vector.</param>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the difference between the actual values and the model's predictions.
-    /// These residuals are used in the MA component of the model and help assess the model's performance.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like checking how far off your predictions were.
-    /// 
-    /// For each data point:
-    /// 1. The model makes a prediction
-    /// 2. We compare this prediction to the actual value
-    /// 3. The difference (error) is stored
-    /// 
-    /// These errors help the model improve future predictions and are used in the Moving Average part of ARIMA.
-    /// It's like keeping a record of how much you over or underestimated in past guesses to improve future guesses.
-    /// </para>
-    /// </remarks>
-    private void ComputeResiduals(Matrix<T> x, Vector<T> y)
-    {
-        _fitted = Predict(x);
-        _residuals = (Vector<T>)Engine.Subtract(y, _fitted);
     }
 
     /// <summary>
@@ -493,110 +320,256 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        int n = input.Rows;
-        var trainY = _y;
-        int trainN = trainY?.Length ?? 0;
-        Vector<T> predictions = new Vector<T>(n);
-
-        for (int i = 0; i < n; i++)
+        if (!IsTrained || _y.Length == 0)
         {
-            if (i < trainN && trainY is not null)
-            {
-                predictions[i] = trainY[i];
-            }
-            else
-            {
-                predictions[i] = PredictSingle(predictions, input.GetRow(i), i);
-            }
+            throw new InvalidOperationException("The model must be trained before making predictions.");
         }
 
-        return predictions;
+        if (input is null)
+        {
+            throw new ArgumentNullException(nameof(input));
+        }
+
+        if (input.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        // Each row asks about a time: its own time index when training was given one, otherwise its row number.
+        // A time inside training gets the one-step prediction from the observations before it (this returned
+        // the training values themselves); a time past the end gets the forecast that many steps ahead. The
+        // exogenous variables of a time are the ones its row carries.
+        int[] positions = TimePositions(input);
+        double[][] given = StandardizedExogenous(input);
+        var byPosition = new Dictionary<int, int>();
+        for (int i = 0; i < positions.Length; i++) byPosition[positions[i]] = i;
+        double[] ExogenousAt(int position)
+        {
+            var values = new double[given.Length];
+            if (byPosition.TryGetValue(position, out int row))
+            {
+                for (int c = 0; c < values.Length; c++) values[c] = given[c][row];
+            }
+
+            return values;
+        }
+
+        return ArimaEstimation.ToVector<T>(Evaluate(ArimaEstimation.ToDoubles(_y), ExogenousAt, positions));
     }
 
     /// <summary>
-    /// Predicts a single value based on previous predictions and current input.
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
+    /// start where the training series started.
     /// </summary>
-    /// <param name="predictions">Vector of previous predictions.</param>
-    /// <param name="inputRow">Current input vector.</param>
-    /// <param name="index">Index of the current prediction.</param>
-    /// <returns>A single predicted value.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method combines AR terms, MA terms, and neural network predictions to generate a single forecast.
-    /// It uses past predictions, past errors, and current input to make its prediction.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is how the model makes a single prediction.
-    /// 
-    /// The prediction process:
-    /// 1. Uses past predictions (AR part - like considering recent temperature trends)
-    /// 2. Uses past errors (MA part - like adjusting for recent over/under estimations)
-    /// 3. Uses the neural network (for capturing complex patterns)
-    /// 4. Combines all these to make a final prediction
-    /// 
-    /// It's like a weather forecaster considering recent temperatures, how accurate their recent forecasts were,
-    /// and any complex weather patterns they've learned about to predict tomorrow's temperature.
-    /// </para>
-    /// </remarks>
-    private T PredictSingle(Vector<T> predictions, Vector<T> inputRow, int index)
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The model uses exogenous variables, and a history of the series does not carry their future values; use
+    /// <see cref="Predict"/> with one row per future time.
+    /// </exception>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        T prediction = NumOps.Zero;
-
-        // Add AR terms: φ_i · predictions[index - i - 1]
-        int arTerms = Math.Max(0, Math.Min(_arParameters.Length, index));
-        if (arTerms > 0)
+        if (!IsTrained)
         {
-            prediction = NumOps.Add(prediction, Engine.DotProduct(_arParameters.GetSubVector(0, arTerms),
-                TimeSeriesEngineOps<T>.NewestFirst(predictions.GetSubVector(0, index), arTerms)));
+            throw new InvalidOperationException("The model must be trained before forecasting.");
         }
 
-        // Add MA terms: θ_i · residuals[index - i - 1]
-        int maTerms = Math.Max(0, Math.Min(_maParameters.Length, index));
-        if (maTerms > 0 && _residuals != null)
+        if (history is null)
         {
-            prediction = NumOps.Add(prediction, Engine.DotProduct(_maParameters.GetSubVector(0, maTerms),
-                TimeSeriesEngineOps<T>.NewestFirst(_residuals.GetSubVector(0, index), maTerms)));
+            throw new ArgumentNullException(nameof(history), "History cannot be null.");
         }
 
-        // Add neural network prediction
-        var nnInput = CreateNeuralNetworkInput(predictions, inputRow, index);
-        T nnPrediction = _neuralNetwork.Predict(Tensor<T>.FromVector(nnInput))[0];
-        prediction = NumOps.Add(prediction, nnPrediction);
+        if (steps <= 0)
+        {
+            throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        }
 
-        return prediction;
+        int exogenous = Math.Max(0, _nnarimaOptions.ExogenousVariables);
+        if (exogenous > 0)
+        {
+            throw new InvalidOperationException(
+                "The model uses exogenous variables, and a history of the series does not carry their future values. " +
+                "Call Predict with one row per future time holding the variables at that time.");
+        }
+
+        int horizon = ArimaEstimation.EnsureHorizon(steps);
+        var positions = new int[horizon];
+        for (int h = 0; h < horizon; h++) positions[h] = history.Length + h;
+        return ArimaEstimation.ToVector<T>(Evaluate(ArimaEstimation.ToDoubles(history), _ => Array.Empty<double>(), positions));
     }
 
-    /// <summary>
-    /// Creates the input vector for the neural network component of the model.
-    /// </summary>
-    /// <param name="predictions">The vector of predictions made so far.</param>
-    /// <param name="inputRow">The input vector for the current time step.</param>
-    /// <param name="index">The index of the current time step.</param>
-    /// <returns>A vector to be used as input for the neural network.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method prepares the input for the neural network by combining lagged predictions and exogenous variables.
-    /// It ensures that the neural network receives appropriate historical and current data for making its prediction.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method prepares the information that the neural network part of the model will use.
-    /// 
-    /// It's like gathering ingredients for a recipe:
-    /// 1. It takes some recent predictions (like looking at recent weather)
-    /// 2. It adds current information (like today's temperature, humidity, etc.)
-    /// 
-    /// For example, if you're predicting tomorrow's temperature:
-    /// - You might use the last 3 days' temperatures (lagged predictions)
-    /// - Plus today's humidity and wind speed (exogenous variables)
-    /// 
-    /// The neural network uses this combined information to make its part of the prediction.
-    /// </para>
-    /// </remarks>
-    private Vector<T> CreateNeuralNetworkInput(Vector<T> predictions, Vector<T> inputRow, int index)
+    // ----- Zhang's hybrid: a linear ARIMA part, and a network on what it leaves -----
+
+    // The ARIMA part's constant, the scale of its one-step residuals (the network works in units of it), the
+    // mean and scale of its predictions and of each exogenous variable (the network's other inputs), whether the
+    // series was fitted around the shared baseline (no differencing) and whether the network's correction is used.
+    private double _constant;
+    private double _residualScale;
+    private double _linearMean;
+    private double _linearScale = 1.0;
+    private double[] _exogenousMeans = Array.Empty<double>();
+    private double[] _exogenousScales = Array.Empty<double>();
+    private bool _aroundBaseline;
+    private bool _useNetwork;
+
+    private double[] Polynomial() =>
+        ArimaEstimation.DifferencingPolynomial(Math.Max(0, _nnarimaOptions.DifferencingOrder), 0, 0);
+
+    // The fitted ARIMA part in the form the shared recursion takes it.
+    private ArmaFit CurrentFit() => new ArmaFit
     {
-        // Lagged predictions predictions[index - i] for i = 1..LaggedPredictions (zero before the series
-        // start), then the exogenous variables
+        ArLags = Enumerable.Range(1, _arParameters.Length).ToArray(),
+        Ar = ArimaEstimation.ToDoubles(_arParameters),
+        MaLags = Enumerable.Range(1, _maParameters.Length).ToArray(),
+        Ma = ArimaEstimation.ToDoubles(_maParameters),
+        Constant = _constant,
+    };
+
+    // A fit that drops a lag it could not use returns fewer coefficients than the order; the rest are zero.
+    private static double[] PadTo(double[] values, int length)
+    {
+        if (values.Length == length)
+        {
+            return values;
+        }
+
+        var padded = new double[length];
+        Array.Copy(values, padded, Math.Min(values.Length, length));
+        return padded;
+    }
+
+    private static (double Mean, double Scale) MeanAndScale(double[] values, int from)
+    {
+        int count = values.Length - from;
+        if (count <= 0)
+        {
+            return (0.0, 1.0);
+        }
+
+        double mean = 0.0;
+        for (int t = from; t < values.Length; t++) mean += values[t] / count;
+        double spread = 0.0;
+        for (int t = from; t < values.Length; t++) spread += (values[t] - mean) * (values[t] - mean) / count;
+        double scale = Math.Sqrt(spread);
+        return (mean, scale > 0.0 && !double.IsNaN(scale) ? scale : 1.0);
+    }
+
+    // The exogenous variables of each row, one array per variable: the last ExogenousVariables columns.
+    private double[][] ExogenousColumns(Matrix<T> x)
+    {
+        int count = Math.Max(0, _nnarimaOptions.ExogenousVariables);
+        if (count > x.Columns)
+        {
+            throw new ArgumentException(
+                $"ExogenousVariables is {count}, but the input has {x.Columns} column(s). The exogenous variables are the last {count} columns.",
+                nameof(x));
+        }
+
+        var columns = new double[count][];
+        for (int c = 0; c < count; c++) columns[c] = ArimaEstimation.ToDoubles(x.GetColumn(x.Columns - count + c));
+        return columns;
+    }
+
+    private double[][] StandardizedExogenous(Matrix<T> x)
+    {
+        double[][] columns = ExogenousColumns(x);
+        for (int c = 0; c < columns.Length && c < _exogenousMeans.Length; c++)
+        {
+            for (int t = 0; t < columns[c].Length; t++) columns[c][t] = (columns[c][t] - _exogenousMeans[c]) / _exogenousScales[c];
+        }
+
+        return columns;
+    }
+
+    // What the network sees for one time: the residuals of the steps before it in units of their scale (newest
+    // first, zero before the series starts), the exogenous variables, and the linear part's own prediction.
+    private double[] Features(double[] residuals, int time, double linear, double[] exogenous)
+    {
         int lags = Math.Max(0, _nnarimaOptions.LaggedPredictions);
-        Vector<T> lagged = TimeSeriesEngineOps<T>.NewestFirst(predictions.GetSubVector(0, Math.Max(0, index)), lags);
-        return Vector<T>.Concatenate(lagged, inputRow);
+        int width = Math.Max(0, _nnarimaOptions.ExogenousVariables);
+        var features = new double[lags + width + 1];
+        for (int k = 1; k <= lags; k++)
+        {
+            features[k - 1] = time - k >= 0 && time - k < residuals.Length ? residuals[time - k] / _residualScale : 0.0;
+        }
+
+        for (int c = 0; c < width && c < exogenous.Length; c++) features[lags + c] = exogenous[c];
+        features[lags + width] = (linear - _linearMean) / _linearScale;
+        return features;
+    }
+
+    private static Tensor<T> ToTensor(List<double[]> rows, int width)
+    {
+        var flat = new double[rows.Count * width];
+        for (int i = 0; i < rows.Count; i++) Array.Copy(rows[i], 0, flat, i * width, width);
+        return new Tensor<T>(new[] { rows.Count, width }, ArimaEstimation.ToVector<T>(flat));
+    }
+
+    // The network's output for each row of features, in units of the residual scale.
+    private double[] NetworkOutputs(List<double[]> rows)
+    {
+        if (rows.Count == 0)
+        {
+            return Array.Empty<double>();
+        }
+
+        return ArimaEstimation.ToDoubles(_neuralNetwork.Predict(ToTensor(rows, rows[0].Length)).ToVector());
+    }
+
+    // The model's value at each position of a series that starts where training started (less the baseline when
+    // the model was fitted around one): the linear part's one-step prediction or forecast, plus the network's
+    // prediction of the residual, which past the end is fed its own earlier predictions.
+    private double[] Evaluate(double[] observed, Func<int, double[]> exogenousAt, int[] positions)
+    {
+        double[] series = _aroundBaseline ? WithoutBaseline(observed) : observed;
+        int n = series.Length;
+        ArmaFit fit = CurrentFit();
+        double[] polynomial = Polynomial();
+        double[] linear = ArimaEstimation.FittedSeries(fit, polynomial, series);
+        int first = ArimaEstimation.FirstModelledIndex(fit, polynomial);
+        int furthest = positions.Length == 0 ? -1 : positions.Max();
+        int beyond = Math.Max(furthest - n + 1, 0);
+        double[] forecast = beyond > 0
+            ? ArimaEstimation.ForecastSeries(fit, polynomial, series, ArimaEstimation.EnsureHorizon(beyond))
+            : Array.Empty<double>();
+
+        var residuals = new double[n + beyond];
+        for (int t = first; t < n; t++) residuals[t] = series[t] - linear[t];
+
+        var corrections = new double[n + beyond];
+        if (_useNetwork)
+        {
+            var inside = new List<int>();
+            var rows = new List<double[]>();
+            foreach (int position in positions.Distinct())
+            {
+                if (position >= first && position < n)
+                {
+                    inside.Add(position);
+                    rows.Add(Features(residuals, position, linear[position], exogenousAt(position)));
+                }
+            }
+
+            double[] outputs = NetworkOutputs(rows);
+            for (int i = 0; i < inside.Count; i++) corrections[inside[i]] = outputs[i] * _residualScale;
+
+            for (int h = 0; h < beyond; h++)
+            {
+                var row = new List<double[]> { Features(residuals, n + h, forecast[h], exogenousAt(n + h)) };
+                residuals[n + h] = NetworkOutputs(row)[0] * _residualScale;
+                corrections[n + h] = residuals[n + h];
+            }
+        }
+
+        var values = new double[positions.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            int position = positions[i];
+            double value = (position < n ? linear[position] : forecast[position - n]) + corrections[position];
+            values[i] = _aroundBaseline ? value + DeterministicBaselineAt(position) : value;
+        }
+
+        return values;
     }
 
     /// <summary>
@@ -717,36 +690,110 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        _y = y;
-
-        InitializeParameters();
-
-        IsOptimized = false;
-        if (_nnarimaOptions.OptimizeParameters)
+        if (x.Rows != y.Length)
         {
-            try
+            throw new ArgumentException("Input matrix rows must match output vector length.");
+        }
+
+        int p = Math.Max(0, _nnarimaOptions.AROrder);
+        int q = Math.Max(0, _nnarimaOptions.MAOrder);
+        int d = Math.Max(0, _nnarimaOptions.DifferencingOrder);
+        _y = y.Clone();
+        double[] observed = ArimaEstimation.ToDoubles(y);
+        int n = observed.Length;
+
+        // Zhang's hybrid: the linear ARIMA part is fitted first, and the network learns what it leaves. (The
+        // coefficients were random numbers, the network was never trained, and predict returned the training
+        // values themselves.) Without differencing the series is fitted around the shared baseline, which
+        // carries a level, a trend and a season; with it the differences carry a drift.
+        _aroundBaseline = d == 0;
+        double[] series = _aroundBaseline ? FitBaselineAndRemove(observed, Math.Max(1, p)) : observed;
+        double[] polynomial = Polynomial();
+        ArmaFit fit = ArimaEstimation.FitArma(
+            ArimaEstimation.ApplyDifferencing(series, polynomial),
+            Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: d > 0);
+        _arParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, p));
+        _maParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, q));
+        _constant = fit.Constant;
+
+        fit = CurrentFit();
+        double[] linear = ArimaEstimation.FittedSeries(fit, polynomial, series);
+        int first = Math.Min(ArimaEstimation.FirstModelledIndex(fit, polynomial), n);
+        var residuals = new double[n];
+        double squares = 0.0;
+        for (int t = first; t < n; t++)
+        {
+            residuals[t] = series[t] - linear[t];
+            squares += residuals[t] * residuals[t];
+        }
+
+        int count = n - first;
+        _residualScale = count > 0 ? Math.Sqrt(squares / count) : 0.0;
+        (_linearMean, _linearScale) = MeanAndScale(linear, first);
+        double[][] exogenous = ExogenousColumns(x);
+        _exogenousMeans = new double[exogenous.Length];
+        _exogenousScales = new double[exogenous.Length];
+        for (int c = 0; c < exogenous.Length; c++)
+        {
+            (_exogenousMeans[c], _exogenousScales[c]) = MeanAndScale(exogenous[c], 0);
+            for (int t = 0; t < n; t++) exogenous[c][t] = (exogenous[c][t] - _exogenousMeans[c]) / _exogenousScales[c];
+        }
+
+        // The network is trained on the earlier four fifths of the residuals and kept only when it predicts the
+        // rest better than no correction does: residuals with nothing left to learn are noise, and a network
+        // fitted to noise makes the forecast worse.
+        _useNetwork = false;
+        int epochs = Math.Max(0, _nnarimaOptions.TrainingEpochs);
+        double seriesScale = MeanAndScale(series, 0).Scale;
+        if (count >= 10 && epochs > 0 && _residualScale > 1e-9 * seriesScale && !double.IsNaN(_residualScale))
+        {
+            var rows = new List<double[]>(count);
+            var targets = new List<double[]>(count);
+            for (int t = first; t < n; t++)
             {
-                OptimizeParameters(x, _y);
-                IsOptimized = true;
+                var at = new double[exogenous.Length];
+                for (int c = 0; c < at.Length; c++) at[c] = exogenous[c][t];
+                rows.Add(Features(residuals, t, linear[t], at));
+                targets.Add(new[] { residuals[t] / _residualScale });
             }
-            catch (InvalidOperationException ex)
+
+            int fitted = Math.Max(1, count * 4 / 5);
+            int width = rows[0].Length;
+            Tensor<T> earlyInputs = ToTensor(rows.GetRange(0, fitted), width);
+            Tensor<T> earlyTargets = ToTensor(targets.GetRange(0, fitted), 1);
+            for (int epoch = 0; epoch < epochs; epoch++) _neuralNetwork.Train(earlyInputs, earlyTargets);
+
+            double[] held = NetworkOutputs(rows.GetRange(fitted, count - fitted));
+            double withNetwork = 0.0, without = 0.0;
+            for (int i = 0; i < held.Length; i++)
             {
-                System.Diagnostics.Trace.TraceWarning($"[NeuralNetworkARIMAModel] Parameter optimization failed; using initial estimates. {ex}");
+                double target = targets[fitted + i][0];
+                withNetwork += (target - held[i]) * (target - held[i]);
+                without += target * target;
             }
-            catch (ArgumentException ex)
+
+            if (held.Length > 0 && withNetwork < without)
             {
-                System.Diagnostics.Trace.TraceWarning($"[NeuralNetworkARIMAModel] Parameter optimization failed; using initial estimates. {ex}");
-            }
-            catch (ArithmeticException ex)
-            {
-                System.Diagnostics.Trace.TraceWarning($"[NeuralNetworkARIMAModel] Parameter optimization failed; using initial estimates. {ex}");
+                _useNetwork = true;
+                Tensor<T> allInputs = ToTensor(rows, width);
+                Tensor<T> allTargets = ToTensor(targets, 1);
+                for (int epoch = 0; epoch < epochs; epoch++) _neuralNetwork.Train(allInputs, allTargets);
             }
         }
 
-        ComputeResiduals(x, _y);
+        double[] ExogenousAt(int time)
+        {
+            var at = new double[exogenous.Length];
+            for (int c = 0; c < at.Length && time < n; c++) at[c] = exogenous[c][time];
+            return at;
+        }
 
-        // Populate ModelParameters for GetParameters()
-        ModelParameters = Vector<T>.Concatenate(_arParameters, _maParameters);
+        _fitted = ArimaEstimation.ToVector<T>(Evaluate(observed, ExogenousAt, Enumerable.Range(0, n).ToArray()));
+        _residuals = (Vector<T>)Engine.Subtract(y, _fitted);
+
+        // The parameters are the AR and MA coefficients and then the network's: a copy made from them has to
+        // carry the trained network (they stopped at the MA coefficients, so a copy kept its own fresh network).
+        SyncModelParametersFromState();
     }
 
     /// <inheritdoc />
@@ -891,7 +938,9 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
             DifferencingOrder = _nnarimaOptions.DifferencingOrder,
             LaggedPredictions = _nnarimaOptions.LaggedPredictions,
             ExogenousVariables = _nnarimaOptions.ExogenousVariables,
-            Optimizer = _nnarimaOptions.Optimizer,
+            TrainingEpochs = _nnarimaOptions.TrainingEpochs,
+            Trend = _nnarimaOptions.Trend,
+            SeasonalPeriod = _nnarimaOptions.SeasonalPeriod,
             // Clone the neural network if possible, otherwise use null to let constructor create a default
             NeuralNetwork = _nnarimaOptions.NeuralNetwork?.Clone() as INeuralNetwork<T>
         };
@@ -900,27 +949,4 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
         return new NeuralNetworkARIMAModel<T>(optionsCopy);
     }
 
-    /// <summary>
-    /// Computes an average neural network contribution for JIT approximation.
-    /// </summary>
-    private T ComputeAverageNNContribution()
-    {
-        // Use historical fitted values to estimate average NN contribution
-        if (_fitted == null || _fitted.Length == 0 || _y == null || _y.Length == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        // Average difference between fitted and pure ARIMA prediction
-        T avgContribution = NumOps.Zero;
-        int count = Math.Min(_fitted.Length, 10); // Use last 10 samples
-        if (count > 0)
-        {
-            // This is an approximation - actual contribution varies
-            int start = _fitted.Length - count;
-            avgContribution = NumOps.Add(avgContribution,
-                Engine.Sum(Engine.Subtract(_fitted.GetSubVector(start, count), _y.GetSubVector(start, count))));
-        }
-        return count > 0 ? NumOps.Divide(avgContribution, NumOps.FromDouble(count)) : NumOps.Zero;
-    }
 }

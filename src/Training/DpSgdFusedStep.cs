@@ -151,7 +151,8 @@ public sealed class DpSgdFusedStep<T> : IDisposable
             {
                 CopySlotData(firstExample);
                 using var arenaSuspend = TensorArena.Suspend();
-                using var scope = GraphMode.Enable();
+                // A training trace: EnableTraining privatizes copy-on-write parameters before the graph captures them.
+                using var scope = GraphMode.EnableTraining(_cachedParameters!);
                 var pred = forward(_persistentSlots);
                 var loss = computeLoss(pred, _persistentSlots);
                 _plan = scope.CompileTraining(_cachedParameters, loss);

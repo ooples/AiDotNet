@@ -672,6 +672,81 @@ public partial class ModelPersistenceGuardTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// An ensemble holds its member models as declared state. Each member used to count as a further save, so one
+    /// save of a 30-tree boosted classifier spent 31 of the trial's 10 operations and threw; a save and a load are
+    /// one operation each, whatever the model is made of.
+    /// </summary>
+    [Fact(Timeout = 60000)]
+    public async Task Ensemble_SerializeRoundTrip_CountsOneTrialOperationEach()
+    {
+        await Task.Yield();
+        ClearAllLicenseSources();
+
+        var x = new Matrix<double>(60, 2);
+        var y = new Vector<double>(60);
+        for (int i = 0; i < 60; i++)
+        {
+            x[i, 0] = i % 3 * 5.0 + i % 7 * 0.1;
+            x[i, 1] = i % 5;
+            y[i] = i % 3;
+        }
+
+        var options = new AiDotNet.Models.Options.GradientBoostingClassifierOptions<double> { NEstimators = 10, MaxDepth = 2, Seed = 1 };
+        var model = new AiDotNet.Classification.Ensemble.GradientBoostingClassifier<double>(options);
+        model.Train(x, y);
+        // 10 stages of 3 classes: 30 member trees.
+        Assert.Equal(10, model.NEstimators);
+        Assert.True(model.NodeCount >= 30);
+
+        WithIsolatedTrial(() =>
+        {
+            byte[] saved = model.Serialize();
+            Assert.Equal(1, new TrialStateManager(_trialFilePath).GetStatus().OperationsUsed);
+
+            var restored = new AiDotNet.Classification.Ensemble.GradientBoostingClassifier<double>(options);
+            restored.Deserialize(saved);
+            Assert.Equal(2, new TrialStateManager(_trialFilePath).GetStatus().OperationsUsed);
+            Assert.Equal(model.Predict(x).ToArray(), restored.Predict(x).ToArray());
+        });
+    }
+
+    /// <summary>
+    /// The state envelope is public. Called directly it is a save and a load like any other: it is counted, and it
+    /// is refused once the trial is spent, before any state is written or replaced.
+    /// </summary>
+    [Fact(Timeout = 60000)]
+    public async Task StateEnvelope_CalledDirectly_IsCountedAndRefusedWhenTheTrialIsSpent()
+    {
+        await Task.Yield();
+        ClearAllLicenseSources();
+
+        int value = 3;
+        var state = new AiDotNet.Models.ModelStateRegistry<double>();
+        state.DeclareInt32("probe", () => value, restored => value = restored);
+
+        WithIsolatedTrial(() =>
+        {
+            byte[] saved = AiDotNet.Models.ModelStateEnvelope.Append(state, new byte[] { 1 });
+            Assert.Equal(1, new TrialStateManager(_trialFilePath).GetStatus().OperationsUsed);
+
+            value = 7;
+            AiDotNet.Models.ModelStateEnvelope.Extract(state, saved);
+            Assert.Equal(2, new TrialStateManager(_trialFilePath).GetStatus().OperationsUsed);
+            Assert.Equal(3, value);
+
+            int limit = new TrialStateManager(_trialFilePath).GetStatus().OperationsUsed;
+            for (int i = limit; i < 10; i++) AiDotNet.Models.ModelStateEnvelope.Append(state, new byte[] { 1 });
+
+            Assert.Throws<LicenseRequiredException>(() => AiDotNet.Models.ModelStateEnvelope.Append(state, new byte[] { 1 }));
+
+            // A refused load changes nothing.
+            value = 7;
+            Assert.Throws<LicenseRequiredException>(() => AiDotNet.Models.ModelStateEnvelope.Extract(state, saved));
+            Assert.Equal(7, value);
+        });
+    }
+
     [Fact(Timeout = 60000)]
     public async Task NeuralNetwork_DeepCopy_DoesNotCountTrialOperation()
     {

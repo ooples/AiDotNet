@@ -163,8 +163,12 @@ public partial class InformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossFun
         ModelParameters[0] = _numOps.FromDouble(y.Length);
 
         // Population mean and standard deviation of the training series, accumulated in double as master did.
-        var series = Tensor<T>.FromVector(y);
-        (_scaleMean, _scaleStd) = TimeSeriesEngineOps<T>.PopulationMeanStd(y);
+        // The network is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend;
+        // None leaves the series as it is): a window shows it a level and a short stretch of movement, and a
+        // forecast rolled out from its own output drifted away from a series that keeps rising.
+        Vector<T> detrended = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
+        var series = Tensor<T>.FromVector(detrended);
+        (_scaleMean, _scaleStd) = TimeSeriesEngineOps<T>.PopulationMeanStd(detrended);
         if (_scaleStd < 1e-12) _scaleStd = 1.0;
         // Every window of the scaled series: [samples, the history and then the target values of each sample].
         var windows = Engine.TensorUnfold(ScaleAll(series), 0, lookback + horizon, 1);
@@ -223,29 +227,48 @@ public partial class InformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossFun
 
     // The unscaled forecast [1, ForecastHorizon] of the steps after a history of raw values, the last LookbackWindow
     // of them; a shorter history is extended to the left by repeating its first value.
-    private Tensor<T> ForecastFrom(Vector<T> history) => ForecastFrom(history, new[] { 0 }, new[] { history.Length });
+    private Tensor<T> ForecastFrom(Vector<T> history) => ForecastFrom(history, Math.Max(_trainingSeries.Length, history.Length));
+
+    // The same for a history whose last value is at time `end - 1`, counted from the start of training.
+    private Tensor<T> ForecastFrom(Vector<T> history, int end)
+        => ForecastFrom(history, new[] { 0 }, new[] { history.Length }, new[] { end });
 
     // The unscaled forecasts [count, ForecastHorizon] of several histories in one forward pass. ProbSparse samples
     // one key set per forward, shared by the batch as in the reference, from the same inference seed, so each row
     // gets what it would get alone.
     // History b is values[firsts[b] .. ends[b]); its window is the last LookbackWindow of them, extended to the left
     // by repeating values[firsts[b]].
-    private Tensor<T> ForecastFrom(Vector<T> values, int[] firsts, int[] ends)
+    // times[b] is the time of the first forecast step of history b, counted from the start of training: the fitted
+    // trend of the history's times comes out before the network sees it, and that of the forecast
+    // times go back onto the forecast.
+    private Tensor<T> ForecastFrom(Vector<T> values, int[] firsts, int[] ends, int[] times)
     {
-        int lookback = _options.LookbackWindow, count = ends.Length;
+        int lookback = _options.LookbackWindow, count = ends.Length, horizon = _options.ForecastHorizon;
         var positions = new int[count * lookback];
+        var removed = new double[count * lookback];
+        var restored = new double[count * horizon];
         for (int b = 0; b < count; b++)
         {
             if (ends[b] <= firsts[b]) throw new ArgumentException("Informer needs at least one observed value to forecast from.");
-            for (int t = 0; t < lookback; t++) positions[b * lookback + t] = Math.Max(firsts[b], ends[b] - lookback + t);
+            for (int t = 0; t < lookback; t++)
+            {
+                int index = Math.Max(firsts[b], ends[b] - lookback + t);
+                positions[b * lookback + t] = index;
+                removed[b * lookback + t] = TrendOffsetAt(times[b] - (ends[b] - index));
+            }
+
+            for (int h = 0; h < horizon; h++) restored[b * horizon + h] = TrendOffsetAt(times[b] + h);
         }
         var gathered = Engine.TensorIndexSelect(Tensor<T>.FromVector(values),
             new Tensor<int>(new[] { positions.Length }, new Vector<int>(positions)), 0);
-        var window = Engine.Reshape(ScaleAll(gathered), new[] { count, lookback, 1 });
+        var window = Engine.Reshape(
+            ScaleAll(Engine.TensorSubtract(gathered, Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(removed)))), new[] { count, lookback, 1 });
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
         var forecast = _network.Forward(window, null, _network.DecoderInput(window), null, training: false,
             InformerNetwork<T>.InferenceRandom(_options.Seed));
-        return UnscaleAll(Engine.Reshape(forecast, new[] { count, _options.ForecastHorizon }));
+        return Engine.TensorAdd(
+            UnscaleAll(Engine.Reshape(forecast, new[] { count, horizon })),
+            Engine.Reshape(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(restored)), new[] { count, horizon }));
     }
 
     // The first forecast step of every row of [count, ForecastHorizon] forecasts, as [count, 1].
@@ -266,33 +289,88 @@ public partial class InformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossFun
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (_trainingSeries.Length == 0) throw new InvalidOperationException("The model must be trained before predicting.");
         int n = input.Rows;
-        var predictions = new Vector<T>(n);
-        if (n == 0) return predictions;
-        if (n == _trainingSeries.Length)
+        if (n == 0) return new Vector<T>(0);
+        int trained = _trainingSeries.Length;
+
+        // Nothing precedes the first observation: it gets the mean of the training series.
+        T first = GuardPrediction(_numOps.FromDouble(ArimaEstimation.ToDoubles(_trainingSeries).Average()));
+        if (input.Columns != 1 && n == trained)
         {
-            var first = new Vector<T>(new[] { GuardPrediction(Unscale(0.0)) });
-            if (n == 1) return first;
-            var inSample = ForecastFrom(_trainingSeries, new int[n - 1], Enumerable.Range(1, n - 1).ToArray());
-            return Vector<T>.Concatenate(first, GuardPredictions(FirstSteps(inSample)));
+            // As many rows as training observations, of several columns: the training observations, each
+            // predicted from the window of observations before it exactly as PredictSingle predicts that
+            // window on its own (a window given without a time is taken to end where training ended).
+            if (n == 1) return new Vector<T>(new[] { first });
+            int[] rowEnds = Enumerable.Range(1, n - 1).ToArray();
+            var inSample = ForecastFrom(_trainingSeries, new int[n - 1], rowEnds, Enumerable.Repeat(trained, n - 1).ToArray());
+            return Vector<T>.Concatenate(new Vector<T>(new[] { first }), GuardPredictions(FirstSteps(inSample)));
         }
-        if (input.Columns == 1)
+
+        if (input.Columns != 1)
         {
-            // Time steps after the series: the model's own forecast, continued from its forecasts.
-            var history = _trainingSeries;
-            int produced = 0;
-            while (produced < n)
-            {
-                var forecast = GuardPredictions(ForecastFrom(history));
-                var taken = forecast.GetSubVector(0, Math.Min(forecast.Length, n - produced));
-                history = Vector<T>.Concatenate(history, taken);
-                produced += taken.Length;
-            }
-            return history.GetSubVector(_trainingSeries.Length, n);
+            // Several columns: each row is a history window ending where training ended, and gets the first step
+            // after it.
+            int columns = input.Columns;
+            var firsts = Enumerable.Range(0, n).Select(i => i * columns).ToArray();
+            var ends = Enumerable.Range(1, n).Select(i => i * columns).ToArray();
+            var times = Enumerable.Repeat(Math.Max(trained, columns), n).ToArray();
+            return FirstSteps(ForecastFrom(input.ToRowVector(), firsts, ends, times)).ToVector();
         }
-        int columns = input.Columns;
-        var firsts = Enumerable.Range(0, n).Select(i => i * columns).ToArray();
-        var ends = Enumerable.Range(1, n).Select(i => i * columns).ToArray();
-        return FirstSteps(ForecastFrom(input.ToRowVector(), firsts, ends)).ToVector();
+
+        // One column: each row asks about a time (ForecastPositions). A time inside training gets the first
+        // forecast step from the observations before it, and a time past the end the model's forecast,
+        // continued from its own forecasts.
+        int[] positions = ForecastPositions(input, trained);
+        int beyond = Math.Max(positions.Max() - trained + 1, 0);
+        T[] ahead = beyond > 0 ? Continue(_trainingSeries, beyond).ToArray() : Array.Empty<T>();
+        int[] inside = positions.Where(position => position > 0 && position < trained).Distinct().ToArray();
+        var oneStep = new Dictionary<int, T>();
+        if (inside.Length > 0)
+        {
+            T[] steps = GuardPredictions(FirstSteps(ForecastFrom(_trainingSeries, new int[inside.Length], inside, inside))).ToArray();
+            for (int i = 0; i < inside.Length; i++) oneStep[inside[i]] = steps[i];
+        }
+
+        var values = new T[n];
+        for (int i = 0; i < n; i++)
+        {
+            int position = positions[i];
+            values[i] = position >= trained ? ahead[position - trained] : position == 0 ? first : oneStep[position];
+        }
+
+        return new Vector<T>(values);
+    }
+
+    /// <summary>
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
+    /// end where the training series ended (or to run past it, when it is longer): the model's forecast of its
+    /// horizon, continued from its own forecasts for as long as asked.
+    /// </summary>
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        if (history is null) throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        if (_trainingSeries.Length == 0) throw new InvalidOperationException("The model must be trained before forecasting.");
+        if (steps <= 0) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        if (history.Length == 0) throw new ArgumentException("The history must hold at least one value.", nameof(history));
+
+        // (The base forecast handed PredictSingle lag features, newest first with a step counter, and
+        // PredictSingle read them as a history.)
+        return Continue(history, steps);
+    }
+
+    // The `steps` values after a history that starts where training started.
+    private Vector<T> Continue(Vector<T> history, int steps)
+    {
+        var extended = history;
+        while (extended.Length - history.Length < steps)
+        {
+            var forecast = GuardPredictions(ForecastFrom(extended, EndOf(history.Length) + extended.Length - history.Length));
+            int taken = Math.Min(forecast.Length, steps - (extended.Length - history.Length));
+            extended = Vector<T>.Concatenate(extended, forecast.GetSubVector(0, taken));
+        }
+
+        return extended.GetSubVector(history.Length, steps);
     }
 
     /// <summary>
