@@ -43,7 +43,7 @@ public class MlpImitationGapProbe<T> : ImitationGapProbeBase<T>
     }
 
     /// <summary>Gets the probe's hidden widths.</summary>
-    public IReadOnlyList<int> HiddenWidths => _hiddenWidths;
+    public IReadOnlyList<int> HiddenWidths => Array.AsReadOnly(_hiddenWidths);
 
     /// <summary>Gets the Adam learning rate.</summary>
     public double LearningRate => _learningRate;

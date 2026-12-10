@@ -49,8 +49,11 @@ internal sealed class TapeMultilayerPerceptron<T>
             double limit = last
                 ? outputScale * Math.Sqrt(6.0 / (fanIn + fanOut))
                 : Math.Sqrt(6.0 / fanIn);
-            var weight = Engine.TensorRandomUniformRange(
+            // The engine may hand out its random tensor from an active scratch arena, which reuses the buffer once
+            // the arena resets; the weight is kept in storage of its own.
+            var initial = Engine.TensorRandomUniformRange(
                 new[] { fanIn, fanOut }, NumOps.FromDouble(-limit), NumOps.FromDouble(limit), random.Next());
+            var weight = new Tensor<T>(initial.ToArray(), new[] { fanIn, fanOut });
             var bias = new Tensor<T>(new[] { fanOut });
             _weights.Add(weight);
             _biases.Add(bias);
@@ -98,6 +101,10 @@ internal sealed class TapeMultilayerPerceptron<T>
         {
             var lossTensor = loss();
             value = lossTensor.GetFlat(0);
+            double numeric = MathHelper.GetNumericOperations<T>().ToDouble(value);
+            if (double.IsNaN(numeric) || double.IsInfinity(numeric))
+                throw new InvalidOperationException(
+                    $"The training objective is {numeric}; check the batch's inputs and targets for non-finite values.");
             gradients = tape.ComputeGradients(lossTensor, parameters);
         }
 

@@ -84,8 +84,9 @@ public class PrivilegedOracleDistillationTests
         }
     }
 
+    // Every student starts from the same explicit initialization, so the profit comparison is between losses only.
     private static NeuralNetwork<double> Student() =>
-        new(new NeuralNetworkArchitecture<double>(inputFeatures: 2, outputSize: 2));
+        new(new NeuralNetworkArchitecture<double>(inputFeatures: 2, outputSize: 2) { RandomSeed = 17 });
 
     private static AdamOptimizer<double, Tensor<double>, Tensor<double>> StudentOptimizer() =>
         new(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
@@ -357,4 +358,72 @@ public class PrivilegedOracleDistillationTests
     }
 
     private static double Kl(double[] p, double[] q) => p.Select((v, i) => v * Math.Log(v / q[i])).Sum();
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Advisor_and_task_losses_reject_inputs_that_would_broadcast_or_train_nothing()
+    {
+        var logits = new Tensor<double>(new[] { 0.2, -0.4, 1.0, 0.3 }, new[] { 2, 2 });
+        var features = new Tensor<double>(new[] { 1.0, 0.0, 0.0, 1.0 }, new[] { 2, 2 });
+
+        // A [rows, 1] target would broadcast across actions.
+        var column = new Tensor<double>(new[] { 1.0, -1.0 }, new[] { 2, 1 });
+        Assert.Throws<ArgumentException>(() => new ExpectedRewardTaskLoss<double>().ComputePerSample(logits, column));
+        Assert.Throws<ArgumentException>(() => new HardLabelTaskLoss<double>().ComputePerSample(logits, column));
+
+        // One output: a one-class softmax is constant.
+        var advisor = new AdvisorDistillationStrategy<double>(probe: new MlpImitationGapProbe<double>(seed: 1));
+        var single = new Tensor<double>(new[] { 0.5, 0.1 }, new[] { 2, 1 });
+        Assert.Throws<ArgumentException>(() => advisor.ComputeLossTensor(single, single));
+
+        // Class indices: out of range is rejected, one index per row is accepted and equals the one-hot targets.
+        var blended = new AdvisorDistillationStrategy<double>(alpha: 0.5);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            blended.ComputeLossTensor(logits, logits, trueLabelIndices: new Tensor<int>(new[] { 0, 2 }, new[] { 2 })));
+        var asIndices = blended.ComputeLossTensor(logits, logits, new Tensor<double>(new[] { 1.0, 0.0 }, new[] { 2, 1 })).GetFlat(0);
+        var asOneHot = blended.ComputeLossTensor(logits, logits, new Tensor<double>(new[] { 0.0, 1.0, 1.0, 0.0 }, new[] { 2, 2 })).GetFlat(0);
+        Assert.Equal(asOneHot, asIndices, 10);
+
+        // Rewards are not hard labels: a hard-label blend with the expected-reward loss is rejected, alpha 0 works.
+        var rewards = new Tensor<double>(new[] { -1.0, 1.0, 1.0, -1.0 }, new[] { 2, 2 });
+        var rewardBlend = new AdvisorDistillationStrategy<double>(alpha: 1.0,
+            probe: new MlpImitationGapProbe<double>(seed: 2), taskLoss: new ExpectedRewardTaskLoss<double>());
+        Assert.Throws<InvalidOperationException>(() => rewardBlend.ComputeWeightedLoss(logits, logits, features, rewards));
+        Assert.Null(rewardBlend.LastImitationWeights);
+        var rewardOnly = new AdvisorDistillationStrategy<double>(alpha: 0.0,
+            probe: new MlpImitationGapProbe<double>(seed: 2), taskLoss: new ExpectedRewardTaskLoss<double>());
+        rewardOnly.ComputeWeightedLoss(logits, logits, features, rewards);
+        Assert.NotNull(rewardOnly.LastImitationWeights);
+
+        // A residual bound whose reciprocal overflows is rejected.
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new PrivilegedResidualTeacherModel<double>(2, 1, 2, residualOutputBound: double.Epsilon));
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Trainer_checks_task_target_width_before_the_probe_changes_and_rejects_non_finite_objectives()
+    {
+        var market = new Market(64, seed: 21);
+        var teacher = new PrivilegedResidualTeacherModel<double>(2, 1, 2, seed: 22);
+        var probe = new MlpImitationGapProbe<double>(seed: 23);
+        var strategy = new AdvisorDistillationStrategy<double>(probe: probe);
+        var trainer = new PrivilegedDistillationTrainer<double>(teacher, strategy, new PrivilegedDistillationOptions
+        {
+            TeacherEpochs = 0, ProbeWarmupEpochs = 2, StudentEpochs = 1, Seed = 24,
+        });
+
+        var narrow = new Tensor<double>(new double[64], new[] { 64, 1 });
+        Assert.Throws<ArgumentException>(() => trainer.DistillStudent(Student(), market.Observable, market.Privileged, narrow));
+        Assert.Null(strategy.LastImitationWeights);
+        Assert.Throws<NotSupportedException>(() => ((System.Collections.Generic.IList<int>)probe.HiddenWidths)[0] = 0);
+
+        var badTargets = market.Labels.Clone();
+        badTargets[0, 0] = double.NaN;
+        var nanTrainer = new PrivilegedDistillationTrainer<double>(teacher, strategy, new PrivilegedDistillationOptions
+        {
+            TeacherEpochs = 1, Seed = 25,
+        });
+        Assert.Throws<InvalidOperationException>(() => nanTrainer.FitTeacher(market.Observable, market.Privileged, badTargets));
+    }
 }

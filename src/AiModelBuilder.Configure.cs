@@ -1412,12 +1412,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         checkpointingTarget.RetainLastStepGradients = _memoryConfig.RetainLastStepGradients ?? true;
         checkpointingTarget.DropGpuActivationCacheEachStep = _memoryConfig.DropGpuActivationCacheEachStep;
 
-        if (_memoryConfig.UseGradientCheckpointing is null)
+        if (_memoryConfig.CheckpointingMode == AiDotNet.Training.Memory.GradientCheckpointingMode.Automatic)
         {
             // Automatic: the model checkpoints a step only when its training footprint would not fit.
             checkpointingTarget.UseAutomaticGradientCheckpointing();
         }
-        else if (_memoryConfig.UseGradientCheckpointing.Value)
+        else if (_memoryConfig.CheckpointingMode == AiDotNet.Training.Memory.GradientCheckpointingMode.Always)
         {
             if (_memoryConfig.CheckpointEveryNLayers > 0)
             {

@@ -93,6 +93,11 @@ public class PrivilegedDistillationTrainer<T>
         if (student is null) throw new ArgumentNullException(nameof(student));
         int rows = RowCount(observable, privileged, taskTargets);
         var teacherLogits = Teacher.GetPrivilegedLogits(observable, privileged);
+        // Checked before the probe or the student changes, so a rejected call leaves both as they were.
+        int outputs = teacherLogits.Rank == 0 ? 0 : teacherLogits.Shape[teacherLogits.Rank - 1];
+        if (taskTargets is not null && taskTargets.Shape[1] != outputs)
+            throw new ArgumentException(
+                $"Task targets have {taskTargets.Shape[1]} columns; the teacher has {outputs} outputs.", nameof(taskTargets));
 
         for (int epoch = 0; epoch < Options.ProbeWarmupEpochs; epoch++)
         {
@@ -138,9 +143,11 @@ public class PrivilegedDistillationTrainer<T>
 
         double total = 0.0;
         int batches = 0;
-        for (int start = 0; start < rows; start += Options.BatchSize)
+        // One batch size for the whole pass: selection and advancement agree even if a step changes the options.
+        int batchSize = Options.BatchSize;
+        for (int start = 0; start < rows; start += batchSize)
         {
-            int count = Math.Min(Options.BatchSize, rows - start);
+            int count = Math.Min(batchSize, rows - start);
             var indices = new int[count];
             Array.Copy(order, start, indices, 0, count);
             total += numOps.ToDouble(step(new Tensor<int>(indices, new[] { count })));

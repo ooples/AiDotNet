@@ -29,6 +29,10 @@ public sealed class ExpectedRewardTaskLoss<T> : IDistillationTaskLoss<T>
 
     /// <inheritdoc />
     public Tensor<T> ComputePerSample(Tensor<T> studentLogits, Tensor<T> taskTargets)
-        => Engine.TensorNegate(Engine.ReduceSum(
+    {
+        // One reward per action and row: a [rows, 1] reward would broadcast across actions and remove the signal.
+        PrivilegedDistillationOps<T>.RequireMatchingRows(studentLogits, taskTargets);
+        return Engine.TensorNegate(Engine.ReduceSum(
             Engine.TensorMultiply(Engine.TensorSoftmax(studentLogits, 1), taskTargets), new[] { 1 }, keepDims: false));
+    }
 }

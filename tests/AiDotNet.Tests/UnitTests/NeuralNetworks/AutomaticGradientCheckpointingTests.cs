@@ -153,10 +153,10 @@ public sealed class AutomaticGradientCheckpointingTests
     }
 
     [Theory]
-    [InlineData(null, true)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    public async Task TheBuildersMemoryConfiguration_NullIsAutomatic_FalseAndTrueAreExplicit(bool? configured, bool checkpointsUnderPressure)
+    [InlineData(GradientCheckpointingMode.Automatic, true)]
+    [InlineData(GradientCheckpointingMode.Never, false)]
+    [InlineData(GradientCheckpointingMode.Always, true)]
+    public async Task TheBuildersMemoryConfiguration_AutomaticByDefault_NeverAndAlwaysAreExplicit(GradientCheckpointingMode configured, bool checkpointsUnderPressure)
     {
         var (network, _, input, target) = Pair();
         var (x, y) = (input, target);
@@ -167,7 +167,7 @@ public sealed class AutomaticGradientCheckpointingTests
         {
             await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
                 .ConfigureModel(network)
-                .ConfigureMemoryManagement(new TrainingMemoryConfig { UseGradientCheckpointing = configured })
+                .ConfigureMemoryManagement(new TrainingMemoryConfig { CheckpointingMode = configured })
                 .BuildAsync(x, y);
             Assert.Equal(checkpointsUnderPressure, network.IsGradientCheckpointingEnabled);
         }
@@ -175,5 +175,18 @@ public sealed class AutomaticGradientCheckpointingTests
         {
             NeuralNetworkBase<float>.AvailableTrainingMemoryOverride = previous;
         }
+    }
+
+    [Fact]
+    public void TheShippedBooleanProperty_ReadsAlwaysAndSetsAlwaysOrNever()
+    {
+        var config = new TrainingMemoryConfig();
+        Assert.Equal(GradientCheckpointingMode.Automatic, config.CheckpointingMode);
+        Assert.False(config.UseGradientCheckpointing);
+        config.UseGradientCheckpointing = true;
+        Assert.Equal(GradientCheckpointingMode.Always, config.CheckpointingMode);
+        Assert.True(config.UseGradientCheckpointing);
+        config.UseGradientCheckpointing = false;
+        Assert.Equal(GradientCheckpointingMode.Never, config.CheckpointingMode);
     }
 }

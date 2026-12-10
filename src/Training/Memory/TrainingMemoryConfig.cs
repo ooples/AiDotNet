@@ -54,13 +54,33 @@ public class TrainingMemoryConfig
     /// activations during the backward pass. This trades ~30% extra compute time
     /// for ~40-50% memory savings.
     /// </para>
-    /// <para>Left <c>null</c>, each training step decides: it checkpoints in <c>sqrt(layers)</c> segments only when
-    /// the model's estimated training footprint (weights, gradients and Adam moments, plus the batch's activations)
-    /// would not comfortably fit in available memory, so models that fit pay no recompute. <c>true</c> always
-    /// checkpoints and <c>false</c> never does.</para>
+    /// <para>Reads <c>true</c> only when <see cref="CheckpointingMode"/> is
+    /// <see cref="GradientCheckpointingMode.Always"/>. Setting it chooses <see cref="GradientCheckpointingMode.Always"/>
+    /// (<c>true</c>) or <see cref="GradientCheckpointingMode.Never"/> (<c>false</c>); leave it unset for the automatic
+    /// default.</para>
     /// </remarks>
-    /// <value>Defaults to <c>null</c> (automatic).</value>
-    public bool? UseGradientCheckpointing { get; set; }
+    public bool UseGradientCheckpointing
+    {
+        get => CheckpointingMode == GradientCheckpointingMode.Always;
+        set => CheckpointingMode = value ? GradientCheckpointingMode.Always : GradientCheckpointingMode.Never;
+    }
+
+    /// <summary>
+    /// Gets or sets when gradient checkpointing runs.
+    /// </summary>
+    /// <remarks>
+    /// <para><see cref="GradientCheckpointingMode.Automatic"/> (the default) lets each training step decide: it
+    /// checkpoints in <c>sqrt(layers)</c> segments only when the model's estimated training footprint (weights,
+    /// gradients and Adam moments, plus the batch's activations) would not comfortably fit in available memory, so
+    /// models that fit pay no recompute. Once fused (compiled) training has committed, the step keeps the segmentation
+    /// its plan was traced with, since the plan's optimizer moments cannot move to another plan. Distributed training
+    /// does not decide automatically, because every rank must run the same forward: use
+    /// <see cref="GradientCheckpointingMode.Always"/> there to checkpoint.</para>
+    /// <para><see cref="GradientCheckpointingMode.Always"/> always checkpoints and
+    /// <see cref="GradientCheckpointingMode.Never"/> never does.</para>
+    /// </remarks>
+    /// <value>Defaults to <see cref="GradientCheckpointingMode.Automatic"/>.</value>
+    public GradientCheckpointingMode CheckpointingMode { get; set; } = GradientCheckpointingMode.Automatic;
 
     /// <summary>
     /// Gets or sets how often to create checkpoints (every N layers).

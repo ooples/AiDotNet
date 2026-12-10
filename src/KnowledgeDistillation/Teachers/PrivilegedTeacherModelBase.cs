@@ -38,9 +38,11 @@ public abstract class PrivilegedTeacherModelBase<T> : TeacherModelBase<Tensor<T>
     /// <param name="learningRate">The Adam learning rate.</param>
     protected PrivilegedTeacherModelBase(double residualOutputBound, double observableLossWeight, double learningRate)
     {
-        if (double.IsNaN(residualOutputBound) || residualOutputBound <= 0.0)
+        // A finite bound is applied as B * tanh(r / B), so its reciprocal must be finite too.
+        if (double.IsNaN(residualOutputBound) || residualOutputBound <= 0.0
+            || (!double.IsPositiveInfinity(residualOutputBound) && double.IsInfinity(1.0 / residualOutputBound)))
             throw new ArgumentOutOfRangeException(nameof(residualOutputBound), residualOutputBound,
-                "The residual bound must be positive (PositiveInfinity for no cap).");
+                "The residual bound must be a positive number whose reciprocal is finite, or PositiveInfinity for no cap.");
         if (double.IsNaN(observableLossWeight) || double.IsInfinity(observableLossWeight) || observableLossWeight <= 0.0)
             throw new ArgumentOutOfRangeException(nameof(observableLossWeight), observableLossWeight,
                 "The observable loss weight must be positive and finite.");

@@ -12,6 +12,8 @@ internal static class PrivilegedDistillationOps<T>
     public static Tensor<T> As2D(Tensor<T> tensor, int width, string name)
     {
         if (tensor is null) throw new ArgumentNullException(name);
+        if (tensor.Rank == 0)
+            throw new ArgumentException("A scalar tensor is not a batch of rows.", name);
         int cols = width > 0 ? width : (tensor.Rank <= 1 ? tensor.Length : tensor.Shape[tensor.Rank - 1]);
         if (cols <= 0 || tensor.Length == 0 || tensor.Length % cols != 0)
             throw new ArgumentException(
@@ -24,9 +26,36 @@ internal static class PrivilegedDistillationOps<T>
         return Engine.Reshape(tensor, new[] { tensor.Length / cols, cols });
     }
 
+    /// <summary>
+    /// Checks that <paramref name="targets"/> has exactly the <c>[rows, outputs]</c> shape of <paramref name="logits"/>,
+    /// so no target is broadcast across rows or outputs.
+    /// </summary>
+    public static void RequireMatchingRows(Tensor<T> logits, Tensor<T> targets)
+    {
+        if (logits is null) throw new ArgumentNullException(nameof(logits));
+        if (targets is null) throw new ArgumentNullException(nameof(targets));
+        if (logits.Rank != 2)
+            throw new ArgumentException(
+                $"Logits must be [rows, outputs]; got [{string.Join(",", logits.Shape.ToArray())}].", nameof(logits));
+        if (targets.Rank != 2 || targets.Shape[0] != logits.Shape[0] || targets.Shape[1] != logits.Shape[1])
+            throw new ArgumentException(
+                $"Targets [{string.Join(",", targets.Shape.ToArray())}] must match the logits [{string.Join(",", logits.Shape.ToArray())}] exactly.",
+                nameof(targets));
+    }
+
+    /// <summary>Checks that a per-sample tensor holds exactly one value per row: shape <c>[rows]</c>.</summary>
+    public static void RequirePerRow(Tensor<T> perRow, int rows, string name)
+    {
+        if (perRow is null) throw new ArgumentNullException(name);
+        if (perRow.Rank != 1 || perRow.Shape[0] != rows)
+            throw new ArgumentException(
+                $"Expected one value per row, shape [{rows}]; got [{string.Join(",", perRow.Shape.ToArray())}].", name);
+    }
+
     /// <summary>Per-row cross-entropy <c>-sum_c targets * log_softmax(logits)</c>, <c>[rows]</c>.</summary>
     public static Tensor<T> SoftmaxCrossEntropyPerRow(Tensor<T> logits, Tensor<T> targets)
     {
+        RequireMatchingRows(logits, targets);
         var logProbs = Engine.TensorLogSoftmax(logits, 1);
         return Engine.TensorNegate(Engine.ReduceSum(Engine.TensorMultiply(targets, logProbs), new[] { 1 }, keepDims: false));
     }

@@ -4160,7 +4160,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool requiresDirectGradientLoop =
             _mixedPrecisionConfig is not null
             || (_memoryConfig is not null && (
-                _memoryConfig.UseGradientCheckpointing == true
+                _memoryConfig.UseGradientCheckpointing
                 || _memoryConfig.RetainLastStepGradients == true));
         if (requiresDirectGradientLoop)
         {

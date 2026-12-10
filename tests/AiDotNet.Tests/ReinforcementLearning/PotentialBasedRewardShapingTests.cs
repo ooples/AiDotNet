@@ -153,4 +153,21 @@ public class PotentialBasedRewardShapingTests
             return new Tensor<double>(values, new[] { rows });
         }
     }
+
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData(-1.0)]
+    [InlineData(0.5)]
+    [InlineData(2.0)]
+    [InlineData(double.NaN)]
+    public void Done_flags_other_than_zero_or_one_are_rejected(double flag)
+    {
+        var teacher = new PrivilegedResidualValueTeacherModel<double>(1, 1, seed: 41);
+        var shaper = new PotentialBasedRewardShaper<double>(new TeacherValuePotential<double>(teacher), 0.9);
+        var one = new Tensor<double>(new[] { 1.0 }, new[] { 1 });
+        var obs = new Tensor<double>(new[] { 0.5 }, new[] { 1, 1 });
+        Assert.Throws<ArgumentException>(() => shaper.Shape(one, obs, obs, new Tensor<double>(new[] { flag }, new[] { 1 })));
+        shaper.Shape(one, obs, obs, new Tensor<double>(new[] { 1.0 }, new[] { 1 }));
+        shaper.Shape(one, obs, obs, new Tensor<double>(new[] { 0.0 }, new[] { 1 }));
+    }
 }

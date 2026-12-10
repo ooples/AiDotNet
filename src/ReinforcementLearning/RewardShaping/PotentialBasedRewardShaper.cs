@@ -62,6 +62,13 @@ public class PotentialBasedRewardShaper<T> : IRewardShaper<T>
         int rows = rewards.Length;
         if (dones.Length != rows)
             throw new ArgumentException($"{dones.Length} done flags for {rows} rewards.", nameof(dones));
+        // d * (1 - d) is zero exactly for d in {0, 1}; any other flag (or NaN) makes the sum nonzero or NaN.
+        var flatDones = Engine.Reshape(dones, new[] { rows });
+        double invalid = rows == 0 ? 0.0 : NumOps.ToDouble(Engine.ReduceSum(
+            Engine.TensorAbs(Engine.TensorMultiply(flatDones, Engine.TensorSubtract(Engine.TensorOnesLike(flatDones), flatDones))),
+            new[] { 0 }, keepDims: false).GetFlat(0));
+        if (!(invalid == 0.0))
+            throw new ArgumentException("Done flags must be 0 (continuing) or 1 (terminal).", nameof(dones));
 
         using var _ = new NoGradScope<T>();
         var phi = Flat(Potential.Evaluate(observations, privileged), rows, nameof(observations));

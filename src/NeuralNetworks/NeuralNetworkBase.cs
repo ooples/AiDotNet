@@ -11506,6 +11506,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <see cref="RefreshAutomaticGradientCheckpointing"/>).</summary>
     internal void UseAutomaticGradientCheckpointing()
     {
+        // An installed memory manager follows the same mode, so its earlier explicit setting cannot keep checkpointing on
+        // (or off) behind the automatic decision.
+        if (_memoryManager is not null)
+            _memoryManager.Config.CheckpointingMode = AiDotNet.Training.Memory.GradientCheckpointingMode.Automatic;
         _autoGradientCheckpointingSegmentSize = false;
         GradientCheckpointingSegmentSize = 0;
         _automaticGradientCheckpointing = true;

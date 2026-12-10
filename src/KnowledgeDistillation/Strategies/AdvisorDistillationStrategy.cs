@@ -87,8 +87,6 @@ public class AdvisorDistillationStrategy<T> : DistillationStrategyBase<T>, IImit
     /// <summary>Gets the imitation weights of the last weighted loss, <c>[rows]</c>, or null before the first.</summary>
     public Tensor<T>? LastImitationWeights { get; private set; }
 
-    private Tensor<T>? _imitationWeights;
-
     /// <inheritdoc />
     public override bool SupportsTensorExecution => true;
 
@@ -126,26 +124,41 @@ public class AdvisorDistillationStrategy<T> : DistillationStrategyBase<T>, IImit
     {
         if (studentFeatures is null) throw new ArgumentNullException(nameof(studentFeatures));
         var (rows, cols) = ResolveLogitPairShape(studentLogits, teacherLogits);
+        RequireCategorical(cols);
+        Tensor<T>? targets = null;
+        if (taskTargets is not null)
+        {
+            targets = As2D(taskTargets, rows, cols);
+            // The task targets feed the task loss; they are hard labels only for the hard-label loss, so they cannot
+            // also drive the hard-label blend for another task loss (rewards are not a class distribution).
+            if (Alpha > 0.0 && TaskLoss is not HardLabelTaskLoss<T>)
+                throw new InvalidOperationException(
+                    $"A hard-label blend (Alpha = {Alpha}) needs hard labels, but the targets here feed "
+                    + $"{TaskLoss.GetType().Name}. Use Alpha = 0 with this task loss.");
+        }
+
         var weights = ComputeImitationWeights(studentFeatures, As2D(teacherLogits, rows, cols));
-        if (weights.Length != rows)
-            throw new ArgumentException($"{weights.Length} feature rows do not match {rows} logit rows.", nameof(studentFeatures));
-        // An eager step builds the weights in its arena, which reissues their buffer once the step closes, so they are
-        // copied to GC-owned storage. A traced step must not read them on the host; there the compiled plan owns the
-        // buffer and rewrites it on every replay, so the traced tensor itself stays valid.
+        PrivilegedDistillationOps<T>.RequirePerRow(weights, rows, nameof(studentFeatures));
+        var student = As2D(studentLogits, rows, cols);
+        var loss = WeightedLoss(student, As2D(teacherLogits, rows, cols), weights, targets);
+        loss = BlendWithHardLabels(loss, student, targets, null);
+
+        // Published only once the loss is built, so a failed call leaves the last successful weights readable. An eager
+        // step builds the weights in its arena, which reissues their buffer once the step closes, so they are copied to
+        // GC-owned storage. A traced step must not read them on the host; there the compiled plan owns the buffer and
+        // rewrites it on every replay, so the traced tensor itself stays valid.
         if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
         {
             LastImitationWeights = weights;
         }
         else
         {
-            if (_imitationWeights is null || _imitationWeights.Length != rows)
-                _imitationWeights = new Tensor<T>(new T[rows], new[] { rows });
-            weights.AsSpan().CopyTo(_imitationWeights.AsWritableSpan());
-            LastImitationWeights = _imitationWeights;
+            var copy = new Tensor<T>(new T[rows], new[] { rows });
+            weights.AsSpan().CopyTo(copy.AsWritableSpan());
+            LastImitationWeights = copy;
         }
-        var loss = WeightedLoss(As2D(studentLogits, rows, cols), As2D(teacherLogits, rows, cols), weights,
-            taskTargets is null ? null : As2D(taskTargets, rows, cols));
-        return BlendWithHardLabels(loss, As2D(studentLogits, rows, cols), taskTargets, null);
+
+        return loss;
     }
 
     /// <inheritdoc />
@@ -156,20 +169,34 @@ public class AdvisorDistillationStrategy<T> : DistillationStrategyBase<T>, IImit
         Tensor<int>? trueLabelIndices = null)
     {
         var (rows, cols) = ResolveLogitPairShape(studentBatchOutput, teacherBatchOutput);
+        RequireCategorical(cols);
         var student = As2D(studentBatchOutput, rows, cols);
         Tensor<T>? targets = null;
         if (trueLabelIndices is not null && trueLabelIndices.Length > 0)
         {
             if (trueLabelIndices.Length != rows)
                 throw new ArgumentException($"{trueLabelIndices.Length} label indices for {rows} rows.", nameof(trueLabelIndices));
-            targets = Engine.TensorOneHot<T>(Engine.Reshape(trueLabelIndices, new[] { rows }), cols);
+            var indices = trueLabelIndices.ToArray();
+            targets = OneHot(indices, cols, nameof(trueLabelIndices));
         }
         else if (trueLabelsBatch is not null && trueLabelsBatch.Length > 0)
         {
-            if (trueLabelsBatch.Length != rows * cols)
+            if (trueLabelsBatch.Length == rows * cols)
+            {
+                targets = As2D(trueLabelsBatch, rows, cols);
+            }
+            else if (trueLabelsBatch.Length == rows)
+            {
+                // One class index per row, as the base strategy contract allows.
+                var indices = Engine.Reshape(trueLabelsBatch, new[] { rows }).Cast<int>().ToArray();
+                targets = OneHot(indices, cols, nameof(trueLabelsBatch));
+            }
+            else
+            {
                 throw new ArgumentException(
-                    $"Labels of {trueLabelsBatch.Length} values are not {rows}x{cols} dense targets.", nameof(trueLabelsBatch));
-            targets = As2D(trueLabelsBatch, rows, cols);
+                    $"Labels of {trueLabelsBatch.Length} values match neither {rows}x{cols} dense targets nor {rows} class indices.",
+                    nameof(trueLabelsBatch));
+            }
         }
 
         // No student features: every sample counts as inferable (see the class remarks).
@@ -188,6 +215,26 @@ public class AdvisorDistillationStrategy<T> : DistillationStrategyBase<T>, IImit
         => DifferentiateTensorLoss(studentBatchOutput, teacherBatchOutput, trueLabelsBatch, (s, t, y) => ComputeLossTensor(s, t, y));
 
     private Tensor<T> Ones(int[] shape) => Tensor<T>.CreateDefault(shape, NumOps.One);
+
+    // A one-class softmax is always 1, so both terms would be zero and train nothing.
+    private static void RequireCategorical(int cols)
+    {
+        if (cols < 2)
+            throw new ArgumentException(
+                $"ADVISOR distills a categorical policy and needs at least two outputs; got {cols}. "
+                + "Use a value teacher for reward shaping instead.");
+    }
+
+    private static Tensor<T> OneHot(int[] indices, int cols, string name)
+    {
+        for (int r = 0; r < indices.Length; r++)
+        {
+            if ((uint)indices[r] >= (uint)cols)
+                throw new ArgumentOutOfRangeException(name, $"Label index {indices[r]} at row {r} is outside [0, {cols}).");
+        }
+
+        return Engine.TensorOneHot<T>(new Tensor<int>(indices, new[] { indices.Length }), cols);
+    }
 
     // mean_i [w_i * tau^2 * KL_i + (1 - w_i) * task_i]; the teacher and the weights are constants.
     private Tensor<T> WeightedLoss(Tensor<T> student, Tensor<T> teacher, Tensor<T> weights, Tensor<T>? targets)
@@ -212,7 +259,9 @@ public class AdvisorDistillationStrategy<T> : DistillationStrategyBase<T>, IImit
                 fallbackWeight = Engine.TensorSubtract(Ones(weightConst.Shape.ToArray()), weightConst);
             }
 
-            perRow = Engine.TensorAdd(perRow, Engine.TensorMultiply(fallbackWeight, TaskLoss.ComputePerSample(student, targets)));
+            var task = TaskLoss.ComputePerSample(student, targets);
+            PrivilegedDistillationOps<T>.RequirePerRow(task, student.Shape[0], nameof(TaskLoss));
+            perRow = Engine.TensorAdd(perRow, Engine.TensorMultiply(fallbackWeight, task));
         }
 
         return PrivilegedDistillationOps<T>.Mean(perRow);

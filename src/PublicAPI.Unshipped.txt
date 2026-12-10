@@ -27719,7 +27719,11 @@ AiDotNet.Models.Options.KNearestNeighborsOptions.Weights.get -> AiDotNet.Models.
 AiDotNet.Models.Options.KNearestNeighborsOptions.Weights.set -> void
 *REMOVED*AiDotNet.NeuralNetworks.Layers.AttentionLayer<T>.AttentionLayer(int attentionSize, AiDotNet.Interfaces.IVectorActivationFunction<T>? activation = null) -> void
 AiDotNet.NeuralNetworks.Layers.AttentionLayer<T>.AttentionLayer(int attentionSize, AiDotNet.Interfaces.IVectorActivationFunction<T>? activation) -> void
-*REMOVED*AiDotNet.Training.Memory.TrainingMemoryConfig.UseGradientCheckpointing.get -> bool
-AiDotNet.Training.Memory.TrainingMemoryConfig.UseGradientCheckpointing.get -> bool?
+AiDotNet.Training.Memory.GradientCheckpointingMode
+AiDotNet.Training.Memory.GradientCheckpointingMode.Always = 1 -> AiDotNet.Training.Memory.GradientCheckpointingMode
+AiDotNet.Training.Memory.GradientCheckpointingMode.Automatic = 0 -> AiDotNet.Training.Memory.GradientCheckpointingMode
+AiDotNet.Training.Memory.GradientCheckpointingMode.Never = 2 -> AiDotNet.Training.Memory.GradientCheckpointingMode
+AiDotNet.Training.Memory.TrainingMemoryConfig.CheckpointingMode.get -> AiDotNet.Training.Memory.GradientCheckpointingMode
+AiDotNet.Training.Memory.TrainingMemoryConfig.CheckpointingMode.set -> void
 *REMOVED*AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int horizon, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! exogenousVariables) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! historyExogenous, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! futureExogenous) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
