@@ -20,6 +20,21 @@ public class AttentionLayersIntegrationTests
     #region AttentionLayer Tests
 
     [Fact(Timeout = 120000)]
+    public async Task AttentionLayer_SizeOnly_CompilesAndTakesScalarSoftmaxOverload()
+    {
+        await Task.Yield();
+        // new AttentionLayer<T>(size) used to be ambiguous between the scalar and vector overloads (CS0121).
+        var sizeOnly = new AttentionLayer<float>(8);
+        Assert.IsType<AiDotNet.ActivationFunctions.SoftmaxActivation<float>>(sizeOnly.ScalarActivation);
+        Assert.Null(sizeOnly.VectorActivation);
+
+        // A null second argument picks the vector overload, which also defaults to softmax.
+        var vectorDefault = new AttentionLayer<float>(8, null);
+        Assert.IsType<AiDotNet.ActivationFunctions.SoftmaxActivation<float>>(vectorDefault.VectorActivation);
+        Assert.Null(vectorDefault.ScalarActivation);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task AttentionLayer_ForwardPass_2D_ProducesValidOutput()
     {
         // Arrange - 2D input [batch, features]

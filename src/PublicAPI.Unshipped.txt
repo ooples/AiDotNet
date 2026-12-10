@@ -27717,3 +27717,9 @@ static readonly AiDotNet.KnowledgeDistillation.Strategies.ImitationGapProbeBase<
 virtual AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.PerSampleTaskLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! outputs, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Models.Options.KNearestNeighborsOptions.Weights.get -> AiDotNet.Models.Options.WeightingScheme
 AiDotNet.Models.Options.KNearestNeighborsOptions.Weights.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.AttentionLayer<T>.AttentionLayer(int attentionSize, AiDotNet.Interfaces.IVectorActivationFunction<T>? activation = null) -> void
+AiDotNet.NeuralNetworks.Layers.AttentionLayer<T>.AttentionLayer(int attentionSize, AiDotNet.Interfaces.IVectorActivationFunction<T>? activation) -> void
+*REMOVED*AiDotNet.Training.Memory.TrainingMemoryConfig.UseGradientCheckpointing.get -> bool
+AiDotNet.Training.Memory.TrainingMemoryConfig.UseGradientCheckpointing.get -> bool?
+*REMOVED*AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int horizon, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! exogenousVariables) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! historyExogenous, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! futureExogenous) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

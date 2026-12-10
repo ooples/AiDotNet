@@ -204,7 +204,8 @@ $script:IndependentToolPaths = @(
 #   - cancel and report helpers: cancel-on-pr-close and cancel-superseded-merged-runs only cancel runs;
 #     cancellation-report runs after a cancelled run and explains it. None can make a shard pass or be skipped.
 #   - separate checks with their own jobs and triggers: layer-factory-architecture, recurrent-foundations,
-#     tts-paper-contracts, test-attribution-canary, self-hosted-routing-check (manual dispatch).
+#     tts-paper-contracts, test-attribution-canary, self-hosted-routing-check (manual dispatch), and
+#     converter-tests (Python only: the Hugging Face converter's unittest under tools/converters).
 #   - tensors-validation-preflight only checks candidate restore in its own push/dispatch job; it is not called
 #     by the pipeline and supplies no build artifact, coverage map or selection input.
 #   - nightlies: cross-isa-agreement-nightly, heavy-timeout-nightly, paper-fidelity-nightly,
@@ -222,6 +223,7 @@ $script:NonRuntimeWorkflowPaths = @(
     '.github/workflows/commitlint-fix.yml',
     '.github/workflows/commitlint.yml',
     '.github/workflows/control-runner-watchdog.yml',
+    '.github/workflows/converter-tests.yml',
     '.github/workflows/copilot-review-gate.yml',
     '.github/workflows/cross-isa-agreement-nightly.yml',
     '.github/workflows/deploy-serving.yml',

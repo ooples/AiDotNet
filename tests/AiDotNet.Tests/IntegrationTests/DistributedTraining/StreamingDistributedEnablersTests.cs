@@ -70,7 +70,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
 
     #region Deterministic Fixtures & Helpers
 
-    private static (Tensor<float>[] Inputs, Tensor<float>[] Targets) CreateRegressionDataset(int sampleCount, int seed = 101)
+    internal static (Tensor<float>[] Inputs, Tensor<float>[] Targets) CreateRegressionDataset(int sampleCount, int seed = 101)
     {
         var rng = RandomHelper.CreateSeededRandom(seed);
         var inputs = new Tensor<float>[sampleCount];
@@ -104,7 +104,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return (inputs, targets);
     }
 
-    private static StreamingDataLoader<float, Tensor<float>, Tensor<float>> CreateStreamingLoader(
+    internal static StreamingDataLoader<float, Tensor<float>, Tensor<float>> CreateStreamingLoader(
         Tensor<float>[] inputs,
         Tensor<float>[] targets,
         int batchSize,
@@ -126,7 +126,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
             numWorkers: 1);
     }
 
-    private static AdamOptimizer<float, Tensor<float>, Tensor<float>> CreateAdamOptimizer(
+    internal static AdamOptimizer<float, Tensor<float>, Tensor<float>> CreateAdamOptimizer(
         double lr = 0.01,
         int epochs = 50,
         bool enableClipping = true,
@@ -149,7 +149,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, opts);
     }
 
-    private static FeedForwardNeuralNetwork<float> CreateMlp(
+    internal static FeedForwardNeuralNetwork<float> CreateMlp(
         IGradientBasedOptimizer<float, Tensor<float>, Tensor<float>>? optimizer = null)
     {
         var layers = new List<ILayer<float>>
@@ -173,7 +173,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return net;
     }
 
-    private static Vector<float> CreateInitialWeights(int seed = 77)
+    internal static Vector<float> CreateInitialWeights(int seed = 77)
     {
         var probe = CreateMlp(CreateAdamOptimizer());
         int len = probe.GetParameters().Length;
@@ -245,7 +245,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return new Tensor<float>(new[] { count, width }, new Vector<float>(flat));
     }
 
-    private static double MaxAbsDiff(Vector<float> a, Vector<float> b)
+    internal static double MaxAbsDiff(Vector<float> a, Vector<float> b)
     {
         Assert.Equal(a.Length, b.Length);
         double max = 0.0;
@@ -281,7 +281,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return sumSq / pSpan.Length;
     }
 
-    private static ICommunicationBackend<float>[] CreateBackends(int worldSize, bool useSharedMemory)
+    internal static ICommunicationBackend<float>[] CreateBackends(int worldSize, bool useSharedMemory)
     {
         string sessionId = "dist_" + Guid.NewGuid().ToString("N");
         var backends = new ICommunicationBackend<float>[worldSize];
@@ -295,7 +295,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         return backends;
     }
 
-    private static void ShutdownBackends(IEnumerable<ICommunicationBackend<float>> backends)
+    internal static void ShutdownBackends(IEnumerable<ICommunicationBackend<float>> backends)
     {
         foreach (var backend in backends)
         {
@@ -1818,16 +1818,54 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         }
     }
 
+    // A rank's blocking handshake on a dedicated thread: a thread-pool task can start seconds late under a loaded run.
+    private static Task OnOwnThread(Action rank)
+        => Task.Factory.StartNew(rank, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    [Fact(Timeout = 90000)]
+    public async Task SharedMemory_CapacityMismatchBeforeRank0Publishes_AbortsRank0InsteadOfTimingOut()
+    {
+        // The race is in the Windows named-mapping path: a larger rank cannot open a smaller existing mapping.
+        if (!System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows))
+            return;
+
+        string session = "shm_abort_order_" + Guid.NewGuid().ToString("N");
+        using var r0 = new SharedMemoryCommunicationBackend<float>(0, 2, session, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 30_000);
+        using var r1 = new SharedMemoryCommunicationBackend<float>(1, 2, session, slotCapacityBytes: 128 * 1024, timeoutMilliseconds: 30_000);
+
+        // Rank 0's mapping exists but the session is not published yet: the window in which rank 1's abort used to be lost.
+        using var unpublished = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateOrOpen(
+            "Local\\AiDotNet_Shm_" + r0.SessionName,
+            SharedMemoryCommunicationBackend<float>.SessionCapacityBytes(2, 64 * 1024),
+            System.IO.MemoryMappedFiles.MemoryMappedFileAccess.ReadWrite);
+
+        var rank1 = OnOwnThread(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
+        // Rank 1 holds its abort until rank 0 publishes (a signal before that is wiped by rank 0's scrub).
+        await Task.WhenAny(rank1, Task.Delay(500));
+        Assert.False(rank1.IsCompleted, "rank 1 gave up before rank 0 published the session, so rank 0 never learns of the mismatch");
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var rank0Failure = await Record.ExceptionAsync(() => OnOwnThread(() => r0.Initialize()));
+        await rank1;
+
+        Assert.IsType<IOException>(rank0Failure);
+        Assert.Contains("aborted", rank0Failure!.Message);
+        Assert.True(watch.ElapsedMilliseconds < 10_000, $"rank 0 took {watch.ElapsedMilliseconds} ms to see the abort");
+    }
+
     [Fact(Timeout = 90000)]
     public async Task SharedMemoryAndGlooBackends_HeaderValidationReceiveCountAndDynamicBroadcast()
     {
         // 1a. SharedMemory rejects Rank 1 requesting larger slotCapacityBytes than existing Rank 0 mapping
         string mismatchLargerSession = "shm_mismatch_lg_" + Guid.NewGuid().ToString("N");
-        using (var r0 = new SharedMemoryCommunicationBackend<float>(0, 2, mismatchLargerSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 10_000))
+        // Rank 0 gives its mapping up when its wait for rank 1 times out, and rank 1 then waits its whole timeout for a rank 0
+        // that is gone. Rank 0 waited 10 s: when a loaded test run starved the thread pool, rank 1 started later than that
+        // and timed out after 30 s. Both ranks now wait 30 s and run on their own threads (OnOwnThread).
+        using (var r0 = new SharedMemoryCommunicationBackend<float>(0, 2, mismatchLargerSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 30_000))
         using (var r1 = new SharedMemoryCommunicationBackend<float>(1, 2, mismatchLargerSession, slotCapacityBytes: 128 * 1024, timeoutMilliseconds: 30_000))
         {
-            var t0 = Task.Run(() => r0.Initialize());
-            var t1 = Task.Run(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
+            var t0 = OnOwnThread(() => r0.Initialize());
+            var t1 = OnOwnThread(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
             await t1;
             r0.Shutdown();
             try { await t0; } catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException) { }
@@ -1835,14 +1873,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
 
         // 1b. SharedMemory header validation rejects Rank 1 opening smaller slotCapacityBytes against existing Rank 0 mapping
         string mismatchSmallerSession = "shm_mismatch_sm_" + Guid.NewGuid().ToString("N");
-        using (var r0 = new SharedMemoryCommunicationBackend<float>(0, 2, mismatchSmallerSession, slotCapacityBytes: 128 * 1024, timeoutMilliseconds: 10_000))
+        using (var r0 = new SharedMemoryCommunicationBackend<float>(0, 2, mismatchSmallerSession, slotCapacityBytes: 128 * 1024, timeoutMilliseconds: 30_000))
         // Rank 1 waits for rank 0's mapping before it can read the header, and rank 0 gives the mapping up when its own
         // wait for rank 1 times out: with 1.5 s each, a loaded machine let rank 0 time out and leave before rank 1
         // attached. Both waits now have slack; the mismatch is still detected as soon as rank 1 reads the header.
         using (var r1 = new SharedMemoryCommunicationBackend<float>(1, 2, mismatchSmallerSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 30_000))
         {
-            var t0 = Task.Run(() => r0.Initialize());
-            var t1 = Task.Run(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
+            var t0 = OnOwnThread(() => r0.Initialize());
+            var t1 = OnOwnThread(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
             await t1;
             r0.Shutdown();
             try { await t0; } catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException) { }
@@ -1850,10 +1888,10 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
 
         // 2. SharedMemory Receive validates count == totalElements sent and aborts sender cleanly without hanging
         string countSession = "shm_count_" + Guid.NewGuid().ToString("N");
-        using (var s0 = new SharedMemoryCommunicationBackend<float>(0, 2, countSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 10_000))
-        using (var s1 = new SharedMemoryCommunicationBackend<float>(1, 2, countSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 10_000))
+        using (var s0 = new SharedMemoryCommunicationBackend<float>(0, 2, countSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 30_000))
+        using (var s1 = new SharedMemoryCommunicationBackend<float>(1, 2, countSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 30_000))
         {
-            await Task.WhenAll(Task.Run(() => s0.Initialize()), Task.Run(() => s1.Initialize()));
+            await Task.WhenAll(OnOwnThread(() => s0.Initialize()), OnOwnThread(() => s1.Initialize()));
             var sendTask = Task.Run(() => Assert.Throws<IOException>(() => s0.Send(new Vector<float>(new[] { 1f, 2f, 3f, 4f, 5f }), destinationRank: 1, tag: 9)));
             var recvTask = Task.Run(() => Assert.Throws<InvalidOperationException>(() => s1.Receive(sourceRank: 0, count: 3, tag: 9)));
             await Task.WhenAll(sendTask, recvTask);
