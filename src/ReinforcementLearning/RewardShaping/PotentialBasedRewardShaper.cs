@@ -18,7 +18,7 @@ namespace AiDotNet.ReinforcementLearning.RewardShaping;
 /// <para>Reference: Ng, Harada and Russell, ICML 1999,
 /// https://people.eecs.berkeley.edu/~pabbeel/cs287-fa09/readings/NgHaradaRussell-shaping-ICML1999.pdf.</para>
 /// </remarks>
-public class PotentialBasedRewardShaper<T> : IRewardShaper<T>
+internal class PotentialBasedRewardShaper<T> : IRewardShaper<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 

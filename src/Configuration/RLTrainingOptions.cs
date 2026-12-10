@@ -139,6 +139,32 @@ public class RLTrainingOptions<T>
     public double IntrinsicRewardWeight { get; set; } = 0.5;
 
     /// <summary>
+    /// Gets or sets a state potential <c>Phi</c> for potential-based reward shaping. When set, the agent learns from
+    /// <c>r + gamma * Phi(s') - Phi(s)</c>, with <c>Phi = 0</c> at a terminal state (Ng, Harada and Russell 1999), which
+    /// leaves the optimal policy unchanged while giving a dense learning signal. Null (default) means no shaping.
+    /// </summary>
+    /// <remarks>
+    /// <para>Set this or <see cref="RewardShapingTeacher"/>, not both. The reported episode rewards stay the
+    /// environment's own; only the agent's stored experience is shaped.</para>
+    /// <para><b>For Beginners:</b> A potential is a "how promising is this state" score. Rewarding the agent for
+    /// moving to higher-scoring states speeds learning without changing what the best behavior is.</para>
+    /// </remarks>
+    public IStatePotential<T>? RewardShapingPotential { get; set; }
+
+    /// <summary>
+    /// Gets or sets a one-output teacher whose value estimate is the shaping potential <c>Phi(s)</c>, for example a
+    /// privileged value teacher trained on information the agent cannot see. Null (default) means no teacher shaping.
+    /// </summary>
+    /// <remarks>Set this or <see cref="RewardShapingPotential"/>, not both.</remarks>
+    public ITeacherModel<Tensor<T>, Tensor<T>>? RewardShapingTeacher { get; set; }
+
+    /// <summary>
+    /// Gets or sets the discount <c>gamma</c> of the shaping term; it should equal the agent's own discount factor for
+    /// the shaping to leave the optimal policy unchanged. Defaults to 0.99. Ignored without a potential or teacher.
+    /// </summary>
+    public double RewardShapingDiscount { get; set; } = 0.99;
+
+    /// <summary>
     /// Gets or sets the optional replay buffer for experience storage.
     /// </summary>
     /// <remarks>

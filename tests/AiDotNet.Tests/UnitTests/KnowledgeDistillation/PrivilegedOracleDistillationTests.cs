@@ -70,9 +70,11 @@ public class PrivilegedOracleDistillationTests
         public double[] Returns { get; }
 
         /// <summary>The mean profit of trading the student's argmax call on every row.</summary>
-        public double MeanProfit(NeuralNetwork<double> student)
+        public double MeanProfit(NeuralNetwork<double> student) => MeanProfit(student.Predict(Observable));
+
+        /// <summary>The mean profit of trading the argmax of <paramref name="logits"/> on every row.</summary>
+        public double MeanProfit(Tensor<double> logits)
         {
-            var logits = student.Predict(Observable);
             double total = 0.0;
             for (int i = 0; i < Returns.Length; i++)
             {
@@ -425,5 +427,69 @@ public class PrivilegedOracleDistillationTests
             TeacherEpochs = 1, Seed = 25,
         });
         Assert.Throws<InvalidOperationException>(() => nanTrainer.FitTeacher(market.Observable, market.Privileged, badTargets));
+    }
+
+    /// <summary>
+    /// The facade: ConfigureKnowledgeDistillation with a privileged teacher and ConfigureDistillationStrategy with
+    /// ADVISOR. The privileged feature travels as the input's last column; the built student reads only x.
+    /// </summary>
+    [Fact(Timeout = 600000)]
+    [Trait("category", "unit")]
+    public async Task AiModelBuilder_distills_a_privileged_teacher_into_a_student_that_reads_only_x()
+    {
+        await Task.Yield();
+        var train = new Market(2000, seed: 1);
+        var test = new Market(4000, seed: 2);
+        var engine = AiDotNetEngine.Current;
+        var x = engine.TensorConcatenate(new[] { train.Observable, train.Privileged }, 1);
+
+        var teacher = new PrivilegedResidualTeacherModel<double>(
+            observableInputSize: 2, privilegedInputSize: 1, outputDimension: 2, learningRate: 1e-2, seed: 3);
+        // As in the paper's setup above: the oracle teacher is trained on the labels first, and the student's fallback
+        // task loss is the expected reward of each position, so the build's targets are the per-action rewards and
+        // the teacher is not retrained (TeacherEpochs = 0).
+        new PrivilegedDistillationTrainer<double>(teacher, new AdvisorDistillationStrategy<double>(), Schedule(5))
+            .FitTeacher(train.Observable, train.Privileged, train.Labels);
+        var strategy = new AdvisorDistillationStrategy<double>(
+            probe: new MlpImitationGapProbe<double>(learningRate: 1e-2, seed: 4),
+            taskLoss: new ExpectedRewardTaskLoss<double>());
+        var student = Student();
+        var schedule = Schedule(5);
+        schedule.TeacherEpochs = 0;
+
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(StudentOptimizer())
+            .ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>>
+            {
+                PrivilegedTeacher = teacher,
+                PrivilegedFeatureCount = 1,
+                PrivilegedDistillation = schedule,
+            })
+            .ConfigureDistillationStrategy(strategy)
+            .BuildAsync(x, train.Rewards);
+
+        // The teacher reads the privileged column: it is an oracle on held-out data.
+        var oracle = teacher.GetPrivilegedLogits(test.Observable, test.Privileged);
+        int oracleRight = Enumerable.Range(0, test.Returns.Length)
+            .Count(i => (oracle[i, Buy] > oracle[i, Sell]) == (test.Returns[i] > 0.0));
+        Assert.True(oracleRight > 0.98 * test.Returns.Length, $"Oracle accuracy {oracleRight}/{test.Returns.Length}.");
+
+        // The student was distilled with per-sample imitation weights on the training rows, and predicts from x alone.
+        Assert.NotNull(strategy.LastImitationWeights);
+        // Through the result, so the build's input preprocessing applies as it did in training.
+        double profit = test.MeanProfit(result.Predict(test.Observable));
+        Assert.True(profit > 0.5, $"Student profit {profit:F3} through the builder is below the causal optimum's range.");
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Privileged_options_must_name_both_the_teacher_and_its_columns()
+    {
+        var teacher = new PrivilegedResidualTeacherModel<double>(2, 1, 2, seed: 3);
+        var withoutColumns = new KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> { PrivilegedTeacher = teacher };
+        Assert.Throws<ArgumentException>(() => withoutColumns.Validate());
+        var withoutTeacher = new KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> { PrivilegedFeatureCount = 1 };
+        Assert.Throws<ArgumentException>(() => withoutTeacher.Validate());
     }
 }
