@@ -27715,3 +27715,5 @@ static AiDotNet.KnowledgeDistillation.Strategies.ImitationGapProbeBase<T>.Engine
 static AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
 static readonly AiDotNet.KnowledgeDistillation.Strategies.ImitationGapProbeBase<T>.NumOps -> AiDotNet.Tensors.Interfaces.INumericOperations<T>!
 virtual AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.PerSampleTaskLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! outputs, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.KNearestNeighborsOptions.Weights.get -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.KNearestNeighborsOptions.Weights.set -> void
