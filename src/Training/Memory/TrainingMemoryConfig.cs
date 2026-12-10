@@ -54,8 +54,13 @@ public class TrainingMemoryConfig
     /// activations during the backward pass. This trades ~30% extra compute time
     /// for ~40-50% memory savings.
     /// </para>
+    /// <para>Left <c>null</c>, each training step decides: it checkpoints in <c>sqrt(layers)</c> segments only when
+    /// the model's estimated training footprint (weights, gradients and Adam moments, plus the batch's activations)
+    /// would not comfortably fit in available memory, so models that fit pay no recompute. <c>true</c> always
+    /// checkpoints and <c>false</c> never does.</para>
     /// </remarks>
-    public bool UseGradientCheckpointing { get; set; } = false;
+    /// <value>Defaults to <c>null</c> (automatic).</value>
+    public bool? UseGradientCheckpointing { get; set; }
 
     /// <summary>
     /// Gets or sets how often to create checkpoints (every N layers).

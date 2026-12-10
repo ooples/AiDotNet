@@ -27600,3 +27600,5 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequa
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequantizeInterval.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.get -> double
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.set -> void
+*REMOVED*AiDotNet.Training.Memory.TrainingMemoryConfig.UseGradientCheckpointing.get -> bool
+AiDotNet.Training.Memory.TrainingMemoryConfig.UseGradientCheckpointing.get -> bool?

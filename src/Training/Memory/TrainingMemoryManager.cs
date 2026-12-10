@@ -57,7 +57,7 @@ public class TrainingMemoryManager<T> : IDisposable
     /// <summary>
     /// Gets whether gradient checkpointing is enabled.
     /// </summary>
-    public bool IsCheckpointingEnabled => Config.UseGradientCheckpointing;
+    public bool IsCheckpointingEnabled => Config.UseGradientCheckpointing == true;
 
     /// <summary>
     /// Gets whether activation pooling is enabled.
@@ -110,7 +110,7 @@ public class TrainingMemoryManager<T> : IDisposable
     {
         _checkpointIndices.Clear();
 
-        if (!Config.UseGradientCheckpointing)
+        if (Config.UseGradientCheckpointing != true)
             return;
 
         // CheckpointEveryNLayers <= 0 means "auto": sqrt(L) segments, the same rule AiModelBuilder applies when it sets
@@ -177,7 +177,7 @@ public class TrainingMemoryManager<T> : IDisposable
 
         _checkpointIndices.Clear();
 
-        if (!Config.UseGradientCheckpointing)
+        if (Config.UseGradientCheckpointing != true)
             return;
 
         if (Config.CheckpointEveryNLayers <= 0)
@@ -243,7 +243,7 @@ public class TrainingMemoryManager<T> : IDisposable
     /// <returns>True if the layer should be checkpointed.</returns>
     public bool ShouldCheckpoint(int layerIndex)
     {
-        if (!Config.UseGradientCheckpointing)
+        if (Config.UseGradientCheckpointing != true)
             return false;
 
         // If we've precomputed indices, use those
@@ -267,7 +267,7 @@ public class TrainingMemoryManager<T> : IDisposable
     /// <returns>Output tensor from the layer.</returns>
     public Tensor<T> ForwardWithCheckpoint(ILayer<T> layer, Tensor<T> input, int layerIndex)
     {
-        if (!Config.UseGradientCheckpointing || !ShouldCheckpoint(layerIndex))
+        if (Config.UseGradientCheckpointing != true || !ShouldCheckpoint(layerIndex))
         {
             // Use precision-aware forward pass for mixed-precision support
             return layer.ForwardWithPrecisionCheck(input);
@@ -438,7 +438,7 @@ public class TrainingMemoryManager<T> : IDisposable
             WithOptimization = totalWith,
             SavingsBytes = totalWithout - totalWith,
             SavingsPercentage = 100.0 * (totalWithout - totalWith) / totalWithout,
-            CheckpointingEnabled = Config.UseGradientCheckpointing,
+            CheckpointingEnabled = Config.UseGradientCheckpointing == true,
             PoolingEnabled = Config.UseActivationPooling,
             ShardingEnabled = Config.NumDevices > 1
         };

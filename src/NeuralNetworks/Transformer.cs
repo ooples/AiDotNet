@@ -826,6 +826,11 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
         {
             segmentSize = Math.Max(1, (int)Math.Sqrt(Math.Max(1, Layers.Count)));
         }
+        if (segmentSize <= 0)
+        {
+            // Neither set: the step decides, as the base forward does.
+            segmentSize = AutomaticCheckpointSegmentSizeFor(input);
+        }
         if (segmentSize > 0 && Layers.Count > segmentSize && CanUseGradientCheckpointingForCurrentLayerGraph())
         {
             return RunCheckpointedLayerWalk(input, segmentSize);
