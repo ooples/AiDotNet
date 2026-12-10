@@ -1,0 +1,43 @@
+name: Hugging Face converter tests
+# tools/converters/convert_hf_to_adn.py writes the model packages FromPretrainedAsync loads. Its tests convert a
+# seeded tiny Llama (safetensors and legacy PyTorch checkpoints) and check the package's tensors, configuration and
+# reloaded logits exactly. Transformers matches the version the model catalog is verified with (catalog/v1).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/converter-tests.yml'
+      - 'tools/converters/**'
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/converter-tests.yml'
+      - 'tools/converters/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: converter-tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  converter:
+    if: ${{ github.event.pull_request.draft != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install CPU PyTorch and Transformers
+        run: |
+          python -m pip install --disable-pip-version-check torch==2.14.1 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --disable-pip-version-check transformers==5.24.1 safetensors huggingface_hub packaging
+      - name: Run the converter tests
+        working-directory: tools/converters
+        env:
+          HF_HUB_OFFLINE: '1'
+          PYTHONPATH: .
+        run: python -P -m unittest -v test_convert_hf_to_adn
