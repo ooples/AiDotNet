@@ -94,6 +94,10 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     private readonly List<NHiTSStackTensor<T>> _stacks;
     private readonly Random _random;
 
+    // Draws the training-time dropout masks (DropoutRate, after every hidden ReLU as in neuralforecast's MLP);
+    // inference never drops.
+    private readonly Random _dropoutRandom;
+
     // Normalization statistics computed during training (zero-mean / unit-variance
     // of the training series). Applied to inputs before the network and inverted on
     // the network output so gradient flow stays well-scaled — mirrors NBEATSModel.
@@ -111,6 +115,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         Options = _options;
         _stacks = new List<NHiTSStackTensor<T>>();
         _random = RandomHelper.CreateSeededRandom(SeedOr(42));
+        _dropoutRandom = RandomHelper.CreateSeededRandom(SeedOr(42) + 7919);
 
         ValidateNHiTSOptions();
         InitializeStacks();
@@ -140,6 +145,22 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
 
         if (_options.ForecastHorizon <= 0)
             throw new ArgumentException("Forecast horizon must be positive.");
+
+        if (_options.NumBlocksPerStack <= 0)
+            throw new ArgumentException("Number of blocks per stack must be positive.");
+
+        if (_options.NumHiddenLayers <= 0 || _options.HiddenLayerSize <= 0)
+            throw new ArgumentException("Each block needs at least one hidden layer of positive width.");
+
+        // Stack s reads entry s; entries past NumStacks are unused (the defaults hold three, for three stacks).
+        if (_options.PoolingModes is null || _options.PoolingModes.Length < _options.NumStacks)
+            throw new ArgumentException($"Pooling modes must hold an entry for each of the {_options.NumStacks} stacks.");
+
+        if (_options.InterpolationModes is null || _options.InterpolationModes.Length < _options.NumStacks)
+            throw new ArgumentException($"Interpolation modes must hold an entry for each of the {_options.NumStacks} stacks.");
+
+        if (_options.DropoutRate < 0.0 || _options.DropoutRate >= 1.0)
+            throw new ArgumentException($"Dropout rate must lie in [0, 1) (was {_options.DropoutRate}).");
     }
 
     /// <summary>
@@ -152,19 +173,26 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         for (int i = 0; i < _options.NumStacks; i++)
         {
             int poolingSize = _options.PoolingKernelSizes[i];
-            // Ceil division so the stack's declared input length matches the number
-            // of windows ApplyPoolingTensor actually produces for a LookbackWindow-long
-            // series (ceil(L / k)); floor division would leave a size mismatch when L
-            // is not divisible by the kernel.
-            int downsampledLength = (_options.LookbackWindow + poolingSize - 1) / poolingSize;
+
+            // Expressiveness ratio: the paper gives stack s r_s^-1 = ceil(H / k) forecast knots
+            // ("multi-rate signal interpolation", Challu et al. 2023 §3.2) and neuralforecast's
+            // n_freq_downsample sets that ratio separately. There is no separate option here, so a
+            // stack's ratio is its pooling kernel: the coarse (large-kernel) stacks emit few knots
+            // for the low-frequency part of the horizon, the kernel-1 stack one knot per step. At
+            // least one knot, so a kernel longer than the horizon still forecasts (a constant).
+            int numKnots = Math.Max(1, (_options.ForecastHorizon + poolingSize - 1) / poolingSize);
 
             var stack = new NHiTSStackTensor<T>(
-                downsampledLength > 0 ? downsampledLength : 1,
+                _options.LookbackWindow,
                 _options.ForecastHorizon,
+                numKnots,
                 _options.HiddenLayerSize,
                 _options.NumHiddenLayers,
                 _options.NumBlocksPerStack,
                 poolingSize,
+                _options.PoolingModes[i],
+                _options.InterpolationModes[i],
+                _options.DropoutRate,
                 seed: SeedOr(42) + i * 1000
             );
 
@@ -200,8 +228,8 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     /// re-expresses the forward pass under a <see cref="GradientTape{T}"/> so autodiff
     /// produces the gradients for every stack weight/bias and <c>AdamOptimizer.Step</c>
     /// applies them. Interpreting the label vector <paramref name="y"/> as the univariate
-    /// series, each sample supervises the full H-step horizon window (paper §3), and each
-    /// stack forecasts from a multi-rate pooled view of the L-step lookback.
+    /// series, each sample supervises the full H-step horizon window (paper §3), and the
+    /// doubly residual blocks forecast from multi-rate pooled views of the L-step lookback.
     /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
@@ -311,7 +339,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
                 var batchInput = new Tensor<T>(new[] { effectiveBatch, lookback }, new Vector<T>(inputData));
                 var batchTarget = new Tensor<T>(new[] { effectiveBatch, horizon }, new Vector<T>(targetData));
 
-                // Multi-rate pooling, every stack's forecast and their sum (RunForwardBatched), the loss, the
+                // The doubly residual multi-rate stacks with dropout (RunStacksForTraining), the loss, the
                 // backward and the Adam update: one fused compiled plan when it applies (CPU or GPU), the eager
                 // tape otherwise (TrainTapeBatch). The epoch is SCORED separately on the frozen end-of-epoch
                 // weights (see ValidationMse), so the per-batch loss is not accumulated here.
@@ -350,53 +378,43 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     }
 
     /// <summary>
-    /// Batched, tape-recordable average pooling: <c>[B, L] → [B, ceil(L / kernelSize)]</c>, the same windows
-    /// <see cref="ApplyPoolingTensor"/> produces per sample (the last one shorter when the kernel does not divide
-    /// the lookback). Kernel 1 is identity.
+    /// Runs every stack over a <c>[B, L]</c> batch, returning the summed forecast <c>[B, H]</c>. Null only when the
+    /// model has no stacks.
     /// </summary>
-    private Tensor<T> PoolBatchedTape(Tensor<T> input, int kernelSize)
-    {
-        if (kernelSize <= 1) return input;
-        int B = input.Shape[0];
-        int L = input.Shape[1];
-        int fullWindows = L / kernelSize;
-        int tail = L - fullWindows * kernelSize;
-
-        Tensor<T>? full = null;
-        if (fullWindows > 0)
-        {
-            var body = tail == 0 ? input : Engine.TensorNarrow(input, 1, 0, fullWindows * kernelSize);
-            full = Engine.ReduceMean(Engine.Reshape(body, new[] { B, fullWindows, kernelSize }), new[] { 2 }, keepDims: false);
-        }
-        if (tail == 0 && full is not null)
-            return full;
-
-        // The partial last window averages only the elements it has.
-        var last = Engine.ReduceMean(Engine.TensorNarrow(input, 1, fullWindows * kernelSize, tail), new[] { 1 }, keepDims: true);
-        return full is null ? last : Engine.TensorConcatenate(new[] { full, last }, axis: 1);
-    }
+    /// <remarks>
+    /// <para>
+    /// Doubly residual stacking (Challu et al. 2023 §3, inherited from N-BEATS): the blocks of all stacks run in
+    /// sequence over one residual. Block b pools the residual x_b, its MLP emits a backcast of the whole lookback and
+    /// the forecast knots, x_{b+1} = x_b - backcast_b, and the model forecast is the sum of every block's interpolated
+    /// forecast. So a later (finer) stack only sees what the coarser stacks before it left unexplained.
+    /// </para>
+    /// <para>
+    /// Everything stays row-major and dense ([B, L] residual, [B, H] forecast): a sum of permuted views of
+    /// device-resident results gave a wrong answer on the DirectGpu engine (#1804, AiDotNet.Tensors#1090).
+    /// </para>
+    /// </remarks>
+    internal Tensor<T>? RunForwardBatched(Tensor<T> input) => RunForwardBatched(input, training: false);
 
     /// <summary>
-    /// Runs the full multi-rate stack over a <c>[B, L]</c> batch using on-tape pooling, each stack's forecast and
-    /// their sum, returning <c>[B, H]</c>. Null only when the model has no stacks.
+    /// <see cref="RunForwardBatched(Tensor{T})"/>, with dropout on the hidden activations when
+    /// <paramref name="training"/> is set.
     /// </summary>
-    internal Tensor<T>? RunForwardBatched(Tensor<T> input)
+    private Tensor<T>? RunForwardBatched(Tensor<T> input, bool training)
     {
+        var residual = input;
         Tensor<T>? aggregated = null;
         foreach (var stack in _stacks)
         {
-            var pooled = PoolBatchedTape(input, stack.PoolingSize);
-            // Summed column-major ([H, B]) and transposed once below: see ForwardTapeColumns.
-            var forecast = stack.ForwardTapeColumns(pooled);
+            var forecast = stack.ForwardBlocks(ref residual, training ? _dropoutRandom : null);
             aggregated = aggregated is null
                 ? forecast
                 : Engine.TensorAdd(aggregated, forecast);
         }
-        return aggregated is null ? null : Engine.TensorPermute(aggregated, new[] { 1, 0 });
+        return aggregated;
     }
 
     private Tensor<T> RunStacksForTraining(Tensor<T> input)
-        => RunForwardBatched(input) ?? throw new InvalidOperationException("N-HiTS has no stacks to run; the model was not initialized.");
+        => RunForwardBatched(input, training: true) ?? throw new InvalidOperationException("N-HiTS has no stacks to run; the model was not initialized.");
 
     /// <summary>
     /// Validation MSE across up to 256 windows, scoring each epoch on its frozen end-of-epoch weights. Uses
@@ -444,9 +462,8 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         // Rows that reach the stacks as a full lookback window (a row of exactly LookbackWindow values, or a shorter
         // row that PredictSingle replaces with the training-series tail) run as one batched forward per chunk instead
         // of one per row: AiModelBuilder predicts the whole dataset after fitting, so per-row inference was a large
-        // share of a production fit. Same values as PredictSingle (NHiTSBatchedPredictTests): the batched pooling is
-        // the same tail-mean average pool, and each stack already emits ForecastHorizon values, so the per-row
-        // interpolation is the identity. Any other row length keeps the per-row path.
+        // share of a production fit. Same values as PredictSingle (NHiTSBatchedPredictTests): ForecastHorizon runs the
+        // same batched forward on a one-row batch. Any other row length keeps the per-row path.
         int lookback = _options.LookbackWindow;
         bool tailFill = _trainingSeries.Length >= lookback;
 
@@ -482,79 +499,6 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     // Rows per batched predict forward; bounds activation memory ([rows, HiddenLayerSize] per stack layer).
     private const int PredictChunkRows = 1024;
 
-    /// <summary>
-    /// Applies pooling to downsample the input tensor.
-    /// </summary>
-    private Tensor<T> ApplyPoolingTensor(Tensor<T> input, int kernelSize)
-    {
-        if (kernelSize <= 1)
-            return input.Clone();
-
-        int inputLength = input.Shape[0];
-        int outputLength = (inputLength + kernelSize - 1) / kernelSize;
-        if (outputLength <= 0)
-        {
-            return new Tensor<T>([outputLength]);
-        }
-
-        // Average pooling over [i·k, min((i+1)·k, n)): sums over a zero-padded [outputLength, k] grid
-        // (the padding adds exact zeros) divided by each window's element count.
-        int padding = outputLength * kernelSize - inputLength;
-        var grid = Engine.Reshape(
-            Tensor<T>.FromVector(Vector<T>.Concatenate(input.ToVector().GetSubVector(0, inputLength), new Vector<T>(padding))),
-            new[] { outputLength, kernelSize });
-        var sums = Engine.ReduceSum(grid, new[] { 1 }, keepDims: false).ToVector();
-        var counts = Engine.Fill(outputLength, NumOps.FromDouble(kernelSize));
-        counts[outputLength - 1] = NumOps.FromDouble(inputLength - (outputLength - 1) * kernelSize);
-        return Tensor<T>.FromVector(Engine.Divide(sums, counts));
-    }
-
-    /// <summary>
-    /// Applies linear interpolation to upsample the forecast tensor.
-    /// </summary>
-    private Tensor<T> ApplyInterpolationTensor(Tensor<T> input, int targetLength)
-    {
-        int inputLength = input.Shape[0];
-        if (inputLength == targetLength)
-            return input.Clone();
-
-        if (targetLength <= 0)
-        {
-            return new Tensor<T>([targetLength]);
-        }
-
-        if (inputLength == 1)
-        {
-            // Repeat single value
-            return Tensor<T>.FromVector(Engine.Fill(targetLength, input[0]));
-        }
-
-        var values = input.ToVector().GetSubVector(0, Math.Max(inputLength, 0));
-
-        // Handle single target length - return average of all input values
-        if (targetLength == 1)
-        {
-            var mean = new Tensor<T>([1]);
-            mean[0] = NumOps.Divide(Engine.Sum(values), NumOps.FromDouble(inputLength));
-            return mean;
-        }
-
-        // Linear interpolation: out[i] = v[⌊s⌋]·(1 - w) + v[min(⌊s⌋ + 1, n - 1)]·w with s = i·scale, w = s - ⌊s⌋
-        // s = i·(n - 1)/(m - 1) split exactly in integers: ⌊s⌋ is the quotient, w = remainder / (m - 1) in T
-        long numeratorStep = inputLength - 1;
-        long denominator = targetLength - 1;
-        int[] lower = Enumerable.Range(0, targetLength).Select(i => (int)(i * numeratorStep / denominator)).ToArray();
-        int[] upper = Array.ConvertAll(lower, idx => Math.Min(idx + 1, inputLength - 1));
-        int[] remainders = Enumerable.Range(0, targetLength).Select(i => (int)(i * numeratorStep % denominator)).ToArray();
-        var weights = Engine.TensorDivideScalar(
-            new Tensor<int>(new[] { targetLength }, new Vector<int>(remainders)).Cast<T>(), NumOps.FromDouble(denominator));
-        var upperWeights = weights.ToVector();
-        var lowerWeights = Engine.TensorSubtract(Engine.TensorFullLike(weights, NumOps.One), weights).ToVector();
-        return Tensor<T>.FromVector(Engine.Add(
-            Engine.Multiply(TimeSeriesEngineOps<T>.Gather(values, lower), lowerWeights),
-            Engine.Multiply(TimeSeriesEngineOps<T>.Gather(values, upper), upperWeights)));
-    }
-
     /// <inheritdoc />
     public override T PredictSingle(Vector<T> input)
     {
@@ -570,33 +514,38 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     }
 
     /// <summary>
-    /// Generates forecasts for the full horizon using hierarchical processing.
+    /// Forecasts the full horizon from one lookback window.
     /// </summary>
+    /// <param name="input">The lookback window. A longer vector contributes its last <c>LookbackWindow</c> values (the
+    /// most recent ones); a shorter one is stretched onto the lookback by nearest-lower resampling.</param>
+    /// <returns>The <c>ForecastHorizon</c> forecasts, in the original scale.</returns>
     public Vector<T> ForecastHorizon(Vector<T> input)
     {
-        // Normalize the input window with the training statistics so inference
-        // matches the normalized space the network was trained in.
-        var inputTensor = Tensor<T>.FromVector(TimeSeriesEngineOps<T>.Standardize(input, _normMean, _normStd));
-
-        var aggregatedForecast = new Tensor<T>([_options.ForecastHorizon]);
-
-        // Process through each stack
-        for (int stackIdx = 0; stackIdx < _stacks.Count; stackIdx++)
+        int lookback = _options.LookbackWindow;
+        Vector<T> window;
+        if (input.Length >= lookback)
         {
-            var stack = _stacks[stackIdx];
-            var pooledInput = ApplyPoolingTensor(inputTensor, stack.PoolingSize);
-            var stackForecast = stack.ForwardInternal(pooledInput);
-            var interpolatedForecast = ApplyInterpolationTensor(stackForecast, _options.ForecastHorizon);
-            aggregatedForecast = Engine.TensorAdd(aggregatedForecast, interpolatedForecast);
+            window = input.Length == lookback ? input : input.GetSubVector(input.Length - lookback, lookback);
+        }
+        else if (input.Length == 0)
+        {
+            throw new ArgumentException("The input window is empty.", nameof(input));
+        }
+        else
+        {
+            // Nearest-lower resampling: element i takes x[min(i·n / L, n - 1)]
+            int sourceLength = input.Length;
+            var sourceIndices = Enumerable.Range(0, lookback).Select(i => Math.Min((int)((long)i * sourceLength / lookback), sourceLength - 1));
+            window = TimeSeriesEngineOps<T>.Gather(input, sourceIndices);
         }
 
-        // Denormalize and convert Tensor back to Vector
-        return TimeSeriesEngineOps<T>.Destandardize(aggregatedForecast.ToVector(), _normStd, _normMean);
+        // Normalize with the training statistics, run the same batched forward Predict and training use (one row), and
+        // map back to the original scale.
+        var normalized = Engine.Reshape(Tensor<T>.FromVector(TimeSeriesEngineOps<T>.Standardize(window, _normMean, _normStd)), new[] { 1, lookback });
+        var outNorm = RunForwardBatched(normalized)
+            ?? throw new InvalidOperationException("N-HiTS has no stacks to run; the model was not initialized.");
+        return TimeSeriesEngineOps<T>.Destandardize(outNorm.Contiguous().ToVector(), _normStd, _normMean);
     }
-
-
-
-
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
@@ -626,13 +575,35 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
 }
 
 /// <summary>
-/// Represents a single stack in the N-HiTS architecture using Tensor operations.
+/// One N-HiTS stack: <c>NumBlocksPerStack</c> blocks that share a pooling kernel, pooling mode, knot count and
+/// interpolation mode, run over the model's residual (Challu et al. 2023 §3).
 /// </summary>
-// Rank 1 only, and that is enforced rather than assumed: ForwardInternal reshapes its argument to
-// `[_inputLength, 1]`, which only succeeds when the whole tensor holds exactly _inputLength values.
-// The axis is Time on both sides - in is the (already pooled) lookback window, out is the forecast
-// horizon - which is also what the constructor declares:
-// `base(new[] { inputLength }, new[] { outputLength })`.
+/// <remarks>
+/// <para>
+/// Block b: pooled = Pool(residual) with kernel k and stride k in ceil mode (the last window may be short) -> an MLP of
+/// <c>numLayers</c> ReLU layers of <c>hiddenSize</c> (dropout after each when training) -> two linear heads, the
+/// backcast (L values) and the forecast knots (<c>numKnots</c> values), which together are the paper's theta. The
+/// forecast is the knots interpolated onto the H horizon steps, and the residual the next block reads is
+/// residual - backcast.
+/// </para>
+/// <para>
+/// Pooling windows are anchored at the most recent end of the lookback, so the short window (when k does not divide
+/// L) covers the oldest values: neuralforecast pools the time-reversed series, and torch's ceil-mode pooling puts
+/// the short window last in that order.
+/// </para>
+/// <para>
+/// Interpolation follows torch's <c>F.interpolate</c> without corner alignment, as neuralforecast calls it: linear
+/// samples knot position (i + 0.5)·n/H - 0.5 (clamped at 0) between its two neighbours; cubic is the Keys cubic
+/// convolution (a = -0.75) over the four neighbours, with indices clamped to the knot range (torch's bicubic along
+/// the time axis). Both are fixed linear maps, so they run as one [n, H] matrix product.
+/// </para>
+/// <para>
+/// Parameters are registered per stack as every weight, then every bias, block by block; within a block the hidden
+/// layers in order, then the backcast head, then the knot head. Weights are stored [in, out].
+/// </para>
+/// </remarks>
+// Rank 1: the input is one lookback window ([L], a residual of the series) and the output that window's forecast
+// ([H]); the constructor declares exactly that: `base(new[] { lookback }, new[] { horizon })`.
 [TensorLayout(TensorAxis.Time, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Time, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
@@ -640,46 +611,45 @@ internal partial class NHiTSStackTensor<T> : NeuralNetworks.Layers.LayerBase<T>,
 {
     /// <inheritdoc />
     /// <remarks>
-    /// <para>
-    /// HAND-WRITTEN, and Fixed rather than Same for a reason worth stating: this stack does not
-    /// merely resize its input, it REFUSES to be resized BY it. ForwardInternal's last statement is
-    /// <c>Engine.Reshape(col, new[] { _outputLength })</c>, and the loop before it walks the MLP's
-    /// own weight list, so the horizon comes from the stack's configuration alone.
-    /// </para>
-    /// <para>
-    /// The guard at the top of ForwardInternal makes that emphatic: an input whose length is not
-    /// <c>_inputLength</c> is RESAMPLED onto _inputLength ("Ensure input matches expected size")
-    /// rather than rejected. So no input length - not even a wrong one - reaches the output.
-    /// </para>
+    /// HAND-WRITTEN, and Fixed: the forecast length is the stack's configured horizon, whatever the input. The input
+    /// must be exactly one lookback window (ForwardTraced reshapes it to [1, lookback]).
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        if (inputRank != 1 || _outputLength <= 0) return null;
+        if (inputRank != 1 || _horizon <= 0) return null;
 
         return new[]
         {
-            new OutputAxisContract(TensorAxis.Time, AxisRelation.Fixed(_outputLength)),
+            new OutputAxisContract(TensorAxis.Time, AxisRelation.Fixed(_horizon)),
         };
     }
 
-    private readonly int _inputLength;
-    private readonly int _outputLength;
+    private readonly int _lookback;
+    private readonly int _horizon;
+    private readonly int _numKnots;
     private readonly int _hiddenSize;
     private readonly int _numLayers;
+    private readonly int _numBlocks;
+    private readonly NHiTSPoolingMode _poolingMode;
+    private readonly NHiTSInterpolationMode _interpolationMode;
+    private readonly double _dropoutRate;
     private readonly Random _random;
 
-    // Tensor-based weights and biases (registered as trainable parameters; updated
-    // by the Adam optimizer from tape-computed gradients).
+    // Per block: numLayers hidden layers, the backcast head, the knot head (registered as trainable parameters and
+    // updated by Adam from tape-computed gradients).
     private readonly List<Tensor<T>> _weights;
     private readonly List<Tensor<T>> _biases;
 
+    // [numKnots, horizon] interpolation matrix; null when the knots already are the horizon (the identity).
+    private readonly Tensor<T>? _interpolation;
+
     public int PoolingSize { get; }
 
-    /// <summary>
-    /// The pooled input length this stack's MLP expects (number of pooling windows
-    /// over the lookback). Used by the model to shape the pooled batch tensor.
-    /// </summary>
-    public int InputLength => _inputLength;
+    /// <summary>The pooled length a block's MLP reads: ceil(lookback / PoolingSize) windows.</summary>
+    public int PooledLength => (_lookback + PoolingSize - 1) / PoolingSize;
+
+    /// <summary>The number of forecast knots each block emits.</summary>
+    public int NumKnots => _numKnots;
 
     public override bool SupportsTraining => true;
     public override void ResetState()
@@ -689,46 +659,59 @@ internal partial class NHiTSStackTensor<T> : NeuralNetworks.Layers.LayerBase<T>,
     }
 
     /// <summary>
-    /// Persists the constructor's parameters so DeserializationHelper can
-    /// reconstruct the layer with paper-faithful dimensions instead of the
-    /// 16 / 4 / 64 / 1 / 1 / 2 fallback defaults. <c>numBlocks</c> and
-    /// <c>seed</c> are intentionally NOT persisted: numBlocks is a vestigial
-    /// ctor parameter that doesn't influence internal state in this
-    /// implementation, and seed is consumed at construction time to seed
-    /// <c>_random</c> — the random state has advanced past the original
-    /// seed by the time GetMetadata runs, so persisting it would mislead
-    /// callers into thinking the same seed reproduces the same weights
-    /// (it doesn't, post-training).
+    /// Persists the constructor's arguments so DeserializationHelper can rebuild the stack with its own dimensions.
+    /// <c>seed</c> is not persisted: it only seeds the initial weights, which the saved parameters replace.
     /// </summary>
     internal override Dictionary<string, string> GetMetadata()
     {
         var metadata = base.GetMetadata();
-        metadata["InputLength"] = _inputLength.ToString();
-        metadata["OutputLength"] = _outputLength.ToString();
+        metadata["Lookback"] = _lookback.ToString();
+        metadata["Horizon"] = _horizon.ToString();
+        metadata["NumKnots"] = _numKnots.ToString();
         metadata["HiddenSize"] = _hiddenSize.ToString();
         metadata["NumLayers"] = _numLayers.ToString();
+        metadata["NumBlocks"] = _numBlocks.ToString();
         metadata["PoolingSize"] = PoolingSize.ToString();
+        metadata["PoolingMode"] = _poolingMode.ToString();
+        metadata["InterpolationMode"] = _interpolationMode.ToString();
+        metadata["DropoutRate"] = _dropoutRate.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         return metadata;
     }
 
-    /// <summary>Construction state: kept so the generated clone factory can rebuild this layer.</summary>
-    private readonly int _numBlocks;
-
-    public NHiTSStackTensor(int inputLength, int outputLength, int hiddenSize, int numLayers, int numBlocks, int poolingSize, int seed = 42)
-        : base(new[] { inputLength }, new[] { outputLength })
+    public NHiTSStackTensor(int lookback, int horizon, int numKnots, int hiddenSize, int numLayers, int numBlocks,
+        int poolingSize, NHiTSPoolingMode poolingMode, NHiTSInterpolationMode interpolationMode, double dropoutRate = 0.0,
+        int seed = 42)
+        : base(new[] { lookback }, new[] { horizon })
     {
-        _numBlocks = numBlocks;
-        _inputLength = inputLength;
-        _outputLength = outputLength;
+        if (lookback <= 0) throw new ArgumentOutOfRangeException(nameof(lookback));
+        if (horizon <= 0) throw new ArgumentOutOfRangeException(nameof(horizon));
+        if (numKnots <= 0) throw new ArgumentOutOfRangeException(nameof(numKnots));
+        if (hiddenSize <= 0) throw new ArgumentOutOfRangeException(nameof(hiddenSize));
+        if (numLayers <= 0) throw new ArgumentOutOfRangeException(nameof(numLayers));
+        if (numBlocks <= 0) throw new ArgumentOutOfRangeException(nameof(numBlocks));
+        if (poolingSize <= 0) throw new ArgumentOutOfRangeException(nameof(poolingSize));
+        if (dropoutRate < 0.0 || dropoutRate >= 1.0) throw new ArgumentOutOfRangeException(nameof(dropoutRate));
+
+        _lookback = lookback;
+        _horizon = horizon;
+        _numKnots = numKnots;
         _hiddenSize = hiddenSize;
         _numLayers = numLayers;
+        _numBlocks = numBlocks;
         PoolingSize = poolingSize;
+        _poolingMode = poolingMode;
+        _interpolationMode = interpolationMode;
+        _dropoutRate = dropoutRate;
         _random = RandomHelper.CreateSeededRandom(seed);
 
         _weights = new List<Tensor<T>>();
         _biases = new List<Tensor<T>>();
 
         InitializeWeights();
+
+        _interpolation = numKnots == horizon
+            ? null
+            : new Tensor<double>(new[] { numKnots, horizon }, new Vector<double>(InterpolationWeights(numKnots, horizon, interpolationMode))).Cast<T>();
 
         // Register every weight/bias so TapeTrainingStep.CollectParameters picks
         // them up and the Adam optimizer updates them from tape-computed gradients.
@@ -738,25 +721,28 @@ internal partial class NHiTSStackTensor<T> : NeuralNetworks.Layers.LayerBase<T>,
             RegisterTrainableParameter(b, PersistentTensorRole.Biases);
     }
 
+    private int LayersPerBlock => _numLayers + 2;
+
     private void InitializeWeights()
     {
-        // Input layer: [hiddenSize, inputLength]
-        double stddev = Math.Sqrt(2.0 / (_inputLength + _hiddenSize));
-        _weights.Add(CreateRandomTensor([_hiddenSize, _inputLength], stddev));
-        _biases.Add(new Tensor<T>([_hiddenSize]));
-
-        // Hidden layers: [hiddenSize, hiddenSize]
-        for (int i = 1; i < _numLayers; i++)
+        for (int block = 0; block < _numBlocks; block++)
         {
-            stddev = Math.Sqrt(2.0 / (_hiddenSize + _hiddenSize));
-            _weights.Add(CreateRandomTensor([_hiddenSize, _hiddenSize], stddev));
-            _biases.Add(new Tensor<T>([_hiddenSize]));
-        }
+            int fanIn = PooledLength;
+            for (int layer = 0; layer < _numLayers; layer++)
+            {
+                AddLinear(fanIn, _hiddenSize);
+                fanIn = _hiddenSize;
+            }
 
-        // Output layer: [outputLength, hiddenSize]
-        stddev = Math.Sqrt(2.0 / (_hiddenSize + _outputLength));
-        _weights.Add(CreateRandomTensor([_outputLength, _hiddenSize], stddev));
-        _biases.Add(new Tensor<T>([_outputLength]));
+            AddLinear(_hiddenSize, _lookback);  // backcast head
+            AddLinear(_hiddenSize, _numKnots);  // forecast-knot head
+        }
+    }
+
+    private void AddLinear(int fanIn, int fanOut)
+    {
+        _weights.Add(CreateRandomTensor([fanIn, fanOut], Math.Sqrt(2.0 / (fanIn + fanOut))));
+        _biases.Add(new Tensor<T>([fanOut]));
     }
 
     private Tensor<T> CreateRandomTensor(int[] shape, double stddev)
@@ -769,84 +755,131 @@ internal partial class NHiTSStackTensor<T> : NeuralNetworks.Layers.LayerBase<T>,
             NumOps.FromDouble(stddev));
     }
 
-    protected override Tensor<T> ForwardTraced(Tensor<T> input)
-    {
-        return ForwardInternal(input);
-    }
-
-    public Tensor<T> ForwardInternal(Tensor<T> input)
-    {
-        // Inference forward. Uses the EXACT same Engine tensor ops as ForwardTape
-        // so a trained model's inference output matches what training optimized —
-        // a prior hand-rolled scalar matmul here disagreed with the tape path,
-        // producing garbage predictions from correctly-trained weights. Running
-        // outside a GradientTape, these Engine ops execute eagerly (and stay
-        // GPU-dispatchable).
-        var x = input;
-
-        // Ensure input matches expected size
-        if (x.Shape[0] != _inputLength)
-        {
-            // Nearest-lower resampling: element i takes x[min(i·n / inputLength, n - 1)]
-            int sourceLength = x.Shape[0];
-            var sourceIndices = Enumerable.Range(0, _inputLength).Select(i => Math.Min((i * sourceLength) / _inputLength, sourceLength - 1));
-            x = Tensor<T>.FromVector(TimeSeriesEngineOps<T>.Gather(x.ToVector(), sourceIndices));
-        }
-
-        // Column vector [inputLength, 1] so weight[out, in] @ col = [out, 1].
-        var col = Engine.Reshape(x, new[] { _inputLength, 1 });
-
-        for (int layer = 0; layer < _weights.Count; layer++)
-        {
-            var weight = _weights[layer];
-            var linear = Engine.TensorMatMul(weight, col);                 // [out, 1]
-            var biasCol = Engine.Reshape(_biases[layer], new[] { weight.Shape[0], 1 });
-            linear = Engine.TensorAdd(linear, biasCol);
-            col = layer < _weights.Count - 1 ? Engine.ReLU(linear) : linear;
-        }
-
-        return Engine.Reshape(col, new[] { _outputLength });
-    }
-
     /// <summary>
-    /// Tape-tracked forward pass over a batched, already-pooled input <c>[B, inputLength]</c>,
-    /// returning the stack forecast <c>[B, outputLength]</c>. Uses <c>Engine.Tensor*</c>
-    /// ops so <see cref="GradientTape{T}"/> can differentiate the loss with respect to every
-    /// registered weight and bias. This is the training-time counterpart of the eager
-    /// <see cref="ForwardInternal"/> used at inference — both read the same weight tensors, so
-    /// Adam updates applied to the registered tensors are visible to inference immediately.
+    /// The [n, H] matrix M with forecast = knots · M, row-major: M[j, i] is knot j's weight at horizon step i.
     /// </summary>
     /// <remarks>
-    /// The result is a permuted view. A caller that sums several stacks' forecasts should use
-    /// <see cref="ForwardTapeColumns"/> and transpose the sum once: adding permuted views of
-    /// device-resident results gave a wrong sum on the DirectGpu engine (#1804,
-    /// AiDotNet.Tensors#1090), and costs a strided permute per stack either way.
+    /// torch <c>F.interpolate(size=H, align_corners=False)</c>: step i samples source position
+    /// s = (i + 0.5)·n/H - 0.5. Linear clamps s at 0 and blends knots ⌊s⌋ and min(⌊s⌋ + 1, n - 1) by s - ⌊s⌋. Cubic
+    /// takes knots ⌊s⌋ - 1 .. ⌊s⌋ + 2 (clamped to [0, n - 1]) with the Keys kernel at a = -0.75 for t = s - ⌊s⌋.
     /// </remarks>
-    public Tensor<T> ForwardTape(Tensor<T> input)
-        => Engine.TensorPermute(ForwardTapeColumns(input), new[] { 1, 0 });
-
-    /// <summary>
-    /// Tape-tracked forward pass over a batched, already-pooled input <c>[B, inputLength]</c>,
-    /// returning the stack forecast column-major, <c>[outputLength, B]</c>: the layout the stack
-    /// computes in (weight <c>[out, in]</c> @ x <c>[in, B]</c>), so forecasts from several stacks
-    /// sum as dense tensors.
-    /// </summary>
-    internal Tensor<T> ForwardTapeColumns(Tensor<T> input)
+    internal static double[] InterpolationWeights(int numKnots, int horizon, NHiTSInterpolationMode mode)
     {
-        // [B, in] -> [in, B] so weight[out, in] @ x[in, B] = [out, B].
-        var x = Engine.TensorPermute(input, new[] { 1, 0 });
-
-        for (int layer = 0; layer < _weights.Count; layer++)
+        var m = new double[numKnots * horizon];
+        double scale = (double)numKnots / horizon;
+        for (int i = 0; i < horizon; i++)
         {
-            var weight = _weights[layer];               // [outSize, inSize]
-            var linear = Engine.TensorMatMul(weight, x); // [outSize, B]
-            var biasCol = Engine.Reshape(_biases[layer], new[] { weight.Shape[0], 1 });
-            linear = Engine.TensorAdd(linear, biasCol);
+            double src = (i + 0.5) * scale - 0.5;
+            if (mode == NHiTSInterpolationMode.Cubic)
+            {
+                const double a = -0.75;
+                double floor = Math.Floor(src);
+                double t = src - floor;
+                double[] w =
+                {
+                    CubicFar(t + 1.0, a),
+                    CubicNear(t, a),
+                    CubicNear(1.0 - t, a),
+                    CubicFar(2.0 - t, a),
+                };
+                for (int o = -1; o <= 2; o++)
+                {
+                    int j = Math.Min(Math.Max((int)floor + o, 0), numKnots - 1);
+                    m[j * horizon + i] += w[o + 1];
+                }
+            }
+            else
+            {
+                if (src < 0.0) src = 0.0;
+                int i0 = (int)src;
+                int i1 = i0 < numKnots - 1 ? i0 + 1 : i0;
+                double l1 = src - i0;
+                m[i0 * horizon + i] += 1.0 - l1;
+                m[i1 * horizon + i] += l1;
+            }
+        }
+        return m;
+    }
 
-            // ReLU on every layer except the linear output head.
-            x = layer < _weights.Count - 1 ? Engine.ReLU(linear) : linear;
+    // Keys cubic convolution kernel: |x| <= 1 and 1 < |x| < 2 branches.
+    private static double CubicNear(double x, double a) => ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0;
+    private static double CubicFar(double x, double a) => ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a;
+
+    protected override Tensor<T> ForwardTraced(Tensor<T> input)
+    {
+        if (input.Shape.Length == 2)
+        {
+            var batch = input;
+            return ForwardBlocks(ref batch, null);
         }
 
-        return x; // [outputLength, B]
+        var residual = Engine.Reshape(input, new[] { 1, _lookback });
+        return Engine.Reshape(ForwardBlocks(ref residual, null), new[] { _horizon });
     }
+
+    /// <summary>
+    /// Runs this stack's blocks over the residual <c>[B, lookback]</c>, replacing it with what the blocks leave
+    /// unexplained (each block subtracts its backcast), and returns the stack's forecast <c>[B, horizon]</c>.
+    /// </summary>
+    /// <param name="residual">The residual series, updated in place of the caller's reference.</param>
+    /// <param name="dropoutRandom">The source of dropout masks while training; null at inference (no dropout).</param>
+    internal Tensor<T> ForwardBlocks(ref Tensor<T> residual, Random? dropoutRandom)
+    {
+        Tensor<T>? forecast = null;
+        for (int block = 0; block < _numBlocks; block++)
+        {
+            int baseIdx = block * LayersPerBlock;
+            var h = Pool(residual);
+            for (int layer = 0; layer < _numLayers; layer++)
+            {
+                h = Engine.FusedLinear(h, _weights[baseIdx + layer], _biases[baseIdx + layer], FusedActivationType.ReLU);
+                if (dropoutRandom is not null && _dropoutRate > 0.0)
+                {
+                    // A per-step draw, so a compiled training plan redraws the mask on every replay.
+                    h = Engine.TensorMultiply(h, AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask(h._shape, dropoutRandom, _dropoutRate));
+                }
+            }
+
+            int backIdx = baseIdx + _numLayers;
+            var backcast = Engine.FusedLinear(h, _weights[backIdx], _biases[backIdx], FusedActivationType.None);      // [B, L]
+            var knots = Engine.FusedLinear(h, _weights[backIdx + 1], _biases[backIdx + 1], FusedActivationType.None); // [B, n]
+            var blockForecast = _interpolation is null ? knots : Engine.TensorMatMul(knots, _interpolation);        // [B, H]
+
+            residual = Engine.TensorSubtract(residual, backcast);
+            forecast = forecast is null ? blockForecast : Engine.TensorAdd(forecast, blockForecast);
+        }
+        return forecast ?? throw new InvalidOperationException("N-HiTS stack has no blocks.");
+    }
+
+    /// <summary>
+    /// Max or average pooling with kernel = stride = PoolingSize in ceil mode over <c>[B, L]</c>, giving
+    /// <c>[B, ceil(L / k)]</c> in time order. Windows are anchored at the most recent value, so when k does not divide
+    /// L the first (oldest) window is the short one and pools only the values it has. Kernel 1 is the identity.
+    /// </summary>
+    private Tensor<T> Pool(Tensor<T> input)
+    {
+        int k = PoolingSize;
+        if (k <= 1) return input;
+        int batch = input.Shape[0];
+        int length = input.Shape[1];
+        int fullWindows = length / k;
+        int tail = length - fullWindows * k;
+
+        Tensor<T>? full = null;
+        if (fullWindows > 0)
+        {
+            var body = tail == 0 ? input : Engine.TensorNarrow(input, 1, tail, fullWindows * k);
+            full = Reduce(Engine.Reshape(body, new[] { batch, fullWindows, k }), 2, keepDims: false);
+        }
+        if (tail == 0 && full is not null)
+            return full;
+
+        var oldest = Reduce(Engine.TensorNarrow(input, 1, 0, tail), 1, keepDims: true);
+        return full is null ? oldest : Engine.TensorConcatenate(new[] { oldest, full }, axis: 1);
+    }
+
+    private Tensor<T> Reduce(Tensor<T> input, int axis, bool keepDims)
+        => _poolingMode == NHiTSPoolingMode.MaxPool
+            ? Engine.ReduceMax(input, new[] { axis }, keepDims)
+            : Engine.ReduceMean(input, new[] { axis }, keepDims);
 }
