@@ -248,43 +248,32 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
             .Take(_options.K)
             .ToList();
         var neighborIndices = nearestNeighbors.Select(nb => nb.index).ToArray();
-
-        // Fit a local OLS model among the K nearest neighbors for better extrapolation
         int k = nearestNeighbors.Count;
-        int p = input.Length;
-
-        // If enough neighbors for OLS, use local linear fit
-        if (k > p + 1)
-        {
-            // Build local X (intercept column first) and y
-            var localX = _xTrain.GetRows(neighborIndices).AddConstantColumn(NumOps.One);
-            var localY = RegressionEngineOps.Gather(_yTrain, neighborIndices);
-
-            // Solve (X'X + ridge I) beta = X'y for local coefficients
-            var localXt = engine.MatrixTranspose(localX);
-            var xTx = engine.MatrixMultiply(localXt, localX);
-            var xTy = engine.MatrixVectorMultiply(localXt, localY);
-            xTx = engine.MatrixAdd(xTx, Matrix<T>.CreateDiagonal(engine.Fill(xTx.Rows, NumOps.FromDouble(1e-8))));
-            var coefficients = MatrixSolutionHelper.SolveLinearSystem(xTx, xTy, MatrixDecompositionType.Lu);
-
-            // Predict: intercept + sum(coeff * input)
-            T intercept = coefficients[0];
-            return NumOps.Add(intercept, engine.DotProduct(RegressionEngineOps2.Slice(coefficients, 1, p), input));
-        }
-
-        // Fallback: inverse-distance weighting, w = 1/d (1e10 for d < 1e-10)
         if (k == 0)
         {
             return NumOps.Divide(NumOps.Zero, NumOps.Zero);
         }
 
+        var neighborTargets = RegressionEngineOps.Gather(_yTrain, neighborIndices);
+        if (_options.Weights != WeightingScheme.Distance)
+        {
+            // Plain average of the K neighbors' targets (scikit-learn's weights="uniform")
+            return NumOps.Divide(engine.Sum(neighborTargets), NumOps.FromDouble(k));
+        }
+
+        // As scikit-learn's weights="distance": w = 1/d. If any neighbor is at (near) zero distance, those
+        // neighbors get weight 1 and the others 0. The weights are scaled by the smallest distance (the
+        // prediction is a ratio, so this cancels) to stay in (0, 1] instead of overflowing small types.
         var neighborDistances = Tensor<T>.FromVector(RegressionEngineOps.Gather(distanceVector, neighborIndices));
-        var weights = engine.TensorWhere(
-            engine.TensorLessThan(neighborDistances, NumOps.FromDouble(1e-10)),
-            Tensor<T>.FromVector(engine.Fill(k, NumOps.FromDouble(1e10))),
-            engine.TensorReciprocal(neighborDistances)).ToVector();
-        T weightedSum = engine.DotProduct(weights, RegressionEngineOps.Gather(_yTrain, neighborIndices));
-        T totalWeight = engine.Sum(weights);
+        T closeThreshold = NumOps.FromDouble(1e-10);
+        bool anyClose = NumOps.Compare(nearestNeighbors[0].distance, closeThreshold) < 0; // sorted: [0] is nearest
+        var weights = anyClose
+            ? engine.TensorLessThan(neighborDistances, closeThreshold)
+            : engine.TensorDivide(
+                Tensor<T>.FromVector(engine.Fill(k, nearestNeighbors[0].distance)), neighborDistances);
+        var weightVector = weights.ToVector();
+        T weightedSum = engine.DotProduct(weightVector, neighborTargets);
+        T totalWeight = engine.Sum(weightVector);
 
         return NumOps.Divide(weightedSum, totalWeight);
     }

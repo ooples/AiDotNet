@@ -787,6 +787,47 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     #endregion
 
     /// <summary>
+    /// Assigns each row of <paramref name="x"/> to a cluster: a row equal to a training row gets that row's fitted
+    /// label, any other row the nearest of <paramref name="centers"/>.
+    /// </summary>
+    /// <remarks>
+    /// For clusterings whose partition is not a nearest-center partition (hierarchical, spectral), reassigning the
+    /// training rows to the nearest center would change the fitted partition (issues #2801 and #2802), so
+    /// predicting the training data returns the labels the fit produced, as scikit-learn's <c>fit_predict</c> does.
+    /// </remarks>
+    private protected Vector<T> PredictKeepingTrainingLabels(Matrix<T> x, IDistanceMetric<T> metric, Matrix<T> centers)
+    {
+        var nearestCenter = ClusteringTensorOps.NearestCenters(metric, x, centers);
+        var training = TrainingDataRef;
+        if (Labels is null || training is null || training.Rows != Labels.Length || training.Columns != x.Columns
+            || training.Rows == 0 || x.Rows == 0)
+        {
+            return ClusteringTensorOps.FromIntArray<T>(nearestCenter);
+        }
+
+        if (ReferenceEquals(x, training))
+        {
+            return new Vector<T>(Labels);
+        }
+
+        // Closest training row of each query row, and whether the two rows are equal
+        var closest = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.Distances(x, training));
+        var difference = Engine.TensorAbs(Engine.TensorSubtract(
+            ClusteringTensorOps.ToTensor(x), ClusteringTensorOps.ToTensor(ClusteringTensorOps.SelectRows(training, closest))));
+        var largestDifference = Engine.ReduceMax(difference, new[] { 1 }, false).ToVector();
+        var sameRow = ClusteringTensorOps.LessThanFlags(largestDifference, NumericTolerance.Of<T>(1e-12));
+
+        var fitted = ClusteringTensorOps.ToIntArray(Labels);
+        var assigned = new int[x.Rows];
+        for (int i = 0; i < assigned.Length; i++)
+        {
+            assigned[i] = sameRow[i] ? fitted[closest[i]] : nearestCenter[i];
+        }
+
+        return ClusteringTensorOps.FromIntArray<T>(assigned);
+    }
+
+    /// <summary>
     /// Merges clusters whose centers are within a small distance of each other.
     /// Call this after Train to handle degenerate data (e.g., single natural cluster
     /// split into multiple by a fixed-K algorithm).

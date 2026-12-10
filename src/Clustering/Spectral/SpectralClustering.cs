@@ -94,6 +94,7 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        TrainingDataRef = x;
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -106,17 +107,21 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         // Build affinity matrix
         _affinityMatrix = BuildAffinityMatrix(x);
 
-        // Compute graph Laplacian
-        var laplacian = ComputeLaplacian(_affinityMatrix, n);
+        // Compute graph Laplacian (self-affinities are ignored, as in scikit-learn / SciPy's csgraph.laplacian)
+        var (laplacian, sqrtDegree) = ComputeLaplacian(_affinityMatrix, n);
 
-        // Compute eigenvectors
+        // Eigenvectors of the k smallest eigenvalues, with scikit-learn's spectral_embedding conventions:
+        // for a normalized Laplacian the eigenvectors of L_sym are mapped back by D^(-1/2) (the eigenvectors
+        // of the random-walk Laplacian), and each vector's sign is fixed so its largest-magnitude entry is positive.
         _embedding = ComputeEigenvectors(laplacian, n, _options.NumClusters);
-
-        // Normalize rows of embedding for normalized cut
-        if (_options.Normalization == LaplacianNormalization.Normalized)
+        if (_options.Normalization != LaplacianNormalization.Unnormalized)
         {
-            _embedding = NormalizeRows(_embedding);
+            _embedding = Engine.TensorDivide(
+                Tensor<T>.FromMatrix(_embedding),
+                Engine.TensorBroadcastTo(sqrtDegree, new[] { n, _options.NumClusters })).ToMatrix();
         }
+
+        _embedding = DeterministicSignFlip(_embedding);
 
         // Cluster the embedding
         Labels = ClusterEmbedding(_embedding, n, _options.NumClusters);
@@ -208,122 +213,66 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         return Engine.TensorMax(selected, Engine.TensorTranspose(selected)).ToMatrix();
     }
 
-    private Matrix<T> ComputeLaplacian(Matrix<T> affinity, int n)
+    private (Matrix<T> Laplacian, Tensor<T> SqrtDegree) ComputeLaplacian(Matrix<T> affinity, int n)
     {
         T epsilon = NumericTolerance.Of<T>(1e-10);
         var shape = new[] { n, n };
-        var weights = Tensor<T>.FromMatrix(affinity);
         var identity = Engine.TensorEye<T>(n);
 
-        // Degree of each node (sum of each row), as an [n, 1] column
+        // Self-loops are dropped (as SciPy's csgraph.laplacian, used by scikit-learn): they cancel in D - W and
+        // must not inflate the degrees that normalize the graph. The matrix is mirrored to be exactly symmetric.
+        var raw = Tensor<T>.FromMatrix(affinity);
+        var symmetric = Engine.TensorMultiplyScalar(Engine.TensorAdd(raw, Engine.TensorTranspose(raw)), NumOps.FromDouble(0.5));
+        var weights = Engine.TensorWhere(identity, Engine.TensorZerosLike(symmetric), symmetric);
+
+        // Degree of each node (sum of each row), as an [n, 1] column; isolated nodes get degree 1
         var degree = Engine.ReduceSum(weights, new[] { 1 }, true);
-        var flooredDegree = Engine.TensorMax(degree, epsilon);
+        var safeDegree = Engine.TensorWhere(
+            Engine.TensorLessThan(degree, epsilon), Engine.TensorOnesLike(degree), degree);
+        var sqrtDegree = Engine.TensorSqrt(safeDegree);
 
-        switch (_options.Normalization)
+        if (_options.Normalization == LaplacianNormalization.Unnormalized)
         {
-            case LaplacianNormalization.Unnormalized:
-                // L = D - W
-                return Engine.TensorSubtract(
-                    Engine.TensorMultiply(identity, Engine.TensorBroadcastTo(degree, shape)), weights).ToMatrix();
-
-            case LaplacianNormalization.Normalized:
-            {
-                // L_sym = I - D^(-1/2) * W * D^(-1/2)
-                var sqrtDegree = Engine.TensorSqrt(flooredDegree);
-                var scale = Engine.TensorMatMul(sqrtDegree, Engine.TensorTranspose(sqrtDegree));
-                return Engine.TensorSubtract(identity, Engine.TensorDivide(weights, scale)).ToMatrix();
-            }
-
-            case LaplacianNormalization.RandomWalk:
-            {
-                // L_rw = I - D^(-1) * W
-                var inverseDegree = Engine.TensorReciprocal(flooredDegree);
-                return Engine.TensorSubtract(
-                    identity, Engine.TensorMultiply(weights, Engine.TensorBroadcastTo(inverseDegree, shape))).ToMatrix();
-            }
-
-            default:
-                return new Matrix<T>(n, n);
+            // L = D - W
+            var unnormalized = Engine.TensorSubtract(
+                Engine.TensorMultiply(identity, Engine.TensorBroadcastTo(degree, shape)), weights).ToMatrix();
+            return (unnormalized, sqrtDegree);
         }
+
+        // L_sym = I - D^(-1/2) * W * D^(-1/2). The random-walk Laplacian L_rw = I - D^(-1) * W has the same
+        // eigenvalues with eigenvectors D^(-1/2) u, so both use this symmetric matrix and map the vectors back.
+        var scale = Engine.TensorMatMul(sqrtDegree, Engine.TensorTranspose(sqrtDegree));
+        var normalized = Engine.TensorSubtract(identity, Engine.TensorDivide(weights, scale)).ToMatrix();
+        return (normalized, sqrtDegree);
     }
 
     private Matrix<T> ComputeEigenvectors(Matrix<T> laplacian, int n, int k)
     {
-        // Simple power iteration method for finding smallest eigenvalues/eigenvectors
-        T epsilon = NumericTolerance.Of<T>(1e-10);
-        T tolerance = NumericTolerance.Of<T>(1e-12);
-
-        // Initialize with random vectors
-        var rand = Random ?? RandomHelper.CreateSecureRandom();
-        // [k, n] start vectors with entries rand.NextDouble() - 0.5, drawn in row-major order,
-        // each row normalized to unit length
-        var starts = Engine.TensorSubtractScalar(
-            Tensor<T>.FromMatrix(Matrix<T>.CreateRandom(rand, k, n)), NumOps.FromDouble(0.5));
-        var startNorms = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorSquare(starts), new[] { 1 }, true));
-        var vectors = Engine.TensorDivide(starts, Engine.TensorBroadcastTo(startNorms, new[] { k, n })).ToMatrix();
-
-        // Shifted power iteration: use (sigma I - L) to find smallest eigenvalues
-        // as largest eigenvalues of the shifted matrix.
-        // sigma = trace(L)/n + 1 is a safe upper bound for Laplacian eigenvalues.
-        var laplacianTensor = Tensor<T>.FromMatrix(laplacian);
-        T sigma = NumOps.Add(
-            NumOps.Divide(Engine.TensorSum(Engine.TensorDiagonal(laplacianTensor)), NumOps.FromDouble(n)), NumOps.One);
-
-        // Find eigenvectors corresponding to smallest eigenvalues
-        var eigenvectors = new List<Vector<T>>();
-        for (int vec = 0; vec < k; vec++)
+        if (k == 0)
         {
-            var v = vectors.GetRow(vec);
-
-            for (int iter = 0; iter < 300; iter++)
-            {
-                // Compute (sigma I - L) * v instead of L * v
-                var lv = Engine.Reshape(Engine.TensorMatMul(laplacianTensor, Tensor<T>.FromVector(v, new[] { n, 1 })), new[] { n }).ToVector();
-                var newV = Engine.Subtract(Engine.Multiply(v, sigma), lv);
-
-                // Orthogonalize against previous eigenvectors (two passes for numerical stability)
-                for (int pass = 0; pass < 2; pass++)
-                {
-                    foreach (var previous in eigenvectors)
-                    {
-                        newV = Engine.Subtract(newV, Engine.Multiply(previous, Engine.DotProduct(newV, previous)));
-                    }
-                }
-
-                // Normalize, then check convergence: ||v_new - v_old|| < tolerance
-                var normalized = Engine.Divide(newV, FlooredNorm(newV, epsilon));
-                var change = Engine.Subtract(normalized, v);
-                v = normalized;
-
-                if (IsBelow(Engine.DotProduct(change, change), tolerance)) break;
-            }
-
-            // Store eigenvector
-            eigenvectors.Add(v);
+            return new Matrix<T>(n, 0);
         }
 
-        return k == 0
-            ? new Matrix<T>(n, 0)
-            : Engine.TensorStack(eigenvectors.Select(e => e.AsTensor()).ToArray(), 1).ToMatrix();
+        // Exact symmetric eigendecomposition; take the eigenvectors of the k smallest eigenvalues
+        var eigen = new EigenDecomposition<T>(laplacian, EigenAlgorithmType.Jacobi);
+        var (_, order) = Engine.TensorSort(eigen.EigenValues.AsTensor(), 0, descending: false);
+        var smallest = order.ToArray().Take(k).ToArray();
+        return ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(eigen.EigenVectors), smallest).ToMatrix();
     }
 
-    /// <summary>Euclidean norm of <paramref name="v"/>, raised to <paramref name="floor"/> when smaller.</summary>
-    private T FlooredNorm(Vector<T> v, T floor)
+    /// <summary>
+    /// Flips the sign of each column so that its largest-magnitude entry is positive (scikit-learn's
+    /// <c>_deterministic_vector_sign_flip</c>), making the embedding independent of the solver's sign choice.
+    /// </summary>
+    private Matrix<T> DeterministicSignFlip(Matrix<T> embedding)
     {
-        T norm = NumOps.Sqrt(Engine.DotProduct(v, v));
-        return NumOps.LessThan(norm, floor) ? floor : norm;
-    }
-
-    /// <summary>True when <paramref name="value"/> is strictly below <paramref name="threshold"/>.</summary>
-    private bool IsBelow(T value, T threshold) => NumOps.LessThan(value, threshold);
-
-    private Matrix<T> NormalizeRows(Matrix<T> embedding)
-    {
-        // Divide each row by sqrt(max(||row||^2, epsilon))
-        T epsilon = NumericTolerance.Of<T>(1e-10);
-        var rows = Tensor<T>.FromMatrix(embedding);
-        var norms = Engine.TensorSqrt(Engine.TensorMax(Engine.ReduceSum(Engine.TensorSquare(rows), new[] { 1 }, true), epsilon));
-        return Engine.TensorDivide(rows, Engine.TensorBroadcastTo(norms, new[] { embedding.Rows, embedding.Columns })).ToMatrix();
+        // The largest-magnitude entry of a column is positive exactly when max + min >= 0
+        var columns = Tensor<T>.FromMatrix(embedding);
+        var extremes = Engine.TensorAdd(
+            Engine.ReduceMax(columns, new[] { 0 }, true), Engine.TensorAmin(columns, new[] { 0 }, keepDims: true));
+        var ones = Engine.TensorOnesLike(extremes);
+        var signs = Engine.TensorWhere(Engine.TensorLessThan(extremes, NumOps.Zero), Engine.TensorNegate(ones), ones);
+        return Engine.TensorMultiply(columns, Engine.TensorBroadcastTo(signs, new[] { embedding.Rows, embedding.Columns })).ToMatrix();
     }
 
     private Vector<T> ClusterEmbedding(Matrix<T> embedding, int n, int k)
@@ -385,7 +334,7 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         var centers = ClusterCenters.Rows == NumClusters
             ? ClusterCenters
             : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
+        return PredictKeepingTrainingLabels(x, metric, centers);
     }
 
     /// <inheritdoc />

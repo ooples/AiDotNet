@@ -169,7 +169,10 @@ public partial class ElasticNetRegression<T> : RegressionBase<T>
         // Compute initial residuals: residuals = y - X*w using Engine
         var residuals = Engine.Subtract(y, Engine.MatrixVectorMultiply(xProcessed, w));
 
-        T alpha = NumOps.FromDouble(Options.Alpha);
+        // The data term is (1/2n) * ||y - Xw||^2, so in the unnormalized coordinate update
+        // (rho and xSquaredSum are raw sums over the n rows) the penalty scales by n.
+        // This makes Alpha mean the same thing as scikit-learn's alpha.
+        T alpha = NumOps.FromDouble(Options.Alpha * n);
         T l1Ratio = NumOps.FromDouble(Options.L1Ratio);
         T l2Ratio = NumOps.Subtract(NumOps.One, l1Ratio);
         T tolerance = NumOps.FromDouble(Options.Tolerance);

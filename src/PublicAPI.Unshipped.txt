@@ -27600,3 +27600,5 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequa
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequantizeInterval.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.get -> double
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.set -> void
+AiDotNet.Models.Options.KNearestNeighborsOptions.Weights.get -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.KNearestNeighborsOptions.Weights.set -> void

@@ -170,7 +170,7 @@ public class ScikitLearnDefaultsParityTests
     /// <summary>
     /// A CSV whose last two columns are the target and a train/test split marker.
     /// </summary>
-    private sealed class ReferenceDataset
+    internal sealed class ReferenceDataset
     {
         private ReferenceDataset(Matrix<double> trainX, Vector<double> trainY, Matrix<double> testX, Vector<double> testY)
         {
@@ -217,7 +217,7 @@ public class ScikitLearnDefaultsParityTests
 
         private static (Matrix<double> X, Vector<double> Y) ToMatrix(List<double[]> rows)
         {
-            int features = rows[0].Length - 1;
+            int features = rows.Count == 0 ? 0 : rows[0].Length - 1;
             var x = new Matrix<double>(rows.Count, features);
             var y = new Vector<double>(rows.Count);
             for (int r = 0; r < rows.Count; r++)

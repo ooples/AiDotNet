@@ -168,7 +168,10 @@ public partial class LassoRegression<T> : RegressionBase<T>
         // Compute initial residuals: residuals = y - X*w using Engine
         var residuals = Engine.Subtract(y, Engine.MatrixVectorMultiply(xProcessed, w));
 
-        T alpha = NumOps.FromDouble(Options.Alpha);
+        // The data term is (1/2n) * ||y - Xw||^2, so in the unnormalized coordinate update
+        // (rho and xSquaredSum are raw sums over the n rows) the penalty scales by n.
+        // This makes Alpha mean the same thing as scikit-learn's alpha.
+        T alpha = NumOps.FromDouble(Options.Alpha * n);
         T tolerance = NumOps.FromDouble(Options.Tolerance);
         int startIdx = Options.UseIntercept ? 1 : 0; // Don't regularize intercept
 
