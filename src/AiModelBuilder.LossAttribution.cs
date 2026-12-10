@@ -44,9 +44,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     /// <summary>
     /// Measures the configured loss-attribution report on <paramref name="model"/> with the held-out
-    /// <paramref name="evalX"/> / <paramref name="evalY"/> and attaches it to <paramref name="session"/>.
+    /// <paramref name="evalX"/> / <paramref name="evalY"/> and attaches it to <paramref name="session"/>. Never throws:
+    /// a failure is recorded in <see cref="LossAttributionReport.Error"/>, and the trained model is returned unchanged.
     /// </summary>
-    private void AttachLossAttribution(ProfilerSession? session, IFullModel<T, TInput, TOutput>? model, TInput? evalX, TOutput? evalY)
+    /// <param name="session">The profiler session the report is attached to.</param>
+    /// <param name="model">The trained model.</param>
+    /// <param name="evalX">The held-out inputs, or default when there are none.</param>
+    /// <param name="evalY">The held-out targets, or default when there are none.</param>
+    /// <param name="evaluationSplit">Which split <paramref name="evalX"/> came from, recorded in the report.</param>
+    /// <param name="trainingTargets">The training targets, used only to rank target classes by frequency.</param>
+    /// <param name="notes">Reasons recorded before measurement (such as why no held-out data is available).</param>
+    private void AttachLossAttribution(
+        ProfilerSession? session,
+        IFullModel<T, TInput, TOutput>? model,
+        TInput? evalX,
+        TOutput? evalY,
+        string? evaluationSplit,
+        TOutput? trainingTargets = default,
+        IEnumerable<string>? notes = null)
     {
         if (session is null || model is null || !IsLossAttributionRequested || _profilingConfig is not { } config) return;
         var request = new LossAttributionRequest
@@ -56,48 +71,123 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             BitPlaneSensitivity = config.EnableBitPlaneSensitivity,
             MaxLayers = config.LossAttributionMaxLayers,
             MaxEvalSamples = config.LossAttributionMaxEvalSamples,
-            Seed = _streamingTrainingOptions?.Seed ?? 0,
+            Seed = ResolveLossAttributionSeed(),
+            BatchSize = ResolveConfiguredDirectBatchSize(32),
+            EvaluationSplit = evaluationSplit,
         };
 
-        using var scope = session.Scope("LossAttribution");
-        session.SetLossAttribution(ComputeLossAttribution(model, evalX, evalY, request));
+        LossAttributionReport report;
+        using (session.Scope("LossAttribution"))
+        {
+            try
+            {
+                report = ComputeLossAttribution(model, evalX, evalY, trainingTargets, request);
+            }
+            catch (Exception ex)
+            {
+                report = new LossAttributionReport
+                {
+                    ModelName = model.GetType().Name,
+                    EvaluationSplit = evaluationSplit,
+                    Error = $"{ex.GetType().Name}: {ex.Message}",
+                };
+                System.Diagnostics.Trace.TraceWarning($"Loss attribution failed and was skipped: {ex}");
+            }
+        }
+
+        if (notes is not null)
+        {
+            foreach (var note in notes) report.AddNote(note);
+        }
+
+        session.SetLossAttribution(report);
     }
 
-    [AiDotNet.Attributes.ScalarKernel("Diagnostic conversion of each value to single precision, run once per probe at the end of training.")]
-    private static LossAttributionReport ComputeLossAttribution(
-        IFullModel<T, TInput, TOutput> model, TInput? evalX, TOutput? evalY, LossAttributionRequest request)
+    /// <summary>
+    /// The bit-plane coin-flip seed: the streaming options' seed, else the configured optimizer's seed, else 0.
+    /// </summary>
+    private int ResolveLossAttributionSeed()
+        => _streamingTrainingOptions?.Seed ?? _optimizer?.GetOptions()?.Seed ?? 0;
+
+    /// <summary>The network inside distributed wrappers, which forward to the model they shard.</summary>
+    private static IFullModel<T, TInput, TOutput> UnwrapForLossAttribution(IFullModel<T, TInput, TOutput> model)
     {
-        if (model is NeuralNetworks.NeuralNetworkBase<T> network)
+        var current = model;
+        for (int depth = 0; depth < 16 && current is IShardedModel<T, TInput, TOutput> sharded; depth++)
         {
-            return network.ComputeLossAttribution(evalX as Tensor<T>, evalY as Tensor<T>, request);
+            current = sharded.WrappedModel;
+        }
+
+        return current;
+    }
+
+    private static LossAttributionReport ComputeLossAttribution(
+        IFullModel<T, TInput, TOutput> model, TInput? evalX, TOutput? evalY, TOutput? trainingTargets, LossAttributionRequest request)
+    {
+        var inner = UnwrapForLossAttribution(model);
+        if (inner is NeuralNetworks.NeuralNetworkBase<T> network)
+        {
+            var networkReport = network.ComputeLossAttribution(
+                evalX as Tensor<T>, evalY as Tensor<T>, request, trainingTargets as Tensor<T>);
+            if (!ReferenceEquals(inner, model))
+            {
+                networkReport.AddNote($"Measured on the {inner.GetType().Name} inside the returned {model.GetType().Name}.");
+            }
+
+            if ((request.TokenMetrics || request.BitPlaneSensitivity) && evalX is not null && evalX is not Tensor<T>)
+            {
+                networkReport.AddNote($"The held-out data is {evalX.GetType().Name}, not a tensor; the token-level sections were not measured.");
+            }
+
+            return networkReport;
         }
 
         // A model without layers exposes one parameter vector; its entropy is the only section measurable without
         // a categorical output head.
-        var report = new LossAttributionReport { ModelName = model.GetType().Name };
+        var report = new LossAttributionReport { ModelName = model.GetType().Name, EvaluationSplit = request.EvaluationSplit };
+        if (request.TokenMetrics || request.BitPlaneSensitivity)
+        {
+            report.AddNote(
+                $"The returned model {inner.GetType().Name} is not a neural network (it may be a compressed or other wrapper); " +
+                "only the parameter entropy can be measured.");
+        }
+
         if (request.WeightBitEntropy)
         {
-            var numOps = MathHelper.GetNumericOperations<T>();
-            var span = model.GetParameters().AsSpan();
-            var values = new float[span.Length];
-            for (int i = 0; i < values.Length; i++) values[i] = (float)numOps.ToDouble(span[i]);
-            report.WeightBitEntropies = new[] { LossAttributionAnalyzer.ComputeWeightBitEntropy("parameters", values) };
+            report.WeightBitEntropies = new[] { LossAttributionAnalyzer.ComputeHalfBitEntropy("parameters", ToHalfBits(model.GetParameters())) };
         }
 
         return report;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Diagnostic conversion of each value to FP16 bits, run once at the end of training.")]
+    private static ushort[] ToHalfBits(Vector<T> parameters)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var span = parameters.AsSpan();
+        var values = new ushort[span.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = AiDotNet.Diagnostics.HalfBits.FromDouble(numOps.ToDouble(span[i]));
+        return values;
+    }
+
     /// <summary>
     /// The streaming path's held-out data for the report: the first samples of the configured validation loader
     /// (unshuffled, with the same preprocessing the streaming validation applies), stacked into one batch. Returns
-    /// defaults when no report is requested or no validation loader is configured.
+    /// defaults, with the reason, when no report is requested, no validation loader is configured, or its samples are
+    /// not tensors that stack into one batch.
     /// </summary>
-    private async Task<(TInput? X, TOutput? Y)> CollectStreamingLossAttributionDataAsync()
+    private async Task<(TInput? X, TOutput? Y, string? Reason)> CollectStreamingLossAttributionDataAsync()
     {
-        if (!IsLossAttributionRequested || _profilingConfig is not { Enabled: true } config
-            || _streamingTrainingOptions?.ValidationLoader is not { } loader)
+        if (!IsLossAttributionRequested || _profilingConfig is not { Enabled: true } config)
         {
-            return (default, default);
+            return (default, default, null);
+        }
+
+        if (_streamingTrainingOptions?.ValidationLoader is not { } loader)
+        {
+            return (default, default,
+                "The streaming build has no StreamingTrainingOptions.ValidationLoader, so there is no held-out data; " +
+                "the token-level sections were not measured.");
         }
 
         if (!loader.IsLoaded)
@@ -115,7 +205,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 var input = _preprocessingPipeline is { IsFitted: true } pipeline
                     && pipeline.Transform(inputs[i]) is TInput transformed ? transformed : inputs[i];
                 var output = _targetPipeline is { IsFitted: true } targets ? targets.Transform(outputs[i]) : outputs[i];
-                if (input is not Tensor<T> x || output is not Tensor<T> y) return (default, default);
+                if (input is not Tensor<T> x || output is not Tensor<T> y)
+                {
+                    return (default, default, "The streaming validation samples are not tensors; the token-level sections were not measured.");
+                }
+
                 xs.Add(x);
                 ys.Add(y);
             }
@@ -123,13 +217,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (xs.Count >= max) break;
         }
 
-        if (xs.Count == 0
-            || !TryStackTensorBatch(xs.ToArray(), out var stackedX) || stackedX is not TInput batchX
-            || !TryStackTensorBatch(ys.ToArray(), out var stackedY) || stackedY is not TOutput batchY)
+        if (xs.Count == 0)
         {
-            return (default, default);
+            return (default, default, "The streaming validation loader yielded no samples; the token-level sections were not measured.");
         }
 
-        return (batchX, batchY);
+        if (!TryStackTensorBatch(xs.ToArray(), out var stackedX) || stackedX is not TInput batchX
+            || !TryStackTensorBatch(ys.ToArray(), out var stackedY) || stackedY is not TOutput batchY)
+        {
+            return (default, default, "The streaming validation samples do not stack into one batch; the token-level sections were not measured.");
+        }
+
+        return (batchX, batchY, null);
     }
 }

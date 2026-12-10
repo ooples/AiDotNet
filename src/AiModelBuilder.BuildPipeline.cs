@@ -4062,8 +4062,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Loss attribution on the stream-trained model with the streaming validation loader's held-out samples.
         if (IsLossAttributionRequested)
         {
-            var (lossAttributionX, lossAttributionY) = await CollectStreamingLossAttributionDataAsync().ConfigureAwait(false);
-            AttachLossAttribution(profilerSession, _model, lossAttributionX, lossAttributionY);
+            TInput? lossAttributionX = default;
+            TOutput? lossAttributionY = default;
+            string? lossAttributionReason;
+            try
+            {
+                (lossAttributionX, lossAttributionY, lossAttributionReason) =
+                    await CollectStreamingLossAttributionDataAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // Diagnostics never fail the build: the stream-trained model is returned without the token sections.
+                lossAttributionReason = $"Reading the streaming validation data failed ({ex.GetType().Name}: {ex.Message}); the token-level sections were not measured.";
+                System.Diagnostics.Trace.TraceWarning($"Loss attribution: {lossAttributionReason}");
+            }
+
+            AttachLossAttribution(
+                profilerSession,
+                _model,
+                lossAttributionX,
+                lossAttributionY,
+                lossAttributionReason is null ? "streaming-validation" : null,
+                notes: lossAttributionReason is null ? null : new[] { lossAttributionReason });
         }
 
         // Build result using options pattern like other Build methods
@@ -6542,13 +6562,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         FitPostprocessingIfNeeded(optimizationResult.BestSolution, XTrain, nameof(BuildSupervisedInternalAsync));
 
         // Loss attribution (ProfilingConfig.EnableLossAttribution / EnableWeightBitEntropy / EnableBitPlaneSensitivity),
-        // measured on the returned model with the held-out validation split, or the test split when there is none.
-        bool hasValidationSplit = XVal is Tensor<T> { Length: > 0 } && yVal is not null;
-        AttachLossAttribution(
-            profilerSession,
-            optimizationResult.BestSolution,
-            hasValidationSplit ? XVal : XTest,
-            hasValidationSplit ? yVal : yTest);
+        // measured on the returned model with the held-out TEST split: the validation split drives early stopping and
+        // best-model selection, so an NLL on it is optimistically biased. The validation split is the fallback, and
+        // the report records which one was used.
+        if (IsLossAttributionRequested)
+        {
+            bool hasTestSplit = XTest is Tensor<T> { Length: > 0 } && yTest is not null;
+            bool hasValidationSplit = XVal is Tensor<T> { Length: > 0 } && yVal is not null;
+            string? lossAttributionSplit = hasTestSplit ? "test" : hasValidationSplit ? "validation" : null;
+            AttachLossAttribution(
+                profilerSession,
+                optimizationResult.BestSolution,
+                hasTestSplit ? XTest : hasValidationSplit ? XVal : default,
+                hasTestSplit ? yTest : hasValidationSplit ? yVal : default,
+                lossAttributionSplit,
+                yTrain);
+        }
 
         // Return AiModelResult with CV results, agent data, JIT compilation, reasoning config, and training infrastructure
         var options = new AiModelResultOptions<T, TInput, TOutput>

@@ -27643,6 +27643,9 @@ AiDotNet.Diagnostics.ProfileReport.LossAttribution.get -> AiDotNet.Diagnostics.L
 AiDotNet.Diagnostics.LossAttributionReport
 AiDotNet.Diagnostics.LossAttributionReport.ModelName.get -> string!
 AiDotNet.Diagnostics.LossAttributionReport.EvaluatedSamples.get -> int?
+AiDotNet.Diagnostics.LossAttributionReport.EvaluationSplit.get -> string?
+AiDotNet.Diagnostics.LossAttributionReport.Error.get -> string?
+AiDotNet.Diagnostics.LossAttributionReport.Notes.get -> System.Collections.Generic.IReadOnlyList<string!>!
 AiDotNet.Diagnostics.LossAttributionReport.TokenNll.get -> AiDotNet.Diagnostics.TokenNllSummary?
 AiDotNet.Diagnostics.LossAttributionReport.WeightBitEntropies.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.WeightBitEntropy!>?
 AiDotNet.Diagnostics.LossAttributionReport.LayerAblations.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.LayerAblationEntry!>?
@@ -27652,6 +27655,7 @@ AiDotNet.Diagnostics.LossAttributionReport.ContextPositionBuckets.get -> System.
 AiDotNet.Diagnostics.LossAttributionReport.FormatSummary() -> string!
 AiDotNet.Diagnostics.TokenNllSummary
 AiDotNet.Diagnostics.TokenNllSummary.ScoredTokens.get -> long
+AiDotNet.Diagnostics.TokenNllSummary.IgnoredTokens.get -> long
 AiDotNet.Diagnostics.TokenNllSummary.VocabularySize.get -> int
 AiDotNet.Diagnostics.TokenNllSummary.TotalNllNats.get -> double
 AiDotNet.Diagnostics.TokenNllSummary.MeanNllNats.get -> double

@@ -207,7 +207,54 @@ public class LossAttributionAnalyzerTests
         Assert.Equal("exponent", result.Bits[14].Field);
         Assert.Equal("mantissa", result.Bits[0].Field);
         foreach (var b in result.Bits)
-            Assert.True(b.RefitNllNats <= Math.Log(V) + Tol || double.IsNaN(b.RefitNllNats));
+        {
+            // Randomizing a high exponent bit turns weights into Inf/NaN; the refit must still be the finite beta = 0
+            // fallback (NLL = ln V), never NaN.
+            Assert.False(double.IsNaN(b.RefitNllNats) || double.IsInfinity(b.RefitNllNats), $"bit {b.BitIndex} refit is not finite");
+            Assert.InRange(b.RefitNllNats, 0.0, Math.Log(V) + Tol);
+            Assert.False(double.IsNaN(b.BoundedDeltaNllNats), $"bit {b.BitIndex} bounded delta is NaN");
+        }
+    }
+
+    [Fact]
+    public void FitInverseTemperature_NonFiniteLogits_FallsBackToTheUniformPredictor()
+    {
+        const int V = 4;
+        var (logits, targets) = Logits(8, V, (r, c, t) => c == t ? 3f : 0f);
+        logits[5] = float.NaN;
+        logits[9] = float.PositiveInfinity;
+
+        double beta = LossAttributionAnalyzer.FitInverseTemperature(logits, V, targets, out double refit);
+
+        Assert.Equal(0.0, beta);
+        Assert.Equal(Math.Log(V), refit, 12);
+    }
+
+    [Fact]
+    public void HalfFromDouble_RoundsOnceAndMatchesTheSingleConversionOnSingles()
+    {
+        // 1 + 2^-11 is the tie between 1 and the next FP16 value; 2^-40 above it must round up. Through single
+        // precision the 2^-40 is lost first, the tie goes to even, and the result is 1.0: the double rounding.
+        double above = 1.0 + Math.Pow(2, -11) + Math.Pow(2, -40);
+        Assert.Equal((ushort)0x3C01, HalfBits.FromDouble(above));
+        Assert.Equal((ushort)0x3C00, HalfBits.FromSingle((float)above));
+        Assert.Equal((ushort)0x3C00, HalfBits.FromDouble(1.0 + Math.Pow(2, -11)));
+        // Subnormal tie 2^-25 goes to even (zero); just above it rounds to the smallest subnormal.
+        Assert.Equal((ushort)0x0000, HalfBits.FromDouble(Math.Pow(2, -25)));
+        Assert.Equal((ushort)0x0001, HalfBits.FromDouble(Math.Pow(2, -25) + Math.Pow(2, -60)));
+        Assert.Equal((ushort)0x7C00, HalfBits.FromDouble(65520.0));
+        Assert.Equal((ushort)0x7BFF, HalfBits.FromDouble(65519.99));
+        Assert.Equal((ushort)0xFC00, HalfBits.FromDouble(double.NegativeInfinity));
+
+        var rng = new Random(17);
+        for (int i = 0; i < 200000; i++)
+        {
+            var bytes = new byte[4];
+            rng.NextBytes(bytes);
+            float f = BitConverter.ToSingle(bytes, 0);
+            if (float.IsNaN(f)) continue;
+            Assert.Equal(HalfBits.FromSingle(f), HalfBits.FromDouble(f));
+        }
     }
 
     [Fact]
@@ -304,6 +351,19 @@ public class LossAttributionAnalyzerTests
         Assert.Equal(3.5, buckets[2].MeanNll, 12);
         Assert.Equal(1.0, buckets.Sum(b => b.LossShare), 12);
         Assert.Equal(0.7, buckets[2].LossShare, 12);
+
+        LossAttributionAnalyzer.StratifyByBounds(nll, keys, new[] { 0, 9, 99 }, new[] { "a", "b", "c" }, out long excluded);
+        Assert.Equal(1, excluded);
+    }
+
+    [Fact]
+    public void FrequencyRanks_FromReferenceCounts()
+    {
+        var reference = new Dictionary<int, long> { [3] = 10, [7] = 5 };
+
+        var ranks = LossAttributionAnalyzer.FrequencyRanks(new[] { 7, 3, 9, 7 }, reference);
+
+        Assert.Equal(new[] { 1, 0, 2, 1 }, ranks); // 9 is absent from the reference: ranked last
     }
 
     [Fact]

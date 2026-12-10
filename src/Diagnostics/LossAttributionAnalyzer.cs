@@ -99,14 +99,8 @@ public static class LossAttributionAnalyzer
     /// <returns>The per-token NLL in nats.</returns>
     public static double[] ComputeTokenNll(ReadOnlySpan<float> logits, int vocabularySize, ReadOnlySpan<int> targets)
     {
-        ValidateLogits(logits, vocabularySize, targets);
-        var nll = new double[targets.Length];
-        for (int r = 0; r < targets.Length; r++)
-        {
-            nll[r] = RowNll(logits.Slice(r * vocabularySize, vocabularySize), targets[r], 1.0);
-        }
-
-        return nll;
+        ValidateLogits(logits.Length, vocabularySize, targets);
+        return TokenNllCore(ToDoubles(logits), vocabularySize, targets, logProbabilities: false);
     }
 
     /// <summary>
@@ -143,7 +137,10 @@ public static class LossAttributionAnalyzer
     /// </summary>
     /// <remarks>
     /// The mean NLL <c>mean(logsumexp(beta * z) - beta * z[target])</c> is convex in <c>beta</c>, so the search finds
-    /// the minimum over the interval. <c>beta = 0</c> (the uniform predictor, NLL <c>ln V</c>) is always a candidate.
+    /// the minimum over the interval. <c>beta = 0</c> (the uniform predictor, NLL <c>ln V</c>) is always a candidate,
+    /// so the refit NLL never exceeds <c>ln V</c>. When any logit is non-finite (NaN or infinite) the tempered
+    /// objective is undefined or degenerate for every <c>beta &gt; 0</c>, and the result is <c>beta = 0</c> with
+    /// refit NLL <c>ln V</c>.
     /// </remarks>
     /// <param name="logits">Row-major <c>[targets.Length, vocabularySize]</c> logits.</param>
     /// <param name="vocabularySize">The number of classes <c>V</c>.</param>
@@ -152,50 +149,8 @@ public static class LossAttributionAnalyzer
     /// <returns>The refit inverse temperature.</returns>
     public static double FitInverseTemperature(ReadOnlySpan<float> logits, int vocabularySize, ReadOnlySpan<int> targets, out double refitMeanNllNats)
     {
-        ValidateLogits(logits, vocabularySize, targets);
-        double invPhi = (Math.Sqrt(5.0) - 1.0) / 2.0;
-        double a = 0.0, b = MaxInverseTemperature;
-        double c = b - invPhi * (b - a), d = a + invPhi * (b - a);
-        double fc = MeanNll(logits, vocabularySize, targets, c), fd = MeanNll(logits, vocabularySize, targets, d);
-        for (int iter = 0; iter < 200 && b - a > 1e-9; iter++)
-        {
-            if (double.IsNaN(fc) || double.IsNaN(fd))
-            {
-                refitMeanNllNats = double.NaN;
-                return double.NaN;
-            }
-
-            if (fc <= fd)
-            {
-                b = d; d = c; fd = fc;
-                c = b - invPhi * (b - a);
-                fc = MeanNll(logits, vocabularySize, targets, c);
-            }
-            else
-            {
-                a = c; c = d; fc = fd;
-                d = a + invPhi * (b - a);
-                fd = MeanNll(logits, vocabularySize, targets, d);
-            }
-        }
-
-        double beta = (a + b) / 2.0;
-        double best = MeanNll(logits, vocabularySize, targets, beta);
-        double uniform = Math.Log(vocabularySize);
-        if (double.IsNaN(best))
-        {
-            refitMeanNllNats = double.NaN;
-            return double.NaN;
-        }
-
-        if (uniform < best)
-        {
-            refitMeanNllNats = uniform;
-            return 0.0;
-        }
-
-        refitMeanNllNats = best;
-        return beta;
+        ValidateLogits(logits.Length, vocabularySize, targets);
+        return FitInverseTemperatureCore(ToDoubles(logits), vocabularySize, targets, out refitMeanNllNats);
     }
 
     /// <summary>
@@ -224,10 +179,32 @@ public static class LossAttributionAnalyzer
     {
         if (weights is null) throw new ArgumentNullException(nameof(weights));
         if (applyWeights is null) throw new ArgumentNullException(nameof(applyWeights));
+        if (evaluateLogits is null) throw new ArgumentNullException(nameof(evaluateLogits));
         var original = (float[])weights.Clone();
+        var halves = new ushort[original.Length];
+        for (int i = 0; i < halves.Length; i++) halves[i] = HalfBits.FromSingle(original[i]);
+        var candidate = new float[original.Length];
         try
         {
-            return MeasureBitPlanesCore(layerIndex, layerName, original, applyWeights, evaluateLogits, targets, vocabularySize, seed);
+            return MeasureBitPlanesCore(
+                layerIndex,
+                layerName,
+                halves,
+                h =>
+                {
+                    for (int i = 0; i < h.Length; i++) candidate[i] = HalfBits.ToSingle(h[i]);
+                    applyWeights(candidate);
+                },
+                () =>
+                {
+                    var z = evaluateLogits();
+                    ValidateLogits(z.Length, vocabularySize, targets);
+                    return ToDoubles(z);
+                },
+                targets,
+                vocabularySize,
+                seed,
+                logProbabilities: false);
         }
         finally
         {
@@ -237,7 +214,7 @@ public static class LossAttributionAnalyzer
 
     /// <summary>
     /// Stratifies per-token NLL into buckets by inclusive upper bounds on a key (such as frequency rank or context
-    /// position). A key above the last bound falls in the last bucket.
+    /// position). A key above the last bound falls in the last bucket. Non-finite NLL values are not bucketed.
     /// </summary>
     /// <param name="tokenNlls">The per-token NLL in nats.</param>
     /// <param name="keys">The key of each token.</param>
@@ -249,8 +226,21 @@ public static class LossAttributionAnalyzer
         ReadOnlySpan<int> keys,
         ReadOnlySpan<int> upperBounds,
         IReadOnlyList<string> labels)
+        => StratifyByBounds(tokenNlls, keys, upperBounds, labels, out _);
+
+    /// <summary>
+    /// <see cref="StratifyByBounds(ReadOnlySpan{double}, ReadOnlySpan{int}, ReadOnlySpan{int}, IReadOnlyList{string})"/>,
+    /// also returning how many tokens were left out because their NLL is not finite.
+    /// </summary>
+    internal static IReadOnlyList<TokenStratificationEntry> StratifyByBounds(
+        ReadOnlySpan<double> tokenNlls,
+        ReadOnlySpan<int> keys,
+        ReadOnlySpan<int> upperBounds,
+        IReadOnlyList<string> labels,
+        out long excludedNonFinite)
     {
         if (labels is null) throw new ArgumentNullException(nameof(labels));
+        excludedNonFinite = 0;
         int n = Math.Min(tokenNlls.Length, keys.Length);
         int nb = upperBounds.Length;
         if (n == 0 || nb == 0 || labels.Count < nb)
@@ -264,7 +254,12 @@ public static class LossAttributionAnalyzer
         for (int i = 0; i < n; i++)
         {
             double nll = tokenNlls[i];
-            if (double.IsNaN(nll) || double.IsInfinity(nll)) continue;
+            if (double.IsNaN(nll) || double.IsInfinity(nll))
+            {
+                excludedNonFinite++;
+                continue;
+            }
+
             int k = keys[i];
             int bi = nb - 1;
             for (int b = 0; b < nb; b++)
@@ -296,34 +291,35 @@ public static class LossAttributionAnalyzer
         return result;
     }
 
+    /// <summary>
+    /// The bit-plane probe on FP16 words. <paramref name="applyHalves"/> writes a candidate (the array is reused
+    /// between calls); <paramref name="evaluateLogits"/> returns row-major <c>[targets.Length, V]</c> scores that are
+    /// consumed before the next call, so the caller may reuse one buffer.
+    /// </summary>
     internal static LayerBitPlaneSensitivity MeasureBitPlanesCore(
         int layerIndex,
         string layerName,
-        float[] weights,
-        Action<float[]> applyWeights,
-        Func<float[]> evaluateLogits,
+        ushort[] halves,
+        Action<ushort[]> applyHalves,
+        Func<double[]> evaluateLogits,
         int[] targets,
         int vocabularySize,
-        int seed)
+        int seed,
+        bool logProbabilities)
     {
+        if (halves is null) throw new ArgumentNullException(nameof(halves));
+        if (applyHalves is null) throw new ArgumentNullException(nameof(applyHalves));
         if (evaluateLogits is null) throw new ArgumentNullException(nameof(evaluateLogits));
         if (targets is null) throw new ArgumentNullException(nameof(targets));
-        int n = weights.Length;
-        var halves = new ushort[n];
-        var fp16 = new float[n];
-        for (int i = 0; i < n; i++)
-        {
-            halves[i] = HalfBits.FromSingle(weights[i]);
-            fp16[i] = HalfBits.ToSingle(halves[i]);
-        }
+        int n = halves.Length;
 
-        applyWeights(fp16);
+        applyHalves(halves);
         var baseLogits = evaluateLogits();
-        double baseNll = MeanNll(baseLogits, vocabularySize, targets, 1.0);
-        double baseBeta = FitInverseTemperature(baseLogits, vocabularySize, targets, out double baseRefit);
+        double baseNll = MeanNllCore(baseLogits, vocabularySize, targets, 1.0, logProbabilities);
+        double baseBeta = FitInverseTemperatureCore(baseLogits, vocabularySize, targets, out double baseRefit);
 
         var bits = new BitPlaneSensitivityEntry[16];
-        var probe = new float[n];
+        var probe = new ushort[n];
         for (int k = 0; k < 16; k++)
         {
             ulong state = unchecked((ulong)(uint)seed * 0x9E3779B97F4A7C15UL ^ (ulong)(k + 1) * 0xD1B54A32D192ED03UL);
@@ -341,14 +337,13 @@ public static class LossAttributionAnalyzer
                 int coin = (int)(word & 1UL);
                 word >>= 1;
                 available--;
-                int h = (halves[i] & ~mask) | (coin << k);
-                probe[i] = HalfBits.ToSingle((ushort)h);
+                probe[i] = (ushort)((halves[i] & ~mask) | (coin << k));
             }
 
-            applyWeights(probe);
+            applyHalves(probe);
             var logits = evaluateLogits();
-            double nll = MeanNll(logits, vocabularySize, targets, 1.0);
-            double beta = FitInverseTemperature(logits, vocabularySize, targets, out double refit);
+            double nll = MeanNllCore(logits, vocabularySize, targets, 1.0, logProbabilities);
+            double beta = FitInverseTemperatureCore(logits, vocabularySize, targets, out double refit);
             bits[k] = new BitPlaneSensitivityEntry
             {
                 BitIndex = k,
@@ -374,15 +369,82 @@ public static class LossAttributionAnalyzer
     }
 
     internal static double MeanNll(ReadOnlySpan<float> logits, int vocabularySize, ReadOnlySpan<int> targets, double beta)
+        => MeanNllCore(ToDoubles(logits), vocabularySize, targets, beta, logProbabilities: false);
+
+    /// <summary>
+    /// Mean NLL of row-major scores. With <paramref name="logProbabilities"/> the rows are already clamped
+    /// <c>log p</c> of a probability head: at <c>beta = 1</c> the NLL is <c>-log p[target]</c> exactly as the trained
+    /// loss scores it (no renormalization); at other <c>beta</c> the tempered distribution is renormalized.
+    /// </summary>
+    internal static double MeanNllCore(ReadOnlySpan<double> logits, int vocabularySize, ReadOnlySpan<int> targets, double beta, bool logProbabilities)
     {
         if (targets.Length == 0) return 0.0;
         double sum = 0.0;
         for (int r = 0; r < targets.Length; r++)
         {
-            sum += RowNll(logits.Slice(r * vocabularySize, vocabularySize), targets[r], beta);
+            var row = logits.Slice(r * vocabularySize, vocabularySize);
+            sum += logProbabilities && beta == 1.0 ? -row[targets[r]] : RowNll(row, targets[r], beta);
         }
 
         return sum / targets.Length;
+    }
+
+    internal static double[] TokenNllCore(ReadOnlySpan<double> logits, int vocabularySize, ReadOnlySpan<int> targets, bool logProbabilities)
+    {
+        var nll = new double[targets.Length];
+        for (int r = 0; r < targets.Length; r++)
+        {
+            var row = logits.Slice(r * vocabularySize, vocabularySize);
+            nll[r] = logProbabilities ? -row[targets[r]] : RowNll(row, targets[r], 1.0);
+        }
+
+        return nll;
+    }
+
+    internal static double FitInverseTemperatureCore(ReadOnlySpan<double> logits, int vocabularySize, ReadOnlySpan<int> targets, out double refitMeanNllNats)
+    {
+        double uniform = Math.Log(vocabularySize);
+        for (int i = 0; i < logits.Length; i++)
+        {
+            if (double.IsNaN(logits[i]) || double.IsInfinity(logits[i]))
+            {
+                refitMeanNllNats = uniform;
+                return 0.0;
+            }
+        }
+
+        double invPhi = (Math.Sqrt(5.0) - 1.0) / 2.0;
+        double a = 0.0, b = MaxInverseTemperature;
+        double c = b - invPhi * (b - a), d = a + invPhi * (b - a);
+        double fc = MeanNllCore(logits, vocabularySize, targets, c, false), fd = MeanNllCore(logits, vocabularySize, targets, d, false);
+        for (int iter = 0; iter < 200 && b - a > 1e-9; iter++)
+        {
+            if (double.IsNaN(fc) || double.IsNaN(fd)) break;
+            if (fc <= fd)
+            {
+                b = d; d = c; fd = fc;
+                c = b - invPhi * (b - a);
+                fc = MeanNllCore(logits, vocabularySize, targets, c, false);
+            }
+            else
+            {
+                a = c; c = d; fc = fd;
+                d = a + invPhi * (b - a);
+                fd = MeanNllCore(logits, vocabularySize, targets, d, false);
+            }
+        }
+
+        double beta = (a + b) / 2.0;
+        double best = MeanNllCore(logits, vocabularySize, targets, beta, false);
+        // beta = 0 is always a candidate: it wins whenever the search found nothing better, including a NaN objective.
+        if (double.IsNaN(best) || !(best < uniform))
+        {
+            refitMeanNllNats = uniform;
+            return 0.0;
+        }
+
+        refitMeanNllNats = best;
+        return beta;
     }
 
     /// <summary>
@@ -391,13 +453,36 @@ public static class LossAttributionAnalyzer
     /// </summary>
     internal static int[] FrequencyRanks(ReadOnlySpan<int> targets)
     {
-        var counts = new Dictionary<int, int>();
+        var counts = new Dictionary<int, long>();
         for (int i = 0; i < targets.Length; i++)
         {
-            counts.TryGetValue(targets[i], out int c);
+            counts.TryGetValue(targets[i], out long c);
             counts[targets[i]] = c + 1;
         }
 
+        return RanksFromCounts(targets, counts);
+    }
+
+    /// <summary>
+    /// The 0-based frequency rank of each token's target under reference class counts (such as the training labels):
+    /// rank 0 is the most frequent reference class, ties broken by the smaller class index, and a class absent from
+    /// the reference ranks after every present one.
+    /// </summary>
+    internal static int[] FrequencyRanks(ReadOnlySpan<int> targets, IReadOnlyDictionary<int, long> referenceCounts)
+    {
+        if (referenceCounts is null) throw new ArgumentNullException(nameof(referenceCounts));
+        var counts = new Dictionary<int, long>();
+        foreach (var kv in referenceCounts) counts[kv.Key] = kv.Value;
+        for (int i = 0; i < targets.Length; i++)
+        {
+            if (!counts.ContainsKey(targets[i])) counts[targets[i]] = 0;
+        }
+
+        return RanksFromCounts(targets, counts);
+    }
+
+    private static int[] RanksFromCounts(ReadOnlySpan<int> targets, Dictionary<int, long> counts)
+    {
         var order = counts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).Select(kv => kv.Key).ToList();
         var rankOf = new Dictionary<int, int>(order.Count);
         for (int r = 0; r < order.Count; r++) rankOf[order[r]] = r;
@@ -428,7 +513,7 @@ public static class LossAttributionAnalyzer
         return (b.ToArray(), labels.ToArray());
     }
 
-    private static double RowNll(ReadOnlySpan<float> row, int target, double beta)
+    private static double RowNll(ReadOnlySpan<double> row, int target, double beta)
     {
         if (beta == 0.0) return Math.Log(row.Length);
         double max = double.NegativeInfinity;
@@ -462,13 +547,20 @@ public static class LossAttributionAnalyzer
         return max + Math.Log(sum) - beta * row[target];
     }
 
-    private static void ValidateLogits(ReadOnlySpan<float> logits, int vocabularySize, ReadOnlySpan<int> targets)
+    private static double[] ToDoubles(ReadOnlySpan<float> values)
+    {
+        var result = new double[values.Length];
+        for (int i = 0; i < result.Length; i++) result[i] = values[i];
+        return result;
+    }
+
+    private static void ValidateLogits(int logitCount, int vocabularySize, ReadOnlySpan<int> targets)
     {
         if (vocabularySize < 2)
             throw new ArgumentOutOfRangeException(nameof(vocabularySize), "A categorical output needs at least 2 classes.");
-        if ((long)targets.Length * vocabularySize != logits.Length)
+        if ((long)targets.Length * vocabularySize != logitCount)
             throw new ArgumentException(
-                $"Expected {targets.Length} x {vocabularySize} logits, got {logits.Length}.", nameof(logits));
+                $"Expected {targets.Length} x {vocabularySize} logits, got {logitCount}.", "logits");
         for (int i = 0; i < targets.Length; i++)
         {
             if (targets[i] < 0 || targets[i] >= vocabularySize)
@@ -522,6 +614,43 @@ internal static class HalfBits
 #else
         return FromSingleManual(value);
 #endif
+    }
+
+    /// <summary>
+    /// Rounds a double directly to IEEE binary16 (round to nearest, ties to even), without the double rounding of a
+    /// double -&gt; single -&gt; half conversion. For a value that is exactly a single this equals
+    /// <see cref="FromSingle"/>.
+    /// </summary>
+    internal static ushort FromDouble(double value)
+    {
+        ulong d = unchecked((ulong)BitConverter.DoubleToInt64Bits(value));
+        uint sign = (uint)(d >> 48) & 0x8000u;
+        int exp = (int)((d >> 52) & 0x7FF);
+        ulong mant = d & 0xFFFFFFFFFFFFFUL;
+        if (exp == 0x7FF)
+        {
+            return mant == 0 ? (ushort)(sign | 0x7C00u) : (ushort)(sign | 0x7E00u | (uint)(mant >> 42));
+        }
+
+        int e = exp - 1023 + 15;
+        if (e >= 31) return (ushort)(sign | 0x7C00u);
+        if (e <= 0)
+        {
+            if (e < -10) return (ushort)sign;
+            mant |= 1UL << 52;
+            int shift = 43 - e;
+            ulong half = mant >> shift;
+            ulong rem = mant & ((1UL << shift) - 1UL);
+            ulong halfway = 1UL << (shift - 1);
+            if (rem > halfway || (rem == halfway && (half & 1UL) != 0)) half++;
+            return (ushort)(sign | (uint)half);
+        }
+
+        uint h = ((uint)e << 10) | (uint)(mant >> 42);
+        ulong r = mant & ((1UL << 42) - 1UL);
+        const ulong Tie = 1UL << 41;
+        if (r > Tie || (r == Tie && (h & 1u) != 0)) h++;
+        return (ushort)(sign | h);
     }
 
     internal static float ToSingle(ushort bits)
@@ -610,4 +739,15 @@ internal sealed class LossAttributionRequest
     public int MaxEvalSamples { get; set; } = 256;
 
     public int Seed { get; set; }
+
+    /// <summary>The forward micro-batch size (the build's batch size).</summary>
+    public int BatchSize { get; set; } = 32;
+
+    /// <summary>
+    /// The most scored logits (rows x V) held at once. Bounds the evaluation buffer and each forward micro-batch.
+    /// </summary>
+    public long MaxScoredLogits { get; set; } = 1L << 23;
+
+    /// <summary>Which held-out split the evaluation data came from, recorded in the report.</summary>
+    public string? EvaluationSplit { get; set; }
 }

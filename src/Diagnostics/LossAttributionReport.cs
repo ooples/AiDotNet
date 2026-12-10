@@ -27,8 +27,29 @@ public sealed class LossAttributionReport
     {
     }
 
+    private readonly List<string> _notes = new();
+
     /// <summary>Gets the model type the report was measured on.</summary>
     public string ModelName { get; internal set; } = string.Empty;
+
+    /// <summary>
+    /// Gets which held-out data the evaluation sections were measured on: <c>"test"</c> (preferred, because the
+    /// validation split drives early stopping and best-model selection), <c>"validation"</c> when there is no test
+    /// split, <c>"streaming-validation"</c> on the streaming path, or <c>null</c> when no held-out data was available.
+    /// </summary>
+    public string? EvaluationSplit { get; internal set; }
+
+    /// <summary>
+    /// Gets the error that stopped the measurement, or <c>null</c> when it completed. A failure never fails the build:
+    /// the model is restored and the sections measured before the failure are kept.
+    /// </summary>
+    public string? Error { get; internal set; }
+
+    /// <summary>
+    /// Gets why sections were skipped or limited (no held-out data, an unsupported loss or output, the logit budget,
+    /// ignored targets, excluded tokens, the source of the frequency ranks).
+    /// </summary>
+    public IReadOnlyList<string> Notes => _notes;
 
     /// <summary>
     /// Gets the number of held-out samples (leading-dimension rows of the evaluation input) that were evaluated, or
@@ -59,15 +80,23 @@ public sealed class LossAttributionReport
     /// </summary>
     public IReadOnlyList<LayerBitPlaneSensitivity>? BitPlaneSensitivities { get; internal set; }
 
+    internal void AddNote(string note)
+    {
+        if (!string.IsNullOrEmpty(note)) _notes.Add(note);
+    }
+
     /// <summary>
-    /// Gets the token NLL stratified by the frequency rank of the target class within the evaluated targets (rank 0 is
-    /// the most frequent), or <c>null</c> when no token-level evaluation was possible.
+    /// Gets the token NLL stratified by the frequency rank of the target class (rank 0 is the most frequent), or
+    /// <c>null</c> when no token-level evaluation was possible. The ranks come from the training targets when the build
+    /// holds them (the in-memory path); otherwise (the streaming path) from the evaluated targets themselves, which a
+    /// note in <see cref="Notes"/> records. Ties are broken by the smaller class index.
     /// </summary>
     public IReadOnlyList<TokenStratificationEntry>? TokenFrequencyBuckets { get; internal set; }
 
     /// <summary>
-    /// Gets the token NLL stratified by context position (the second-to-last output axis of a
-    /// <c>[batch, positions, classes]</c> output), or <c>null</c> when the output has no position axis.
+    /// Gets the token NLL stratified by context position (the middle axis of a rank-3
+    /// <c>[batch, positions, classes]</c> output), or <c>null</c> for any other output rank (a rank-4 or higher output,
+    /// such as an image, has no single position axis).
     /// </summary>
     public IReadOnlyList<TokenStratificationEntry>? ContextPositionBuckets { get; internal set; }
 
@@ -79,6 +108,9 @@ public sealed class LossAttributionReport
         var sb = new StringBuilder();
         sb.AppendLine(string.Format(c, "=== Loss attribution: {0} (samples={1}) ===", ModelName,
             EvaluatedSamples.HasValue ? EvaluatedSamples.Value.ToString(c) : "n/a"));
+        if (EvaluationSplit is not null) sb.AppendLine("  split=" + EvaluationSplit);
+        if (Error is not null) sb.AppendLine("  error: " + Error);
+        foreach (var note in _notes) sb.AppendLine("  note: " + note);
         if (TokenNll is { } t)
         {
             sb.AppendLine(string.Format(c,
@@ -155,6 +187,12 @@ public sealed class TokenNllSummary
 
     /// <summary>Gets the number of scored target tokens.</summary>
     public long ScoredTokens { get; internal set; }
+
+    /// <summary>
+    /// Gets the number of target tokens the configured loss ignores (an all-zero one-hot row, or a class index that
+    /// is NaN or outside <c>[0, V)</c> after rounding, such as a padding sentinel), which are not scored.
+    /// </summary>
+    public long IgnoredTokens { get; internal set; }
 
     /// <summary>Gets the number of classes <c>V</c> of the categorical output.</summary>
     public int VocabularySize { get; internal set; }

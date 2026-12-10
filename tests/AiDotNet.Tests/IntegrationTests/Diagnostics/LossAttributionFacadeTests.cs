@@ -132,7 +132,45 @@ public class LossAttributionFacadeTests
         var profile = Assert.IsType<ProfileReport>(result.ProfilingReport);
         var before = model.GetParameters().ToArray();
         AssertPopulated(profile.LossAttribution, before.Length);
+        // Held-out TEST split (the validation split drives model selection): 15% of 60 rows.
+        Assert.Equal("test", profile.LossAttribution?.EvaluationSplit);
+        Assert.Equal(9, profile.LossAttribution?.EvaluatedSamples);
+        Assert.Equal(9, profile.LossAttribution?.TokenNll?.ScoredTokens);
+        Assert.Null(profile.LossAttribution?.Error);
     }
+
+    [Fact(Timeout = 300000)]
+    public async Task BuildAsync_InMemory_TheReportLeavesTheReturnedModelBitIdentical()
+    {
+        await Task.Yield();
+        var (xs, ys) = Samples(seed: 4);
+        var probe = Stack(Samples(seed: 5).Xs.Take(6).ToArray());
+        float[] initial;
+        using (var template = Classifier()) initial = template.GetParameters().ToArray();
+
+        async Task<(float[] Parameters, float[] Predictions)> Train(bool profile)
+        {
+            using var model = Classifier();
+            model.SetParameters(new Vector<float>(initial));
+            var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(model)
+                .ConfigureOptimizer(Optimizer(epochs: 2));
+            if (profile) builder = builder.ConfigureProfiling(Profiling());
+            var result = await builder.BuildAsync(Stack(xs), Stack(ys));
+            if (profile) Assert.NotNull(result.ProfilingReport?.LossAttribution?.TokenNll);
+            return (model.GetParameters().ToArray(), result.Predict(probe).ToArray());
+        }
+
+        // Same initial weights, same data and split: the build with the report
+        // must return the same model, bit for bit, as the build without it.
+        var plain = await Train(profile: false);
+        var measured = await Train(profile: true);
+
+        Assert.Equal(plain.Parameters.Select(Bits), measured.Parameters.Select(Bits));
+        Assert.Equal(plain.Predictions.Select(Bits), measured.Predictions.Select(Bits));
+    }
+
+    private static int Bits(float v) => BitConverter.ToInt32(BitConverter.GetBytes(v), 0);
 
     [Fact(Timeout = 180000)]
     public async Task BuildAsync_Streaming_AttachesTheMeasuredReport()
@@ -162,6 +200,31 @@ public class LossAttributionFacadeTests
         var profile = Assert.IsType<ProfileReport>(result.ProfilingReport);
         AssertPopulated(profile.LossAttribution, model.GetParameters().Length);
         Assert.Equal(16, profile.LossAttribution?.EvaluatedSamples);
+        Assert.Equal("streaming-validation", profile.LossAttribution?.EvaluationSplit);
+    }
+
+    [Fact(Timeout = 180000)]
+    public async Task BuildAsync_StreamingWithoutValidationLoader_ReportsWhyTheTokenSectionsAreMissing()
+    {
+        await Task.Yield();
+        var (xs, ys) = Samples(seed: 6);
+        using var model = Classifier();
+        model.StreamingTraining = StreamingTrainingMode.ForceOn;
+
+        var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(Optimizer(epochs: 1))
+            .ConfigureProfiling(Profiling())
+            .ConfigureDataLoader(
+                new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(N, (i, _) => Task.FromResult((xs[i], ys[i])), 8),
+                new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 7, MaxSteps = 2 })
+            .BuildAsync();
+
+        var report = Assert.IsType<LossAttributionReport>(result.ProfilingReport?.LossAttribution);
+        Assert.Null(report.TokenNll);
+        Assert.Null(report.EvaluationSplit);
+        Assert.Contains(report.Notes, n => n.Contains("ValidationLoader"));
+        Assert.NotNull(report.WeightBitEntropies);
     }
 
     [Fact]

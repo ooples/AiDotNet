@@ -977,6 +977,20 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </remarks>
     internal bool RandomSeedCameFromConstructionScope { get; private set; }
 
+    /// <summary>
+    /// Snapshots this layer's own random progress (its seeded stream and per-step draw counter) so a diagnostic that
+    /// runs forwards can put it back afterwards. The thread-shared stream of an unseeded layer is not captured.
+    /// </summary>
+    internal (Random? SeededRandom, long? DrawCounter) CaptureRandomState()
+        => (_seededRandom is null ? null : LayerCloning.CloneRandom(_seededRandom), StochasticDrawCounter);
+
+    /// <summary>Restores a snapshot taken by <see cref="CaptureRandomState"/>.</summary>
+    internal void RestoreRandomState((Random? SeededRandom, long? DrawCounter) state)
+    {
+        _seededRandom = state.SeededRandom is null ? null : LayerCloning.CloneRandom(state.SeededRandom);
+        if (state.DrawCounter is long counter) StochasticDrawCounter = counter;
+    }
+
     /// <summary>Copies base-owned stochastic progress into a reconstructed clone.</summary>
     internal void CopyBaseRandomStateTo(LayerBase<T> clone, bool shareRandomState)
     {
