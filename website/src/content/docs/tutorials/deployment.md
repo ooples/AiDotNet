@@ -9,12 +9,12 @@ Prepare trained models for production: shrink them with quantization, then save 
 
 ## Quantization
 
-`ConfigureQuantization(...)` quantizes the model during the build to cut its memory footprint — pass a `QuantizationConfig` with the precision mode.
+`ConfigureQuantization(...)` quantizes the model during the build to cut its memory footprint — pass a quantizer such as `Int8Quantizer` (its options default to standard settings; pass a `QuantizationConfiguration` to change bit width, granularity or calibration).
 
 ```csharp
 using AiDotNet;
 using AiDotNet.Data.Loaders;
-using AiDotNet.Deployment.Configuration;
+using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -33,7 +33,7 @@ var model = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
 
 var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
     .ConfigureModel(model)
-    .ConfigureQuantization(new QuantizationConfig { Mode = AiDotNet.Enums.QuantizationMode.Int8 })
+    .ConfigureQuantization(new Int8Quantizer<double, Tensor<double>, Tensor<double>>())
     .ConfigureDataLoader(DataLoaders.FromTensors(trainX, trainY))
     .BuildAsync();
 
@@ -108,7 +108,7 @@ for (int i = 0; i < predictions.Length; i++)
 
 ## Best Practices
 
-1. **Quantize for size**: `ConfigureQuantization` with `QuantizationMode.Int8` shrinks the model.
+1. **Quantize for size**: `ConfigureQuantization` with an `Int8Quantizer` shrinks the model.
 2. **Validate after quantizing**: compare metrics before/after to confirm acceptable accuracy.
 3. **Version your model files**: keep the model type/factory in sync with the saved file.
 4. **Batch at serving time**: stack requests into one matrix/tensor for throughput.
