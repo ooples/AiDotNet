@@ -202,11 +202,12 @@ public class TimeSeriesExtendedDeepMathIntegrationTests
         var y = MakeVector(data);
         var x = MakeFeatureMatrix(data.Length);
 
-        var options1 = new MAModelOptions<double> { MAOrder = 1 };
+        // A constant baseline: the premise is a forecast that settles on a constant mean (Auto may pick a trend).
+        var options1 = new MAModelOptions<double> { MAOrder = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.Constant };
         var model1 = new MAModel<double>(options1);
         model1.Train(x, y);
 
-        var options3 = new MAModelOptions<double> { MAOrder = 3 };
+        var options3 = new MAModelOptions<double> { MAOrder = 3, Trend = AiDotNet.Enums.AutoRegressiveTrend.Constant };
         var model3 = new MAModel<double>(options3);
         model3.Train(x, y);
 
