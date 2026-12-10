@@ -439,8 +439,255 @@ def build(datasets):
                      "gradients do not."})
 
 
+EXTRA_DATASETS = {}
+
+
+def write_macro():
+    """US macroeconomic quarterly series 1959Q1-2009Q3 (bundled with statsmodels), in time order: real GDP/10000,
+    3-month T-bill rate/10, target real private investment/1000. The last 40 quarters are held out, so the held-out
+    rows continue the training series."""
+    m = sm.datasets.macrodata.load_pandas().data
+    out = pd.DataFrame({"realgdp": m["realgdp"] / 10000.0, "tbilrate": m["tbilrate"] / 10.0,
+                        "realinv": m["realinv"] / 1000.0})
+    out["split"] = ["test" if i >= len(out) - 40 else "train" for i in range(len(out))]
+    out.to_csv(os.path.join(OUT_DIR, "macrodata.csv"), index=False, float_format="%.17g")
+    path = "ModelFamilyTests/Regression/ReferenceData/macrodata.csv"
+    EXTRA_DATASETS["macrodata"] = {"path": path, "source": "statsmodels.datasets.macrodata in time order; realgdp/10000, "
+                                   "tbilrate/10, target realinv/1000; the last 40 quarters held out"}
+    return path
+
+
+def har_design(rv):
+    """Corsi (2009) HAR-RV regressors for every t with a full month behind it and a next value: the daily RV_t, the
+    weekly mean of RV_(t-4..t), the monthly mean of RV_(t-21..t); target RV_(t+1)."""
+    rows = []
+    for t in range(21, len(rv) - 1):
+        rows.append([rv[t], np.mean(rv[t - 4:t + 1]), np.mean(rv[t - 21:t + 1]), rv[t + 1]])
+    return np.array(rows)
+
+
+def write_har():
+    """HAR-RV design built from the yearly sunspot numbers 1700-2008 (bundled with statsmodels; activity/100) taken
+    as the realized-variance series: a long-memory, non-negative series. Columns daily, weekly, monthly, next value;
+    the last 57 rows are held out."""
+    rv = sm.datasets.sunspots.load_pandas().data["SUNACTIVITY"].to_numpy(float) / 100.0
+    design = har_design(rv)
+    out = pd.DataFrame(design, columns=["rv_daily", "rv_weekly", "rv_monthly", "rv_next"])
+    out["split"] = ["test" if i >= len(out) - 57 else "train" for i in range(len(out))]
+    out.to_csv(os.path.join(OUT_DIR, "har-sunspots.csv"), index=False, float_format="%.17g")
+    path = "ModelFamilyTests/Regression/ReferenceData/har-sunspots.csv"
+    EXTRA_DATASETS["har-sunspots"] = {"path": path, "source": "statsmodels.datasets.sunspots SUNACTIVITY/100 as the "
+                                      "realized-variance series; Corsi (2009) HAR regressors (RV_t, mean of 5, mean of 22) "
+                                      "and target RV_(t+1); the last 57 rows held out"}
+    return path
+
+
+def gam_knots(column, count):
+    """GeneralizedAdditiveModel's knots: sorted training values at positions i * (n // (count + 1)), i = 1..count."""
+    s = np.sort(column)
+    step = len(s) // (count + 1)
+    return s[[i * step for i in range(1, count + 1)]]
+
+
+def additive_spline_design(x, knots_per_feature, degree):
+    """Per feature: x, x^2, ..., x^degree, then (x - k)_+^degree for every knot (the truncated-power spline basis)."""
+    cols = []
+    for j, knots in enumerate(knots_per_feature):
+        v = x[:, j]
+        cols += [v ** p for p in range(1, degree + 1)]
+        cols += [np.where(v > k, (v - k) ** degree, 0.0) for k in knots]
+    return np.column_stack(cols)
+
+
+def forward_stepwise(x, y, min_improvement):
+    """Forward selection by adjusted R^2 (scikit-learn LinearRegression fits): add the feature giving the best adjusted
+    R^2 while it improves the current model's adjusted R^2 by at least min_improvement (the first feature always)."""
+    from sklearn.linear_model import LinearRegression
+    n = len(y)
+    selected, remaining, current = [], list(range(x.shape[1])), None
+    while remaining:
+        scores = []
+        for f in remaining:
+            cols = selected + [f]
+            r2 = LinearRegression().fit(x[:, cols], y).score(x[:, cols], y)
+            scores.append(1 - (1 - r2) * (n - 1) / (n - len(cols) - 1))
+        best = int(np.argmax(scores))
+        if current is not None and scores[best] - current < min_improvement:
+            break
+        current = scores[best]
+        selected.append(remaining.pop(best))
+    return selected
+
+
+def farthest_point_centers(x, k):
+    """RadialBasisFunctionRegression's deterministic seeding: row 0, then repeatedly the first row farthest from the
+    centers chosen so far."""
+    centers = [x[0]]
+    d2 = ((x - x[0]) ** 2).sum(axis=1)
+    for _ in range(1, k):
+        i = int(np.argmax(d2))
+        centers.append(x[i])
+        d2 = np.minimum(d2, ((x - x[i]) ** 2).sum(axis=1))
+    return np.array(centers)
+
+
+def converged(model, fit, gtol=1e-8):
+    """A statsmodels maximum-likelihood fit whose score (gradient of the log-likelihood) is zero to gtol."""
+    score = np.abs(model.score(np.asarray(fit.params).ravel(order="F"))).max()
+    if score > gtol:
+        raise SystemExit(f"{type(model).__name__}: score {score:.3g} at the returned parameters; not converged")
+    return fit
+
+
 def build_statistical(datasets):
     """Logistic, multinomial, beta, zero-inflated, GAM/GAMLSS, stepwise, RBF, time-series and HAR-RV models."""
+    import scipy.optimize
+    from sklearn import linear_model as lm
+    from sklearn.cluster import KMeans
+    from statsmodels.othermod.betareg import BetaModel
+
+    def const(x):
+        return sm.add_constant(x, has_constant="add")
+
+    d = datasets["diabetes"]
+    r = datasets["randhie"]
+    smooth = Data("diabetes", DIABETES, features=[0, 2, 3, 8])
+
+    # ---- classification GLMs -----------------------------------------------------------------
+    binary = Data("diabetes", DIABETES, target={"op": "greaterThan", "value": 140.0})
+    logit = sm.Logit(binary.ytr, const(binary.xtr))
+    fit = converged(logit, logit.fit(method="newton", maxiter=100, tol=1e-12, disp=0))
+    entry("statsmodels.Logit(y > 140) [probabilities]", "LogisticRegression", binary, fit.predict(const(binary.xte)),
+          tol_iterative(1e-6, "Unpenalized maximum likelihood: statsmodels Newton to score 1e-8, AiDotNet "
+                              "L-BFGS on the mean log loss to gradient 1e-12."))
+
+    classes = Data("diabetes", DIABETES, target={"op": "bins", "value": [100.0, 200.0]})
+    mnlogit = sm.MNLogit(classes.ytr, const(classes.xtr))
+    fit = converged(mnlogit, mnlogit.fit(method="newton", maxiter=100, tol=1e-12, disp=0))
+    proba = np.asarray(fit.predict(const(classes.xte)))
+    top = np.sort(proba, axis=1)
+    if (top[:, -1] - top[:, -2]).min() < 1e-3:
+        raise SystemExit("MNLogit: a held-out row is a near tie between two classes; the label is not one answer")
+    mn_tol = tol_iterative(1e-6, "Unpenalized maximum likelihood by Newton on both sides (statsmodels to score 1e-8, "
+                                 " AiDotNet to step 1e-12).")
+    entry("statsmodels.MNLogit(bins [100, 200]) [labels]", "MultinomialLogisticRegression", classes,
+          proba.argmax(axis=1).astype(float),
+          tol_exact("The arg-max class of the same maximum-likelihood fit; no held-out row is within 1e-3 of a tie."))
+    for k in range(proba.shape[1]):
+        entry(f"statsmodels.MNLogit(bins [100, 200]) [P(class {k})]", "MultinomialLogisticRegression", classes,
+              proba[:, k], mn_tol)
+
+    # ---- beta, zero-inflated and GAMLSS likelihoods --------------------------------------------
+    rate = Data("diabetes", DIABETES, target={"op": "divide", "value": 400.0})
+    beta = BetaModel(rate.ytr, const(rate.xtr))
+    fit = converged(beta, beta.fit(method="newton", maxiter=1000, tol=1e-12, disp=0))
+    entry("statsmodels.othermod.betareg.BetaModel(link=Logit(), constant precision) on y/400", "BetaRegression", rate,
+          fit.predict(const(rate.xte)),
+          tol_iterative(1e-6, "Maximum likelihood of mean and precision: statsmodels Newton to score 1e-8, "
+                              "AiDotNet Fisher scoring to log-likelihood change 1e-12."))
+
+    zip_model = sm.ZeroInflatedPoisson(r.ytr, const(r.xtr), exog_infl=const(r.xtr), inflation="logit")
+    fit = zip_model.fit(method="bfgs", maxiter=100000, gtol=1e-10, disp=0)
+    fit = converged(zip_model, zip_model.fit(start_params=fit.params, method="newton", maxiter=100, tol=1e-12, disp=0))
+    entry("statsmodels.ZeroInflatedPoisson(exog_infl=X, inflation='logit') [mean]", "ZeroInflatedRegression", r,
+          fit.predict(const(r.xte), exog_infl=const(r.xte), which="mean"),
+          tol_iterative(1e-5, "Maximum likelihood: statsmodels BFGS then Newton to score 1e-8, AiDotNet EM to "
+                              "log-likelihood change 1e-12 (EM converges linearly, so its last step bounds the error "
+                              "only loosely)."))
+
+    # Normal GAMLSS with linear predictors for the mean and the log standard deviation, fitted by maximum likelihood.
+    xg, yg = const(d.xtr), (d.ytr - d.ytr.mean()) / d.ytr.std()
+    p = xg.shape[1]
+
+    def nll(theta):
+        mu, log_sigma = xg @ theta[:p], xg @ theta[p:]
+        z = (yg - mu) * np.exp(-log_sigma)
+        value = np.sum(log_sigma + 0.5 * z * z)
+        grad = np.concatenate([-xg.T @ (z * np.exp(-log_sigma)), xg.T @ (1 - z * z)])
+        return value, grad
+
+    start = np.concatenate([np.linalg.lstsq(xg, yg, rcond=None)[0], np.zeros(p)])
+    theta = scipy.optimize.minimize(nll, start, jac=True, method="BFGS", options={"gtol": 1e-8, "maxiter": 100000}).x
+    for _ in range(50):  # Newton polish with the exact Hessian
+        mu, log_sigma = xg @ theta[:p], xg @ theta[p:]
+        w = np.exp(-log_sigma)
+        z = (yg - mu) * w
+        h = np.block([[xg.T @ (xg * (w * w)[:, None]), xg.T @ (xg * (2 * z * w)[:, None])],
+                      [xg.T @ (xg * (2 * z * w)[:, None]), xg.T @ (xg * (2 * z * z)[:, None])]])
+        theta = theta - np.linalg.solve(h, nll(theta)[1])
+    if np.abs(nll(theta)[1]).max() > 1e-9:
+        raise SystemExit("GAMLSS reference did not converge")
+    entry("Normal GAMLSS (mu ~ X, log sigma ~ X) by maximum likelihood: scipy.optimize.minimize(BFGS)",
+          "GAMLSSRegression", d, d.ytr.mean() + d.ytr.std() * (const(d.xte) @ theta[:p]),
+          tol_iterative(1e-6, "Joint maximum likelihood of the mean and scale coefficients: SciPy BFGS then exact-Hessian Newton to gradient 1e-9, "
+                              "AiDotNet RS cycles to deviance change 1e-12."))
+
+    # ---- additive regression splines, stepwise selection, RBF network ---------------------------
+    knots = [gam_knots(smooth.xtr[:, j], 3) for j in range(smooth.xtr.shape[1])]
+    design = additive_spline_design(smooth.xtr, knots, 3)
+    m = lm.LinearRegression().fit(design, smooth.ytr)
+    entry("LinearRegression() on the additive cubic truncated-power basis, 3 knots per feature [age, bmi, bp, s5]",
+          "GeneralizedAdditiveModel", smooth, m.predict(additive_spline_design(smooth.xte, knots, 3)),
+          tol_closed_form(design))
+
+    selected = forward_stepwise(d.xtr, d.ytr, 0.001)
+    m = lm.LinearRegression().fit(d.xtr[:, selected], d.ytr)
+    entry(f"Forward selection by adjusted R^2 (min improvement 0.001) with LinearRegression(); selects {selected}",
+          "StepwiseRegression", d, m.predict(d.xte[:, selected]), tol_closed_form(d.xtr[:, selected]))
+
+    centers = farthest_point_centers(d.xtr, 10)
+    km = KMeans(n_clusters=10, init=centers, n_init=1, algorithm="lloyd", tol=0.0, max_iter=100).fit(d.xtr)
+    if km.n_iter_ >= 100:
+        raise SystemExit("RBF reference: k-means did not converge in 100 iterations")
+
+    def rbf_design(x):
+        d2 = ((x[:, None, :] - km.cluster_centers_[None, :, :]) ** 2).sum(axis=2)
+        return np.column_stack([x, np.exp(-10.0 * d2)])
+
+    m = lm.LinearRegression().fit(rbf_design(d.xtr), d.ytr)
+    entry("KMeans(10, lloyd, farthest-point init from row 0) centers + LinearRegression() on [X, exp(-10 |x - c|^2)]",
+          "RadialBasisFunctionRegression", d, m.predict(rbf_design(d.xte)), tol_closed_form(rbf_design(d.xtr)))
+
+    # ---- time series: lag regression with Cochrane-Orcutt, HAR-RV ----------------------------------
+    macro = Data("macrodata", write_macro())
+
+    def lag_design(x, y):
+        """[x_t, x_(t-1), y_(t-1), t] for t = 1..n-1 (trend counts the design rows from 1)."""
+        n = len(y)
+        return np.column_stack([x[1:], x[:-1], y[:-1], np.arange(1, n, dtype=float)])
+
+    xd, yd = lag_design(macro.xtr, macro.ytr), macro.ytr[1:]
+    first = sm.OLS(yd, const(xd)).fit()
+    e = first.resid
+    rho = float(sm.OLS(e[1:], e[:-1]).fit().params[0])
+    if abs(rho) >= 0.99:
+        raise SystemExit("TimeSeriesRegression reference: rho at the 0.99 clamp")
+    second = sm.OLS(yd[1:] - rho * yd[:-1], const(xd[1:] - rho * xd[:-1])).fit()
+    prev_row, prev_y, prev_x = xd[-1], macro.ytr[-1], macro.xtr[-1]
+    forecasts = []
+    for t in range(len(macro.yte)):
+        row = np.concatenate([macro.xte[t], prev_x, [prev_y], [len(yd) + t + 1.0]])
+        pred = float(second.params[0] + (row - rho * prev_row) @ second.params[1:] + rho * prev_y)
+        forecasts.append(pred)
+        prev_row, prev_y, prev_x = row, pred, macro.xte[t]
+    entry("statsmodels.OLS on [x_t, x_(t-1), y_(t-1), trend] + two-step Cochrane-Orcutt, recursive forecast",
+          "TimeSeriesRegression", macro, forecasts, tol_closed_form(xd))
+
+    har = Data("har-sunspots", write_har())
+    fit = sm.OLS(har.ytr, const(har.xtr)).fit()
+    entry("statsmodels.OLS(RV_(t+1) ~ RV_t + RV_week + RV_month) (Corsi 2009 HAR-RV)", "HarRvModel", har,
+          fit.predict(const(har.xte)), tol_closed_form(har.xtr))
+
+    # ---- multi-output: one independent least-squares head per output --------------------------
+    from sklearn.multioutput import MultiOutputRegressor
+    from sklearn.linear_model import LinearRegression
+    yy = np.column_stack([d.ytr, binary.ytr])
+    m = MultiOutputRegressor(LinearRegression()).fit(d.xtr, yy)
+    pred = m.predict(d.xte)
+    entry("sklearn.multioutput.MultiOutputRegressor(LinearRegression()) [output 0: y]", "MultiOutputRegressor", d,
+          pred[:, 0], tol_closed_form(d.xtr))
+    entry("sklearn.multioutput.MultiOutputRegressor(LinearRegression()) [output 1: y > 140]", "MultiOutputRegressor",
+          binary, pred[:, 1], tol_closed_form(d.xtr))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -770,6 +1017,7 @@ def main():
             "diabetes": {"path": DIABETES, "source": "sklearn.datasets.load_diabetes(); split train_test_split(test_size=0.2, random_state=42)"},
             "randhie": {"path": paths["randhie"], "source": "statsmodels.datasets.randhie, 600 rows sampled with random_state=0; every fifth row held out; target mdvis (doctor visits)"},
             "grunfeld": {"path": paths["grunfeld"], "source": "statsmodels.datasets.grunfeld; firm id, value/1000, capital/1000, invest/100; years 1951-1954 held out"},
+            **EXTRA_DATASETS,
         },
         "references": ENTRIES,
     }
