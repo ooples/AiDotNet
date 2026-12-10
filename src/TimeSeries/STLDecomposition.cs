@@ -108,66 +108,304 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// </remarks>
     private void PerformStandardSTL(Vector<T> y)
     {
-        Vector<T> detrended = y;
-
-        // Step 1: Detrending
-        detrended = SubtractVectors(y, _trend);
-
-        // Step 2: Cycle-subseries Smoothing
-        _seasonal = CycleSubseriesSmoothing(detrended, _stlOptions.SeasonalPeriod, _stlOptions.SeasonalLoessWindow);
-
-        // Step 3: Low-pass Filtering of Smoothed Cycle-subseries
-        Vector<T> lowPassSeasonal = LowPassFilter(_seasonal, _stlOptions.LowPassFilterWindowSize);
-
-        // Step 4: Detrending of Smoothed Cycle-subseries
-        _seasonal = SubtractVectors(_seasonal, lowPassSeasonal);
-
-        // Step 5: Deseasonalizing
-        Vector<T> deseasonalized = SubtractVectors(y, _seasonal);
-
-        // Step 6: Trend Smoothing
-        _trend = LoessSmoothing(deseasonalized, _stlOptions.TrendLoessWindow);
-
-        // Step 7: Calculation of Residuals
-        _residual = CalculateResiduals(y, _trend, _seasonal);
+        RunCleveland(y, robustPasses: 0);
     }
 
-    /// <summary>
-    /// Performs the robust STL decomposition algorithm, which is less sensitive to outliers.
-    /// </summary>
-    /// <param name="y">The time series data to decompose.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The robust STL algorithm is like the standard version, but with added protection against outliers
-    /// (unusual data points that could distort the results).
-    /// 
-    /// It works by:
-    /// 1. Running the standard STL algorithm
-    /// 2. Identifying potential outliers by looking at the residuals
-    /// 3. Assigning lower weights to these outliers
-    /// 4. Running the algorithm again with these weights
-    /// 5. Repeating this process several times
-    /// 
-    /// This approach is particularly useful for data with anomalies or measurement errors.
-    /// </para>
-    /// </remarks>
     private void PerformRobustSTL(Vector<T> y)
     {
-        Vector<T> detrended = y;
-        Vector<T> robustnessWeights = Vector<T>.CreateDefault(y.Length, NumOps.One);
+        RunCleveland(y, robustPasses: Math.Max(0, _stlOptions.RobustIterations));
+    }
 
-        for (int iteration = 0; iteration < _stlOptions.RobustIterations; iteration++)
+    // ---------------------------------------------------------------------------------------------------------
+    // Cleveland, Cleveland, McRae and Terpenning (1990), as in their Fortran (netlib stl) and statsmodels' STL:
+    // an inner loop of cycle-subseries loess, a low-pass filter of the smoothed subseries, and loess of the
+    // deseasonalised series, run `InnerLoopPasses` times; an outer loop re-runs it with bisquare robustness
+    // weights from the residuals. Windows are made odd and at least 3 (the Fortran's rule); the low-pass loess is
+    // local-linear with jump 1 (statsmodels' defaults).
+    // ---------------------------------------------------------------------------------------------------------
+
+    private void RunCleveland(Vector<T> series, int robustPasses)
+    {
+        double[] y = ArimaEstimation.ToDoubles(series);
+        int n = y.Length;
+        int np = Math.Max(2, _stlOptions.SeasonalPeriod);
+        int ns = OddWindow(_stlOptions.SeasonalLoessWindow);
+        int nt = OddWindow(_stlOptions.TrendLoessWindow);
+        int nl = OddWindow(_stlOptions.LowPassFilterWindowSize);
+        int isdeg = _stlOptions.SeasonalDegree, itdeg = _stlOptions.TrendDegree;
+        int nsjump = Math.Max(1, _stlOptions.SeasonalJump), ntjump = Math.Max(1, _stlOptions.TrendJump);
+        int inner = Math.Max(1, _stlOptions.InnerLoopPasses);
+
+        var trend = new double[n];
+        var season = new double[n];
+        var rw = new double[n];
+        bool userw = false;
+        for (int pass = 0; ; pass++)
         {
-            PerformStandardSTL(y);
-
-            // Apply robustness weights if not the last iteration
-            if (iteration < _stlOptions.RobustIterations - 1)
+            for (int j = 0; j < inner; j++)
             {
-                robustnessWeights = CalculateRobustWeights(_residual);
-                y = ApplyRobustnessWeights(y, robustnessWeights);
+                var detrended = new double[n];
+                for (int i = 0; i < n; i++) detrended[i] = y[i] - trend[i];
+                double[] cycle = CycleSubseriesLoess(detrended, np, ns, isdeg, nsjump, userw, rw);
+                double[] lowPass = LoessFit(
+                    MovingAverageValid(MovingAverageValid(MovingAverageValid(cycle, np), np), 3), nl, 1, 1, false, rw);
+                var deseasonalised = new double[n];
+                for (int i = 0; i < n; i++)
+                {
+                    season[i] = cycle[np + i] - lowPass[i];
+                    deseasonalised[i] = y[i] - season[i];
+                }
+
+                trend = LoessFit(deseasonalised, nt, itdeg, ntjump, userw, rw);
+            }
+
+            if (pass >= robustPasses) break;
+            var fit = new double[n];
+            for (int i = 0; i < n; i++) fit[i] = trend[i] + season[i];
+            rw = BisquareWeights(y, fit, _stlOptions.RobustWeightThreshold);
+            userw = true;
+        }
+
+        var residual = new double[n];
+        for (int i = 0; i < n; i++) residual[i] = y[i] - trend[i] - season[i];
+        _trend = ArimaEstimation.ToVector<T>(trend);
+        _seasonal = ArimaEstimation.ToVector<T>(season);
+        _residual = ArimaEstimation.ToVector<T>(residual);
+    }
+
+    private static int OddWindow(int window)
+    {
+        int w = Math.Max(3, window);
+        return w % 2 == 0 ? w + 1 : w;
+    }
+
+    /// <summary>Loess of each cycle-subseries, extended one point before and after: n + 2 * period values.</summary>
+    private static double[] CycleSubseriesLoess(double[] y, int np, int ns, int deg, int jump, bool userw, double[] rw)
+    {
+        int n = y.Length;
+        var season = new double[n + 2 * np];
+        for (int j = 0; j < np && j < n; j++)
+        {
+            int k = (n - 1 - j) / np + 1;
+            var sub = new double[k];
+            var subWeights = new double[k];
+            for (int i = 0; i < k; i++)
+            {
+                sub[i] = y[i * np + j];
+                subWeights[i] = rw[i * np + j];
+            }
+
+            double[] smoothed = LoessFit(sub, ns, deg, jump, userw, subWeights);
+            var work = new double[k];
+            double before = LoessAt(sub, ns, deg, -1, 0, Math.Min(ns, k) - 1, userw, subWeights, work, out bool ok);
+            if (!ok) before = smoothed[0];
+            double after = LoessAt(sub, ns, deg, k, Math.Max(0, k - ns), k - 1, userw, subWeights, work, out ok);
+            if (!ok) after = smoothed[k - 1];
+
+            season[j] = before;
+            for (int i = 0; i < k; i++) season[(i + 1) * np + j] = smoothed[i];
+            season[(k + 1) * np + j] = after;
+        }
+
+        return season;
+    }
+
+    /// <summary>The moving average of each run of <paramref name="len"/> values: x.Length - len + 1 values.</summary>
+    private static double[] MovingAverageValid(double[] x, int len)
+    {
+        int count = x.Length - len + 1;
+        var ave = new double[Math.Max(0, count)];
+        if (count <= 0) return ave;
+        double v = 0;
+        for (int i = 0; i < len; i++) v += x[i];
+        ave[0] = v / len;
+        for (int j = 1; j < count; j++)
+        {
+            v = v - x[j - 1] + x[len + j - 1];
+            ave[j] = v / len;
+        }
+
+        return ave;
+    }
+
+    /// <summary>Loess of y on 0..n-1 with span <paramref name="len"/> points, evaluated every
+    /// <paramref name="jump"/> points and linearly interpolated between them (the Fortran's stless).</summary>
+    private static double[] LoessFit(double[] y, int len, int deg, int jump, bool userw, double[] rw)
+    {
+        int n = y.Length;
+        var ys = new double[n];
+        if (n < 2)
+        {
+            if (n == 1) ys[0] = y[0];
+            return ys;
+        }
+
+        var work = new double[n];
+        int newnj = Math.Min(jump, n - 1);
+        int nleft = 0, nright = n - 1;
+        bool ok;
+        if (len >= n)
+        {
+            for (int i = 0; i < n; i += newnj)
+            {
+                ys[i] = LoessAt(y, len, deg, i, 0, n - 1, userw, rw, work, out ok);
+                if (!ok) ys[i] = y[i];
             }
         }
+        else if (newnj == 1)
+        {
+            int nsh = (len + 1) / 2;
+            nleft = 0;
+            nright = len - 1;
+            for (int i = 0; i < n; i++)
+            {
+                if (i + 1 > nsh && nright != n - 1)
+                {
+                    nleft++;
+                    nright++;
+                }
+
+                ys[i] = LoessAt(y, len, deg, i, nleft, nright, userw, rw, work, out ok);
+                if (!ok) ys[i] = y[i];
+            }
+        }
+        else
+        {
+            int nsh = (len + 1) / 2;
+            for (int i = 0; i < n; i += newnj)
+            {
+                if (i + 1 < nsh)
+                {
+                    nleft = 0;
+                    nright = len - 1;
+                }
+                else if (i + 1 >= n - nsh + 1)
+                {
+                    nleft = n - len;
+                    nright = n - 1;
+                }
+                else
+                {
+                    nleft = i - nsh + 1;
+                    nright = len + i - nsh;
+                }
+
+                ys[i] = LoessAt(y, len, deg, i, nleft, nright, userw, rw, work, out ok);
+                if (!ok) ys[i] = y[i];
+            }
+        }
+
+        if (newnj != 1)
+        {
+            for (int i = 0; i < n - newnj; i += newnj)
+            {
+                double delta = (ys[i + newnj] - ys[i]) / newnj;
+                for (int j = i + 1; j < i + newnj; j++) ys[j] = ys[i] + delta * (j - i);
+            }
+
+            int k = ((n - 1) / newnj) * newnj;
+            if (k != n - 1)
+            {
+                ys[n - 1] = LoessAt(y, len, deg, n - 1, nleft, nright, userw, rw, work, out ok);
+                if (!ok) ys[n - 1] = y[n - 1];
+                if (k != n - 2)
+                {
+                    double delta = (ys[n - 1] - ys[k]) / (n - 1 - k);
+                    for (int j = k + 1; j < n - 1; j++) ys[j] = ys[k] + delta * (j - k);
+                }
+            }
+        }
+
+        return ys;
+    }
+
+    /// <summary>The loess estimate at <paramref name="xs"/> from the points nleft..nright (tri-cube weights,
+    /// times the robustness weights when <paramref name="userw"/>; local linear when <paramref name="deg"/> > 0).
+    /// <paramref name="ok"/> is false when every weight is zero (the Fortran's stlest).</summary>
+    private static double LoessAt(double[] y, int len, int deg, double xs, int nleft, int nright, bool userw,
+        double[] rw, double[] w, out bool ok)
+    {
+        int n = y.Length;
+        double range = n - 1;
+        double h = Math.Max(xs - nleft, nright - xs);
+        if (len > n) h += (len - n) / 2;
+        double h9 = 0.999 * h, h1 = 0.001 * h;
+        double a = 0;
+        for (int j = nleft; j <= nright; j++)
+        {
+            w[j] = 0;
+            double r = Math.Abs(j - xs);
+            if (r <= h9)
+            {
+                if (r <= h1)
+                {
+                    w[j] = 1;
+                }
+                else
+                {
+                    double q = r / h;
+                    double t = 1 - q * q * q;
+                    w[j] = t * t * t;
+                }
+
+                if (userw) w[j] *= rw[j];
+                a += w[j];
+            }
+        }
+
+        if (a <= 0)
+        {
+            ok = false;
+            return 0;
+        }
+
+        ok = true;
+        for (int j = nleft; j <= nright; j++) w[j] /= a;
+        if (h > 0 && deg > 0)
+        {
+            a = 0;
+            for (int j = nleft; j <= nright; j++) a += w[j] * j;
+            double b = xs - a;
+            double c = 0;
+            for (int j = nleft; j <= nright; j++) c += w[j] * (j - a) * (j - a);
+            if (Math.Sqrt(c) > 0.001 * range)
+            {
+                b /= c;
+                for (int j = nleft; j <= nright; j++) w[j] *= b * (j - a) + 1;
+            }
+        }
+
+        double ys = 0;
+        for (int j = nleft; j <= nright; j++) ys += w[j] * y[j];
+        return ys;
+    }
+
+    /// <summary>Bisquare robustness weights B(|r| / h), h = 6 median |r|; residuals within
+    /// <paramref name="cutoff"/> h of zero get weight 1 and those within it of h get 0 (the Fortran's stlrwt).</summary>
+    private static double[] BisquareWeights(double[] y, double[] fit, double cutoff)
+    {
+        int n = y.Length;
+        var r = new double[n];
+        for (int i = 0; i < n; i++) r[i] = Math.Abs(y[i] - fit[i]);
+        var sorted = (double[])r.Clone();
+        Array.Sort(sorted);
+        double cmad = 3.0 * (sorted[n / 2] + sorted[n - 1 - n / 2]);
+        double c9 = (1 - cutoff) * cmad, c1 = cutoff * cmad;
+        var rw = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            if (r[i] <= c1)
+            {
+                rw[i] = 1;
+            }
+            else if (r[i] <= c9)
+            {
+                double u = r[i] / cmad;
+                rw[i] = (1 - u * u) * (1 - u * u);
+            }
+        }
+
+        return rw;
     }
 
     /// <summary>
@@ -357,69 +595,6 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
-    /// Performs cycle-subseries smoothing on the input data.
-    /// </summary>
-    /// <param name="data">The input data.</param>
-    /// <param name="period">The seasonal period.</param>
-    /// <param name="loessWindow">The window size for LOESS smoothing.</param>
-    /// <returns>The smoothed data.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method extracts and smooths seasonal patterns by:
-    /// 
-    /// 1. Grouping values from the same position in each seasonal cycle (e.g., all Januaries together)
-    /// 2. Applying LOESS smoothing to each group (which is like a sophisticated moving average)
-    /// 3. Putting these smoothed values back in their original positions
-    /// 
-    /// This approach helps identify consistent seasonal patterns while reducing the influence of random variations.
-    /// </para>
-    /// </remarks>
-    private Vector<T> CycleSubseriesSmoothing(Vector<T> data, int period, int loessWindow)
-    {
-        // LOESS over each phase's subseries. Neighbouring subseries points are `period` apart, so the
-        // weights depend only on the offset k: tri-cube(k · period / window) for k · period <= window.
-        Vector<T> smoothed = new Vector<T>(data.Length);
-        int effectiveWindowSize = Math.Max(1, loessWindow);
-        T window = NumOps.FromDouble(effectiveWindowSize);
-        T spacing = NumOps.FromDouble(period);
-        for (int i = 0; i < Math.Min(period, data.Length); i++)
-        {
-            Vector<T> subseries = Engine.StridedGather(data, i, period);
-            int radius = Math.Min(subseries.Length - 1, effectiveWindowSize / period);
-            var distances = Engine.Multiply(Engine.TensorArange<T>(0, radius + 1, 1).ToVector(), spacing);
-            Vector<T> smoothedSubseries = KernelSmooth(subseries, TriCubeWeights(distances, window));
-            Engine.StridedScatter(smoothed, smoothedSubseries, i, period);
-        }
-
-        return smoothed;
-    }
-
-    /// <summary>
-    /// Applies a low-pass filter to the input data.
-    /// </summary>
-    /// <param name="data">The input data.</param>
-    /// <param name="windowSize">The window size for filtering.</param>
-    /// <returns>The filtered data.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// A low-pass filter removes high-frequency variations (rapid changes) while preserving
-    /// low-frequency patterns (gradual changes).
-    /// 
-    /// This method applies multiple moving averages in sequence, which effectively smooths out
-    /// short-term fluctuations. It's like looking at your data through progressively blurrier lenses
-    /// to focus only on the major patterns.
-    /// 
-    /// In STL decomposition, this helps ensure that the seasonal component doesn't contain any trend.
-    /// </para>
-    /// </remarks>
-    private Vector<T> LowPassFilter(Vector<T> data, int windowSize)
-    {
-        return MovingAverage(MovingAverage(MovingAverage(data, windowSize), windowSize), 3);
-    }
-
-    /// <summary>
     /// Calculates the residual component by subtracting trend and seasonal components from the original data.
     /// </summary>
     /// <param name="y">The original time series data.</param>
@@ -443,71 +618,6 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         // VECTORIZED: Use Engine operations for residual calculation
         var yMinusTrend = (Vector<T>)Engine.Subtract(y, trend);
         return (Vector<T>)Engine.Subtract(yMinusTrend, seasonal);
-    }
-
-    /// <summary>
-    /// Calculates robustness weights based on residuals to reduce the influence of outliers.
-    /// </summary>
-    /// <param name="residuals">The residual component.</param>
-    /// <returns>A vector of weights for each data point.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method identifies potential outliers (unusual data points) and assigns them lower weights
-    /// to reduce their influence on the decomposition.
-    /// 
-    /// It works by:
-    /// 1. Calculating the absolute value of each residual
-    /// 2. Finding the median (middle value) of these absolute residuals
-    /// 3. Setting a threshold at 6 times this median
-    /// 4. Assigning weights based on how far each residual is from zero compared to this threshold
-    /// 
-    /// Points with small residuals get weights close to 1 (full influence), while points with large
-    /// residuals get lower weights (reduced influence). This helps the model focus on the typical
-    /// patterns in the data rather than being distorted by unusual events.
-    /// </para>
-    /// </remarks>
-    private Vector<T> CalculateRobustWeights(Vector<T> residuals)
-    {
-        Vector<T> absResiduals = residuals.Transform(r => NumOps.Abs(r));
-        T median = absResiduals.Median();
-        T threshold = NumOps.Multiply(NumOps.FromDouble(6), median);
-
-        return absResiduals.Transform(r =>
-        {
-            if (NumOps.LessThan(r, threshold))
-            {
-                T weight = NumOps.Subtract(NumOps.One, NumOps.Power(NumOps.Divide(r, threshold), NumOps.FromDouble(2)));
-                return MathHelper.Max(weight, NumOps.FromDouble(_stlOptions.RobustWeightThreshold));
-            }
-            else
-            {
-                return NumOps.FromDouble(_stlOptions.RobustWeightThreshold);
-            }
-        });
-    }
-
-    /// <summary>
-    /// Applies robustness weights to the input data.
-    /// </summary>
-    /// <param name="y">The input data.</param>
-    /// <param name="weights">The weights to apply.</param>
-    /// <returns>The weighted data.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method applies the calculated weights to the original data, effectively reducing
-    /// the influence of potential outliers. It simply multiplies each data point by its
-    /// corresponding weight.
-    /// 
-    /// In the robust STL algorithm, this weighted data is then used for the next iteration
-    /// of decomposition, resulting in estimates that are less affected by unusual data points.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ApplyRobustnessWeights(Vector<T> y, Vector<T> weights)
-    {
-        // VECTORIZED: Use Engine multiplication
-        return (Vector<T>)Engine.Multiply(y, weights);
     }
 
     /// <summary>
@@ -1135,8 +1245,8 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
                     throw new ArgumentException($"Unsupported STL algorithm type: {_stlOptions.AlgorithmType}.", nameof(_stlOptions.AlgorithmType));
             }
 
-            // Ensure seasonal component sums to zero within each period
-            NormalizeSeasonal();
+            // No normalisation here: STL's seasonal component is not constrained to sum to zero over the series
+            // (the Fast path centres its own).
 
             // Recalculate residuals to ensure consistency
             _residual = CalculateResiduals(y, _trend, _seasonal);

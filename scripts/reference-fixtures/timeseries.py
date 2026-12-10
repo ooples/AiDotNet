@@ -292,6 +292,107 @@ def sarimax_alt(name, endog, steps, **kw):
     return alt(name, f, params, TOL_MLE_OPTIMIZER, PARAM_MLE, se)
 
 
+# ---------------- GARCH ----------------
+PARAM_GARCH = {"kind": "standard_errors", "value": 0.005,
+               "reason": "a search that stops within 1e-5 of the maximum log-likelihood (see the forecast tolerance) "
+                         "leaves each coefficient within sqrt(2e-5) = 0.0045 of its standard errors of the maximiser"}
+
+
+def garch11_negloglik(x, e, presample):
+    """Gaussian GARCH(1,1) negative log-likelihood of the residuals e, conditional on the first one, with the
+    pre-sample variance at the residuals' sample variance: s2[0] = presample, s2[t] = omega + alpha e[t-1]^2 +
+    beta s2[t-1], -log L = 1/2 sum_{t>=1} (log s2[t] + e[t]^2 / s2[t]) (the 2 pi constant left out)."""
+    omega, a, b = x
+    s2 = np.empty(len(e))
+    s2[0] = presample
+    for t in range(1, len(e)):
+        s2[t] = omega + a * e[t - 1] ** 2 + b * s2[t - 1]
+    if np.any(s2[1:] <= 0):
+        return np.inf, s2
+    return 0.5 * float(np.sum(np.log(s2[1:]) + e[1:] ** 2 / s2[1:])), s2
+
+
+def garch11_mle(e):
+    """The maximum of the GARCH(1,1) likelihood over omega > 0, alpha, beta >= 0, alpha + beta < 1: L-BFGS-B from a
+    grid of starts, each refined by Nelder-Mead (xatol 1e-12) and BFGS (gtol 1e-10), the best kept."""
+    presample = float(np.var(e, ddof=1))
+
+    def f(x):
+        if x[0] <= 0 or x[1] < 0 or x[2] < 0 or x[1] + x[2] >= 1:
+            return np.inf
+        return garch11_negloglik(x, e, presample)[0]
+
+    best = None
+    for a0 in (0.05, 0.1, 0.2, 0.3, 0.5):
+        for b0 in (0.1, 0.3, 0.6, 0.8, 0.9):
+            if a0 + b0 >= 0.99:
+                continue
+            x0 = np.array([presample * (1 - a0 - b0), a0, b0])
+            r = scipy.optimize.minimize(f, x0, method="L-BFGS-B", bounds=[(1e-8, None), (0, 1), (0, 1)])
+            r = scipy.optimize.minimize(f, r.x, method="Nelder-Mead",
+                                        options={"maxiter": 50000, "xatol": 1e-12, "fatol": 1e-14})
+            r2 = scipy.optimize.minimize(f, r.x, method="BFGS", options={"gtol": 1e-10, "maxiter": 10000})
+            if np.isfinite(r2.fun) and r2.fun <= r.fun:
+                r = r2
+            if best is None or r.fun < best.fun:
+                best = r
+    x = best.x
+    # Standard errors from the inverse of the numerical Hessian of -log L.
+    k, hess = 3, np.zeros((3, 3))
+    steps = 1e-4 * np.maximum(np.abs(x), 1e-2)
+    for i in range(k):
+        for j in range(k):
+            ei, ej = np.eye(k)[i] * steps[i], np.eye(k)[j] * steps[j]
+            hess[i, j] = (f(x + ei + ej) - f(x + ei - ej) - f(x - ei + ej) + f(x - ei - ej)) / (4 * steps[i] * steps[j])
+    cov = np.linalg.inv(hess)
+    return x, cov, presample, f
+
+
+def garch11_variance_forecast(x, e, presample, steps):
+    omega, a, b = x
+    s2 = garch11_negloglik(x, e, presample)[1]
+    out, v = [], omega + a * e[-1] ** 2 + b * s2[-1]
+    for _ in range(steps):
+        out.append(v)
+        v = omega + (a + b) * v
+    return np.array(out)
+
+
+def garch_cases(cases):
+    macro = sm.datasets.macrodata.load_pandas().data
+    y = 100.0 * np.diff(np.log(macro["realinv"].to_numpy(float)))
+    tr, ho = y[:190], y[190:]
+    e = tr - tr.mean()
+    x, cov, presample, f = garch11_mle(e)
+    h = len(ho)
+    variance = garch11_variance_forecast(x, e, presample, h)
+    # How far the variance forecast moves over the parameters an optimiser may stop at: those within 1e-5 of the
+    # maximum log-likelihood, the ellipsoid (dx)' H (dx) <= 2e-5, along which a forecast with gradient g moves by at
+    # most sqrt(2e-5 g' H^-1 g).
+    grads = np.zeros((h, 3))
+    for i in range(3):
+        d = np.eye(3)[i] * 1e-6 * max(abs(x[i]), 1e-2)
+        grads[:, i] = (garch11_variance_forecast(x + d, e, presample, h)
+                       - garch11_variance_forecast(x - d, e, presample, h)) / (2 * d[i])
+    spread = max(math.sqrt(2e-5 * float(g @ cov @ g)) for g in grads)
+    sd = float(np.std(tr))
+    tolerance = (float(f"{spread / sd:.2g}"),
+                 "both sides maximise the same Gaussian likelihood with quasi-Newton searches (the model stops when a BFGS "
+                 "step gains less than its Tolerance, 1e-6, in log-likelihood; superlinear convergence leaves it within "
+                 "1e-5 of the maximum); over the parameters within 1e-5 of the maximum log-likelihood the variance "
+                 "forecast moves by at most this many training standard deviations (its gradient against the inverse "
+                 "Hessian)")
+    case = series_case(tr, ho)
+    case["dataset"] = ("US quarterly real investment growth (100 x diff log, statsmodels.datasets.macrodata), "
+                       "1959Q2-2006Q3 train, 2006Q4-2009Q3 holdout; constant mean (the training mean)")
+    se = {"omega": math.sqrt(cov[0, 0]), "alpha.L1": math.sqrt(cov[1, 1]), "beta.L1": math.sqrt(cov[2, 2])}
+    case["alternatives"] = [alt("Gaussian GARCH(1,1) maximum likelihood on the demeaned series (scipy L-BFGS-B, "
+                                "Nelder-Mead and BFGS from 22 starts; pre-sample variance = residual sample variance)",
+                                np.full(h, tr.mean()), {"omega": x[0], "alpha.L1": x[1], "beta.L1": x[2]}, tolerance,
+                                PARAM_GARCH, se, variance=variance)]
+    cases["GARCH(1,1) Gaussian maximum likelihood, constant mean (scipy.optimize)"] = case
+
+
 def build():
     data = datasets()
     nile, sunspots, airline, growth = data["nile"], data["sunspots"], data["airline"], data["growth"]
@@ -411,15 +512,6 @@ def build():
     cases["statsmodels.tsa.statespace.varmax.VARMAX(order=(1,1), trend='c')"] = case
 
     # ---------------- structural models ----------------
-    tr, ho = nile[:90], nile[90:]
-    case = series_case(tr, ho)
-    case["dataset"] = "Nile flow 1871-1960 train, 1961-1970 holdout"
-    r = mle(UnobservedComponents(tr, level="local level"))
-    params, se = fitted(r)
-    case["alternatives"] = [alt("exact maximum likelihood (statsmodels UnobservedComponents, diffuse level)",
-                                r.forecast(len(ho)), params, TOL_MLE_OPTIMIZER, PARAM_MLE, se)]
-    cases["statsmodels.tsa.statespace.structural.UnobservedComponents(level='local level')"] = case
-
     tr, ho = airline[:120], airline[120:]
     case = series_case(tr, ho)
     case["dataset"] = "airline passengers 1949-1958 train, 1959-1960 holdout"
@@ -447,7 +539,10 @@ def build():
                                 TOL_CLOSED_FORM, frequencies=f, power=pxx)]
     cases["scipy.signal.periodogram(window='boxcar', detrend='constant')"] = case
 
+    garch_cases(cases)
     state_space_cases(cases, data)
+    linear_window_cases(cases, sunspots)
+    isolation_forest_cases(cases, sunspots)
     return cases
 
 
@@ -564,6 +659,118 @@ def state_space_cases(cases, data):
     cases["statsmodels UnobservedComponents(level='local linear trend', seasonal=12) + bsts inverse-gamma priors "
           "(posterior mode)"] = case
 
+
+
+# ---------------- linear lookback-window forecasters (DLinear, NLinear) ----------------
+# A DLinear or NLinear model trained to convergence with no regularisation is the least-squares fit of its linear
+# map over the training windows; the test classes configure full-batch gradient descent run long enough to reach it.
+TOL_CONVERGED_GD = (
+    1e-6, "full-batch gradient descent on a convex quadratic: with step 0.5 (below 2 / the largest Hessian "
+          "eigenvalue, about 3.1 on these windows) and condition numbers below 100, 2000 epochs contract the gap to "
+          "the least-squares solution by (1 - 1/100)^2000 < 1e-8, leaving only rounding (about 1e-14 sd when "
+          "simulated); 1e-6 is the closed-form rounding tolerance")
+LINEAR_LOOKBACK = 4
+DLINEAR_KERNEL = 3
+
+
+def lookback_windows(y, lookback):
+    """The windows AiDotNet cuts from a series: row t-1 holds the lookback values before observation t (t >= 1),
+    extended to the left by repeating the first value."""
+    rows = [[y[max(0, t - lookback + j)] for j in range(lookback)] for t in range(1, len(y))]
+    return np.asarray(rows, float), np.asarray(y[1:], float)
+
+
+def moving_average_decomposition(windows, kernel):
+    """DLinear's series_decomp: a centred moving average over the window padded by repeating its end values."""
+    half = kernel // 2
+    padded = np.concatenate([np.repeat(windows[:, :1], half, 1), windows, np.repeat(windows[:, -1:], half, 1)], 1)
+    trend = np.stack([padded[:, i:i + kernel].mean(1) for i in range(windows.shape[1])], 1)
+    return windows - trend, trend
+
+
+def recursive_forecast(y, steps, lookback, predict):
+    history = [float(v) for v in y]
+    for _ in range(steps):
+        window = np.asarray([[history[max(0, len(history) - lookback + j)] for j in range(lookback)]])
+        history.append(float(predict(window)[0]))
+    return history[len(y):]
+
+
+
+# ---------------- isolation forest (randomized reference) ----------------
+# sklearn's IsolationForest draws its subsamples, features and split points at random, as AiDotNet's does, and the two
+# random streams cannot be made equal. The reference is therefore a distribution: the 100-tree forests of reference
+# seeds 1..50 are each measured by the mean absolute difference of their anomaly scores from a fixed anchor, the
+# expected score (a 20000-tree forest of seed 12345, so large that its own seed no longer matters, and not one of
+# the sampled seeds). AiDotNet's forests of seeds 0..9 are measured the same way, and their median must lie within
+# the reference's 5th..95th percentile (linear interpolation). The anchor is the expected score rather than labels
+# of injected anomalies because every forest ranks a gross outlier first, so an AUC against such labels is 1 for
+# nearly every seed of any isolation forest and would not tell a mis-normalised or mis-split forest apart.
+ISOLATION_LAGS = 10
+ISOLATION_WINDOW = 20
+ISOLATION_TREES = 100
+ISOLATION_SAMPLES = 256
+TOL_SEED_RANGE = (
+    0.0, "no forecast is compared: the check is that the median of AiDotNet's ten per-seed values lies within the "
+         "5th..95th percentile of the reference's fifty (a seed-to-seed spread, not a tolerance)")
+
+
+def isolation_features(x, lags, window):
+    """TimeSeriesIsolationForest's features for every time t >= max(lags, window): the value, lags 1..lags, the
+    mean, population standard deviation, minimum and maximum of the window ending at t, the first difference and
+    the second difference."""
+    start = max(lags, window)
+    rows = []
+    for t in range(start, len(x)):
+        w = x[t - window + 1:t + 1]
+        d1 = x[t] - x[t - 1]
+        d2 = d1 - (x[t - 1] - x[t - 2])
+        rows.append([x[t]] + [x[t - lag] for lag in range(1, lags + 1)] + [w.mean(), w.std(), w.min(), w.max(), d1, d2])
+    return np.asarray(rows, float)
+
+
+def isolation_forest_cases(cases, sunspots):
+    from sklearn.ensemble import IsolationForest
+    features = isolation_features(sunspots, ISOLATION_LAGS, ISOLATION_WINDOW)
+    expected = -IsolationForest(n_estimators=20000, max_samples=ISOLATION_SAMPLES, random_state=12345) \
+        .fit(features).score_samples(features)
+    per_seed = [float(np.abs(-IsolationForest(n_estimators=ISOLATION_TREES, max_samples=ISOLATION_SAMPLES,
+                                              random_state=seed).fit(features).score_samples(features)
+                             - expected).mean()) for seed in range(1, 51)]
+    case = series_case(sunspots, [], kind="randomized_scores")
+    case["dataset"] = "sunspots 1700-2008 (all 309 years), features from 1720 on"
+    case.update(lags=ISOLATION_LAGS, window=ISOLATION_WINDOW, trees=ISOLATION_TREES, samples=ISOLATION_SAMPLES)
+    case["alternatives"] = [alt("sklearn IsolationForest(n_estimators=100, max_samples=256), random_state 1..50: mean "
+                                "|score - expected score|, the expected score from 20000 trees", [], None,
+                                TOL_SEED_RANGE, expected_scores=expected, per_seed=per_seed)]
+    cases["sklearn.ensemble.IsolationForest(n_estimators=100, max_samples=256) on TimeSeriesIsolationForest features"] = case
+
+
+def linear_window_cases(cases, sunspots):
+    from sklearn.linear_model import LinearRegression
+    tr, ho = sunspots[:289], sunspots[289:]
+    x, y = lookback_windows(tr, LINEAR_LOOKBACK)
+
+    case = series_case(tr, ho)
+    case["dataset"] = "sunspots (yearly, statsmodels.datasets.sunspots), 1700-1988 train, 1989-2008 holdout"
+    case["lookback"] = LINEAR_LOOKBACK
+    case["moving_average_kernel"] = DLINEAR_KERNEL
+    dlinear = LinearRegression().fit(np.hstack(moving_average_decomposition(x, DLINEAR_KERNEL)), y)
+    forecast = recursive_forecast(tr, len(ho), LINEAR_LOOKBACK, lambda w: dlinear.predict(
+        np.hstack(moving_average_decomposition(w, DLINEAR_KERNEL))))
+    case["alternatives"] = [alt("least squares of the next value on the windows' seasonal and trend parts "
+                                "(sklearn LinearRegression), recursive forecast", forecast, None, TOL_CONVERGED_GD)]
+    cases["sklearn.linear_model.LinearRegression on DLinear(lookback=4, kernel=3) decomposed windows"] = case
+
+    case = series_case(tr, ho)
+    case["dataset"] = "sunspots (yearly, statsmodels.datasets.sunspots), 1700-1988 train, 1989-2008 holdout"
+    case["lookback"] = LINEAR_LOOKBACK
+    nlinear = LinearRegression().fit(x[:, :-1] - x[:, -1:], y - x[:, -1])
+    forecast = recursive_forecast(tr, len(ho), LINEAR_LOOKBACK,
+                                  lambda w: w[:, -1] + nlinear.predict(w[:, :-1] - w[:, -1:]))
+    case["alternatives"] = [alt("least squares of the next value less the window's last on the window less its last "
+                                "(sklearn LinearRegression), recursive forecast", forecast, None, TOL_CONVERGED_GD)]
+    cases["sklearn.linear_model.LinearRegression on NLinear(lookback=4) last-value-centred windows"] = case
 
 
 def versions():

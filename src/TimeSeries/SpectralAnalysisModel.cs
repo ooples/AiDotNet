@@ -134,102 +134,6 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         return _periodogram;
     }
 
-    /// <summary>
-    /// Applies a window function to the input signal to reduce spectral leakage.
-    /// </summary>
-    /// <param name="signal">The original time series signal.</param>
-    /// <returns>The windowed signal.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Window functions help improve the accuracy of spectral analysis by reducing "spectral leakage."
-    /// 
-    /// Imagine you're taking a photo through a window frame - the frame might block part of the view.
-    /// Similarly, when we analyze only a portion of a time series, we get distortions at the edges.
-    /// 
-    /// Window functions gently reduce the signal at the edges (like fading in and out), which
-    /// minimizes these distortions and gives more accurate frequency information.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ApplyWindowFunction(Vector<T> signal)
-    {
-        var window = _spectralOptions.WindowFunction.Create(signal.Length);
-        return (Vector<T>)Engine.Multiply(signal, window);
-    }
-
-    /// <summary>
-    /// Computes the Fast Fourier Transform (FFT) of the input signal.
-    /// </summary>
-    /// <param name="signal">The time series signal.</param>
-    /// <param name="nfft">The number of points to use in the FFT calculation.</param>
-    /// <returns>The complex FFT result.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The Fast Fourier Transform (FFT) is a mathematical technique that converts time-based data
-    /// into frequency-based data. It's like translating a piece of music from sheet music (which shows
-    /// notes over time) into a graph showing which notes are played most often.
-    /// 
-    /// This method pads the signal with zeros if needed to reach the desired length (nfft),
-    /// then converts each value to a complex number before performing the FFT calculation.
-    /// </para>
-    /// </remarks>
-    private Vector<Complex<T>> ComputeFFT(Vector<T> signal, int nfft)
-    {
-        // The signal as complex values (zero imaginary part), zero-padded to nfft points
-        T zero = NumOps.Zero;
-        var complexSignal = new Vector<Complex<T>>(signal.Select(value => new Complex<T>(value, zero)).ToArray());
-        Vector<Complex<T>> padded = Vector<Complex<T>>.Concatenate(complexSignal, new Vector<Complex<T>>(nfft - signal.Length));
-
-        return FFT(padded);
-    }
-
-    /// <summary>
-    /// Recursively computes the Fast Fourier Transform (FFT) using the Cooley-Tukey algorithm.
-    /// </summary>
-    /// <param name="x">The complex input vector.</param>
-    /// <returns>The complex FFT result.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This is the core FFT algorithm that efficiently converts time data to frequency data.
-    /// It uses a "divide and conquer" approach by splitting the problem into smaller parts:
-    /// 1. It divides the signal into even and odd indexed elements
-    /// 2. It recursively computes the FFT of these smaller parts
-    /// 3. It combines the results to get the FFT of the original signal
-    /// 
-    /// This approach is much faster than calculating the Fourier transform directly,
-    /// especially for large datasets.
-    /// </para>
-    /// </remarks>
-    private Vector<Complex<T>> FFT(Vector<Complex<T>> x)
-    {
-        int n = x.Length;
-        if (n <= 1) return x;
-
-        Vector<Complex<T>> even = new Vector<Complex<T>>(n / 2);
-        Vector<Complex<T>> odd = new Vector<Complex<T>>(n / 2);
-
-        for (int i = 0; i < n / 2; i++)
-        {
-            even[i] = x[2 * i];
-            odd[i] = x[2 * i + 1];
-        }
-
-        Vector<Complex<T>> evenFFT = FFT(even);
-        Vector<Complex<T>> oddFFT = FFT(odd);
-
-        Vector<Complex<T>> result = new Vector<Complex<T>>(n);
-        for (int k = 0; k < n / 2; k++)
-        {
-            T angle = NumOps.Multiply(NumOps.FromDouble(-2 * Math.PI * k), NumOps.Divide(NumOps.One, NumOps.FromDouble(n)));
-            Complex<T> t = Complex<T>.FromPolarCoordinates(NumOps.One, angle) * oddFFT[k];
-            result[k] = evenFFT[k] + t;
-            result[k + n / 2] = evenFFT[k] - t;
-        }
-
-        return result;
-    }
 
     /// <summary>
     /// Serializes the model's core parameters to a binary writer.
@@ -356,30 +260,41 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
             _spectralOptions.NFFT = nfft;
         }
 
-        // Apply window function if specified
-        Vector<T> windowedSignal = _spectralOptions.UseWindowFunction
-            ? ApplyWindowFunction(y)
-            : new Vector<T>(y); // Create a copy to avoid modifying the input
+        // The periodogram of a series is the spectrum of its fluctuations: the mean is removed first (scipy's and
+        // statsmodels' detrend='constant'), or its power swamps the zero-frequency bin and leaks into its neighbours.
+        double[] values = ArimaEstimation.ToDoubles(y);
+        double mean = values.Average();
+        double[] centred = Array.ConvertAll(values, v => v - mean);
 
-        // Compute FFT
-        Vector<Complex<T>> fft = ComputeFFT(windowedSignal, nfft);
+        double[] window = _spectralOptions.UseWindowFunction
+            ? ArimaEstimation.ToDoubles(_spectralOptions.WindowFunction.Create(n))
+            : Enumerable.Repeat(1.0, n).ToArray();
+        double windowEnergy = window.Sum(w => w * w);
 
-        // Compute periodogram
+        // nfft points: zero-padded when longer than the series, truncated when shorter.
+        var segment = new double[nfft];
+        for (int i = 0; i < Math.Min(n, nfft); i++)
+        {
+            segment[i] = centred[i] * window[i];
+        }
+
+        Complex<double>[] spectrum = new FastFourierTransform<double>().Forward(new Vector<double>(segment)).ToArray();
+
+        // One-sided power spectral density (scipy.signal.periodogram, scaling='density'):
+        // P_k = c_k |X_k|^2 / (fs * sum w^2), with c_k = 2 for the bins whose negative-frequency twin is folded in
+        // (all but zero frequency and, for an even nfft, the Nyquist frequency) and 1 otherwise.
+        double fs = _spectralOptions.SamplingRate > 0 ? _spectralOptions.SamplingRate : 1.0;
         int bins = nfft / 2 + 1;
-        var spectrum = fft.Take(bins).ToArray();
-        var real = new Vector<T>(Array.ConvertAll(spectrum, c => c.Real));
-        var imaginary = new Vector<T>(Array.ConvertAll(spectrum, c => c.Imaginary));
+        var power = new double[bins];
+        for (int k = 0; k < bins; k++)
+        {
+            double re = spectrum[k].Real, im = spectrum[k].Imaginary;
+            bool folded = k > 0 && !(nfft % 2 == 0 && k == nfft / 2);
+            power[k] = (folded ? 2.0 : 1.0) * (re * re + im * im) / (fs * windowEnergy);
+        }
 
-        // |X|² / n, with the magnitude sqrt(re² + im²) squared back
-        var magnitude = Engine.Sqrt(Engine.Add(Engine.Multiply(real, real), Engine.Multiply(imaginary, imaginary)));
-        // Scale by 1/n for proper normalization
-        _periodogram = Engine.Divide(Engine.Multiply(magnitude, magnitude), NumOps.FromDouble(n));
-
-        // Compute frequencies: i / nfft, scaled by the sampling rate if provided
-        var normalized = Engine.Divide(Engine.TensorArange<T>(0, bins, 1).ToVector(), NumOps.FromDouble(nfft));
-        _frequencies = NumOps.GreaterThan(NumOps.FromDouble(_spectralOptions.SamplingRate), NumOps.Zero)
-            ? Engine.Multiply(normalized, NumOps.FromDouble(_spectralOptions.SamplingRate))
-            : normalized;
+        _periodogram = ArimaEstimation.ToVector<T>(power);
+        _frequencies = ArimaEstimation.ToVector<T>(Enumerable.Range(0, bins).Select(k => k * fs / nfft).ToArray());
 
         // Populate ModelParameters from periodogram for GetParameters()
         ModelParameters = _periodogram.Clone();
