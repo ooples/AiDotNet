@@ -7,6 +7,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class LabelPropagationTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sklearn.semi_supervised.LabelPropagation(kernel='rbf', gamma=0.1, max_iter=1000, tol=0.001)";
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new LabelPropagation<double>();
 
