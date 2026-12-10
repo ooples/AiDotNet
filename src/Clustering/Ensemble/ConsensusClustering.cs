@@ -220,6 +220,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
 
         // Track merge history: when cluster B merges into A, record mergedInto[B] = A
         var mergedInto = new Dictionary<int, int>();
+        var sizes = Enumerable.Repeat(1, n).ToArray();
 
         // Merge until we have the desired number of clusters
         while (activeClusters.Count > numClusters)
@@ -240,7 +241,8 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
             }
 
             // Update distances (average linkage)
-            clusterDist = AverageLinkageMerge(clusterDist, merge1, merge2);
+            clusterDist = AverageLinkageMerge(clusterDist, merge1, merge2, sizes[merge1], sizes[merge2]);
+            sizes[merge1] += sizes[merge2];
             active = Deactivate(active, merge2);
 
             activeClusters.Remove(merge2);
@@ -314,14 +316,19 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
     private Vector<T> Deactivate(Vector<T> active, int index)
         => Engine.Scatter(active.AsTensor(), Vector<int>.Wrap(new[] { index }).AsTensor(), Tensor<T>.CreateZeros(new[] { 1 }), 0).ToVector();
 
-    /// <summary>Average linkage: d(merge1, c) = (d(merge1, c) + d(merge2, c)) / 2 for every other cluster c.</summary>
-    private Tensor<T> AverageLinkageMerge(Tensor<T> clusterDist, int merge1, int merge2)
+    /// <summary>
+    /// Average linkage (UPGMA, the mean distance over all pairs of members): with sizes s1 and s2,
+    /// d(merge1 + merge2, c) = (s1 d(merge1, c) + s2 d(merge2, c)) / (s1 + s2) for every other cluster c.
+    /// </summary>
+    private Tensor<T> AverageLinkageMerge(Tensor<T> clusterDist, int merge1, int merge2, int size1, int size2)
     {
         int n = clusterDist.Shape[0];
         var shape = new[] { n, n };
         var distances = clusterDist.ToMatrix();
-        var merged = Engine.TensorMultiplyScalar(
-            Engine.TensorAdd(distances.GetRow(merge1).AsTensor(), distances.GetRow(merge2).AsTensor()), _numOps.FromDouble(0.5));
+        double total = size1 + size2;
+        var merged = Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(distances.GetRow(merge1).AsTensor(), _numOps.FromDouble(size1 / total)),
+            Engine.TensorMultiplyScalar(distances.GetRow(merge2).AsTensor(), _numOps.FromDouble(size2 / total)));
 
         // Keep the merged clusters' own entries (the diagonal and the merge1/merge2 pair) unchanged
         // Indicators of the two merged clusters, built from int ids (a ramp 0..n-1 in T merges neighbouring

@@ -71,13 +71,14 @@ public class MiniBatchKMeansOptions<T> : ClusteringOptions<T>
     public int MaxNoImprovement { get; set; } = 10;
 
     /// <summary>
-    /// Gets or sets the fraction of centers that must be reassigned in each iteration.
+    /// Gets or sets the count ratio below which a center is moved to a random point.
     /// </summary>
-    /// <value>Minimum reassignment fraction. Default is 0.01 (1%).</value>
+    /// <value>The reassignment ratio. Default is 0.01 (1%).</value>
     /// <remarks>
     /// <para>
-    /// If fewer than this fraction of points are reassigned to a different cluster,
-    /// the algorithm considers it converged.
+    /// Every 10 * NumClusters points processed, a center that has been assigned fewer than this fraction of the
+    /// points of the most-used center is moved to a random point of the current batch (scikit-learn's
+    /// reassignment_ratio). Zero turns this off.
     /// </para>
     /// </remarks>
     public double ReassignmentRatio { get; set; } = 0.01;
@@ -85,7 +86,8 @@ public class MiniBatchKMeansOptions<T> : ClusteringOptions<T>
     /// <summary>
     /// Gets or sets whether to reassign empty clusters.
     /// </summary>
-    /// <value>When true, empty clusters are reassigned to the farthest point. Default is true.</value>
+    /// <value>When true, a center no point has been assigned to is moved to a random point of the current batch,
+    /// also when ReassignmentRatio is zero. Default is true.</value>
     public bool ReassignEmptyClusters { get; set; } = true;
 
     /// <summary>

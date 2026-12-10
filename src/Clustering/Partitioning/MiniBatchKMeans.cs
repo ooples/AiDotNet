@@ -112,31 +112,13 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         ValidateInputData(x);
+        var (centers, iterations) = FitMiniBatch(x);
+        _numIterations = iterations;
 
-        Matrix<T>? bestCenters = null;
-        Vector<T>? bestLabels = null;
-        T bestInertia = NumOps.MaxValue;
-
-        // Run multiple initializations and keep the best (the first one with the lowest inertia)
-        int numInits = _options.InitMethod == KMeansInitMethod.Custom ? 1 : _options.NumInitializations;
-        var runs = new List<(Matrix<T> Centers, Vector<T> Labels, T Inertia, int Iterations)>(numInits);
-        for (int init = 0; init < numInits; init++)
-        {
-            runs.Add(FitSingle(x));
-        }
-
-        if (runs.Count > 0)
-        {
-            int best = ClusteringTensorOps.ArgMin(Vector<T>.FromEnumerable(runs.Select(run => run.Inertia)));
-            bestCenters = runs[best].Centers;
-            bestLabels = runs[best].Labels;
-            bestInertia = runs[best].Inertia;
-            _numIterations = runs[best].Iterations;
-        }
-
-        ClusterCenters = bestCenters;
-        Labels = bestLabels;
-        Inertia = bestInertia;
+        // Labels and inertia of the final centers on all the data
+        ClusterCenters = centers;
+        Labels = AssignLabels(x, centers);
+        Inertia = ComputeInertia(x, Labels, centers);
         MergeDegenerateClusters(x);
 
         // After merge, _centerCounts must match the post-merge cluster count.
@@ -146,6 +128,224 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
             : new int[NumClusters];
 
         IsTrained = true;
+    }
+
+    /// <summary>
+    /// Mini-batch k-means (Sculley 2010) as scikit-learn's MiniBatchKMeans runs it. NumInitializations candidate
+    /// initializations, each on InitSize rows drawn with replacement, are scored by inertia on one validation draw
+    /// and the best is kept. Then MaxIterations * n / BatchSize steps each draw a batch with replacement and move
+    /// every center to the running mean of all the points it has been assigned (a per-center learning rate of
+    /// 1 / count). Every 10 * NumClusters points, centers whose count is below ReassignmentRatio times the largest
+    /// count move to random batch points. Training stops early when the centers move less than Tolerance times the
+    /// mean feature variance, or when the smoothed batch inertia has not improved for MaxNoImprovement steps.
+    /// </summary>
+    private (Matrix<T> Centers, int Iterations) FitMiniBatch(Matrix<T> x)
+    {
+        int n = x.Rows, d = x.Columns, k = _options.NumClusters;
+        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, n));
+        int initSize = _options.InitSize ?? 3 * batchSize;
+        if (initSize < k) initSize = 3 * k;
+        initSize = Math.Min(initSize, n);
+
+        var data = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
+        double tolerance = Options.Tolerance > 0 ? Options.Tolerance * MeanFeatureVariance(data, n, d) : 0.0;
+
+        // Candidate initializations, scored on one validation draw
+        var validation = ClusteringTensorOps.SelectRows(x, DrawWithReplacement(n, initSize));
+        int numInits = _options.InitMethod == KMeansInitMethod.Custom ? 1 : Math.Max(1, _options.NumInitializations);
+        Matrix<T>? initial = null;
+        double bestInertia = double.PositiveInfinity;
+        for (int init = 0; init < numInits; init++)
+        {
+            var candidate = _options.InitMethod == KMeansInitMethod.Custom && _options.InitialCenters is not null
+                ? _options.InitialCenters
+                : InitializeCenters(ClusteringTensorOps.SelectRows(x, DrawWithReplacement(n, initSize)));
+            double inertia = NumOps.ToDouble(ComputeInertia(validation, AssignLabels(validation, candidate), candidate));
+            if (inertia < bestInertia)
+            {
+                bestInertia = inertia;
+                initial = candidate;
+            }
+        }
+
+        var centers = Tensor<T>.FromMatrix(initial ?? InitializeCenters(x)).Contiguous().Cast<double>().ToArray();
+        var counts = new double[k];
+        double? ewaInertia = null, ewaInertiaMin = null;
+        int noImprovement = 0, sinceReassign = 0;
+        long steps = (long)_options.MaxIterations * n / batchSize;
+        int step = 0;
+        for (; step < steps; step++)
+        {
+            var rows = DrawWithReplacement(n, batchSize);
+            var batch = new double[batchSize * d];
+            for (int b = 0; b < batchSize; b++)
+                Array.Copy(data, rows[b] * d, batch, b * d, d);
+
+            // Assign the batch to the current centers
+            var labels = new int[batchSize];
+            double batchInertia = 0;
+            for (int b = 0; b < batchSize; b++)
+            {
+                int best = 0;
+                double bestDistance = double.PositiveInfinity;
+                for (int c = 0; c < k; c++)
+                {
+                    double distance = 0;
+                    for (int j = 0; j < d; j++)
+                    {
+                        double diff = batch[b * d + j] - centers[c * d + j];
+                        distance += diff * diff;
+                    }
+
+                    if (distance < bestDistance)
+                    {
+                        bestDistance = distance;
+                        best = c;
+                    }
+                }
+
+                labels[b] = best;
+                batchInertia += bestDistance;
+            }
+
+            // Each center moves to the running mean of every point assigned to it so far
+            var updated = (double[])centers.Clone();
+            var sums = new double[k * d];
+            var added = new double[k];
+            for (int b = 0; b < batchSize; b++)
+            {
+                added[labels[b]]++;
+                for (int j = 0; j < d; j++) sums[labels[b] * d + j] += batch[b * d + j];
+            }
+
+            for (int c = 0; c < k; c++)
+            {
+                if (added[c] == 0) continue;
+                double total = counts[c] + added[c];
+                for (int j = 0; j < d; j++)
+                    updated[c * d + j] = (centers[c * d + j] * counts[c] + sums[c * d + j]) / total;
+                counts[c] = total;
+            }
+
+            // Random reassignment of centers that collect too few points
+            sinceReassign += batchSize;
+            bool reassign = counts.Any(c => c == 0) || sinceReassign >= 10 * k;
+            if (reassign) sinceReassign = 0;
+            if (reassign) ReassignSmallCenters(updated, counts, batch, batchSize, d);
+
+            double centerShift = 0;
+            if (tolerance > 0)
+            {
+                for (int i = 0; i < updated.Length; i++)
+                {
+                    double diff = updated[i] - centers[i];
+                    centerShift += diff * diff;
+                }
+            }
+
+            centers = updated;
+
+            // Early stopping on the center shift and the exponentially smoothed mean batch inertia
+            if (step == 0) continue;
+            double meanInertia = batchInertia / batchSize;
+            double alpha = Math.Min(1.0, batchSize * 2.0 / (n + 1));
+            ewaInertia = ewaInertia is null ? meanInertia : ewaInertia.Value * (1 - alpha) + meanInertia * alpha;
+            if (tolerance > 0 && centerShift <= tolerance)
+            {
+                step++;
+                break;
+            }
+
+            if (ewaInertiaMin is null || ewaInertia < ewaInertiaMin)
+            {
+                noImprovement = 0;
+                ewaInertiaMin = ewaInertia;
+            }
+            else
+            {
+                noImprovement++;
+            }
+
+            if (_options.MaxNoImprovement > 0 && noImprovement >= _options.MaxNoImprovement)
+            {
+                step++;
+                break;
+            }
+        }
+
+        return (new Tensor<double>(centers, new[] { k, d }).Cast<T>().ToMatrix(), step);
+    }
+
+    /// <summary>
+    /// Moves the centers whose count is below ReassignmentRatio times the largest count (and, when
+    /// ReassignEmptyClusters is set, the centers no point has reached) to distinct random batch points, at most half
+    /// the batch keeping the largest counts, and gives them the smallest remaining count.
+    /// </summary>
+    private void ReassignSmallCenters(double[] centers, double[] counts, double[] batch, int batchSize, int d)
+    {
+        int k = counts.Length;
+        double max = counts.Max();
+        var move = new bool[k];
+        for (int c = 0; c < k; c++)
+        {
+            move[c] = (_options.ReassignmentRatio > 0 && counts[c] < _options.ReassignmentRatio * max)
+                || (_options.ReassignEmptyClusters && counts[c] == 0);
+        }
+
+        if (move.Count(m => m) > 0.5 * batchSize)
+        {
+            var keep = Enumerable.Range(0, k).OrderBy(c => counts[c]).Skip((int)(0.5 * batchSize));
+            foreach (int c in keep) move[c] = false;
+        }
+
+        int moving = move.Count(m => m);
+        if (moving == 0 || moving == k) return;
+
+        var points = Enumerable.Range(0, batchSize).ToArray();
+        for (int i = 0; i < moving; i++)
+        {
+            int j = _random.Next(i, batchSize);
+            (points[i], points[j]) = (points[j], points[i]);
+        }
+
+        double smallestKept = Enumerable.Range(0, k).Where(c => !move[c]).Min(c => counts[c]);
+        int next = 0;
+        for (int c = 0; c < k; c++)
+        {
+            if (!move[c]) continue;
+            Array.Copy(batch, points[next++] * d, centers, c * d, d);
+            counts[c] = smallestKept;
+        }
+    }
+
+    /// <summary>The mean over features of the population variance of each feature.</summary>
+    private static double MeanFeatureVariance(double[] data, int n, int d)
+    {
+        double total = 0;
+        for (int j = 0; j < d; j++)
+        {
+            double mean = 0;
+            for (int i = 0; i < n; i++) mean += data[i * d + j];
+            mean /= n;
+            double variance = 0;
+            for (int i = 0; i < n; i++)
+            {
+                double diff = data[i * d + j] - mean;
+                variance += diff * diff;
+            }
+
+            total += variance / n;
+        }
+
+        return total / d;
+    }
+
+    /// <summary><paramref name="count"/> row indices drawn uniformly with replacement.</summary>
+    private int[] DrawWithReplacement(int n, int count)
+    {
+        var rows = new int[count];
+        for (int i = 0; i < count; i++) rows[i] = _random.Next(n);
+        return rows;
     }
 
     /// <summary>
@@ -201,59 +401,6 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
         Train(x);
         return Labels ?? throw new InvalidOperationException("Training failed to produce cluster labels.");
     }
-
-    private (Matrix<T> Centers, Vector<T> Labels, T Inertia, int Iterations) FitSingle(Matrix<T> x)
-    {
-        // Initialize centers
-        int initSize = _options.InitSize ?? Math.Min(3 * _options.BatchSize, x.Rows);
-        var initData = SampleBatch(x, initSize);
-        var centers = InitializeCenters(initData);
-        _centerCounts = new int[_options.NumClusters];
-
-        T prevInertia = NumOps.MaxValue;
-        int noImprovementCount = 0;
-        int iterations = 0;
-
-        for (iterations = 0; iterations < _options.MaxIterations; iterations++)
-        {
-            // Sample a mini-batch
-            var batch = SampleBatch(x, _options.BatchSize);
-
-            // Update centers with this batch
-            UpdateCentersWithBatch(batch, centers);
-
-            // Compute inertia on a sample (for efficiency)
-            var sampleForInertia = SampleBatch(x, Math.Min(1000, x.Rows));
-            var sampleLabels = AssignLabels(sampleForInertia, centers);
-            T inertia = ComputeInertia(sampleForInertia, sampleLabels, centers);
-
-            // Check for improvement
-            if (ImprovedLessThan(prevInertia, inertia, _options.Tolerance))
-            {
-                noImprovementCount++;
-                if (_options.MaxNoImprovement > 0 && noImprovementCount >= _options.MaxNoImprovement)
-                {
-                    break;
-                }
-            }
-            else
-            {
-                noImprovementCount = 0;
-            }
-
-            prevInertia = inertia;
-        }
-
-        // Compute final labels and inertia on all data
-        var labels = AssignLabels(x, centers);
-        var finalInertia = ComputeInertia(x, labels, centers);
-
-        return (centers, labels, finalInertia, iterations);
-    }
-
-    /// <summary>True when the inertia dropped by less than the tolerance (or rose).</summary>
-    private bool ImprovedLessThan(T previous, T current, double tolerance)
-        => NumOps.ToDouble(previous) - NumOps.ToDouble(current) < tolerance;
 
     private void UpdateCentersWithBatch(Matrix<T> batch, Matrix<T>? centers = null)
     {

@@ -232,26 +232,49 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
         int k = Math.Min((int)Math.Sqrt(numNeurons), 10);
         NumClusters = k;
 
-        // Simple K-Means clustering of neurons
+        // K-means of the codebook (the usual second stage of SOM clustering, Vesanto and Alhoniemi 2000): k-means++
+        // seeding and Lloyd iterations to convergence, best of 10 starts by inertia. A single random start on a small
+        // codebook often stops in a poor local minimum.
         var rand = Options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
-
-        // Initialize centers randomly from neurons
-        var indices = Enumerable.Range(0, numNeurons).OrderBy(_ => rand.Next()).Take(k).ToArray();
-        var centers = ClusteringTensorOps.SelectRows(neuronWeights, indices);
+        var centers = new Matrix<T>(0, d);
         _neuronLabels = new int[numNeurons];
-
-        // K-Means iterations
-        for (int iter = 0; iter < 20 && k > 0; iter++)
+        double bestInertia = double.PositiveInfinity;
+        for (int start = 0; start < 10 && k > 0; start++)
         {
-            // Assign neurons to nearest center (squared Euclidean, first on ties)
-            _neuronLabels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(neuronWeights, centers));
+            var chosen = new int[k];
+            chosen[0] = rand.Next(numNeurons);
+            Vector<T>? nearest = null;
+            for (int c = 1; c < k; c++)
+            {
+                var toLast = ClusteringTensorOps.SquaredDistances(
+                    neuronWeights, ClusteringTensorOps.SelectRows(neuronWeights, new[] { chosen[c - 1] })).GetColumn(0);
+                nearest = nearest is null ? toLast : Engine.Min(nearest, toLast);
+                chosen[c] = ClusteringTensorOps.SampleProportional(nearest, rand);
+            }
 
-            // Update centers (empty clusters keep their center)
-            var means = ClusteringTensorOps.ClusterMeans(
-                neuronWeights, ClusteringTensorOps.FromIntArray<T>(_neuronLabels), k, out var counts);
-            centers = ClusteringTensorOps.RowsWherePositive(counts, means, centers);
+            var startCenters = ClusteringTensorOps.SelectRows(neuronWeights, chosen);
+            var labels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(neuronWeights, startCenters));
+            for (int iter = 0; iter < 300; iter++)
+            {
+                // Update centers (empty clusters keep their center), then reassign (squared Euclidean, first on ties)
+                var means = ClusteringTensorOps.ClusterMeans(
+                    neuronWeights, ClusteringTensorOps.FromIntArray<T>(labels), k, out var counts);
+                startCenters = ClusteringTensorOps.RowsWherePositive(counts, means, startCenters);
+                var next = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(neuronWeights, startCenters));
+                bool unchanged = next.SequenceEqual(labels);
+                labels = next;
+                if (unchanged) break;
+            }
+
+            double inertia = NumOps.ToDouble(ClusteringTensorOps.Inertia(neuronWeights, labels, startCenters));
+            if (inertia < bestInertia)
+            {
+                bestInertia = inertia;
+                centers = startCenters;
+                _neuronLabels = labels;
+            }
         }
 
         // Set cluster centers

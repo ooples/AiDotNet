@@ -129,9 +129,9 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
         // Message passing
         T damping = NumOps.FromDouble(_options.Damping);
         T oneMinusDamping = NumOps.Subtract(NumOps.One, damping);
-        int convergenceCount = 0;
-        var prevExemplars = new int[n];
-
+        int convergenceIterations = Math.Max(1, _options.ConvergenceIterations);
+        var history = new bool[convergenceIterations][];
+        bool[] isExemplar = new bool[n];
         for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
             // Update responsibilities
@@ -140,44 +140,51 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
             // Update availabilities
             availability = UpdateAvailabilities(eye, responsibility, availability, damping, oneMinusDamping);
 
-            // Check for convergence
-            var currentExemplars = GetExemplars(responsibility, availability);
-
-            if (ExemplarsEqual(prevExemplars, currentExemplars))
+            // Exemplars: points whose self-responsibility plus self-availability is positive. Converged once every
+            // point has kept (or kept not having) that status for ConvergenceIterations iterations and at least one
+            // exemplar exists (Frey and Dueck 2007, as their reference code and scikit-learn decide it).
+            isExemplar = SelfEvidencePositive(eye, responsibility, availability);
+            history[iter % convergenceIterations] = isExemplar;
+            if (iter >= convergenceIterations && isExemplar.Any(e => e))
             {
-                convergenceCount++;
-                if (convergenceCount >= _options.ConvergenceIterations)
+                bool stable = true;
+                for (int i = 0; i < n && stable; i++)
                 {
-                    break;
+                    int count = history.Count(h => h[i]);
+                    stable = count == 0 || count == convergenceIterations;
                 }
+
+                if (stable) break;
             }
-            else
+        }
+
+        // Each point joins the exemplar it is most similar to; each cluster's exemplar is then the member with the
+        // largest total similarity to the other members, and the points are assigned once more
+        var exemplars = Enumerable.Range(0, n).Where(i => isExemplar[i]).ToArray();
+        var clusterIds = Enumerable.Repeat(-1, n).ToArray();
+        if (exemplars.Length > 0)
+        {
+            clusterIds = AssignToExemplars(similarity, exemplars);
+            for (int k = 0; k < exemplars.Length; k++)
             {
-                convergenceCount = 0;
+                var members = Enumerable.Range(0, n).Where(i => clusterIds[i] == k).ToArray();
+                var within = ClusteringTensorOps.SelectColumns(
+                    Tensor<T>.FromMatrix(ClusteringTensorOps.SelectRows(similarity.ToMatrix(), members)), members);
+                exemplars[k] = members[ClusteringTensorOps.ArgMax(Engine.ReduceSum(within, new[] { 0 }, false).ToVector())];
             }
 
-            Array.Copy(currentExemplars, prevExemplars, n);
+            clusterIds = AssignToExemplars(similarity, exemplars);
+
+            // Clusters numbered by exemplar index
+            var order = exemplars.Select((e, k) => (e, k)).OrderBy(p => p.e).ToArray();
+            var renumber = new int[exemplars.Length];
+            for (int r = 0; r < order.Length; r++) renumber[order[r].k] = r;
+            clusterIds = clusterIds.Select(c => renumber[c]).ToArray();
+            exemplars = order.Select(p => p.e).ToArray();
         }
 
-        // Extract final clusters
-        var finalExemplars = GetExemplars(responsibility, availability);
-        var uniqueExemplars = finalExemplars.Distinct().ToList();
-
-        _exemplarIndices = uniqueExemplars.ToArray();
-        NumClusters = uniqueExemplars.Count;
-
-        // Assign labels: every final exemplar is one of the unique exemplars
-        var exemplarToCluster = new Dictionary<int, int>();
-        for (int i = 0; i < uniqueExemplars.Count; i++)
-        {
-            exemplarToCluster[uniqueExemplars[i]] = i;
-        }
-
-        var clusterIds = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            clusterIds[i] = exemplarToCluster[finalExemplars[i]];
-        }
+        _exemplarIndices = exemplars;
+        NumClusters = exemplars.Length;
 
         Labels = ClusteringTensorOps.FromIntArray<T>(clusterIds);
 
@@ -227,10 +234,9 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
 
     private T ComputeMedianSimilarity(Tensor<T> similarity, int n)
     {
-        // Median of the off-diagonal similarities (mean of the two middle values for an even count)
-        var eye = Engine.TensorEye<T>(n);
-        var offDiagonal = Engine.TensorEq(eye, Engine.TensorZerosLike(eye));
-        var values = Engine.TensorMsort(Engine.TensorMaskedSelect(similarity, offDiagonal)).ToVector();
+        // Median of the whole similarity matrix, diagonal included, as the Preference documentation and scikit-learn
+        // define it (mean of the two middle values for an even count)
+        var values = Engine.TensorMsort(Engine.Reshape(similarity, new[] { n * n })).ToVector();
         int mid = values.Length / 2;
         return values.Length % 2 == 0
             ? NumOps.Divide(NumOps.Add(values[mid - 1], values[mid]), NumOps.FromDouble(2.0))
@@ -285,20 +291,19 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
             Engine.TensorMultiplyScalar(newAvailability, oneMinusDamping));
     }
 
-    private int[] GetExemplars(Tensor<T> responsibility, Tensor<T> availability)
+    /// <summary>Whether r(k,k) + a(k,k) is positive for each point k.</summary>
+    private bool[] SelfEvidencePositive(Tensor<T> eye, Tensor<T> responsibility, Tensor<T> availability)
     {
-        // First k maximizing r(i,k) + a(i,k)
-        return Engine.TensorArgMax(Engine.TensorAdd(responsibility, availability), 1).ToArray();
+        var diagonal = Engine.ReduceSum(Engine.TensorMultiply(Engine.TensorAdd(responsibility, availability), eye), new[] { 0 }, false);
+        return ClusteringTensorOps.ToBoolArray(Engine.TensorGreaterThan(diagonal, NumOps.Zero).ToVector());
     }
 
-    private bool ExemplarsEqual(int[] a, int[] b)
+    /// <summary>The most similar exemplar of every point; an exemplar is its own.</summary>
+    private int[] AssignToExemplars(Tensor<T> similarity, int[] exemplars)
     {
-        if (a.Length != b.Length) return false;
-        for (int i = 0; i < a.Length; i++)
-        {
-            if (a[i] != b[i]) return false;
-        }
-        return true;
+        var assigned = Engine.TensorArgMax(ClusteringTensorOps.SelectColumns(similarity, exemplars), 1).ToArray();
+        for (int k = 0; k < exemplars.Length; k++) assigned[exemplars[k]] = k;
+        return assigned;
     }
 
     /// <inheritdoc />
