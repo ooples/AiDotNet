@@ -652,8 +652,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new NotSupportedException(
                 "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
         var multiTokenObjective = AttachMultiTokenPrediction(validatedKd, student, tensorGradOptimizer is not null);
+        var rollout = validatedKd.EnableOnPolicyRollouts
+            ? new KnowledgeDistillation.OnPolicyRollout<T>(validatedKd.OnPolicyRolloutInterval, validatedKd.OnPolicyRolloutTokens, seed: null)
+            : null;
+        if (rollout is not null && fullStudent is null)
+            throw new NotSupportedException("On-policy rollouts need a student that can predict (an IFullModel).");
         bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
         long optimizerSteps = 0L;
+        T lastStepLoss = numOps.Zero;
         double intervalLossSum = 0.0;
         int intervalLossCount = 0;
 
@@ -691,6 +697,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     int count = Math.Min(batchSize, rows - start);
                     Tensor<T> inputBatch = SliceLeadingBatch(engine, studentInputs, start, count);
+                    bool onPolicy = rollout?.NextBatchIsRollout() == true;
+                    if (onPolicy)
+                        inputBatch = rollout!.RollOut(x => PredictTensor(fullStudent!, x), inputBatch);
                     if (validatedKd.TeacherForward is null && sparseTeacherForward is null
                         && start >= layerMajorStart + layerMajorRows)
                     {
@@ -710,7 +719,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         layerMajorRows = layerMajor is null ? rows - start : groupRows;
                     }
                     var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) =
-                        layerMajor is { } lm
+                        layerMajor is { } lm && !onPolicy
                         ? SliceLayerMajorTargets(lm, start - layerMajorStart, count)
                         : sparseTeacherForward is not null
                         ? ExecuteSparseTeacherForward(sparseTeacherForward, AdapterForClasses, inputBatch, StudentOutputClasses(nnStudent))
@@ -729,7 +738,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     {
                         lossAdapter.CurrentTrueLabel = null;
                         lossAdapter.CurrentTrueLabelIndices = null;
-                        lossAdapter.CurrentTrueLabelBatch = targetRows == rows
+                        // A rollout batch is the student's own text: it has no ground-truth labels.
+                        lossAdapter.CurrentTrueLabelBatch = targetRows == rows && !onPolicy
                             ? SliceLeadingBatch(engine, studentTargets, start, count)
                             : null;
                         var lossTeacherTarget = AsConstantSparseTeacherTargets(effectiveTeacherOutput, lossAdapter);
@@ -747,6 +757,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 lossTeacherTarget,
                                 lossAdapter,
                                 tensorGradOptimizer);
+                            lastStepLoss = stepLoss;
                             if (reportEpochLoss)
                             {
                                 epochLossSum = AddLossScalars(epochLossSum, stepLoss);
@@ -764,9 +775,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             {
                                 if (fullStudent.Predict((TInput)(object)inputBatch) is Tensor<T> predTensor)
                                 {
-                                    epochLossSum = AddLossScalars(
-                                        epochLossSum,
-                                        lossAdapter.CalculateBatchLoss(predTensor, lossTeacherTarget));
+                                    lastStepLoss = lossAdapter.CalculateBatchLoss(predTensor, lossTeacherTarget);
+                                    epochLossSum = AddLossScalars(epochLossSum, lastStepLoss);
                                     batchCount++;
                                 }
                             }
@@ -800,6 +810,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     optimizerSteps++;
                     if (monitorEveryNSteps > 0 && optimizerSteps % monitorEveryNSteps == 0)
                         ReportInterval(epoch);
+                    AutoSaveDistillationCheckpoint(optimizer, epoch, optimizerSteps, lastStepLoss);
                 }
                 }
                 finally
@@ -839,6 +850,31 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
     }
+
+    /// <summary>
+    /// Saves a checkpoint of the in-memory distillation run through the configured checkpoint manager when its
+    /// auto-save policy (<c>ConfigureAutoCheckpointing</c>: every N steps, a wall-clock interval, or on improvement of
+    /// the step loss) says this optimizer step should be kept. Without a checkpoint manager it does nothing.
+    /// </summary>
+    private void AutoSaveDistillationCheckpoint(IOptimizer<T, TInput, TOutput> optimizer, int epoch, long optimizerSteps, T stepLoss)
+    {
+        if (_checkpointManager is not { } manager || _model is not { } model) return;
+        int step = optimizerSteps > int.MaxValue ? int.MaxValue : (int)optimizerSteps;
+        // Most steps save nothing; a frequency or interval policy decides that without reading the loss.
+        if (manager is CheckpointManagement.CheckpointManagerBase<T, TInput, TOutput> { AutoSaveDependsOnMetric: false } policy
+            && !policy.ShouldAutoSaveCheckpoint(step))
+        {
+            return;
+        }
+
+        var metrics = new Dictionary<string, T> { ["loss"] = stepLoss };
+        var (metricValue, minimizeMetric) = ResolveAutoCheckpointMetric(metrics);
+        manager.TryAutoSaveCheckpoint(model, optimizer, epoch, step, metrics, metricValue: metricValue, shouldMinimize: minimizeMetric);
+    }
+
+    private static Tensor<T> PredictTensor(IFullModel<T, TInput, TOutput> model, Tensor<T> input)
+        => model.Predict((TInput)(object)input) as Tensor<T>
+           ?? throw new NotSupportedException("On-policy rollouts need a student whose predictions are tensors.");
 
     /// <summary>
     /// The monitor's step-reporting interval (optimizer steps between step-level reports; 0 turns them off): the same
@@ -3334,7 +3370,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 distillationStep = CreateStreamingDistillationStep(
                     streamingDistillationMetrics,
                     out endStreamingDistillationSession,
-                    out distillationAccumulator);
+                    out distillationAccumulator,
+                    rolloutSeed: activeFitSeed,
+                    rolloutStartBatch: globalStep * gradientAccumulationSteps);
 
                 InvokeTrainingCallbacksBegin(monitorEpochs);
                 callbacksBegun = true;
@@ -4866,8 +4904,54 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // synchronizes gradients before applying an update. In those configured
         // paths, promote the default to AdamOptimizer instead of constructing
         // NormalOptimizer and failing later in the requested feature path.
+        //
+        // A model that fits completely in its own Train (IDirectFitModel: closed-form regression, trees and
+        // ensembles, kernel models) is the exception. A gradient optimizer never calls Train: it steps its own
+        // initial parameters along the gradient, which replaces the model's fit with a far worse one and reports no
+        // error (#2759: ridge regression R2 -1097 under Adam against 0.979 from its closed form). Such a model is
+        // trained through its Train whatever gradient optimizer was configured or would have been the default,
+        // unless the build is federated, distributed or distilling, which are gradient methods by definition.
         IOptimizer<T, TInput, TOutput> optimizer;
-        if (_optimizer is not null)
+        bool gradientTrainingRequired = _federatedLearningOptions is not null
+            || _distributedBackend is not null
+            || _distributedConfiguration is not null
+            || _knowledgeDistillationOptions is not null
+            || _configuredDistillationStrategy is not null;
+        bool fitsInTrain = !gradientTrainingRequired
+            && _model is IDirectFitModel { FitsInTrain: true };
+        bool regularizationIgnoredForDirectFit = false;
+        // Type names without the generic arity suffix ("RidgeRegression", not "RidgeRegression`1").
+        static string DisplayName(object instance)
+        {
+            string name = instance.GetType().Name;
+            int arity = name.IndexOf('`');
+            return arity < 0 ? name : name.Substring(0, arity);
+        }
+
+        if (fitsInTrain && (_optimizer is null || _optimizer is IGradientBasedOptimizer<T, TInput, TOutput>))
+        {
+            if (_optimizer is not null)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"[AiDotNet] Warning: {DisplayName(_optimizer)} was configured for {DisplayName(_model)}, which fits " +
+                    "completely in its own Train (closed form, tree induction or a kernel solver). A gradient optimizer " +
+                    "would replace that fit, so it is ignored and the model is trained with its own method. Remove the " +
+                    "ConfigureOptimizer call for this model to silence this warning.");
+            }
+
+            if (_regularization is not null)
+            {
+                // The builder's regularization is applied in the gradient step, which this model does not take.
+                regularizationIgnoredForDirectFit = true;
+                System.Diagnostics.Trace.TraceWarning(
+                    $"[AiDotNet] Warning: ConfigureRegularization has no effect on {DisplayName(_model)}, which fits " +
+                    "completely in its own Train: the builder applies regularization in a gradient step this model does " +
+                    "not take. Pass the regularization to the model itself (its constructor or options) instead.");
+            }
+
+            optimizer = new NormalOptimizer<T, TInput, TOutput>(_model);
+        }
+        else if (_optimizer is not null)
         {
             optimizer = _optimizer;
         }
@@ -4902,7 +4986,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // GradientBasedOptimizerBase swaps the protected field at runtime
         // so optimizers constructed before ConfigureRegularization was
         // called still pick up the user's choice.
-        if (_regularization is not null)
+        if (_regularization is not null && !regularizationIgnoredForDirectFit)
         {
             if (optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradOptForReg)
             {
@@ -6397,6 +6481,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         QuantizationInfo? quantizationInfo = null;
         if (_quantizer != null && optimizationResult.BestSolution != null)
         {
+            ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
             try
             {
                 // Use preprocessed training data as calibration data for consistent quantization

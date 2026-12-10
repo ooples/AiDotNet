@@ -53,23 +53,6 @@ public class ARMAOptions<T> : TimeSeriesRegressionOptions<T>
     public int MAOrder { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the learning rate for the optimization algorithm.
-    /// </summary>
-    /// <value>The learning rate, defaulting to 0.01.</value>
-    /// <remarks>
-    /// <para>
-    /// The learning rate controls how quickly the model parameters are updated during training.
-    /// A smaller value leads to slower but potentially more precise convergence.
-    /// </para>
-    /// <para><b>For Beginners:</b> This controls how quickly the model adjusts its predictions based on errors.
-    /// The default value of 0.01 means the model makes small, cautious adjustments. Think of it like turning a steering
-    /// wheel - a small learning rate makes tiny adjustments (good for fine-tuning), while a larger value makes bigger
-    /// adjustments (which might help learn faster but could overshoot the optimal solution). For most cases, the default
-    /// small value works well because it helps the model find more accurate predictions, even if it takes a bit longer.</para>
-    /// </remarks>
-    public double LearningRate { get; set; } = 0.01;
-
-    /// <summary>
     /// Gets or sets the maximum number of iterations for the optimization algorithm.
     /// </summary>
     /// <value>The maximum number of iterations, defaulting to 1000.</value>

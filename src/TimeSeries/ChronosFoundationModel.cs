@@ -94,8 +94,10 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
         _trainingSeries = y.Clone();
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = _numOps.FromDouble(y.Length);
-        var series = new double[y.Length];
-        for (int i = 0; i < y.Length; i++) series[i] = _numOps.ToDouble(y[i]);
+        // The model is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend;
+        // None leaves the series as it is): tokens are values on the context's own scale, and a forecast
+        // sampled from them carried a rising series on at about twice its slope.
+        double[] series = RemoveFittedTrend(ArimaEstimation.ToDoubles(y));
         bool timeBounded = o.MaxTrainingTimeSeconds > 0;
         _core.Train(series, new ChronosTraining(o.LearningRate, o.WeightDecay, o.TrainingSteps, o.BatchSize, o.MinPast,
                 o.MissingValueProbability, o.MaxGradNorm),
@@ -107,9 +109,36 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     {
         if (history is null) throw new ArgumentNullException(nameof(history));
         if (history.Length == 0) throw new ArgumentException("Chronos needs at least one observed value to forecast from.", nameof(history));
-        var values = new double[history.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = _numOps.ToDouble(history[i]);
-        return values;
+
+        // A history ends where training ended, or runs past it when it is longer: the trend of its times comes
+        // out before it is tokenised (Paths puts that of the forecast times back).
+        return ArimaEstimation.ToDoubles(WithoutTrend(history, EndOf(history.Length)));
+    }
+
+    // The sampled paths of the steps after a history, with the trend of their times put back.
+    private double[][] Paths(Vector<T> history, int steps)
+    {
+        double[][] paths = _core.SamplePaths(History(history), steps, Sampler());
+        foreach (double[] path in paths)
+        {
+            for (int h = 0; h < path.Length; h++) path[h] += TrendOffsetAt(EndOf(history.Length) + h);
+        }
+
+        return paths;
+    }
+
+    // The median path after a history that is already in the model's own terms, in the same terms.
+    private Vector<T> MedianSteps(Vector<T> detrended, int steps)
+    {
+        double[][] paths = _core.SamplePaths(ArimaEstimation.ToDoubles(detrended), steps, Sampler());
+        var medians = new double[steps];
+        for (int h = 0; h < steps; h++)
+        {
+            int step = h;
+            medians[h] = ChronosT5<T>.Median(paths.Select(p => p[step]));
+        }
+
+        return ArimaEstimation.ToVector<T>(medians);
     }
 
     // Each forecast draws from a sampler seeded by Options.Seed, so the same call returns the same forecast.
@@ -121,7 +150,7 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     /// </summary>
     public Matrix<T> SampleForecasts(Vector<T> history, int steps)
     {
-        var paths = _core.SamplePaths(History(history), steps, Sampler());
+        var paths = Paths(history, steps);
         var result = new Matrix<T>(paths.Length, steps);
         for (int s = 0; s < paths.Length; s++)
             for (int h = 0; h < steps; h++) result[s, h] = _numOps.FromDouble(paths[s][h]);
@@ -132,10 +161,15 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     /// of the sample paths at each step.</summary>
     public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        var paths = _core.SamplePaths(History(history), steps, Sampler());
-        var forecast = new Vector<T>(steps);
-        for (int h = 0; h < steps; h++) forecast[h] = _numOps.FromDouble(ChronosT5<T>.Median(paths.Select(p => p[h])));
-        return forecast;
+        var paths = Paths(history, steps);
+        var forecast = new double[steps];
+        for (int h = 0; h < steps; h++)
+        {
+            int step = h;
+            forecast[h] = ChronosT5<T>.Median(paths.Select(p => p[step]));
+        }
+
+        return ArimaEstimation.ToVector<T>(forecast);
     }
 
     /// <summary>
@@ -146,7 +180,7 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     {
         if (quantiles is null || quantiles.Length == 0) throw new ArgumentException("Give at least one quantile.", nameof(quantiles));
         if (quantiles.Any(q => !(q >= 0 && q <= 1))) throw new ArgumentException("Quantiles must be in [0, 1].", nameof(quantiles));
-        var paths = _core.SamplePaths(History(history), steps, Sampler());
+        var paths = Paths(history, steps);
         var result = new Dictionary<double, Vector<T>>();
         foreach (double q in quantiles)
         {
@@ -165,14 +199,20 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (TryForecastTimeIndex(input, _trainingSeries, _options.ContextLength, PredictSingle, out var forecasts, Forecast,
-                extendShortHistory: false))
+        if (TryForecastTimeIndex(input, _trainingSeries, _options.ContextLength, window => MedianSteps(window, 1)[0], out var forecasts,
+                MedianSteps, extendShortHistory: false))
             return forecasts;
         return TimeSeriesEngineOps<T>.PredictRows(input, PredictSingle);
     }
 
     /// <summary>The one-step point forecast after the context <paramref name="input"/>.</summary>
-    public override T PredictSingle(Vector<T> input) => Forecast(input, 1)[0];
+    public override T PredictSingle(Vector<T> input)
+    {
+        // A window on its own ends where training ended (or where it ends itself, when it is longer).
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int end = Math.Max(_trainingSeries.Length, input.Length);
+        return WithTrend(MedianSteps(WithoutTrend(input, end), 1), end)[0];
+    }
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()

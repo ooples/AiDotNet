@@ -117,6 +117,18 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
     private int _trainingRowCount;
 
     /// <summary>
+    /// The autocorrelation the Cochrane-Orcutt correction removed, or zero when none was applied. The inner model is
+    /// then fitted on <c>y[t] - rho * y[t - 1]</c> and <c>x[t] - rho * x[t - 1]</c>, and a prediction is turned back
+    /// into a target with <c>rho</c> times the target before it.
+    /// </summary>
+    private T _quasiDifferenceRho;
+
+    /// <summary>
+    /// The last row of the training design matrix: what the first prediction row is quasi-differenced against.
+    /// </summary>
+    private Vector<T> _lastTrainingDesignRow = Vector<T>.Empty();
+
+    /// <summary>
     /// The regularization strategy used to prevent overfitting.
     /// </summary>
     /// <remarks>
@@ -165,6 +177,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         _options = options;
         _regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         _timeSeriesModel = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(options.ModelType, options);
+        _quasiDifferenceRho = NumOps.Zero;
     }
 
     /// <summary>
@@ -216,6 +229,8 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         // serialized before this fix still deserialize and predict through their stored
         // coefficients rather than silently changing behaviour on load.
         _useOLS = false;
+        _quasiDifferenceRho = NumOps.Zero;
+        _lastTrainingDesignRow = Vector<T>.Empty();
 
         // Remember the tail of the training targets so prediction can seed its lag buffer with real
         // history instead of zeros.
@@ -294,49 +309,45 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
     /// </remarks>
     private void ApplyAutocorrelationCorrection(Matrix<T> x, Vector<T> y)
     {
-        const int maxIterations = 20;
-        const double convergenceThreshold = 1e-5;
-        T threshold = NumOps.FromDouble(convergenceThreshold);
-        T previousAutocorrelation = NumOps.Zero;
-        T autocorrelation = NumOps.Zero;
-
-        for (int iteration = 0; iteration < maxIterations; iteration++)
+        _quasiDifferenceRho = NumOps.Zero;
+        _lastTrainingDesignRow = Vector<T>.Empty();
+        if (x.Rows < 3)
         {
-            // Calculate residuals using the time series model
-            Vector<T> predictions = _timeSeriesModel.Predict(x);
-            Vector<T> residuals = y.Subtract(predictions);
-
-            // Calculate autocorrelation
-            autocorrelation = CalculateAutocorrelation(residuals);
-
-            // Check for convergence
-            if (NumOps.LessThan(NumOps.Abs(NumOps.Subtract(autocorrelation, previousAutocorrelation)), threshold))
-            {
-                break;
-            }
-
-            // Apply Cochrane-Orcutt transformation
-            var (correctedX, correctedY) = QuasiDifference(x, y, autocorrelation);
-
-            // Retrain the time series model with corrected data
-            _timeSeriesModel.Train(correctedX, correctedY);
-
-            previousAutocorrelation = autocorrelation;
+            return;
         }
 
-        // Apply final correction to the original data
-        if (!MathHelper.AlmostEqual(autocorrelation, NumOps.Zero))
-        {
-            // The first observation is kept as-is; every later one is quasi-differenced.
-            var (differencedX, differencedY) = QuasiDifference(x, y, autocorrelation);
-            Matrix<T> finalCorrectedX = Engine.TensorConcatenate(
-                new[] { Tensor<T>.FromMatrix(x.GetSubMatrix(0, 0, 1, x.Columns)), Tensor<T>.FromMatrix(differencedX) }, 0).ToMatrix();
-            Vector<T> finalCorrectedY = Vector<T>.Concatenate(y.GetSubVector(0, 1), differencedY);
+        // The two-step Cochrane-Orcutt estimator: the serial correlation of the first fit's residuals, then one
+        // refit on the quasi-differenced data. The loop this replaces refitted the inner model on quasi-differenced
+        // targets and then measured residuals of the original targets against it, comparing values on two
+        // different scales, and prediction returned the inner model's quasi-differenced output as if it were the
+        // target: a series shifted by a constant c came back shifted by (1 - rho) * c.
+        Vector<T> residuals = y.Subtract(_timeSeriesModel.Predict(x));
+        T rho = CalculateAutocorrelation(residuals);
 
-            // Final retraining of the time series model with the fully corrected data
-            _timeSeriesModel.Train(finalCorrectedX, finalCorrectedY);
+        // A unit or explosive root is not serial correlation to remove: quasi-differencing with it would difference
+        // the level away, and turning predictions back would compound without bound.
+        T limit = NumOps.FromDouble(MaxQuasiDifferenceRho);
+        if (NumOps.GreaterThan(rho, limit)) rho = limit;
+        if (NumOps.LessThan(rho, NumOps.Negate(limit))) rho = NumOps.Negate(limit);
+        if (MathHelper.AlmostEqual(rho, NumOps.Zero))
+        {
+            return;
         }
+
+        var (correctedX, correctedY) = QuasiDifference(x, y, rho);
+        _timeSeriesModel.Train(correctedX, correctedY);
+        _quasiDifferenceRho = rho;
+        _lastTrainingDesignRow = x.GetRow(x.Rows - 1);
     }
+
+    /// <summary>
+    /// The bytes <see cref="Serialize"/> appends for the correction state (rho, a column count, the last design row),
+    /// after everything earlier versions wrote.
+    /// </summary>
+    internal int SerializedCorrectionStateLength => sizeof(double) + sizeof(int) + _lastTrainingDesignRow.Length * sizeof(double);
+
+    /// <summary>The largest serial correlation, in size, the correction removes.</summary>
+    private const double MaxQuasiDifferenceRho = 0.99;
 
     /// <summary>
     /// Cochrane-Orcutt quasi-differences: x[i] - rho * x[i - 1] and y[i] - rho * y[i - 1] for i >= 1.
@@ -715,6 +726,15 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         var lagTargetIndex = new Tensor<int>(lagTargetColumns, new[] { lagTargetColumns.Length });
         var outputs = new List<Vector<T>>(input.Rows);
 
+        // After a Cochrane-Orcutt correction the inner model works on quasi-differences: each row goes in less rho
+        // times the row before it, and comes back plus rho times the target before it.
+        bool corrected = !MathHelper.AlmostEqual(_quasiDifferenceRho, NumOps.Zero)
+            && _lastTrainingDesignRow.Length == baseRows.Columns && _trainingTargetTail.Count > 0;
+        Vector<T> previousFeatures = corrected ? _lastTrainingDesignRow : Vector<T>.Empty();
+        Vector<T> previousTarget = corrected
+            ? new Vector<T>(_trainingTargetTail.GetRange(_trainingTargetTail.Count - 1, 1))
+            : Vector<T>.Empty();
+
         for (int row = 0; row < input.Rows; row++)
         {
             var features = baseRows.GetRow(row);
@@ -725,8 +745,18 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
                 features = Engine.TensorIndexCopy(features.AsTensor(), 0, lagTargetIndex, lagValues).ToVector();
             }
 
-            var predicted = _timeSeriesModel.Predict(RegressionEngineOps2.AsRowMatrix(features));
+            var modelFeatures = corrected
+                ? Engine.Subtract(features, Engine.Multiply(previousFeatures, _quasiDifferenceRho))
+                : features;
+            var predicted = _timeSeriesModel.Predict(RegressionEngineOps2.AsRowMatrix(modelFeatures));
             var next = predicted.Length > 0 ? predicted.GetSubVector(0, 1) : Engine.FillZero<T>(1);
+            if (corrected)
+            {
+                next = Engine.Add(next, Engine.Multiply(previousTarget, _quasiDifferenceRho));
+                previousFeatures = features;
+                previousTarget = next;
+            }
+
             outputs.Add(next);
 
             if (lagOrder > 0)
@@ -868,6 +898,14 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             }
             writer.Write(_trainingRowCount);
 
+            // The Cochrane-Orcutt state prediction needs to turn the inner model's output back into targets.
+            writer.Write(NumOps.ToDouble(_quasiDifferenceRho));
+            double[] lastRow = AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(_lastTrainingDesignRow);
+            writer.Write(lastRow.Length);
+            byte[] lastRowBytes = new byte[lastRow.Length * sizeof(double)];
+            Buffer.BlockCopy(lastRow, 0, lastRowBytes, 0, lastRowBytes.Length);
+            writer.Write(lastRowBytes);
+
             return ms.ToArray();
         }
     }
@@ -955,6 +993,34 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
                 throw new InvalidDataException(
                     $"Serialized training-row count cannot be negative, but was {_trainingRowCount}.");
             }
+
+            // Payloads written before the correction state was saved end here: they predict as they did, with the
+            // inner model's output taken as the target.
+            _quasiDifferenceRho = NumOps.Zero;
+            _lastTrainingDesignRow = Vector<T>.Empty();
+            if (ms.Position == ms.Length)
+            {
+                return;
+            }
+
+            if (ms.Length - ms.Position < sizeof(double) + sizeof(int))
+            {
+                throw new InvalidDataException("The serialized autocorrelation-correction state is truncated.");
+            }
+
+            double rho = reader.ReadDouble();
+            int lastRowLength = reader.ReadInt32();
+            if (double.IsNaN(rho) || Math.Abs(rho) > MaxQuasiDifferenceRho
+                || lastRowLength < 0 || (long)lastRowLength * sizeof(double) > ms.Length - ms.Position)
+            {
+                throw new InvalidDataException(
+                    $"The serialized autocorrelation-correction state is invalid (rho {rho}, {lastRowLength} design columns).");
+            }
+
+            var lastRow = new double[lastRowLength];
+            Buffer.BlockCopy(reader.ReadBytes(lastRowLength * sizeof(double)), 0, lastRow, 0, lastRowLength * sizeof(double));
+            _quasiDifferenceRho = NumOps.FromDouble(rho);
+            _lastTrainingDesignRow = AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(lastRow);
         }
     }
 

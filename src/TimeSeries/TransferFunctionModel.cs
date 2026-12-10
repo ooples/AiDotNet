@@ -100,10 +100,8 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
     [Buffer]
     private Vector<T> _y;
 
-    /// <summary>
-    /// The optimization algorithm used to estimate model parameters.
-    /// </summary>
-    private readonly IOptimizer<T, Matrix<T>, Vector<T>> _optimizer;
+    // The input series the model was trained on: the first column of the training matrix.
+    private Vector<T> _x;
 
     /// <summary>
     /// Initializes a new instance of the TransferFunctionModel class with optional configuration options.
@@ -127,162 +125,15 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
     public TransferFunctionModel(TransferFunctionOptions<T, Matrix<T>, Vector<T>>? options = null) : base(options ?? new())
     {
         _tfOptions = options ?? new TransferFunctionOptions<T, Matrix<T>, Vector<T>>();
-        _optimizer = _tfOptions.Optimizer ?? new LBFGSOptimizer<T, Matrix<T>, Vector<T>>(this);
         _y = Vector<T>.Empty();
-        _arParameters = Vector<T>.Empty();
-        _maParameters = Vector<T>.Empty();
-        _inputLags = Vector<T>.Empty();
-        _outputLags = Vector<T>.Empty();
+        // At their fitted sizes from the start: a copy of a trained model has its coefficients written into these.
+        _arParameters = new Vector<T>(Math.Max(0, _tfOptions.AROrder));
+        _maParameters = new Vector<T>(Math.Max(0, _tfOptions.MAOrder));
+        _inputLags = new Vector<T>(Math.Max(0, _tfOptions.InputLagOrder));
+        _outputLags = new Vector<T>(Math.Max(0, _tfOptions.OutputLagOrder));
+        _x = Vector<T>.Empty();
         _residuals = Vector<T>.Empty();
         _fitted = Vector<T>.Empty();
-    }
-
-    /// <summary>
-    /// Initializes the model parameters with small random values.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Before we can optimize the model parameters, we need to give them initial values.
-    /// 
-    /// This method:
-    /// 1. Creates vectors of the appropriate size for each type of parameter
-    /// 2. Fills them with small random values (between 0 and 0.1)
-    /// 
-    /// Using small random values helps the optimization process start from a neutral point
-    /// without making strong assumptions about the relationships in the data.
-    /// 
-    /// The parameters initialized are:
-    /// - AR parameters: How past values of the output affect current values
-    /// - MA parameters: How past prediction errors affect current values
-    /// - Input lag parameters: How past values of the input affect current output
-    /// - Output lag parameters: How additional past values of the output affect current values
-    /// </para>
-    /// </remarks>
-    private void InitializeParameters()
-    {
-        int p = _tfOptions.AROrder;
-        int q = _tfOptions.MAOrder;
-        int r = _tfOptions.InputLagOrder;
-        int s = _tfOptions.OutputLagOrder;
-
-        // Initialize with small random values in [0, 0.1), drawn in AR, MA, input-lag, output-lag order
-        Random rand = RandomHelper.CreateSecureRandom();
-        T scale = NumOps.FromDouble(0.1);
-        _arParameters = Engine.Multiply(Vector<T>.CreateRandom(rand, p), scale);
-        _maParameters = Engine.Multiply(Vector<T>.CreateRandom(rand, q), scale);
-        _inputLags = Engine.Multiply(Vector<T>.CreateRandom(rand, r), scale);
-        _outputLags = Engine.Multiply(Vector<T>.CreateRandom(rand, s), scale);
-    }
-
-    /// <summary>
-    /// Optimizes the model parameters using the specified optimization algorithm.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The output time series data.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method finds the best values for all model parameters to minimize prediction errors.
-    /// 
-    /// It works by:
-    /// 1. Packaging the input and output data for the optimizer
-    /// 2. Running the optimization algorithm (like L-BFGS) to find parameter values
-    ///    that minimize the difference between predictions and actual values
-    /// 3. Updating the model with these optimized parameter values
-    /// 
-    /// The optimization process is like turning knobs on a radio until you get the clearest signal.
-    /// The algorithm systematically tries different parameter values, measuring how well each set
-    /// performs, and gradually moves toward the best combination.
-    /// </para>
-    /// </remarks>
-    private void OptimizeParameters(Matrix<T> x, Vector<T> y)
-    {
-        // Split data chronologically for optimizer validation requirements
-        int n = x.Rows;
-        int trainEnd = (int)(n * 0.7);
-        int valEnd = (int)(n * 0.85);
-        if (trainEnd < 2) trainEnd = Math.Min(2, n);
-        if (valEnd <= trainEnd) valEnd = Math.Min(trainEnd + 1, n);
-
-        var inputData = new OptimizationInputData<T, Matrix<T>, Vector<T>>
-        {
-            XTrain = x.Slice(0, trainEnd),
-            YTrain = y.Slice(0, trainEnd),
-            XValidation = valEnd > trainEnd ? x.Slice(trainEnd, valEnd - trainEnd) : x.Slice(0, 1),
-            YValidation = valEnd > trainEnd ? y.Slice(trainEnd, valEnd - trainEnd) : y.Slice(0, 1),
-            XTest = n > valEnd ? x.Slice(valEnd, n - valEnd) : x.Slice(0, 1),
-            YTest = n > valEnd ? y.Slice(valEnd, n - valEnd) : y.Slice(0, 1)
-        };
-
-        try
-        {
-            OptimizationResult<T, Matrix<T>, Vector<T>> result = _optimizer.Optimize(inputData);
-            UpdateModelParameters((result.BestSolution as IParameterizable<T, Matrix<T>, Vector<T>>)?.GetParameters() ?? Vector<T>.Empty());
-        }
-        catch
-        {
-            // If optimizer fails, keep current parameters
-        }
-    }
-
-    /// <summary>
-    /// Updates the model parameters with the optimized values.
-    /// </summary>
-    /// <param name="optimizedParameters">The vector of optimized parameter values.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// After the optimization algorithm finds the best parameter values, this method
-    /// updates the model with those values.
-    /// 
-    /// It works by:
-    /// 1. Taking the flat vector of optimized parameters
-    /// 2. Distributing these values to the appropriate parameter vectors (AR, MA, input lags, output lags)
-    /// 
-    /// This is like taking the results of a calculation and updating your spreadsheet with the new values.
-    /// Each parameter now contains the value that best helps the model predict the output series
-    /// based on its own past values and the input series.
-    /// </para>
-    /// </remarks>
-    private void UpdateModelParameters(Vector<T> optimizedParameters)
-    {
-        int paramIndex = 0;
-
-        // Update AR, MA, input lag and output lag parameters in place, in that order
-        foreach (var parameters in new[] { _arParameters, _maParameters, _inputLags, _outputLags })
-        {
-            optimizedParameters.GetSubVector(paramIndex, parameters.Length).CopyTo(parameters.AsWritableSpan());
-            paramIndex += parameters.Length;
-        }
-    }
-
-    /// <summary>
-    /// Computes the residuals (errors) between the model's predictions and the actual values.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The output time series data.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Residuals are the differences between what the model predicts and what actually happened.
-    /// They tell us how well the model fits the data.
-    /// 
-    /// This method:
-    /// 1. Uses the trained model to make predictions for the training data
-    /// 2. Calculates the difference between each prediction and the actual value
-    /// 3. Stores these differences as residuals
-    /// 
-    /// Analyzing residuals is important because:
-    /// - If they're randomly distributed around zero, the model has captured the patterns well
-    /// - If they show patterns, the model might be missing something important
-    /// - They're used in the MA (Moving Average) part of the model for future predictions
-    /// </para>
-    /// </remarks>
-    private void ComputeResiduals(Matrix<T> x, Vector<T> y)
-    {
-        _fitted = Predict(x);
-        _residuals = (Vector<T>)Engine.Subtract(y, _fitted);
     }
 
     /// <summary>
@@ -311,92 +162,174 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        int n = input.Rows;
-        var trainY = _y;
-        int trainN = trainY?.Length ?? 0;
-        Vector<T> predictions = new Vector<T>(n);
-
-        for (int i = 0; i < n; i++)
+        if (!IsTrained || _y.Length == 0)
         {
-            if (i < trainN && trainY is not null)
-            {
-                predictions[i] = trainY[i];
-            }
-            else
-            {
-                predictions[i] = PredictSingle(input, predictions, i);
-            }
+            throw new InvalidOperationException("The model must be trained before making predictions.");
         }
 
-        return predictions;
+        if (input is null)
+        {
+            throw new ArgumentNullException(nameof(input));
+        }
+
+        // Each row asks about a time (its own time index when training was given one, otherwise its row number)
+        // and carries the input at that time in its first column. A time inside training gets the one-step
+        // prediction from the observations before it (this returned the training values themselves); a time past
+        // the end gets the forecast that many steps ahead.
+        int[] positions = TimePositions(input);
+        int furthest = positions.Length == 0 ? -1 : positions.Max();
+        double[] given = ArimaEstimation.FirstColumn(input);
+        double[] inputs = InputsThrough(Math.Max(furthest, _y.Length - 1), positions, given);
+        double[] explained = ExplainedBy(inputs);
+        double[] values = ArimaEstimation.PredictAt(CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(_y), explained), positions);
+        for (int i = 0; i < values.Length; i++) values[i] += explained[positions[i]];
+        return ArimaEstimation.ToVector<T>(values);
     }
 
     /// <summary>
-    /// Predicts a single value at the specified index.
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
+    /// start where the training series started.
     /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="predictions">The vector of predictions made so far.</param>
-    /// <param name="index">The index at which to make a prediction.</param>
-    /// <returns>The predicted value.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method calculates a single prediction by combining all the components of the model.
-    /// 
-    /// It works by adding up:
-    /// 
-    /// 1. AR terms: The effect of previous predictions
-    ///    - Example: If sales yesterday were high, they might be high today too
-    /// 
-    /// 2. MA terms: The effect of previous prediction errors
-    ///    - Example: If we consistently underestimated sales recently, we might adjust upward
-    /// 
-    /// 3. Input lag terms: The effect of the input variables at different time lags
-    ///    - Example: Advertising from 3 days ago might still be boosting today's sales
-    /// 
-    /// 4. Output lag terms: The effect of additional past output values
-    ///    - Example: Sales from two weeks ago might influence today due to customer return cycles
-    /// 
-    /// The result is a comprehensive prediction that accounts for all these factors.
-    /// </para>
-    /// </remarks>
-    private T PredictSingle(Matrix<T> x, Vector<T> predictions, int index)
+    /// <param name="history">The output series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The input series is not a time index, so its future values are not known here; use <see cref="Predict"/>
+    /// with one row per future time carrying the input at that time.
+    /// </exception>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        T prediction = NumOps.Zero;
-
-        // Add AR terms: φ_i · predictions[index - i - 1]
-        int arTerms = Math.Max(0, Math.Min(_arParameters.Length, index));
-        if (arTerms > 0)
+        if (!IsTrained)
         {
-            prediction = NumOps.Add(prediction, Engine.DotProduct(_arParameters.GetSubVector(0, arTerms),
-                TimeSeriesEngineOps<T>.NewestFirst(predictions.GetSubVector(0, index), arTerms)));
+            throw new InvalidOperationException("The model must be trained before forecasting.");
         }
 
-        // Add MA terms: θ_i · residuals[index - i - 1]
-        int maTerms = Math.Max(0, Math.Min(_maParameters.Length, index));
-        if (maTerms > 0 && _residuals != null)
+        if (history is null)
         {
-            prediction = NumOps.Add(prediction, Engine.DotProduct(_maParameters.GetSubVector(0, maTerms),
-                TimeSeriesEngineOps<T>.NewestFirst(_residuals.GetSubVector(0, index), maTerms)));
+            throw new ArgumentNullException(nameof(history), "History cannot be null.");
         }
 
-        // Add input lag terms: ω_i · x[index - i, 0]
-        int inputTerms = Math.Max(0, Math.Min(_inputLags.Length, index + 1));
-        if (inputTerms > 0)
+        if (steps <= 0)
         {
-            prediction = NumOps.Add(prediction, Engine.DotProduct(_inputLags.GetSubVector(0, inputTerms),
-                TimeSeriesEngineOps<T>.NewestFirst(x.GetColumn(0).GetSubVector(0, index + 1), inputTerms)));
+            throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
         }
 
-        // Add output lag terms: δ_i · y[index - i - 1]
-        int outputTerms = Math.Max(0, Math.Min(_outputLags.Length, index));
-        if (outputTerms > 0)
+        int horizon = ArimaEstimation.EnsureHorizon(steps);
+        int last = history.Length + horizon - 1;
+        if (!HasTimeAxis && _inputLags.Length > 0 && last >= _x.Length)
         {
-            prediction = NumOps.Add(prediction, Engine.DotProduct(_outputLags.GetSubVector(0, outputTerms),
-                TimeSeriesEngineOps<T>.NewestFirst(_y.GetSubVector(0, index), outputTerms)));
+            throw new InvalidOperationException(
+                "A transfer function forecast needs the input series at the future times, and a history of the " +
+                "output does not carry it. Call Predict with one row per future time holding the input at that time.");
         }
 
-        return prediction;
+        double[] explained = ExplainedBy(InputsThrough(last, Array.Empty<int>(), Array.Empty<double>()));
+        double[] forecast = ArimaEstimation.ForecastSeries(
+            CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(history), explained), horizon);
+        for (int h = 0; h < forecast.Length; h++) forecast[h] += explained[history.Length + h];
+        return ArimaEstimation.ToVector<T>(forecast);
+    }
+
+    // The differencing polynomial of a series that is not differenced.
+    private static readonly double[] NoDifferencing = { 1.0 };
+
+    // The input at every time from the start of training through `last`: the training inputs, then the inputs the
+    // rows to predict carry at their times. A time nobody gave an input for takes the time index itself when the
+    // input is one (it is then known exactly), and otherwise the last input known before it.
+    private double[] InputsThrough(int last, int[] positions, double[] given)
+    {
+        double[] training = ArimaEstimation.ToDoubles(_x);
+        var inputs = new double[Math.Max(last + 1, 0)];
+        var known = new bool[inputs.Length];
+        for (int t = 0; t < inputs.Length && t < training.Length; t++)
+        {
+            inputs[t] = training[t];
+            known[t] = true;
+        }
+
+        for (int i = 0; i < positions.Length && i < given.Length; i++)
+        {
+            if (positions[i] >= training.Length && positions[i] < inputs.Length)
+            {
+                inputs[positions[i]] = given[i];
+                known[positions[i]] = true;
+            }
+        }
+
+        for (int t = 0; t < inputs.Length; t++)
+        {
+            if (!known[t]) inputs[t] = HasTimeAxis ? TimeAxisValueAt(t) : t > 0 ? inputs[t - 1] : 0.0;
+        }
+
+        return inputs;
+    }
+
+    // The input passed through the transfer function, one column per input lag: column i at time t is
+    // x[t - i] + sum_k delta[k] * column_i[t - k - 1], the input before the first observation taken as the first
+    // input and the filter started at rest.
+    private static double[][] FilteredInputs(double[] inputs, int inputLags, double[] outputLags)
+    {
+        var columns = new double[inputLags][];
+        for (int i = 0; i < inputLags; i++)
+        {
+            var column = new double[inputs.Length];
+            for (int t = 0; t < inputs.Length; t++)
+            {
+                double value = inputs.Length == 0 ? 0.0 : inputs[Math.Max(t - i, 0)];
+                for (int k = 0; k < outputLags.Length && t - k - 1 >= 0; k++) value += outputLags[k] * column[t - k - 1];
+                column[t] = value;
+            }
+
+            columns[i] = column;
+        }
+
+        return columns;
+    }
+
+    // What the baseline and the transfer function explain at every time the inputs cover.
+    private double[] ExplainedBy(double[] inputs)
+    {
+        double[] weights = ArimaEstimation.ToDoubles(_inputLags);
+        double[][] filtered = FilteredInputs(inputs, weights.Length, ArimaEstimation.ToDoubles(_outputLags));
+        var explained = new double[inputs.Length];
+        for (int t = 0; t < explained.Length; t++)
+        {
+            double value = DeterministicBaselineAt(t);
+            for (int i = 0; i < weights.Length; i++) value += weights[i] * filtered[i][t];
+            explained[t] = value;
+        }
+
+        return explained;
+    }
+
+    // A series that starts where training started, less what is explained at each of its times: the noise the
+    // ARMA part describes.
+    private static double[] NoiseOf(double[] series, double[] explained)
+    {
+        var noise = new double[series.Length];
+        for (int t = 0; t < noise.Length; t++) noise[t] = series[t] - (t < explained.Length ? explained[t] : 0.0);
+        return noise;
+    }
+
+    // The fitted noise model in the form the shared ARMA recursion takes it.
+    private ArmaFit CurrentNoise() => new ArmaFit
+    {
+        ArLags = Enumerable.Range(1, _arParameters.Length).ToArray(),
+        Ar = ArimaEstimation.ToDoubles(_arParameters),
+        MaLags = Enumerable.Range(1, _maParameters.Length).ToArray(),
+        Ma = ArimaEstimation.ToDoubles(_maParameters),
+    };
+
+    // A fit that drops a lag it could not use returns fewer coefficients than the order; the rest are zero.
+    private static double[] PadTo(double[] values, int length)
+    {
+        if (values.Length == length)
+        {
+            return values;
+        }
+
+        var padded = new double[length];
+        Array.Copy(values, padded, Math.Min(values.Length, length));
+        return padded;
     }
 
     /// <summary>
@@ -540,17 +473,62 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
             throw new ArgumentException("Input matrix rows must match output vector length.");
         }
 
-        // Store the output time series
+        int p = Math.Max(0, _tfOptions.AROrder);
+        int q = Math.Max(0, _tfOptions.MAOrder);
+        int r = Math.Max(0, _tfOptions.InputLagOrder);
+        int outputOrder = Math.Max(0, _tfOptions.OutputLagOrder);
+
+        // Store the output series and the input series (the first column of x)
         _y = y.Clone();
+        _x = x.Columns > 0 ? x.GetColumn(0).Clone() : new Vector<T>(y.Length);
+        double[] series = ArimaEstimation.ToDoubles(y);
+        double[] inputs = ArimaEstimation.ToDoubles(_x);
+        int period = Options.SeasonalPeriod >= 2
+            ? Options.SeasonalPeriod
+            : Options.Trend == AiDotNet.Enums.AutoRegressiveTrend.Auto ? ArimaEstimation.DetectSeasonalPeriod(series) : 0;
 
-        // Initialize model parameters
-        InitializeParameters();
+        // Box and Jenkins' transfer function model: the output is a baseline, plus the input passed through
+        // omega(B) / delta(B) (the input lag weights over the output lag weights), plus ARMA noise. For given
+        // delta the model is linear in the baseline and omega, so those are solved by least squares and delta is
+        // searched over. (This started every coefficient at a random value and handed the model to a general
+        // optimizer whose failure was swallowed.)
+        double Unexplained(double[] delta)
+        {
+            // The filter has to be stable for the transfer function to mean anything.
+            double size = 0.0;
+            foreach (double value in delta) size += Math.Abs(value);
+            if (size >= 0.98 || double.IsNaN(size)) return double.PositiveInfinity;
 
-        // Optimize parameters to best fit the data
-        OptimizeParameters(x, y);
+            double[][] filtered = FilteredInputs(inputs, r, delta);
+            var (level, slope, seasonal, weights) = ArimaEstimation.ChooseBaseline(series, Options.Trend, period, Math.Max(1, p), filtered);
+            double total = 0.0;
+            for (int t = 0; t < series.Length; t++)
+            {
+                double residual = series[t] - ArimaEstimation.BaselineAt(level, slope, seasonal, t);
+                for (int i = 0; i < r; i++) residual -= weights[i] * filtered[i][t];
+                total += residual * residual;
+            }
 
-        // Compute residuals to assess model fit
-        ComputeResiduals(x, y);
+            return double.IsNaN(total) ? double.PositiveInfinity : total;
+        }
+
+        var fittedDelta = new double[outputOrder];
+        if (outputOrder > 0 && r > 0 && series.Length > 2 * (r + outputOrder) + 4)
+        {
+            var steps = new double[outputOrder];
+            for (int k = 0; k < outputOrder; k++) steps[k] = 0.2 / outputOrder;
+            fittedDelta = HoltWintersEstimation.Minimize(Unexplained, fittedDelta, steps);
+        }
+
+        double[] noise = FitBaselineAndRemove(series, Math.Max(1, p), FilteredInputs(inputs, r, fittedDelta));
+        _inputLags = ArimaEstimation.ToVector<T>(PadTo(BaselineRegressorCoefficients, r));
+        _outputLags = ArimaEstimation.ToVector<T>(fittedDelta);
+
+        var fit = ArimaEstimation.FitArma(noise, Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: false);
+        _arParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, p));
+        _maParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, q));
+        _residuals = ArimaEstimation.ToVector<T>(fit.Residuals);
+        _fitted = (Vector<T>)Engine.Subtract(y, _residuals);
 
         // Populate ModelParameters for GetParameters()
         ModelParameters = Vector<T>.Concatenate(_arParameters, _maParameters);
@@ -585,23 +563,13 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        // Check if the model has been trained
-        if (_arParameters.Length == 0 && _maParameters.Length == 0 &&
-            _inputLags.Length == 0 && _outputLags.Length == 0)
+        if (!IsTrained)
         {
             throw new InvalidOperationException("The model must be trained before making predictions.");
         }
 
-        // Create a matrix with a single row from the input vector
-        Matrix<T> inputMatrix = Matrix<T>.CreateFromVector(input);
-
-        // Create an empty vector to store the single prediction
-        Vector<T> predictions = new Vector<T>(1);
-
-        // Generate the prediction
-        predictions[0] = PredictSingle(inputMatrix, predictions, 0);
-
-        return predictions[0];
+        // One row: the time it asks about and the input at that time.
+        return Predict(Matrix<T>.CreateFromVector(input))[0];
     }
 
     /// <summary>

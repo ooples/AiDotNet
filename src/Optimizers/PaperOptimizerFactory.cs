@@ -54,6 +54,27 @@ internal static class PaperOptimizerFactory
     /// </summary>
     private static readonly ConcurrentDictionary<Type, PaperOptimizerAttribute[]> _byModelType = new();
 
+    /// <summary>The rate <see cref="UseLearningRateInCurrentFlow"/> set, or null for the paper's own.</summary>
+    private static readonly System.Threading.AsyncLocal<double?> _flowLearningRate = new();
+
+    /// <summary>
+    /// Replaces every paper recipe's peak learning rate with <paramref name="rate"/> for models built later in the current
+    /// async flow (the rest of a test), keeping the recipe's optimizer kind, schedule and other settings.
+    /// </summary>
+    /// <remarks>
+    /// For the generated invariant tests, which train tiny fixtures at batch 1 for a few steps. A paper's rate is tuned
+    /// for its full-size run (batches of 4 to 4096), so no batch-scaling rule makes it suitable there: unscaled,
+    /// UniTS's 6.4e-3 (stated for a 4096 batch) diverges, and InfographicVQA's 2e-5 barely moves in two steps;
+    /// scaled down, TimeMoE and TortoiseTTS stall. A rate the model's own options set explicitly still wins. Shipped
+    /// models never call this, so applications always get the paper's rate.
+    /// </remarks>
+    internal static void UseLearningRateInCurrentFlow(double rate)
+    {
+        if (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0)
+            throw new ArgumentOutOfRangeException(nameof(rate), rate, "The learning rate must be finite and positive.");
+        _flowLearningRate.Value = rate;
+    }
+
     /// <summary>
     /// Builds the optimizer this model's paper specifies, or <c>null</c> when it declares none.
     /// </summary>
@@ -68,15 +89,18 @@ internal static class PaperOptimizerFactory
     /// <param name="modelDimensionOverride">The native Transformer width needed by dimension-scaled schedules.</param>
     /// <param name="trainingStepsOverride">The model's actual step budget, instead of the generic optimizer loop default.</param>
     /// <param name="learningRateSchedulerOverride">An exact native schedule, independent of the generic optimizer loop budget.</param>
+    /// <param name="batchSizeOverride">The batch the model actually trains at, when its options configure one. Only then is
+    /// the paper's rate rescaled to it; 0 keeps the paper's rate.</param>
     /// <param name="phase">The training phase whose declaration applies (a paper can state one optimizer for
     /// pre-training and another for fine-tuning, as AlignTTS and AdaSpeech do).</param>
     internal static IGradientBasedOptimizer<T, TInput, TOutput>? CreateFor<T, TInput, TOutput>(
         IFullModel<T, TInput, TOutput> model, string component = "", int warmupStepsOverride = 0,
         TrainingPhase phase = TrainingPhase.PreTraining, double? learningRateOverride = null,
         double? weightDecayOverride = null, int modelDimensionOverride = 0, int trainingStepsOverride = 0,
-        ILearningRateScheduler? learningRateSchedulerOverride = null)
+        ILearningRateScheduler? learningRateSchedulerOverride = null, int batchSizeOverride = 0)
     {
         if (model is null) return null;
+        learningRateOverride ??= _flowLearningRate.Value;
         if (learningRateOverride is { } rate && (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0))
             throw new ArgumentOutOfRangeException(
                 nameof(learningRateOverride), rate, "A learning-rate override must be finite and positive.");
@@ -111,7 +135,7 @@ internal static class PaperOptimizerFactory
 
         var optimizer = Build<T, TInput, TOutput>(model, recipe, adaptations, unhonoured, cautions,
             modelDimensionOverride, trainingStepsOverride, scaleLearningRateToBatch: !learningRateOverride.HasValue,
-            learningRateSchedulerOverride: learningRateSchedulerOverride);
+            learningRateSchedulerOverride: learningRateSchedulerOverride, batchSizeOverride: batchSizeOverride);
 
         if (optimizer is null)
         {
@@ -144,13 +168,15 @@ internal static class PaperOptimizerFactory
     /// </remarks>
     internal static IGradientBasedOptimizer<T, TInput, TOutput> CreateFromRecipe<T, TInput, TOutput>(
         IFullModel<T, TInput, TOutput> model,
-        PaperOptimizerAttribute recipe)
+        PaperOptimizerAttribute recipe,
+        int batchSizeOverride = 0)
     {
         if (model is null) throw new ArgumentNullException(nameof(model));
         if (recipe is null) throw new ArgumentNullException(nameof(recipe));
 
         var built = Build<T, TInput, TOutput>(
-            model, recipe, new List<RecipeAdaptation>(), new List<string>(), new List<string>());
+            model, recipe, new List<RecipeAdaptation>(), new List<string>(), new List<string>(),
+            batchSizeOverride: batchSizeOverride);
 
         return built ?? throw new NotSupportedException(
             "The declared paper optimizer " + recipe.Optimizer
@@ -216,8 +242,12 @@ internal static class PaperOptimizerFactory
         List<RecipeAdaptation> adaptations,
         List<string> unhonoured,
         List<string> cautions, int modelDimensionOverride = 0, int trainingStepsOverride = 0,
-        bool scaleLearningRateToBatch = true, ILearningRateScheduler? learningRateSchedulerOverride = null)
+        bool scaleLearningRateToBatch = true, ILearningRateScheduler? learningRateSchedulerOverride = null,
+        int batchSizeOverride = 0)
     {
+        if (batchSizeOverride < 0)
+            throw new ArgumentOutOfRangeException(nameof(batchSizeOverride), batchSizeOverride,
+                "A batch-size override must be positive, or 0 for none.");
         _pendingAdaptations.Value = adaptations;
         _pendingUnhonoured.Value = unhonoured;
         _pendingCautions.Value = cautions;
@@ -338,7 +368,7 @@ internal static class PaperOptimizerFactory
                 });
 
             ReportUnsupportedElements(recipe);
-            ScaleToConfiguredRun(options, recipe, scaleLearningRateToBatch);
+            ScaleToConfiguredRun(options, recipe, scaleLearningRateToBatch, batchSizeOverride);
             double scheduleBaseRate = double.IsNaN(recipe.LearningRate) ? 0.001 : options.InitialLearningRate;
             ConfigureScheduleAndClipping(options, recipe, scheduleBaseRate, modelDimensionOverride, learningRateSchedulerOverride);
             return options;
@@ -792,23 +822,43 @@ internal static class PaperOptimizerFactory
     /// </para>
     /// <para>
     /// <b>Learning rate versus batch.</b> A rate is only meaningful for the batch it was tuned at.
-    /// Where the recipe declares <c>ReferenceBatchSize</c> and the options carry a batch, the rate
-    /// is scaled linearly by their ratio, following the linear scaling rule of Goyal et al. 2017.
-    /// MobileNetV3's 0.1 at batch 4096 becomes 7.8e-4 at batch 32 -- still the paper's recipe,
-    /// expressed for the batch actually being used.
+    /// Where the recipe declares <c>ReferenceBatchSize</c> and the caller states the batch the model
+    /// trains at, the rate is scaled linearly by their ratio, following the linear scaling rule of
+    /// Goyal et al. 2017: MobileNetV3's 0.1 at batch 4096 becomes 7.8e-4 at batch 32. Without a stated
+    /// batch the paper's rate stands. The optimizer options' own <c>BatchSize</c> is a generic default
+    /// (32) that a model's <c>Train(sample)</c> path never uses, and scaling to it cut every recipe's
+    /// rate by reference/32: TorToise trained at 3.1e-6 instead of 1e-4 and Time-MoE at 3.1e-5
+    /// instead of 1e-3, too slow for either to memorize a single sample in 100 steps.
     /// </para>
     /// <para>
     /// Both are no-ops when the run already matches the paper's scale, so a full-scale training run
     /// gets the paper's numbers unmodified.
     /// </para>
     /// </remarks>
-    private static void ScaleToConfiguredRun(object options, PaperOptimizerAttribute recipe, bool scaleLearningRateToBatch)
+    private static void ScaleToConfiguredRun(
+        object options, PaperOptimizerAttribute recipe, bool scaleLearningRateToBatch, int batchSizeOverride)
     {
-        // A rate supplied by the caller is already the configured rate. In particular, the optimizer's
-        // generic default BatchSize is not the batch used by a model's own Train(sample) path.
-        if (scaleLearningRateToBatch && recipe.ReferenceBatchSize > 0 && !double.IsNaN(recipe.LearningRate))
+        // A rate supplied by the caller is already the configured rate. And only a batch the caller states is a
+        // batch the model trains at: the optimizer's generic default BatchSize is not the batch of a model's own
+        // Train(sample) path, so without one the paper's rate is kept rather than scaled to a fiction.
+        if (scaleLearningRateToBatch && recipe.ReferenceBatchSize > 0 && !double.IsNaN(recipe.LearningRate)
+            && batchSizeOverride <= 0)
         {
-            int batch = GetInt(options, "BatchSize");
+            NoteCaution(
+                $"the paper's learning rate {recipe.LearningRate:G6} was tuned at batch {EffectiveReferenceBatch(recipe)}; "
+                + "no training batch was configured, so it is applied unscaled");
+        }
+
+        // The caller's batch is the batch the model trains at, whether or not the rate is scaled to it.
+        if (batchSizeOverride > 0)
+        {
+            SetInt(options, "BatchSize", batchSizeOverride);
+        }
+
+        if (scaleLearningRateToBatch && recipe.ReferenceBatchSize > 0 && !double.IsNaN(recipe.LearningRate)
+            && batchSizeOverride > 0)
+        {
+            int batch = batchSizeOverride;
             int reference = EffectiveReferenceBatch(recipe);
             if (batch > 0 && batch != reference)
             {
@@ -1414,6 +1464,15 @@ internal static class PaperOptimizerFactory
         PropertyInfo? property = options.GetType().GetProperty(
             propertyName, BindingFlags.Public | BindingFlags.Instance);
         if (property is null || !property.CanWrite || property.PropertyType != typeof(double)) return;
+
+        property.SetValue(options, value);
+    }
+
+    private static void SetInt(object options, string propertyName, int value)
+    {
+        PropertyInfo? property = options.GetType().GetProperty(
+            propertyName, BindingFlags.Public | BindingFlags.Instance);
+        if (property is null || !property.CanWrite || property.PropertyType != typeof(int)) return;
 
         property.SetValue(options, value);
     }

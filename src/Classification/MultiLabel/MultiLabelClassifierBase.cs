@@ -455,7 +455,7 @@ public abstract partial class MultiLabelClassifierBase<T> : IMultiLabelClassifie
     {
         ThrowIfDisposed();
         ModelPersistenceGuard.EnforceBeforeSerialize();
-        return AiDotNet.Models.ModelStateEnvelope.Append(DeclaredState, SerializeInternalUnchecked());
+        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
     }
 
     /// <summary>
@@ -488,9 +488,9 @@ public abstract partial class MultiLabelClassifierBase<T> : IMultiLabelClassifie
     {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
-        modelData = AiDotNet.Models.ModelStateEnvelope.Extract(DeclaredState, modelData);
         ThrowIfDisposed();
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         DeserializeInternalUnchecked(modelData);
     }
 

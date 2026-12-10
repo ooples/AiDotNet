@@ -71,14 +71,26 @@ jobs:
       - name: Inject license public key (aidn2 offline verification, test-only key set)
         # As in heavy-timeout-nightly.yml: embeds the TEST key set so the build verifies the offline CI token.
         shell: bash
+        # THROUGH env, NOT INLINE. Expanding the expression inside the double-quoted printf argument let the JSON's
+        # own quotes end the shell string, so the file became {keys:[{kty:OKP,...}]} and every license
+        # test that parsed the embedded manifest failed with "Unexpected character ... O".
+        env:
+          LICENSE_PUBLIC_KEY_JSON: ${{ vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON_TEST || vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON || secrets.AIDOTNET_LICENSE_PUBLIC_KEY_JSON }}
         run: |
           mkdir -p src/BuildKey
-          if [ -n "${{ vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON_TEST || vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON || secrets.AIDOTNET_LICENSE_PUBLIC_KEY_JSON }}" ]; then
-            printf '%s' "${{ vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON_TEST || vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON || secrets.AIDOTNET_LICENSE_PUBLIC_KEY_JSON }}" > src/BuildKey/LicensePublicKey.json
+          if [ -n "$LICENSE_PUBLIC_KEY_JSON" ]; then
+            printf '%s' "$LICENSE_PUBLIC_KEY_JSON" > src/BuildKey/LicensePublicKey.json
             echo "Injected LicensePublicKey.json ($(wc -c < src/BuildKey/LicensePublicKey.json) bytes)"
           else
             echo "No license public key configured - using the committed src/BuildKey/LicensePublicKey.json if present."
           fi
+          # Refuse a value that is not JSON rather than embed a manifest no build can parse.
+          for f in src/BuildKey/LicensePublicKey.json src/BuildKey/LicenseRevocation.json; do
+            if [ -f "$f" ] && ! python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=lambda c: sys.exit("not valid JSON: " + c))' "$f"; then
+              echo "::error::$f is not valid JSON"
+              exit 1
+            fi
+          done
 
       - name: Build (Release, net10.0)
         run: dotnet build tests/AiDotNet.Tests/AiDotNetTests.csproj -c Release --framework net10.0 --no-restore

@@ -140,6 +140,14 @@ public abstract partial class NeuralNetworkBase<T>
         {
             if (FusedSession.IsCommitted || _activeDistillationObjectiveIdentity is not null || layoutChanged)
             {
+                // Same objective, different auxiliary leaves (labels present or not, another label layout, another
+                // top-K width): the plan re-traces, but the optimizer continues, as it does on the eager path.
+                if (!objectiveChanged
+                    && optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> continuing)
+                {
+                    continuing.CarryLiveFusedStateToNextPlan();
+                }
+
                 FusedSession.Reset(stickyDisable: false);
             }
             _activeDistillationObjectiveIdentity = distillationLoss;

@@ -72,6 +72,21 @@ public class DecisionTreeOptions : ModelOptions
     public double MaxFeatures { get; set; } = 1.0;
 
     /// <summary>
+    /// Gets or sets the smallest weighted impurity decrease a split must achieve to be made.
+    /// </summary>
+    /// <value>The minimum impurity decrease, defaulting to 0.0 (every improving split is allowed).</value>
+    /// <remarks>
+    /// <para>
+    /// A node is split only when <c>N_t / N * (impurity - N_left / N_t * left_impurity - N_right / N_t *
+    /// right_impurity)</c> is at least this value, where <c>N</c> is the number of training rows and <c>N_t</c> the
+    /// number at the node: the definition scikit-learn uses for <c>min_impurity_decrease</c>.
+    /// </para>
+    /// <para><b>For Beginners:</b> This stops the tree from asking questions that barely help. Raising it gives a
+    /// smaller tree that ignores tiny improvements, which are often just noise.</para>
+    /// </remarks>
+    public double MinImpurityDecrease { get; set; } = 0.0;
+
+    /// <summary>
     /// Gets or sets the criterion used to evaluate the quality of a split.
     /// </summary>
     /// <value>

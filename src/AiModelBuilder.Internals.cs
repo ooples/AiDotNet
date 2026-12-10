@@ -677,45 +677,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private void ApplyGpuConfigurationCore()
     {
-        // Skip if no GPU configuration was provided (null = default = auto-detect with CPU fallback)
+        // No GPU configuration: the builder does not choose the device. The engine the process is on stays, which is
+        // the CPU engine unless the caller opted in to the GPU (ConfigureGpuAcceleration on this builder, or at the
+        // engine: EngineOptions.AutoDetectGpu, AiDotNetEngine.AutoDetectAndConfigureGpu() or an assigned engine).
+        // The builder used to auto-detect here on every build, so the same code trained on CUDA on one machine, on
+        // OpenCL or Vulkan on the next and on the CPU on a third, with results (and failures) that followed the
+        // hardware (#2761). It also made a tiny model pay a host-device copy per op and left the GPU engine
+        // installed for whatever ran next in the process.
         if (_gpuAccelerationConfig == null)
         {
-            // Honor the documented AIDOTNET_DISABLE_GPU opt-out on the auto-detect default path.
-            // AiDotNet.Tensors' GpuAutoDetectModuleInit already respects this env var, but the
-            // EXPLICIT AutoDetectAndConfigureGpu() call below did not — so a default BuildAsync()
-            // would re-enable the GPU even when the consumer opted out. That gap makes every
-            // BuildAsync run flip the process to the GPU engine; on a tiny model the per-op
-            // host<->device copy cost makes training orders of magnitude SLOWER than CPU, and it
-            // leaks the GPU engine to subsequent in-process work (the cause of the
-            // BuildAsyncResidualModeCollapse / ByteLMV256 integration tests timing out / collapsing
-            // on GPU-equipped dev boxes; CI has no GPU so it never reproduced there). Callers who
-            // want GPU explicitly still get it via ConfigureGpuAcceleration(...) (the branch below),
-            // which is unaffected by this opt-out.
+            // AIDOTNET_DISABLE_GPU still forces the CPU engine over one adopted earlier in the process.
             var disableGpu = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
             if (!string.IsNullOrEmpty(disableGpu))
             {
                 UseCpuEngine();
-                return;
             }
 
-            // An engine the caller assigned (AiDotNetEngine.Current = new CpuEngine()) is an explicit choice; the
-            // auto-detect below would reinstall the parked GPU engine over it, so a "CPU" run held the whole GPU.
-            if (AiDotNetEngine.IsCallerAssigned)
-            {
-                return;
-            }
-
-            // Industry standard default: Try to auto-detect GPU, use CPU fallback if not available
-            // This is silent and non-intrusive - if GPU exists, use it; if not, use CPU
-            try
-            {
-                AiDotNetEngine.AutoDetectAndConfigureGpu();
-            }
-            catch (Exception)
-            {
-                // Silently fall back to CPU if GPU detection fails
-                // This ensures the library works out of the box on any hardware
-            }
             return;
         }
 
@@ -1763,6 +1740,66 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return injectedCount;
     }
 
+    /// <summary>
+    /// Fake-quantizes the parameters layer by layer at the width each layer resolves to (a caller override by name, a
+    /// sensitivity allocation by index, or the category default), leaving skipped and full-precision layers as they
+    /// are. A model without layers is conditioned as one block at the configured width.
+    /// </summary>
+    private static Vector<T> ConditionPerLayer(
+        IFullModel<T, TInput, TOutput> model,
+        Vector<T> parameters,
+        Deployment.Optimization.Quantization.QuantizationConfiguration config,
+        Action<string, int> setLayerBitWidth,
+        Func<Vector<T>, string, Vector<T>> quantize)
+    {
+        if (model is not ILayeredModel<T> layered)
+        {
+            return quantize(parameters, "model_weights");
+        }
+
+        var values = parameters.ToArray();
+        foreach (var info in layered.GetAllLayerInfo())
+        {
+            if (info.ParameterCount <= 0) continue;
+            if (config.SkipLayers.Contains(info.Name)) continue;
+            if (config.CustomLayerParams.TryGetValue(info.Name, out var custom) && custom.Skip) continue;
+
+            int offset = Math.Max(0, info.ParameterOffset);
+            int count = (int)Math.Min(info.ParameterCount, values.Length - (long)offset);
+            if (count <= 0) continue;
+
+            int bits = config.GetBitWidthForLayer(info);
+            // Past 16 bits the quantizers leave the layer in full precision, so conditioning does too.
+            if (bits > 16) continue;
+
+            // Keyed by index: layers of one type share a name, and each needs its own scale state.
+            string key = $"layer_{info.Index}";
+            setLayerBitWidth(key, bits);
+            var conditioned = quantize(parameters.GetSubVector(offset, count), key);
+            Array.Copy(conditioned.ToArray(), 0, values, offset, count);
+        }
+
+        return new Vector<T>(values);
+    }
+
+    /// <summary>
+    /// Refuses a quantization configuration that cannot work for <paramref name="model"/>, so the caller sees the
+    /// error rather than a silently unquantized model: sensitivity profiling on a model without layers, or with
+    /// bounds that contradict each other or the target width.
+    /// </summary>
+    private static void ValidateQuantizationConfiguration(
+        IFullModel<T, TInput, TOutput> model,
+        Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput> quantizer)
+    {
+        var config = quantizer.Configuration;
+        if (config.Mode == QuantizationMode.None || config.Mode == QuantizationMode.Float32
+            || !config.EnableLayerSensitivityProfiling)
+        {
+            return;
+        }
+
+        new Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>(config).ValidateApplicable(model);
+    }
 
     /// <summary>
     /// Applies quantization to the model if configured.
@@ -1818,6 +1855,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
+        // Per-layer quantization sensitivity profiling: when enabled, measure swap-in layer sensitivity and store a
+        // budget-preserving non-uniform per-layer allocation in internalConfig.AllocatedLayerBitWidths (by layer index).
+        // The callers refuse a configuration the allocation cannot meet, or a model it cannot apply to, beforehand
+        // (ValidateQuantizationConfiguration), so a failure here is a measurement failure.
+        if (internalConfig.EnableLayerSensitivityProfiling)
+        {
+            var profiler = new Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>(internalConfig);
+            try
+            {
+                profiler.ProfileAndApply(model, calibrationData);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Warning: Layer sensitivity profiling failed ({ex.GetType().Name}): {ex.Message}. Proceeding with uniform bit widths.");
+            }
+        }
+
         // QAT SIMULATION (Post-Training): If QAT is enabled, apply fake quantization once
         // to condition parameters. NOTE: This is a simplified post-training simulation, not true QAT.
         // Real QAT integrates fake quantization into the training loop across multiple epochs,
@@ -1828,15 +1882,41 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             try
             {
-                var qatHook = new Deployment.Optimization.Quantization.Training.QATTrainingHook<T>(internalConfig);
-
-                // Simulate warmup completion by setting epoch to warmup value
-                qatHook.OnEpochStart(internalConfig.QATWarmupEpochs);
-
-                // Apply fake quantization to model parameters to condition them for quantization
-                // This simulates what would happen during QAT training iterations
                 var currentParams = InterfaceGuard.Parameterizable(model).GetParameters();
-                var qatConditionedParams = qatHook.ApplyFakeQuantization(currentParams, "model_weights");
+                Vector<T> qatConditionedParams;
+
+                if (internalConfig.EnableTwoStageScaleInvariantSte)
+                {
+                    var efficientQat = new Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>(internalConfig);
+                    efficientQat.OnEpochStart(internalConfig.QATWarmupEpochs);
+
+                    // Two forward passes, no training: Stage 1's first pass sets each block's codes and scale (the
+                    // multiplicative log-scale is 0, so it reproduces plain block quantization), and Stage 2's first
+                    // pass re-quantizes those codes and refits each block's scale by least squares. The trust-region
+                    // updates (UpdateLogScaleMultipliers, ApplyTrustRegionSteStep) belong to a training loop and do not
+                    // run here.
+                    qatConditionedParams = ConditionPerLayer(model, currentParams, internalConfig,
+                        efficientQat.SetLayerBitWidth,
+                        (slice, layer) =>
+                        {
+                            efficientQat.SetQatStage(1);
+                            var stage1 = efficientQat.ApplyBlockWiseQuantization(slice, layer);
+                            efficientQat.SetQatStage(2);
+                            return efficientQat.ApplyBlockWiseQuantization(stage1, layer);
+                        });
+                }
+                else
+                {
+                    var qatHook = new Deployment.Optimization.Quantization.Training.QATTrainingHook<T>(internalConfig);
+
+                    // Simulate warmup completion by setting epoch to warmup value
+                    qatHook.OnEpochStart(internalConfig.QATWarmupEpochs);
+
+                    // Apply fake quantization to model parameters to condition them for quantization
+                    // This simulates what would happen during QAT training iterations
+                    qatConditionedParams = ConditionPerLayer(model, currentParams, internalConfig,
+                        qatHook.SetLayerBitWidth, qatHook.ApplyFakeQuantization);
+                }
 
                 // Create a new model with QAT-conditioned parameters
                 model = InterfaceGuard.Parameterizable(model).WithParameters(qatConditionedParams);

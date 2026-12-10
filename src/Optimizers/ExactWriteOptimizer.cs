@@ -48,7 +48,7 @@ namespace AiDotNet.Optimizers;
 /// </remarks>
 [ComponentType(ComponentType.Optimizer)]
 [PipelineStage(PipelineStage.Training)]
-public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput, TOutput>
+public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput, TOutput>, Fused.IFusedOptimizerSpec
 {
     private const int OutputFactorMaxDim = 512;
     private const int OutputFactorRefreshEvery = 20;
@@ -66,6 +66,9 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     private Tensor<T>? _lrScale;
     private readonly List<Tensor<T>> _adamParameters = new();
     private bool _firstStepDone;
+    // Layer state read from a checkpoint, keyed by the weight's position in the step's parameter list until the first
+    // step after the restore binds it to the live weight.
+    private readonly Dictionary<int, LayerState> _restoredLayers = new();
 
     /// <summary>Creates the optimizer.</summary>
     /// <param name="model">The model to optimize, or null when bound later by <c>AiModelBuilder</c>.</param>
@@ -98,6 +101,19 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
 
     /// <inheritdoc />
     protected override bool RequiresLayerStatistics => true;
+
+    // Re-implemented so the AdamW configuration inherited from the base is never mapped to a fused kernel: no fused
+    // kernel performs the exact write, and a direct mapper would otherwise run plain AdamW on every parameter.
+    bool Fused.IFusedOptimizerSpec.TryGetFusedOptimizerConfig(out Fused.FusedOptimizerConfig config)
+    {
+        config = default;
+        return false;
+    }
+
+    // The configured clip covers every gradient, the exact-written weights' included, so it runs once ahead of
+    // StepCore over the whole step. AdamW's own clip over its partition then changes nothing: the partition's norm is
+    // at most the clipped total, and a value clip is idempotent.
+    private protected override bool ClipsGradientsInStepCore => false;
 
     /// <inheritdoc />
     /// <remarks>No streaming optimizer implements the exact write, so streaming always runs this one.</remarks>
@@ -135,6 +151,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         base.Reset();
         ReleaseStepGraphs();
         _layers.Clear();
+        _restoredLayers.Clear();
         _adamParameters.Clear();
         _firstStepDone = false;
         LastStepExactWriteCount = 0;
@@ -152,13 +169,20 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             return;
         }
 
+        // Index the whole parameter list (AdamW's moments and this optimizer's layer state are both keyed by position in
+        // it) and bind any layer state restored from a checkpoint to the live weights.
+        PrepareTapeState(context);
+        BindRestoredLayers(context.Parameters);
+
         var capture = context.LayerStatistics;
         var written = new List<(Tensor<T> W, LinearLayerStatistics<T> Stats)>();
         _adamParameters.Clear();
         foreach (var p in context.Parameters)
         {
-            if (p.Rank == 2 && !_firstStepDone)
-                continue; // statistics warm-up: no capture existed during this step's backward
+            // Statistics warm-up: no capture existed during this step's backward (the first step, or the first after a
+            // restore, whose capture Step opens only now), so a matrix is left unchanged rather than given an AdamW step.
+            if (p.Rank == 2 && (!_firstStepDone || capture is null || capture.StepIndex < 0))
+                continue;
             if (p.Rank == 2 && capture is not null && capture.Statistics.TryGetValue(p, out var stats)
                 && stats.Step == capture.StepIndex && stats.CaptureCount == 1
                 && stats.InputRows is not null && stats.PreActivationRows is not null && stats.PreActivationGradientRows is not null
@@ -174,12 +198,22 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         _firstStepDone = true;
 
         if (_adamParameters.Count > 0)
-            base.StepCore(new TapeStepContext<T>(_adamParameters, context.Gradients, context.Loss));
+        {
+            // The full parameter list with only the AdamW partition's gradients: AdamW skips a parameter without a
+            // gradient, and its moment slots stay keyed by position in the same list on every step and after a restore.
+            var adamGradients = new Dictionary<Tensor<T>, Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+            foreach (var p in _adamParameters)
+                if (context.Gradients.TryGetValue(p, out var g)) adamGradients[p] = g;
+            base.StepCore(new TapeStepContext<T>(context.Parameters, adamGradients, context.Loss));
+        }
 
         SetStepScalar(_lrScale ??= new Tensor<T>(Array.Empty<int>()), GetCurrentLearningRate() / _ewOptions.InitialLearningRate);
         var done = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
         var byWeight = new Dictionary<Tensor<T>, LinearLayerStatistics<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
         foreach (var (w, s) in written) byWeight[w] = s;
+        // Every written layer has its state before the first write, so a feeder written first hands its change to a
+        // consumer that is new on this step instead of dropping it.
+        foreach (var (w, _) in written) LayerFor(w);
         _deviceWork.Clear();
         _planKey.Clear();
         _bound.Clear();
@@ -219,11 +253,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         double sw = s.RowScale;
         var grad = context.Gradients[w];
 
-        if (!_layers.TryGetValue(w, out var st))
-        {
-            st = new LayerState(State(new[] { inF, inF }), typeof(T) == typeof(float) ? State(new[] { inF, inF }) : null);
-            _layers[w] = st;
-        }
+        var st = LayerFor(w);
         st.Seen++;
 
         // Transport through the feeder's change (statistics of both layers come from the same sampled rows).
@@ -261,7 +291,9 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             else
                 newtonSchulz = true;
         }
-        var gram = outF <= OutputFactorMaxDim ? s.OutputGradientGram : null;
+        // Only on the refresh schedule: a capture opened before restored state was bound to its weight requests a Gram
+        // for a layer it has no count for, and that extra Gram must not change the factor.
+        var gram = outF <= OutputFactorMaxDim && st.Seen % OutputFactorRefreshEvery == 1 ? s.OutputGradientGram : null;
         SetStepScalar(st.PriorPerStep ??= new Tensor<T>(Array.Empty<int>()), _ewOptions.PriorSteps / st.Seen);
 
         // Every written layer this one feeds takes the applied change for its next transport.
@@ -388,6 +420,159 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
                 if (t is not null) state.Add(t);
         }
         return state;
+    }
+
+    private const int LayerStateFormat = 1;
+
+    private protected override bool SubclassExtensionDataFollows => true;
+
+    // The exact-write state follows AdamW's extension payload: the warm-up flag and, for every written weight, its
+    // position in the step's parameter list, counters and accumulated factors.
+    private protected override void SerializeExtensionData(BinaryWriter writer)
+    {
+        base.SerializeExtensionData(writer);
+        writer.Write(LayerStateFormat);
+        writer.Write(_firstStepDone);
+        var entries = new List<(int Index, LayerState State)>();
+        foreach (var kv in _layers)
+            if (TryGetTapeParameterIndex(kv.Key, out int index)) entries.Add((index, kv.Value));
+        // State restored but not yet bound to a weight is carried as it was read.
+        foreach (var kv in _restoredLayers)
+            if (!entries.Any(e => e.Index == kv.Key)) entries.Add((kv.Key, kv.Value));
+        writer.Write(entries.Count);
+        foreach (var (index, st) in entries.OrderBy(e => e.Index))
+        {
+            writer.Write(index);
+            writer.Write(st.Seen);
+            writer.Write(st.HNewtonSchulzRun);
+            writer.Write(st.DCount);
+            // A transported change no longer pending is not carried (its buffer is reused by the next one).
+            foreach (var t in new[] { st.A, st.Compensation, st.HInv, st.HBar0, st.S, st.SInv, st.K, st.DSum, st.PendingLive ? st.Pending : null })
+                WriteStateTensor(writer, t);
+        }
+    }
+
+    // Parsed and validated in full before anything live changes; the returned commit only installs it.
+    private protected override Action StageExtensionData(BinaryReader reader, out bool hasFallibleCommit)
+    {
+        var applyBase = base.StageExtensionData(reader, out hasFallibleCommit);
+        int format = reader.ReadInt32();
+        if (format != LayerStateFormat)
+            throw new InvalidDataException($"Unsupported exact-write optimizer state format {format}.");
+        bool firstStepDone = reader.ReadBoolean();
+        int count = reader.ReadInt32();
+        if (count < 0) throw new InvalidDataException("Negative exact-write layer count.");
+        var restored = new Dictionary<int, LayerState>(count);
+        for (int i = 0; i < count; i++)
+        {
+            int index = reader.ReadInt32();
+            int seen = reader.ReadInt32();
+            int nsRun = reader.ReadInt32();
+            double dCount = reader.ReadDouble();
+            var a = ReadStateTensor(reader) ?? throw new InvalidDataException("Exact-write layer state without its input factor.");
+            var st = new LayerState(a, ReadStateTensor(reader))
+            {
+                Seen = seen,
+                HNewtonSchulzRun = nsRun,
+                DCount = dCount,
+                HInv = ReadStateTensor(reader),
+                HBar0 = ReadStateTensor(reader),
+                S = ReadStateTensor(reader),
+                SInv = ReadStateTensor(reader),
+                K = ReadStateTensor(reader),
+                DSum = ReadStateTensor(reader),
+                Pending = ReadStateTensor(reader),
+            };
+            st.PendingLive = st.Pending is not null;
+            if (index < 0 || restored.ContainsKey(index))
+                throw new InvalidDataException($"Invalid exact-write layer index {index}.");
+            restored[index] = st;
+        }
+
+        if (reader.BaseStream.Position < reader.BaseStream.Length)
+            throw new InvalidDataException("Unexpected trailing exact-write optimizer checkpoint data.");
+        return () =>
+        {
+            applyBase();
+            // Recorded step graphs name the replaced state's buffers.
+            ReleaseStepGraphs();
+            _layers.Clear();
+            _restoredLayers.Clear();
+            foreach (var kv in restored) _restoredLayers[kv.Key] = kv.Value;
+            _firstStepDone = firstStepDone;
+        };
+    }
+
+    /// <inheritdoc />
+    protected override void ValidateRestoredOptions(OptimizationAlgorithmOptions<T, TInput, TOutput> options)
+    {
+        base.ValidateRestoredOptions(options);
+        if (options is not ExactWriteOptimizerOptions<T, TInput, TOutput> ew)
+            throw new InvalidDataException("The checkpoint does not hold ExactWriteOptimizerOptions.");
+        ew.Validate();
+    }
+
+    // Moves restored layer state onto the weights at the positions it was saved from.
+    private void BindRestoredLayers(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (_restoredLayers.Count == 0) return;
+        foreach (var p in parameters)
+        {
+            if (!TryGetTapeParameterIndex(p, out int index) || !_restoredLayers.TryGetValue(index, out var st)) continue;
+            if (p.Rank != 2 || st.A.Shape[0] != p.Shape[0])
+                throw new InvalidOperationException(
+                    $"Restored exact-write state for parameter {index} is for a {st.A.Shape[0]}-input layer, but that parameter has shape [{string.Join(", ", p._shape)}].");
+            _layers[p] = st;
+            _restoredLayers.Remove(index);
+        }
+    }
+
+    private static void WriteStateTensor(BinaryWriter writer, Tensor<T>? tensor)
+    {
+        writer.Write(tensor is not null);
+        if (tensor is null) return;
+        writer.Write(tensor.Rank);
+        foreach (int d in tensor._shape) writer.Write(d);
+        // Raw elements at T's width (the constructor admits only float and double).
+        byte[] bytes = typeof(T) == typeof(float)
+            ? System.Runtime.InteropServices.MemoryMarshal.AsBytes(((Tensor<float>)(object)tensor).ToArray().AsSpan()).ToArray()
+            : System.Runtime.InteropServices.MemoryMarshal.AsBytes(((Tensor<double>)(object)tensor).ToArray().AsSpan()).ToArray();
+        writer.Write(bytes);
+    }
+
+    private Tensor<T>? ReadStateTensor(BinaryReader reader)
+    {
+        if (!reader.ReadBoolean()) return null;
+        int rank = reader.ReadInt32();
+        if (rank < 0 || rank > 8) throw new InvalidDataException($"Invalid exact-write state rank {rank}.");
+        var shape = new int[rank];
+        long length = 1;
+        for (int i = 0; i < rank; i++)
+        {
+            shape[i] = reader.ReadInt32();
+            if (shape[i] < 0) throw new InvalidDataException("Negative exact-write state dimension.");
+            length = checked(length * shape[i]);
+        }
+        int byteCount = checked((int)length * (typeof(T) == typeof(float) ? sizeof(float) : sizeof(double)));
+        byte[] bytes = reader.ReadBytes(byteCount);
+        if (bytes.Length != byteCount) throw new EndOfStreamException("Truncated exact-write optimizer state.");
+        var host = new Tensor<T>(shape);
+        if (typeof(T) == typeof(float))
+            bytes.AsSpan().CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(((Tensor<float>)(object)host).AsWritableSpan()));
+        else
+            bytes.AsSpan().CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(((Tensor<double>)(object)host).AsWritableSpan()));
+        return Persist(null, host);
+    }
+
+    private LayerState LayerFor(Tensor<T> w)
+    {
+        if (!_layers.TryGetValue(w, out var st))
+        {
+            int inF = w.Shape[0];
+            st = new LayerState(State(new[] { inF, inF }), typeof(T) == typeof(float) ? State(new[] { inF, inF }) : null);
+            _layers[w] = st;
+        }
+        return st;
     }
 
     // Optimizer state lives in tensors the optimizer owns (on the device for a float model on a GPU engine); step results

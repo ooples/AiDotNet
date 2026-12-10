@@ -154,6 +154,13 @@ public partial class SupportVectorClassifier<T> : SVMBase<T>
 
         // Store training data
         _xTrain = x.Clone();
+        FitGamma(x);
+
+        if (NumClasses > 2)
+        {
+            TrainMultiClass(y);
+            return;
+        }
 
         // Convert labels to +1/-1 for binary classification
         _yTrain = SignedTargets(y);
@@ -165,6 +172,60 @@ public partial class SupportVectorClassifier<T> : SVMBase<T>
     /// <summary>
     /// Simplified SMO algorithm for training.
     /// </summary>
+    // More than two classes: one machine per pair of classes (or per class against the rest, when the options
+    // ask for it), each the same dual problem a two-class fit solves. The multipliers of every machine are the
+    // model's fitted parameters; the training labels are kept as given so the machines can be told apart.
+    private void TrainMultiClass(Vector<T> y)
+    {
+        if (_xTrain is null)
+        {
+            throw new InvalidOperationException("Training data has not been initialized.");
+        }
+
+        int n = _xTrain.Rows;
+        _fitOneVsRest = Options.OneVsRest;
+        _yTrain = y.Clone();
+        var rows = new T[n][];
+        for (int i = 0; i < n; i++) rows[i] = GetRowArray(_xTrain, i);
+        _xTrainRows = rows;
+        _yTrainArr = _yTrain.ToArray();
+
+        T minusOne = NumOps.Negate(NumOps.One);
+        T cost = NumOps.FromDouble(Options.C);
+        var (alphas, intercepts) = FitMachines(y, (machineRows, targets) =>
+        {
+            int size = machineRows.Length;
+            var solver = new AiDotNet.Solvers.QuadraticProgramming.SequentialMinimalOptimizationSolver<T>(
+                new SequentialMinimalOptimizationOptions
+                {
+                    MaxIterations = Options.MaxIterations <= 0
+                        ? 1_000_000
+                        : (int)Math.Min((long)Options.MaxIterations * size, int.MaxValue),
+                    Tolerance = Options.Tolerance,
+                });
+            var (solved, bias, _) = solver.Solve(
+                (a, b) => ComputeKernelFromArrays(rows[machineRows[a]], rows[machineRows[b]]),
+                targets, FilledVector(size, minusOne), FilledVector(size, cost));
+            return (solved, bias);
+        });
+
+        _alphas = alphas;
+        _alphasArr = alphas.ToArray();
+        _intercept = intercepts;
+        SetMachineSupportVectors(_xTrain, _yTrain, alphas, 1e-7);
+    }
+
+    // One score per class for a fit on more than two classes, row-major [rows, classes].
+    private double[] MultiClassScores(Matrix<T> input)
+    {
+        if (_xTrain is null || _yTrain is null || _alphas is null || _intercept is null)
+        {
+            throw new InvalidOperationException("Model must be trained before prediction.");
+        }
+
+        return ClassScores(KernelMachineDecisions(input, _xTrain, _yTrain, _alphas, _intercept), input.Rows);
+    }
+
     private void TrainSMO()
     {
         if (_xTrain is null || _yTrain is null)
@@ -416,6 +477,14 @@ public partial class SupportVectorClassifier<T> : SVMBase<T>
             throw new InvalidOperationException("Model must be trained before prediction.");
         }
 
+        if (NumClasses > 2)
+        {
+            // One column per class, as scikit-learn's default decision function shape gives.
+            return input.Rows == 0
+                ? new Matrix<T>(0, NumClasses)
+                : ToMatrix(MultiClassScores(input), input.Rows, NumClasses);
+        }
+
         if (input.Rows == 0)
         {
             return new Matrix<T>(0, 1);
@@ -428,6 +497,13 @@ public partial class SupportVectorClassifier<T> : SVMBase<T>
     /// <inheritdoc/>
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
+        if (NumClasses > 2)
+        {
+            return input.Rows == 0
+                ? new Matrix<T>(0, NumClasses)
+                : ToMatrix(SoftmaxRows(MultiClassScores(input), input.Rows, NumClasses), input.Rows, NumClasses);
+        }
+
         var decisions = DecisionFunction(input);
         if (input.Rows == 0 || NumClasses == 0)
         {
@@ -447,15 +523,8 @@ public partial class SupportVectorClassifier<T> : SVMBase<T>
             return engine.TensorConcatenate(new[] { rest, prob }, 1).ToMatrix();
         }
 
-        // For multi-class, this is a simplified approach: the last class gets p, the others share 1 - p
-        if (NumClasses == 1)
-        {
-            return prob.ToMatrix();
-        }
-
-        var remaining = engine.TensorDivideScalar(rest, NumOps.FromDouble(NumClasses - 1));
-        var shared = engine.TensorTile(remaining, new[] { 1, NumClasses - 1 });
-        return engine.TensorConcatenate(new[] { shared, prob }, 1).ToMatrix();
+        // A single class: its probability is the whole of it.
+        return prob.ToMatrix();
     }
 
     private void SerializeMatrix(Dictionary<string, object> data, string name, Matrix<T>? matrix)

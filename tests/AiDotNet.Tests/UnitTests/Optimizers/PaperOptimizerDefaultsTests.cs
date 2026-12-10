@@ -239,14 +239,37 @@ public class PaperOptimizerDefaultsTests
         var model = new Mock<IFullModel<double, object, object>>().Object;
 
         var optimizer = Assert.IsType<AdamOptimizer<double, object, object>>(
-            PaperOptimizerFactory.CreateFromRecipe(model, recipe));
+            PaperOptimizerFactory.CreateFromRecipe(model, recipe, batchSizeOverride: 32));
         var options = Assert.IsType<AdamOptimizerOptions<double, object, object>>(optimizer.GetOptions());
         var scheduler = Assert.IsType<CosineAnnealingLRScheduler>(options.LearningRateScheduler);
-        double expected = recipe.LearningRate * options.BatchSize / recipe.ReferenceBatchSize;
+        double expected = recipe.LearningRate * 32 / recipe.ReferenceBatchSize;
 
+        Assert.Equal(32, options.BatchSize);
         Assert.Equal(expected, options.InitialLearningRate, precision: 12);
         Assert.Equal(expected, scheduler.CurrentLearningRate, precision: 12);
         Assert.Equal(expected, optimizer.GetCurrentLearningRate(), precision: 12);
+    }
+
+    // The optimizer options' default BatchSize (32) is not a batch any model trains at; scaling to it cut TorToise's
+    // 1e-4 to 3.1e-6 and Time-MoE's 1e-3 to 3.1e-5, and neither could then memorize a sample.
+    // Mutation: scale to options.BatchSize again when no batch is stated.
+    [Fact]
+    public void NoStatedBatch_KeepsThePapersRate()
+    {
+        var recipe = new PaperOptimizerAttribute(OptimizerKind.Adam)
+        {
+            Source = "Synthetic fixture",
+            LearningRate = 0.0064,
+            ReferenceBatchSize = 4096,
+        };
+        var model = new Mock<IFullModel<double, object, object>>().Object;
+
+        var optimizer = Assert.IsType<AdamOptimizer<double, object, object>>(
+            PaperOptimizerFactory.CreateFromRecipe(model, recipe));
+        var options = Assert.IsType<AdamOptimizerOptions<double, object, object>>(optimizer.GetOptions());
+
+        Assert.Equal(recipe.LearningRate, options.InitialLearningRate, precision: 12);
+        Assert.Equal(recipe.LearningRate, optimizer.GetCurrentLearningRate(), precision: 12);
     }
 
     [Fact]

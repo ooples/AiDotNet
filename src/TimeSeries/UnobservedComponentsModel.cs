@@ -1437,6 +1437,63 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     }
 
     /// <summary>
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>.
+    /// </summary>
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <returns>The forecast values.</returns>
+    /// <remarks>
+    /// The training series is continued from the components fitted to it. Any other history is filtered and
+    /// smoothed with the fitted transition and noise variances, on a copy of the model, and continued from the
+    /// components that gives. (The inherited forecast handed <see cref="PredictSingle"/> lag features, which this
+    /// model reads as a time index: on a series rising from 50 to 59 it forecast 25 falling to 5.)
+    /// </remarks>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        if (!IsTrained || _y.Length == 0)
+        {
+            throw new InvalidOperationException("The model must be trained before forecasting.");
+        }
+
+        if (history is null)
+        {
+            throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        }
+
+        if (steps <= 0)
+        {
+            throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        }
+
+        if (ArimaEstimation.ToDoubles(history).SequenceEqual(ArimaEstimation.ToDoubles(_y)))
+        {
+            return Forecast(steps);
+        }
+
+        if (history.Length < 2 || history.Length <= _ucOptions.SeasonalPeriod)
+        {
+            throw new ArgumentException(
+                $"A history of {history.Length} value(s) is too short to decompose: it needs at least 2 and more than the seasonal period ({_ucOptions.SeasonalPeriod}).",
+                nameof(history));
+        }
+
+        var copy = (UnobservedComponentsModel<T, TInput, TOutput>)DeepCopy();
+        copy.Decompose(history);
+        return copy.Forecast(steps);
+    }
+
+    // The components of another series under the fitted transition and noise variances.
+    private void Decompose(Vector<T> series)
+    {
+        _y = series.Clone();
+        InitializeComponents(_y);
+        _state = new Vector<T>(_stateTransition.Rows);
+        _stateCovariance = Matrix<T>.CreateIdentity(_stateTransition.Rows);
+        KalmanFilter(_y);
+        KalmanSmoother(_y);
+    }
+
+    /// <summary>
     /// Forecasts multiple steps into the future using the decomposed components.
     /// </summary>
     /// <param name="horizon">The number of time steps to forecast.</param>
@@ -1468,7 +1525,11 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// identified in your historical data.
     /// </para>
     /// </remarks>
+    // This published overload has an optional parameter and as many parameters as Forecast(history, steps); the
+    // two cannot be confused, since their first arguments are an int and a vector.
+#pragma warning disable RS0027
     public Vector<T> Forecast(int horizon, int startIndex = -1)
+#pragma warning restore RS0027
     {
         if (_trend.Length == 0 || _seasonal.Length == 0 || _cycle.Length == 0 || _irregular.Length == 0)
         {

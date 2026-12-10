@@ -200,46 +200,4 @@ public class TransferFunctionOptions<T, TInput, TOutput> : TimeSeriesRegressionO
     /// </para>
     /// </remarks>
     public int OutputLagOrder { get; set; } = 1;
-
-    /// <summary>
-    /// Gets or sets the optimizer used for parameter estimation.
-    /// </summary>
-    /// <value>An instance of a class implementing IOptimizer&lt;T&gt;, or null to use the default optimizer.</value>
-    /// <remarks>
-    /// <para>
-    /// This property specifies the optimization algorithm used to estimate the parameters of the Transfer Function 
-    /// model. Different optimizers have different strengths and weaknesses in terms of convergence speed, ability 
-    /// to escape local optima, and sensitivity to initial conditions. The default value of null indicates that a 
-    /// default optimizer appropriate for the specific model implementation should be used. Common optimization 
-    /// algorithms for Transfer Function models include maximum likelihood estimation, least squares, and variants 
-    /// of gradient descent. The optimal choice depends on the specific characteristics of the data and the desired 
-    /// trade-off between estimation accuracy and computational efficiency.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting determines the algorithm used to find the best model parameters.
-    /// 
-    /// The optimizer:
-    /// - Controls how the model finds the optimal parameter values
-    /// - Different optimizers have different strengths and weaknesses
-    /// - Can significantly affect both the quality of results and computation time
-    /// 
-    /// The default value of null means:
-    /// - The system will choose an appropriate default optimizer
-    /// - This is suitable for most applications
-    /// 
-    /// Common optimizer types include:
-    /// - Gradient-based: Fast but may get stuck in local optima
-    /// - Evolutionary: Better at finding global optima but slower
-    /// - Bayesian: Efficient for expensive objective functions
-    /// 
-    /// When to adjust this value:
-    /// - Specify a different optimizer when the default doesn't converge well
-    /// - Choose based on whether you prioritize speed or solution quality
-    /// - This is an advanced setting that most users can leave as default
-    /// 
-    /// For example, if the default optimizer struggles with your complex model,
-    /// you might specify a more robust optimizer that's less likely to get
-    /// stuck in local optima.
-    /// </para>
-    /// </remarks>
-    public IOptimizer<T, TInput, TOutput>? Optimizer { get; set; }
 }

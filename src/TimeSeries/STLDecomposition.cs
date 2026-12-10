@@ -678,41 +678,112 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (_trend == null || _seasonal == null)
+        if (_trend == null || _seasonal == null || _trend.Length == 0)
             throw new InvalidOperationException("Model has not been trained.");
 
-        int forecastHorizon = input.Rows;
-        int n = _trend.Length;
-        int seasonLength = _stlOptions.SeasonalPeriod;
-        if (forecastHorizon <= 0)
+        if (input is null)
         {
-            return new Vector<T>(Math.Max(forecastHorizon, 0));
+            throw new ArgumentNullException(nameof(input));
         }
 
-        if (seasonLength == 0)
+        if (input.Rows == 0)
         {
-            throw new DivideByZeroException(); // the season index i % seasonLength is undefined
+            return new Vector<T>(0);
         }
 
-        // Use last full season for seasonal component (zero-filled when the series is shorter)
-        int seasonStart = Math.Max(0, _seasonal.Length - seasonLength);
-        int seasonCount = Math.Max(0, Math.Min(seasonLength, _seasonal.Length - seasonStart));
-        Vector<T> lastSeason = Vector<T>.Concatenate(
-            _seasonal.GetSubVector(seasonStart, seasonCount), new Vector<T>(seasonLength - seasonCount));
-
-        // In-sample: the decomposed trend; out-of-sample: linear extrapolation from the last two trend values
-        int inSample = Math.Min(forecastHorizon, n);
-        Vector<T> trend = _trend.GetSubVector(0, inSample);
-        if (forecastHorizon > inSample)
+        // Each row asks about a time: its own time index when training was given one, otherwise its row number
+        // (rows were counted from the start of training whatever time they carried). A time inside training
+        // gets the decomposition's trend plus seasonal; a time past the end gets the forecast of the seasonally
+        // adjusted series plus the last season, continued in phase.
+        int[] positions = TimePositions(input);
+        double[] trend = ArimaEstimation.ToDoubles(_trend);
+        double[] seasonal = ArimaEstimation.ToDoubles(_seasonal);
+        int n = trend.Length;
+        int beyond = Math.Max(positions.Max() - n + 1, 0);
+        double[] ahead = beyond > 0
+            ? AdjustedForecast(ArimaEstimation.ToDoubles(_adjusted), seasonal, ArimaEstimation.EnsureHorizon(beyond))
+            : Array.Empty<double>();
+        var values = new double[positions.Length];
+        for (int i = 0; i < values.Length; i++)
         {
-            T lastTrend = _trend[n - 1];
-            T slope = n > 1 ? NumOps.Subtract(_trend[n - 1], _trend[n - 2]) : NumOps.Zero;
-            var steps = Engine.TensorArange<T>(1, forecastHorizon - n + 1, 1).ToVector();
-            trend = Vector<T>.Concatenate(trend,
-                Engine.Add(Engine.Fill(forecastHorizon - n, lastTrend), Engine.Multiply(steps, slope)));
+            int position = positions[i];
+            values[i] = position < n ? trend[position] + seasonal[position] : ahead[position - n];
         }
 
-        return Engine.Add(trend, TimeSeriesEngineOps<T>.RepeatPeriodic(lastSeason, forecastHorizon));
+        return ArimaEstimation.ToVector<T>(values);
+    }
+
+    /// <summary>
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
+    /// start where the training series started.
+    /// </summary>
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <returns>
+    /// The forecast of the history less the fitted seasonal component, plus the last fitted season continued in
+    /// phase.
+    /// </returns>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        if (!IsTrained || _trend == null || _seasonal == null || _trend.Length == 0)
+        {
+            throw new InvalidOperationException("The model must be trained before forecasting.");
+        }
+
+        if (history is null)
+        {
+            throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        }
+
+        if (steps <= 0)
+        {
+            throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        }
+
+        double[] seasonal = ArimaEstimation.ToDoubles(_seasonal);
+        double[] adjusted = ArimaEstimation.ToDoubles(history);
+        for (int t = 0; t < adjusted.Length; t++) adjusted[t] -= SeasonalAt(seasonal, t);
+        return ArimaEstimation.ToVector<T>(AdjustedForecast(adjusted, seasonal, ArimaEstimation.EnsureHorizon(steps)));
+    }
+
+    // The training series less its seasonal component, and the autoregression fitted to what the shared
+    // baseline leaves of it: together they forecast the seasonally adjusted series.
+    private Vector<T> _adjusted = Vector<T>.Empty();
+    private double[] _adjustedAr = Array.Empty<double>();
+
+    // The differencing polynomial of a series that is not differenced.
+    private static readonly double[] NoDifferencing = { 1.0 };
+
+    // The seasonal component at a position counted from the start of training: the fitted one inside training,
+    // and past it the last fitted season continued in phase.
+    private double SeasonalAt(double[] seasonal, int position)
+    {
+        int n = seasonal.Length;
+        if (position < n)
+        {
+            return seasonal[position];
+        }
+
+        int period = Math.Max(1, Math.Min(_stlOptions.SeasonalPeriod, n));
+        return seasonal[n - period + (position - n) % period];
+    }
+
+    // Forecasts a seasonally adjusted series that starts where training started, and puts the season back.
+    private double[] AdjustedForecast(double[] adjusted, double[] seasonal, int steps)
+    {
+        var fit = new ArmaFit
+        {
+            ArLags = Enumerable.Range(1, _adjustedAr.Length).ToArray(),
+            Ar = _adjustedAr,
+        };
+        double[] forecast = ArimaEstimation.ForecastSeries(fit, NoDifferencing, WithoutBaseline(adjusted), steps);
+        for (int h = 0; h < steps; h++)
+        {
+            int position = adjusted.Length + h;
+            forecast[h] += DeterministicBaselineAt(position) + SeasonalAt(seasonal, position);
+        }
+
+        return forecast;
     }
 
     /// <summary>
@@ -819,6 +890,9 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override void Reset()
     {
+        base.Reset();
+        _adjusted = Vector<T>.Empty();
+        _adjustedAr = Array.Empty<double>();
         _trend = Vector<T>.Empty();
         _seasonal = Vector<T>.Empty();
         _residual = Vector<T>.Empty();
@@ -1092,6 +1166,12 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
             throw new InvalidOperationException($"STL decomposition failed: {ex.Message}", ex);
         }
 
+        // The seasonally adjusted series is what gets forecast (the forecast drew a line through the last two
+        // trend values): a level or a line chosen by the shared baseline, and an autoregression on the rest.
+        double[] adjusted = ArimaEstimation.ToDoubles((Vector<T>)Engine.Subtract(y, _seasonal));
+        _adjusted = ArimaEstimation.ToVector<T>(adjusted);
+        _adjustedAr = ArimaEstimation.FitArma(FitBaselineAndRemove(adjusted, 1), new[] { 1 }, Array.Empty<int>(), constant: false).Ar;
+
         // Populate ModelParameters from seasonal pattern (one period) for GetParameters()
         int period = _stlOptions.SeasonalPeriod;
         int copied = Math.Max(0, Math.Min(period, _seasonal.Length));
@@ -1262,35 +1342,8 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Model has not been trained. Call Train before making predictions.");
         }
 
-        // Extract the time index from the input
-        int t = input.Length > 0 ? Math.Max(0, Convert.ToInt32(input[0])) : 0;
-        int n = _trend.Length;
-        int period = _stlOptions.SeasonalPeriod;
-
-        // Determine trend component
-        T trendComponent;
-        if (t < n)
-        {
-            // In-sample: use the decomposed trend directly
-            trendComponent = _trend[t];
-        }
-        else
-        {
-            // Out-of-sample: linear extrapolation from the last two trend values
-            T lastTrend = _trend[n - 1];
-            T prevTrend = n > 1 ? _trend[n - 2] : lastTrend;
-            T slope = NumOps.Subtract(lastTrend, prevTrend);
-            trendComponent = NumOps.Add(lastTrend, NumOps.Multiply(slope, NumOps.FromDouble(t - n + 1)));
-        }
-
-        // Determine seasonal component (cyclically repeat the last full period)
-        int seasonalIndex = t % period;
-        int seasonStart = n - period;
-        if (seasonStart < 0) seasonStart = 0;
-        T seasonalComponent = _seasonal[seasonStart + (seasonalIndex % (n - seasonStart))];
-
-        // Return the sum (residual component is assumed to be zero for forecasting)
-        return NumOps.Add(trendComponent, seasonalComponent);
+        // One row: the time it asks about.
+        return Predict(Matrix<T>.CreateFromVector(input))[0];
     }
 
     /// <summary>

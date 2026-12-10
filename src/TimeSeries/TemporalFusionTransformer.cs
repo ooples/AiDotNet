@@ -186,6 +186,11 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     {
         _trainingSeries = new Vector<T>(y.Length);
         for (int i = 0; i < y.Length; i++) _trainingSeries[i] = y[i];
+
+        // The network is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend;
+        // None leaves the series as it is): a window shows it a level and a short stretch of movement, and it
+        // forecast a rising series flat.
+        y = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = NumOps.FromDouble(y.Length);
 
@@ -433,7 +438,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     public override Vector<T> Predict(Matrix<T> input)
     {
         // A one-column time index: the model's own forecasts (in-sample one-step, or past the training series).
-        if (TryForecastTimeIndex(input, _trainingSeries, _options.LookbackWindow, PredictSingle, out var forecasts))
+        if (TryForecastTimeIndex(input, _trainingSeries, _options.LookbackWindow, NextStep, out var forecasts))
             return forecasts;
 
         int n = input.Rows;
@@ -448,6 +453,12 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
                 ? _trainingSeries.GetSubVector(i - Math.Min(lookback, i), Math.Min(lookback, i))
                 : input.GetRow(i))
             .ToArray();
+
+        // A window is raw values given without a time, and is taken to end where training ended, as PredictSingle
+        // takes it (so a row's prediction is PredictSingle's of its window). The trend of its times comes out
+        // here and that of the predicted time goes back below.
+        int[] windowEnds = windows.Select(window => EndOf(window.Length)).ToArray();
+        windows = windows.Select((window, i) => WithoutTrend(window, windowEnds[i])).ToArray();
 
         // One batched forward per (effective window length, chunk) instead of one ForwardEngine call per row:
         // AiModelBuilder predicts the whole dataset after fitting, which made per-row inference a large share of a
@@ -483,8 +494,10 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
 
         // Empty windows keep the per-row path (ascending row order)
         int[] emptyRows = Enumerable.Range(0, n).Where(i => windows[i].Length == 0).ToArray();
-        var emptyPredictions = new Vector<T>(emptyRows.Select(i => PredictSingle(windows[i])).ToArray());
-        return TimeSeriesEngineOps<T>.Scatter(predictions, emptyRows, emptyPredictions);
+        var emptyPredictions = new Vector<T>(emptyRows.Select(i => NextStep(windows[i])).ToArray());
+        return (Vector<T>)Engine.Add(
+            TimeSeriesEngineOps<T>.Scatter(predictions, emptyRows, emptyPredictions),
+            ArimaEstimation.ToVector<T>(windowEnds.Select(end => TrendOffsetAt(end)).ToArray()));
     }
 
     // Rows per batched predict forward; bounds activation memory (rows x length x HiddenSize per GRN).
@@ -493,8 +506,48 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     /// <inheritdoc />
     public override T PredictSingle(Vector<T> input)
     {
-        var output = ForwardEngine(input);
+        // A window on its own ends where training ended (or where it ends itself, when it is longer).
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int end = Math.Max(_trainingSeries.Length, input.Length);
+        return WithTrend(new Vector<T>(new[] { NextStep(WithoutTrend(input, end)) }), end)[0];
+    }
+
+    // The first forecast step after a window that is already in the model's own terms (the fitted trend and
+    // season taken out), in the same terms.
+    private T NextStep(Vector<T> window)
+    {
+        var output = ForwardEngine(window);
         return output.Length > 0 ? output[0] : NumOps.Zero;
+    }
+
+    /// <summary>
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to
+    /// end where the training series ended (or to run past it, when it is longer): the model's forecast of its
+    /// horizon, continued from its own forecasts for as long as asked.
+    /// </summary>
+    /// <param name="history">The series to continue.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        if (history is null) throw new ArgumentNullException(nameof(history), "History cannot be null.");
+        if (_trainingSeries.Length == 0) throw new InvalidOperationException("The model must be trained before forecasting.");
+        if (steps <= 0) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        if (history.Length == 0) throw new ArgumentException("The history must hold at least one value.", nameof(history));
+
+        // (The base forecast handed PredictSingle lag features, newest first with a step counter, and
+        // PredictSingle read them as a history.)
+        int end = EndOf(history.Length);
+        Vector<T> extended = WithoutTrend(history, end);
+        int start = extended.Length;
+        while (extended.Length - start < steps)
+        {
+            Vector<T> forecast = GuardPredictions(ForwardEngine(extended));
+            int taken = Math.Min(forecast.Length, steps - (extended.Length - start));
+            if (taken <= 0) throw new InvalidOperationException("The model produced no forecast to continue from.");
+            extended = Vector<T>.Concatenate(extended, forecast.GetSubVector(0, taken));
+        }
+
+        return WithTrend(extended.GetSubVector(start, steps), end);
     }
 
     /// <summary>
@@ -502,8 +555,10 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     /// </summary>
     public Vector<T> ForecastHorizon(Vector<T> input)
     {
-        var output = ForwardEngine(input);
-        return new Vector<T>(output.ToArray());
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int end = Math.Max(_trainingSeries.Length, input.Length);
+        var output = ForwardEngine(WithoutTrend(input, end));
+        return WithTrend(new Vector<T>(output.ToArray()), end);
     }
 
     /// <summary>
@@ -514,8 +569,13 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     /// </summary>
     public Vector<T> PredictQuantiles(Vector<T> input)
     {
-        var all = ForwardEngineQuantiles(input); // [H*Q] denormalized, index = qi*H + h
-        return new Vector<T>(all.ToArray());
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int end = Math.Max(_trainingSeries.Length, input.Length);
+        var all = ForwardEngineQuantiles(WithoutTrend(input, end)); // [H*Q] denormalized, index = qi*H + h
+        int horizon = _options.ForecastHorizon;
+        var offsets = new double[all.Length];
+        for (int k = 0; k < offsets.Length; k++) offsets[k] = TrendOffsetAt(end + k % horizon);
+        return (Vector<T>)Engine.Add(new Vector<T>(all.ToArray()), ArimaEstimation.ToVector<T>(offsets));
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────────

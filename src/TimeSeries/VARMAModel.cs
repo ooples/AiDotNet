@@ -182,263 +182,166 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
     {
         base.TrainCore(x, y);
 
-        // The MA part is a regression on the VAR's own residuals, so it can only be fitted after
-        // the AR part has been.
-        _residuals = CalculateResiduals(x, y);
+        double[][] rows = TrainedRows();
+        int n = rows.Length;
+        int m = n == 0 ? 0 : rows[0].Length;
+        int p = AutoregressiveOrder;
+        int q = Math.Max(0, _varmaOptions.MaLag);
+        _maCoefficients = new Matrix<T>(m, m * q);
+        _residuals = Matrix<T>.Empty();
 
-        if (_varmaOptions.MaLag > 0 && _residuals.Rows > _varmaOptions.MaLag)
+        // Hannan and Rissanen: a long autoregression stands in for the errors nobody observes, and each series is
+        // then regressed on its lags and on the lagged errors together. (The moving-average part was a
+        // regression of the autoregression's residuals on themselves, added to every prediction in a cycle.)
+        int longOrder = p + q;
+        int start = longOrder + q;
+        int regressors = 1 + m * (p + q);
+        if (q == 0 || n - start < regressors + 2)
         {
-            EstimateMACoefficients();
-        }
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// The AR prediction plus the MA correction. The comment this replaces claimed "the MA
-    /// component is already incorporated during training" and that out-of-sample correction was
-    /// "negligible"; neither was true, because no MA component was ever fitted.
-    /// </remarks>
-    public override Vector<T> Predict(Matrix<T> input)
-    {
-        var arPrediction = base.Predict(input);
-
-        if (_varmaOptions.MaLag <= 0 || _residuals.Rows == 0)
-        {
-            return arPrediction;
+            return;
         }
 
-        var maCorrection = PredictMA();
-        if (maCorrection.Length == 0)
-        {
-            return arPrediction;
-        }
-
-        // PredictMA returns one correction per output dimension, formed from the most recent
-        // residuals. It applies to the forecast, so add it to each predicted step.
-        int correctionCount = maCorrection.Length;
-        var cycle = Enumerable.Range(0, arPrediction.Length).Select(i => i % correctionCount).ToArray();
-        var corrections = Engine.TensorTake(
-            Tensor<T>.FromVector(maCorrection), new Tensor<int>(cycle, new[] { cycle.Length }));
-        return Engine.TensorAdd(Tensor<T>.FromVector(arPrediction), corrections).ToVector();
-    }
-
-    /// <summary>
-    /// Estimates the Moving Average (MA) coefficients using the residuals from the VAR model.
-    /// </summary>
-    /// <exception cref="InvalidOperationException">Thrown when there are not enough observations to estimate MA coefficients.</exception>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method finds the best values for the MA coefficients, which determine how
-    /// past prediction errors affect current predictions.
-    /// 
-    /// It works by:
-    /// 1. Checking if there are enough observations to estimate the coefficients
-    /// 2. Preparing a matrix of lagged residuals (past prediction errors)
-    /// 3. Using Ordinary Least Squares (OLS) regression to find the best coefficients
-    ///    for each output variable
-    /// 
-    /// The MA coefficients help the model learn from its mistakes. For example, if the model
-    /// consistently underestimates a variable after certain patterns in the data, the MA
-    /// coefficients will capture this pattern and adjust future predictions accordingly.
-    /// </para>
-    /// </remarks>
-    private void EstimateMACoefficients()
-    {
-        int n = _residuals.Rows;
-        int m = _varmaOptions.OutputDimension;
-
-        if (n <= _varmaOptions.MaLag)
-        {
-            throw new InvalidOperationException($"Not enough residuals. Need more than {_varmaOptions.MaLag} observations.");
-        }
-
-        // Prepare lagged residuals
-        Matrix<T> laggedResiduals = PrepareLaggedResiduals();
-
-        // VECTORIZED: Estimate MA coefficients using OLS for each equation
+        var errors = new double[n][];
+        for (int t = 0; t < n; t++) errors[t] = new double[m];
         for (int i = 0; i < m; i++)
         {
-            Vector<T> yi = _residuals.GetColumn(i).Slice(_varmaOptions.MaLag, n - _varmaOptions.MaLag);
-            Vector<T> coeffs = SolveOLS(laggedResiduals, yi);
-
-            // VECTORIZED: Use SetRow to copy coefficients vector to matrix row
-            _maCoefficients.SetRow(i, coeffs);
+            double[] beta = ArimaEstimation.LeastSquares(Design(rows, null, longOrder, 0, longOrder, n), Column(rows, i, longOrder, n));
+            for (int t = longOrder; t < n; t++) errors[t][i] = rows[t][i] - Fitted(beta, rows, null, longOrder, 0, t);
         }
-    }
 
-    /// <summary>
-    /// Prepares a matrix of lagged residuals for estimating MA coefficients.
-    /// </summary>
-    /// <returns>A matrix of lagged residuals.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method organizes past prediction errors (residuals) into a format that can be
-    /// used to estimate the MA coefficients.
-    /// 
-    /// For each time point, it collects the prediction errors from previous time points
-    /// for all variables being modeled. The result is a matrix where:
-    /// - Each row represents a time point
-    /// - Each column represents a specific variable's error from a specific past time point
-    /// 
-    /// For example, with 3 variables and an MA lag of 2, each row would contain 6 values:
-    /// - The previous errors for variables 1, 2, and 3
-    /// - The errors from two periods ago for variables 1, 2, and 3
-    /// 
-    /// This structured format allows the model to determine how each past error affects
-    /// each current variable.
-    /// </para>
-    /// </remarks>
-    private Matrix<T> PrepareLaggedResiduals()
-    {
-        int n = _residuals.Rows;
-        int m = _varmaOptions.OutputDimension;
-        Matrix<T> laggedResiduals = new Matrix<T>(n - _varmaOptions.MaLag, m * _varmaOptions.MaLag);
-
-        // VECTORIZED: Construct lagged residuals using row operations
-        for (int i = _varmaOptions.MaLag; i < n; i++)
+        var intercepts = new double[m];
+        var autoregressive = new double[m][];
+        var movingAverage = new double[m][];
+        double[][] design = Design(rows, errors, p, q, start, n);
+        for (int i = 0; i < m; i++)
         {
-            List<T> rowData = new List<T>();
-            for (int j = 0; j < _varmaOptions.MaLag; j++)
-            {
-                Vector<T> laggedRow = _residuals.GetRow(i - j - 1);
-                rowData.AddRange(laggedRow);
-            }
-            laggedResiduals.SetRow(i - _varmaOptions.MaLag, new Vector<T>(rowData));
+            double[] beta = ArimaEstimation.LeastSquares(design, Column(rows, i, start, n));
+            intercepts[i] = beta[0];
+            autoregressive[i] = beta.Skip(1).Take(m * p).ToArray();
+            movingAverage[i] = beta.Skip(1 + m * p).Take(m * q).ToArray();
+            _maCoefficients.SetRow(i, ArimaEstimation.ToVector<T>(movingAverage[i]));
         }
 
-        return laggedResiduals;
+        // The residuals of the fitted model itself, each from the residuals before it.
+        SetFit(intercepts, autoregressive, Array.Empty<double[]>());
+        double[][] predicted = PredictRows(rows, 0);
+        var residuals = new double[Math.Max(n - p, 0)][];
+        for (int t = p; t < n; t++)
+        {
+            residuals[t - p] = new double[m];
+            for (int i = 0; i < m; i++) residuals[t - p][i] = rows[t][i] - predicted[t][i];
+        }
+
+        SetFit(intercepts, autoregressive, residuals);
+        _residuals = new Matrix<T>(residuals.Length, m);
+        for (int t = 0; t < residuals.Length; t++) _residuals.SetRow(t, ArimaEstimation.ToVector<T>(residuals[t]));
     }
 
-    /// <summary>
-    /// Calculates the Moving Average (MA) component of the prediction.
-    /// </summary>
-    /// <returns>A vector containing the MA component of the prediction.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method calculates how past prediction errors contribute to the current forecast.
-    /// 
-    /// It works by:
-    /// 1. Starting with a vector of zeros (one for each output variable)
-    /// 2. For each output variable, calculating the weighted sum of past residuals
-    ///    using the MA coefficients as weights
-    /// 
-    /// The result is the MA component of the prediction, which is then added to the
-    /// AR component to get the final forecast.
-    /// 
-    /// This adjustment based on past errors helps the model correct for systematic
-    /// biases in its predictions, making it more accurate over time.
-    /// </para>
-    /// </remarks>
-    private Vector<T> PredictMA()
+    // The regressors of rows `from` to `to`: a constant, the `p` rows before each (newest first), and the `q`
+    // rows of errors before each.
+    private static double[][] Design(double[][] rows, double[][]? errors, int p, int q, int from, int to)
     {
-        // Build flattened residual vector matching the training feature layout
-        // (concatenate the last MaLag residual rows, newest first, as PrepareLaggedResiduals does),
-        // zero-padded when fewer than MaLag residual rows exist.
-        int m = _varmaOptions.OutputDimension;
-        int p = _varmaOptions.MaLag;
-        int availableLags = Math.Min(p, _residuals.Rows);
-        int newest = _residuals.Rows - 1;
+        int m = rows[0].Length;
+        int count = Math.Max(to - from, 0);
+        var columns = new double[1 + m * (p + (errors is null ? 0 : q))][];
+        for (int c = 0; c < columns.Length; c++) columns[c] = new double[count];
+        for (int t = from; t < to; t++)
+        {
+            columns[0][t - from] = 1.0;
+            for (int lag = 1; lag <= p; lag++)
+            {
+                for (int j = 0; j < m; j++) columns[1 + (lag - 1) * m + j][t - from] = rows[t - lag][j];
+            }
 
-        var residuals = Tensor<T>.FromMatrix(_residuals);
-        var rows = Enumerable.Range(0, availableLags).Select(j => newest - j).ToArray();
-        var recent = Engine.Reshape(
-            Engine.TensorIndexSelect(residuals, new Tensor<int>(rows, new[] { rows.Length }), 0),
-            new[] { availableLags * _residuals.Columns });
-        var lagged = availableLags == p
-            ? recent
-            : Engine.TensorConcatenate(new[] { recent, new Tensor<T>(new[] { (p - availableLags) * m }) }, 0);
+            if (errors is null) continue;
+            for (int lag = 1; lag <= q; lag++)
+            {
+                for (int j = 0; j < m; j++) columns[1 + m * p + (lag - 1) * m + j][t - from] = errors[t - lag][j];
+            }
+        }
 
-        // One MA dot product per output: the first m coefficient rows times the lagged residuals.
-        var coefficients = Engine.TensorSlice(
-            Tensor<T>.FromMatrix(_maCoefficients), new[] { 0, 0 }, new[] { m, _maCoefficients.Columns });
-        var prediction = Engine.TensorMatMul(coefficients, Engine.Reshape(lagged, new[] { lagged.Length, 1 }));
-        return Engine.Reshape(prediction, new[] { m }).ToVector();
+        return columns;
     }
 
-    /// <summary>
-    /// Calculates the residuals (errors) between the VAR model's predictions and the actual values.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <returns>A matrix of residuals.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Residuals are the differences between what the model predicted and what actually happened.
-    /// They represent the part of the data that the VAR model couldn't explain.
-    /// 
-    /// This method:
-    /// 1. Uses the VAR part of the model to make predictions
-    /// 2. Subtracts these predictions from the actual values
-    /// 3. Organizes these differences into a matrix
-    /// 
-    /// These residuals are important because:
-    /// - They're used to estimate the MA coefficients
-    /// - They help the model learn from its mistakes
-    /// - They're used directly in future predictions via the MA component
-    /// 
-    /// Analyzing residuals can also help diagnose model problems, like missing variables
-    /// or nonlinear relationships that the model isn't capturing.
-    /// </para>
-    /// </remarks>
-    private Matrix<T> CalculateResiduals(Matrix<T> x, Vector<T> y)
+    private static double[] Column(double[][] rows, int index, int from, int to)
     {
-        Vector<T> predictions = base.Predict(x);
-        Vector<T> residuals = (Vector<T>)Engine.Subtract(y, predictions);
-        return Matrix<T>.FromColumns(residuals);
+        var column = new double[Math.Max(to - from, 0)];
+        for (int t = from; t < to; t++) column[t - from] = rows[t][index];
+        return column;
     }
 
-    /// <summary>
-    /// Solves a linear regression problem using Ordinary Least Squares (OLS).
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <returns>A vector of regression coefficients.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method finds the best coefficients for a linear regression model using
-    /// the Ordinary Least Squares (OLS) approach.
-    /// 
-    /// It solves the equation: λ = (X'X)⁻¹X'y, where:
-    /// - X is the input matrix (lagged residuals in this case)
-    /// - y is the target vector (current residuals)
-    /// - β is the vector of coefficients we're solving for
-    /// - X' is the transpose of X
-    /// - (X'X)⁻¹ is the inverse of X'X
-    /// 
-    /// The result is a set of coefficients that minimize the sum of squared errors
-    /// between the model's predictions and the actual values.
-    /// 
-    /// This is used to estimate the MA coefficients, which determine how past prediction
-    /// errors affect current predictions.
-    /// </para>
-    /// </remarks>
-    private Vector<T> SolveOLS(Matrix<T> x, Vector<T> y)
+    private static double Fitted(double[] beta, double[][] rows, double[][]? errors, int p, int q, int time)
     {
-        Matrix<T> normal = x.Transpose().Multiply(x);
-        Vector<T> rhs = x.Transpose().Multiply(y);
+        int m = rows[0].Length;
+        double value = beta[0];
+        for (int lag = 1; lag <= p; lag++)
+        {
+            for (int j = 0; j < m; j++) value += beta[1 + (lag - 1) * m + j] * rows[time - lag][j];
+        }
 
-        // Residual-lag columns are frequently collinear (especially in the univariate family-test
-        // data). Solving the raw normal equations with LU then yields NaN/Infinity. A scale-aware
-        // ridge makes the system positive and bounded without changing the VARMA model class.
-        var normalTensor = Tensor<T>.FromMatrix(normal);
-        T diagonalScale = Engine.TensorMaxValue(Engine.TensorAbs(Engine.TensorDiagonal(normalTensor)));
-        T ridge = NumOps.Multiply(
-            NumOps.GreaterThan(diagonalScale, NumOps.One) ? diagonalScale : NumOps.One, NumOps.FromDouble(1e-8));
-        var regularized = Engine.TensorAdd(
-            normalTensor, Engine.TensorMultiplyScalar(Engine.TensorEye<T>(normal.Rows), ridge));
+        if (errors is null) return value;
+        for (int lag = 1; lag <= q; lag++)
+        {
+            for (int j = 0; j < m; j++) value += beta[1 + m * p + (lag - 1) * m + j] * errors[time - lag][j];
+        }
 
-        Vector<T> coefficients = MatrixSolutionHelper.SolveLinearSystem(
-            regularized.ToMatrix(), rhs, MatrixDecompositionType.Qr);
+        return value;
+    }
 
-        // Non-finite coefficients (NaN, or +/-inf, where x - x is NaN) become zero.
-        var solved = Tensor<T>.FromVector(coefficients);
-        var nonFinite = Engine.TensorIsNan(Engine.TensorSubtract(solved, solved));
-        return Engine.TensorWhere(nonFinite, new Tensor<T>(new[] { solved.Length }), solved).ToVector();
+    // The autoregressive step plus the moving-average coefficients times the errors of the steps before: inside
+    // the history an error is the observation less its prediction, and past it there is none.
+    private protected override double[][] PredictRows(double[][] observed, int steps)
+    {
+        int n = observed.Length;
+        int p = AutoregressiveOrder;
+        int q = _maCoefficients.Rows == 0 ? 0 : Math.Max(0, _varmaOptions.MaLag);
+        if (q == 0 || _maCoefficients.Columns == 0)
+        {
+            return base.PredictRows(observed, steps);
+        }
+
+        if (n < p || n == 0)
+        {
+            throw new ArgumentException($"The history must contain at least {Math.Max(p, 1)} observation(s). Found {n}.", nameof(observed));
+        }
+
+        int m = observed[0].Length;
+        double[] intercepts = ArimaEstimation.ToDoubles(FittedIntercepts);
+        double[][] coefficients = RowsOf(Coefficients);
+        double[][] movingAverage = RowsOf(_maCoefficients);
+        var rows = new List<double[]>(observed);
+        var errors = new double[n + steps][];
+        var predicted = new double[n + steps][];
+        for (int t = 0; t < n + steps; t++)
+        {
+            errors[t] = new double[m];
+            if (t < p)
+            {
+                predicted[t] = (double[])observed[Math.Max(t - 1, 0)].Clone();
+                continue;
+            }
+
+            double[] prediction = AutoregressiveStep(rows, t, intercepts, coefficients);
+            for (int i = 0; i < m; i++)
+            {
+                for (int lag = 1; lag <= q && t - lag >= 0; lag++)
+                {
+                    for (int j = 0; j < m; j++) prediction[i] += movingAverage[i][(lag - 1) * m + j] * errors[t - lag][j];
+                }
+            }
+
+            predicted[t] = prediction;
+            if (t < n)
+            {
+                for (int i = 0; i < m; i++) errors[t][i] = observed[t][i] - prediction[i];
+            }
+            else
+            {
+                rows.Add(prediction);
+            }
+        }
+
+        return predicted;
     }
 
     /// <summary>

@@ -600,6 +600,85 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // RuntimeFidelityBaseline.ToyTaskFailures.
     // =====================================================
 
+    // =====================================================
+    // INVARIANT: More Than Two Classes
+    // Every other test here runs at NumClasses, which is 2 for almost every fixture, so a classifier
+    // that fits one binary decision whatever the labels hold passed the whole family: the support
+    // vector classifiers scored 0.667 on a three-class problem (one class never predicted) and
+    // RidgeClassifier fitted "last class against the rest". Three well-separated classes must all be
+    // learned, or the model must say it handles two.
+    // =====================================================
+
+    /// <summary>
+    /// Whether <see cref="ThreeClasses_ShouldAllBeLearned_OrRefusedClearly"/> applies. Override to false only for a
+    /// family whose labels are not one of several exclusive classes (ordinal ranks, label sets), and say why there.
+    /// </summary>
+    protected virtual bool SingleLabelMultiClassApplies => true;
+
+    /// <summary>
+    /// Three classes at the corners of a triangle, each a tight cluster of positive values, the classes also
+    /// rising in level from the first to the last. Every kind of classifier here has something to separate them
+    /// by: a one-vs-rest linear one has a plane for each class (three classes on a line have none for the middle
+    /// one), an ordinal one has the order, and one that reads a row as a series has the level. Every single
+    /// feature separates all three classes by itself, since a forest may hand a tree only one of them.
+    /// </summary>
+    protected virtual (Matrix<double> X, Vector<double> Y) GenerateThreeClassData(int samples, int features, Random rng)
+    {
+        const int classes = 3;
+        var x = new Matrix<double>(samples, features);
+        var y = new Vector<double>(samples);
+        for (int i = 0; i < samples; i++)
+        {
+            int label = i % classes;
+            for (int j = 0; j < features; j++)
+            {
+                double center = 1.0 + 4.0 * label + (j % classes == label ? 2.0 : 0.0);
+                x[i, j] = Math.Max(0.0, center + ModelTestHelpers.NextGaussian(rng) * 0.4);
+            }
+
+            y[i] = label;
+        }
+
+        return (x, y);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ThreeClasses_ShouldAllBeLearned_OrRefusedClearly()
+    {
+        await Task.Yield();
+        if (!SingleLabelMultiClassApplies) return;
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var model = CreateModel();
+        int features = Math.Max(Features, 3);
+        var (trainX, trainY) = GenerateThreeClassData(TrainSamples, features, rng);
+        var (testX, testY) = GenerateThreeClassData(60, features, rng);
+
+        try
+        {
+            model.Train(ToT(trainX), ToT(trainY));
+        }
+        catch (Exception ex) when (ex is NotSupportedException or ArgumentException or InvalidOperationException)
+        {
+            // A model for two classes may refuse three, but it has to say that is why.
+            Assert.True(
+                ex.Message.IndexOf("class", StringComparison.OrdinalIgnoreCase) >= 0,
+                $"Training on three classes threw {ex.GetType().Name} without naming the classes as the reason: {ex.Message}");
+            return;
+        }
+
+        var predictions = ToD(model.Predict(ToT(testX)));
+        var predicted = new HashSet<int>();
+        for (int i = 0; i < predictions.Length; i++) predicted.Add((int)Math.Round(predictions[i]));
+        double accuracy = ModelTestHelpers.CalculateAccuracy(testY, predictions);
+
+        Assert.True(predicted.Count >= 3,
+            $"Trained on three classes, predicted {predicted.Count}: {{{string.Join(",", predicted)}}}. " +
+            "The model fits fewer classes than its labels hold and does not say so.");
+        Assert.True(accuracy >= 0.8,
+            $"Accuracy {accuracy:F3} on three well-separated classes is below 0.8.");
+    }
+
     /// <summary>Accuracy a classifier must reach on the separable-blobs toy task.</summary>
     protected virtual double ToyTaskAccuracyFloor => 0.9;
 
