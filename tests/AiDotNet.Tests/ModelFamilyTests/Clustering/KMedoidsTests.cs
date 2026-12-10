@@ -13,4 +13,13 @@ public class KMedoidsTests : ClusteringModelTestBase
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateSingleClusterModel()
         => new KMedoids<double>(new KMedoidsOptions<double> { NumClusters = 1 });
+
+    protected override string Reference => "kmedoids.pam(euclidean distances, 3, init='build')";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
+        ClusteringReferenceCase reference)
+        => new KMedoids<double>(new KMedoidsOptions<double>
+        {
+            NumClusters = 3, Init = KMedoidsInit.Build, Algorithm = KMedoidsAlgorithm.PAM, MaxIterations = 300
+        });
 }

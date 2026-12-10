@@ -1,5 +1,6 @@
 using AiDotNet.Interfaces;
 using AiDotNet.Clustering.Spectral;
+using AiDotNet.Clustering.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
@@ -48,4 +49,13 @@ public class SpectralClusteringTests : ClusteringModelTestBase
         Assert.Equal(2.0, flipped[0, 1]);
         Assert.Equal(-1.0, flipped[1, 1]);
     }
+
+    protected override string Reference => "sklearn.cluster.SpectralClustering(n_clusters=3, affinity='rbf', gamma=0.2)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
+        ClusteringReferenceCase reference)
+        => new SpectralClustering<double>(new SpectralOptions<double>
+        {
+            NumClusters = 3, Affinity = AffinityType.RBF, Gamma = 0.2, AssignLabels = SpectralAssignment.KMeans, Seed = 0
+        });
 }

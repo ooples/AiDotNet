@@ -55,6 +55,72 @@ public abstract class ClusteringModelTestBase : System.IDisposable
     protected virtual bool HasFlatParameters => true;
 
     /// <summary>
+    /// The reference-library call this model's partition is checked against, exactly as the fixture
+    /// (ModelFamilyTests/Clustering/ReferenceData/clustering_reference.json) records it, e.g.
+    /// <c>sklearn.cluster.KMeans(n_clusters=3, n_init=10)</c>. Null only for a model listed in
+    /// <see cref="ClusteringReferenceCoverage.Exemptions"/>, which carries its own exact-answer checks.
+    /// </summary>
+    protected virtual string? Reference => null;
+
+    /// <summary>The fixture case of <see cref="Reference"/>; the model type name by default.</summary>
+    protected virtual string ReferenceCase => GetType().Name.EndsWith("Tests", StringComparison.Ordinal)
+        ? GetType().Name.Substring(0, GetType().Name.Length - "Tests".Length)
+        : GetType().Name;
+
+    /// <summary>
+    /// The model configured as the reference call is: every option the reference sets, set explicitly, and the
+    /// case's own inputs (seeded rows, constraints) applied.
+    /// </summary>
+    protected virtual IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
+        ClusteringReferenceCase reference) => CreateModel();
+
+    // =====================================================
+    // REFERENCE ORACLE (issue #2809): the partition a reference library computes on real data (UCI Seeds), row by
+    // row under the best renaming of cluster ids. A deterministic reference must be matched exactly, noise included;
+    // a randomized one (random starts, random eigen-solver vectors) within the rows its own ten seeded runs differ
+    // by. Unlike ARI > 0 on separated blobs, a model running a different algorithm cannot pass this.
+    // =====================================================
+
+    [Fact(Timeout = 300000)]
+    public async Task Labels_MatchReferenceLibrary()
+    {
+        await Task.Yield();
+        if (Reference is null)
+        {
+            Assert.True(ClusteringReferenceCoverage.Exemptions.ContainsKey(ReferenceCase),
+                $"{GetType().Name} declares no Reference and {ReferenceCase} has no written exemption.");
+            return;
+        }
+
+        var reference = ClusteringReference.Load(ReferenceCase);
+        AssertMatchesReference(Reference, reference, CreateReferenceModel(reference));
+    }
+
+    /// <summary>Fits <paramref name="model"/> on the case's rows and compares its training labels with the reference.</summary>
+    /// <param name="declaration">The reference call the test declares; must equal the one the fixture recorded.</param>
+    protected static void AssertMatchesReference(
+        string declaration, ClusteringReferenceCase reference, IFullModel<double, Matrix<double>, Vector<double>> model)
+    {
+        Assert.Equal(reference.Reference, declaration);
+        using var _arena = TensorArena.Create();
+        using var _ = model;
+        model.Train(reference.Data, new Vector<double>(reference.Data.Rows));
+        var fitted = (model as AiDotNet.Clustering.Interfaces.IClustering<double>)?.Labels ?? model.Predict(reference.Data);
+        var labels = Enumerable.Range(0, fitted.Length).Select(i => (int)Math.Round(fitted[i])).ToArray();
+
+        int mismatched = ClusteringReference.MismatchedRows(reference.Labels, labels);
+        int clusters = labels.Where(l => l >= 0).Distinct().Count();
+        int referenceClusters = reference.Labels.Where(l => l >= 0).Distinct().Count();
+        Assert.True(mismatched <= reference.MaxMismatchedRows,
+            $"{reference.Key}: {mismatched} of {labels.Length} rows differ from {reference.Reference} " +
+            $"({clusters} clusters and {labels.Count(l => l < 0)} noise rows; the reference has {referenceClusters} " +
+            $"and {reference.Labels.Count(l => l < 0)}). The reference's own runs differ by at most " +
+            $"{reference.MaxMismatchedRows} rows (spread {string.Join(",", reference.Spread)}). Labels: " +
+            string.Join(",", labels));
+    }
+
+
+    /// <summary>
     /// Override for models that generate data differently.
     /// </summary>
     protected virtual (Matrix<double> X, Vector<double> Y) GenerateData(

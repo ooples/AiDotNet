@@ -28,4 +28,13 @@ public class AffinityPropagationTests : ClusteringModelTestBase
             Damping = 0.95,
             MaxIterations = 500
         });
+
+    protected override string Reference => "sklearn.cluster.AffinityPropagation(damping=0.5, max_iter=200, convergence_iter=15)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
+        ClusteringReferenceCase reference)
+        => new AffinityPropagation<double>(new AffinityPropagationOptions<double>
+        {
+            Damping = 0.5, MaxIterations = 200, ConvergenceIterations = 15
+        });
 }

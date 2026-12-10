@@ -1,5 +1,6 @@
 using AiDotNet.Interfaces;
 using AiDotNet.Clustering.SemiSupervised;
+using AiDotNet.Clustering.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
@@ -19,4 +20,17 @@ public class COPKMeansTests : ClusteringModelTestBase
             NumClusters = 1,
             Seed = 42
         });
+
+    protected override string Reference => "active_semi_clustering COPKMeans(n_clusters=3) with 15 must-link and 15 cannot-link pairs";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
+        ClusteringReferenceCase reference)
+        => new COPKMeans<double>(new COPKMeansOptions<double>
+        {
+            NumClusters = 3, MaxIterations = 300, Seed = 0,
+            MustLink = Pairs(reference, "mustLink"), CannotLink = Pairs(reference, "cannotLink")
+        });
+
+    private static List<(int, int)> Pairs(ClusteringReferenceCase reference, string key)
+        => ((Newtonsoft.Json.Linq.JArray)reference.Json[key]!).Select(p => ((int)p[0]!, (int)p[1]!)).ToList();
 }

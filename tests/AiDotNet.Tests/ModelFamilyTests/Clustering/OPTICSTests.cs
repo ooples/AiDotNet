@@ -1,5 +1,6 @@
 using AiDotNet.Interfaces;
 using AiDotNet.Clustering.Density;
+using AiDotNet.Clustering.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
@@ -17,4 +18,14 @@ public class OPTICSTests : ClusteringModelTestBase
 
     // OPTICS is density-based — doesn't have centroid parameters
     protected override bool HasFlatParameters => false;
+
+    protected override string Reference => "sklearn.cluster.OPTICS(min_samples=10, xi=0.01, min_cluster_size=21)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
+        ClusteringReferenceCase reference)
+        => new OPTICS<double>(new OPTICSOptions<double>
+        {
+            MinSamples = 10, ExtractionMethod = OPTICSExtractionMethod.Xi, Xi = 0.01,
+            MinClusterSizeFraction = 0.1, PredecessorCorrection = true
+        });
 }

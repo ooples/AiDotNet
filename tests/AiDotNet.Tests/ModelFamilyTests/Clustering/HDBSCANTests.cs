@@ -1,5 +1,6 @@
 using AiDotNet.Interfaces;
 using AiDotNet.Clustering.Density;
+using AiDotNet.Clustering.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
@@ -18,4 +19,13 @@ public class HDBSCANTests : ClusteringModelTestBase
 
     // HDBSCAN is density-based — doesn't have centroid parameters
     protected override bool HasFlatParameters => false;
+
+    protected override string Reference => "sklearn.cluster.HDBSCAN(min_cluster_size=5)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
+        ClusteringReferenceCase reference)
+        => new HDBSCAN<double>(new HDBSCANOptions<double>
+        {
+            MinClusterSize = 5, ClusterSelection = HDBSCANClusterSelection.EOM, AllowSingleCluster = false
+        });
 }
