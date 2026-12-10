@@ -65106,4 +65106,25 @@
   <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.TimeSeries.NeuralNetworkARIMAModel`1.get_IsOptimized</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
   <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.TimeSeries.NeuralNetworkARIMAModel`1.get_IsOptimized</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
   <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.TimeSeries.NeuralNetworkARIMAModel`1.get_IsOptimized</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors`1.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector{`0},System.Int32,AiDotNet.Tensors.LinearAlgebra.Matrix{`0})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors`1.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector{`0},System.Int32,AiDotNet.Tensors.LinearAlgebra.Matrix{`0})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors`1.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector{`0},System.Int32,AiDotNet.Tensors.LinearAlgebra.Matrix{`0})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
 </Suppressions>
