@@ -1,0 +1,116 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.Diffusion.Conditioning;
+using AiDotNet.Tokenization.Algorithms;
+using AiDotNet.Tokenization.HuggingFace;
+using AiDotNet.Tokenization.Specialized;
+using Newtonsoft.Json.Linq;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.Diffusion.Conditioning;
+
+/// <summary>
+/// <see cref="T5TextConditioner{T}.FromPretrained"/> with its own default model name. The T5 v1.1 repositories ship a
+/// SentencePiece <c>spiece.model</c> and a <c>tokenizer_config.json</c> naming no tokenizer class -- no tokenizer.json,
+/// vocab or merges -- and the loader looked for <c>vocab.txt</c>, so the default failed with "vocab.txt not found".
+/// </summary>
+/// <remarks>
+/// The offline tests seed the cache with exactly what the hub serves for <c>google/t5-v1_1-base</c>: its
+/// <c>spiece.model</c> is byte-identical to the t5-base model embedded for <see cref="T5TextTokenizer"/> (SHA-256
+/// d60acb12...ea86), and its config is reproduced below. The download itself is covered by an opt-in network test.
+/// </remarks>
+public sealed class T5TextConditionerPretrainedTests : IDisposable
+{
+    private const string DefaultModel = "google/t5-v1_1-base";
+    private readonly string _cacheDir = Path.Combine(Path.GetTempPath(), "aidotnet-t5-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_cacheDir)) Directory.Delete(_cacheDir, recursive: true);
+    }
+
+    /// <summary>Writes google/t5-v1_1-base's tokenizer files into a hub cache directory and returns that directory.</summary>
+    private string SeedHubCache(string modelName)
+    {
+        var dir = Path.Combine(_cacheDir, modelName.Replace("/", "--"));
+        Directory.CreateDirectory(dir);
+        const string resource = "AiDotNet.Tokenization.t5_spiece.model.gz";
+        using (var compressed = AiDotNet.Helpers.EmbeddedData.Open(resource) ?? throw new InvalidDataException(resource))
+        using (var gzip = new GZipStream(compressed, CompressionMode.Decompress))
+        using (var file = File.Create(Path.Combine(dir, "spiece.model")))
+            gzip.CopyTo(file);
+
+        var config = new JObject
+        {
+            ["eos_token"] = "</s>",
+            ["unk_token"] = "<unk>",
+            ["pad_token"] = "<pad>",
+            ["extra_ids"] = 100,
+            ["additional_special_tokens"] = new JArray(Enumerable.Range(0, 100).Select(i => (object)$"<extra_id_{i}>").ToArray()),
+            ["model_max_length"] = 512,
+            ["name_or_path"] = "t5-small",
+        };
+        File.WriteAllText(Path.Combine(dir, "tokenizer_config.json"), config.ToString());
+        return dir;
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FromPretrained_DefaultModelName_LoadsT5SentencePieceTokenizer()
+    {
+        await Task.Yield();
+        SeedHubCache(DefaultModel);
+
+        var conditioner = T5TextConditioner<float>.FromPretrained(cacheDir: _cacheDir);
+
+        // 32,000 SentencePiece pieces and T5's 100 sentinels.
+        Assert.Equal(32100, conditioner.VocabSize);
+        const string prompt = "A cat sitting on a couch";
+        var expected = new T5TextTokenizer().Encode(prompt);
+        var tokens = conditioner.Tokenize(prompt);
+        Assert.Equal(new[] { 1, conditioner.MaxSequenceLength }, tokens.Shape.ToArray());
+        var ids = tokens.ToArray().Select(v => (int)v).ToArray();
+        Assert.Equal(expected, ids.Take(expected.Length).ToArray());
+        Assert.Equal(1, expected[expected.Length - 1]); // </s>
+        Assert.All(ids.Skip(expected.Length), id => Assert.Equal(0, id)); // <pad>
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AutoTokenizer_SentencePieceDirectory_MatchesReferenceT5Ids()
+    {
+        await Task.Yield();
+        var dir = SeedHubCache(DefaultModel);
+        Assert.True(AutoTokenizer.IsCached(DefaultModel, _cacheDir));
+
+        var tokenizer = Assert.IsType<SentencePieceModelTokenizer>(AutoTokenizer.FromPretrained(dir));
+        var reference = new T5TextTokenizer();
+        foreach (var text in new[] { "Hello world", "Translate English to German: That is good.", "The <extra_id_0> walks in <extra_id_1> park", "naïve café — 3.14" })
+            Assert.Equal(reference.Encode(text), tokenizer.Encode(text).TokenIds.ToArray());
+
+        // transformers' T5Tokenizer: "Hello world" is [8774, 296, 1]; sentinels count down from 32099.
+        Assert.Equal(new[] { 8774, 296, 1 }, tokenizer.Encode("Hello world").TokenIds.ToArray());
+        Assert.Equal(new[] { 32099, 32000 }, tokenizer.ConvertTokensToIds(new() { "<extra_id_0>", "<extra_id_99>" }).ToArray());
+        Assert.Equal("Hello world", tokenizer.Decode(tokenizer.Encode("Hello world").TokenIds));
+    }
+
+    /// <summary>
+    /// Downloads the default model's tokenizer from the hub. Skipped by default so CI does not depend on hub
+    /// availability; opt in with <c>AIDOTNET_RUN_NETWORK_TESTS=1</c>, as the CLIP conditioner's network test does.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task FromPretrained_DefaultModelName_DownloadsFromHub()
+    {
+        await Task.Yield();
+        if (Environment.GetEnvironmentVariable("AIDOTNET_RUN_NETWORK_TESTS") != "1")
+            return;
+
+        var conditioner = T5TextConditioner<float>.FromPretrained(cacheDir: _cacheDir);
+        Assert.Equal(32100, conditioner.VocabSize);
+        Assert.True(File.Exists(Path.Combine(_cacheDir, DefaultModel.Replace("/", "--"), "spiece.model")));
+        var expected = new T5TextTokenizer().Encode("A cat sitting on a couch");
+        var ids = conditioner.Tokenize("A cat sitting on a couch").ToArray().Select(v => (int)v).Take(expected.Length);
+        Assert.Equal(expected, ids.ToArray());
+    }
+}
