@@ -29,8 +29,8 @@ namespace AiDotNet.Classification.SemiSupervised;
 ///    directions between connected points.
 ///
 /// 2. <b>Alpha Parameter:</b> This controls how much the original labels are preserved.
-///    With alpha = 0.2, each iteration keeps 20% of the original label and takes 80% from
-///    neighbors. This prevents the algorithm from "forgetting" the original labels while
+///    With alpha = 0.2, each iteration takes 20% from its neighbours and keeps 80% of
+///    the original label. This prevents the algorithm from "forgetting" the original labels while
 ///    still allowing information to spread.
 ///
 /// The result is often more robust predictions, especially on noisy data or when clusters
@@ -117,7 +117,7 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>
     /// <b>For Beginners:</b> Alpha controls how much the original labels "persist" through iterations.
     /// - alpha = 0: Completely ignores neighbors, only uses original labels (essentially memorization)
     /// - alpha = 1: Completely ignores original labels, only uses neighbors (pure propagation)
-    /// - alpha = 0.2 (default): Keeps 20% of original labels, takes 80% from neighbors
+    /// - alpha = 0.2 (default): Takes 20% from neighbors, keeps 80% of the original labels
     ///
     /// Lower alpha values are more conservative and stay closer to the original labeled examples.
     /// Higher values allow more influence from the graph structure.
@@ -422,8 +422,8 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>
     /// <para>
     /// <b>For Beginners:</b> This is the heart of Label Spreading. In each iteration:
     /// 1. Spread labels through the graph (like Label Propagation)
-    /// 2. Mix the result with the original labels using alpha: new = alpha * original + (1-alpha) * spread
-    /// 3. Normalize so probabilities sum to 1
+    /// 2. Mix the result with the original labels using alpha: new = alpha * spread + (1-alpha) * original
+    /// 3. (After the last iteration) normalize so probabilities sum to 1
     /// 4. Check if changes are small enough to stop
     ///
     /// The alpha mixing ensures that labeled samples don't completely forget their original
@@ -435,25 +435,27 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>
         var engine = Engine;
         T oneMinusAlpha = NumOps.Subtract(NumOps.One, _alpha);
         var affinity = Tensor<T>.FromMatrix(_normalizedAffinity);
-        var clamped = engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(_initialDistributions), _alpha);
+        // Zhou et al. (2004): F <- alpha S F + (1 - alpha) Y, alpha the share taken from the neighbours.
+        var clamped = engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(_initialDistributions), oneMinusAlpha);
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
             var previous = Tensor<T>.FromMatrix(_labelDistributions);
 
-            // Spread: Y = S @ Y
+            // Spread: F = alpha * S @ F + (1 - alpha) * Y_0
             var spread = engine.TensorMatMul(affinity, previous);
-
-            // Clamp: Y = alpha * Y_0 + (1 - alpha) * spread, then normalize rows to sum to 1
-            var updated = NormalizeRowSums(engine.TensorAdd(clamped, engine.TensorMultiplyScalar(spread, oneMinusAlpha)), false);
+            var updated = engine.TensorAdd(clamped, engine.TensorMultiplyScalar(spread, _alpha));
             _labelDistributions = updated.ToMatrix();
 
-            // Check convergence
-            if (NumOps.Compare(MaxAbsoluteChange(updated, previous), _tolerance) < 0)
+            // Stop when the total change of every distribution entry falls below the tolerance
+            if (NumOps.Compare(TotalAbsoluteChange(updated, previous), _tolerance) < 0)
             {
                 break;
             }
         }
+
+        // The iteration tends to (1 - alpha)(I - alpha S)^-1 Y; each row is then read as a distribution
+        _labelDistributions = NormalizeRowSums(Tensor<T>.FromMatrix(_labelDistributions), false).ToMatrix();
     }
 
     /// <summary>

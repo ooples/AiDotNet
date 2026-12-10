@@ -317,8 +317,9 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>
     /// </remarks>
     private Matrix<T> BuildAffinityMatrix(Matrix<T> features)
     {
-        // Self-similarity is 0 (no self-loops in the graph); the matrix is symmetric
-        return KernelSimilarities(_kernel, features, features, true).ToMatrix();
+        // Every pair, each point with itself included: Zhu and Ghahramani (2002) weight all pairs w_ij, and the
+        // transition T_ij = w_ij / sum_k w_ik keeps the self-loop (as scikit-learn's LabelPropagation does).
+        return KernelSimilarities(_kernel, features, features, false).ToMatrix();
     }
 
     /// <summary>
@@ -360,7 +361,7 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>
     /// </remarks>
     private Matrix<T> InitializeLabelDistributions(Vector<T> labeledY, int totalSamples)
     {
-        // Labeled samples are one-hot; unlabeled samples start uniform
+        // Labeled samples are one-hot; unlabeled samples start with no class mass
         return InitialLabelDistributions(labeledY, totalSamples);
     }
 
@@ -392,7 +393,8 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>
             var previous = Tensor<T>.FromMatrix(_labelDistributions);
 
             // Propagate: new_dist = transition_matrix @ old_dist
-            var propagated = engine.TensorMatMul(transition, previous);
+            // Each row renormalized to a distribution (rows with no mass yet stay empty), as scikit-learn does
+            var propagated = NormalizeRowSums(engine.TensorMatMul(transition, previous), false);
 
             // Clamp the labeled samples back to their original distributions
             if (_numLabeled >= n)
@@ -408,10 +410,8 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>
                 : engine.TensorConcatenate(new[] { fixedPart, unlabeledPart }, 0);
             _labelDistributions = updated.ToMatrix();
 
-            // Check convergence on the unlabeled rows
-            T maxChange = MaxAbsoluteChange(unlabeledPart, previous.Slice(0, _numLabeled, n));
-
-            if (NumOps.Compare(maxChange, _tolerance) < 0)
+            // Stop when the total change of every distribution entry falls below the tolerance
+            if (NumOps.Compare(TotalAbsoluteChange(updated, previous), _tolerance) < 0)
             {
                 break;
             }
