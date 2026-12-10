@@ -70,6 +70,13 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     private readonly Random _random;
 
     /// <summary>
+    /// When true, each node draws ONE threshold per candidate feature uniformly between that feature's minimum and
+    /// maximum in the node, and keeps the best of those random splits (the Extra-Trees splitter of Geurts, Ernst and
+    /// Wehenkel 2006) instead of searching every boundary. Set by <see cref="ExtremelyRandomizedTreesRegression{T}"/>.
+    /// </summary>
+    internal bool UseRandomThresholds { get; set; }
+
+    /// <summary>
     /// Vector storing the importance scores for each feature in the model.
     /// </summary>
     private Vector<T> _featureImportances;
@@ -903,8 +910,9 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         int featuresToConsider = (int)Math.Min(numFeatures, Math.Max(1, _options.MaxFeatures * numFeatures));
         var features = DrawFeatures(numFeatures, featuresToConsider, scratch);
 
-        var (bestFeature, bestThreshold, reduction, nodeVar) = FindBestSplitFast(
-            columns, yArr, rows, features, scratch, Math.Max(1, _options.MinSamplesLeaf));
+        var (bestFeature, bestThreshold, reduction, nodeVar) = UseRandomThresholds
+            ? FindBestRandomSplit(columns, yArr, rows, features, Math.Max(1, _options.MinSamplesLeaf))
+            : FindBestSplitFast(columns, yArr, rows, features, scratch, Math.Max(1, _options.MinSamplesLeaf));
         if (bestFeature == -1)
         {
             return MakeLeaf(yArr, rows);
@@ -985,6 +993,82 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// every threshold in O(1). Returns the best (feature, threshold), its variance reduction, and
     /// the node's population variance. The sort buffers are the tree's, reused at every node.
     /// </summary>
+    /// <summary>
+    /// The Extra-Trees split: for each candidate feature one threshold drawn uniformly from (min, max) of its values
+    /// in the node; the best of those splits by variance reduction. A feature that is constant in the node, or whose
+    /// random split leaves a side below <paramref name="minSamplesLeaf"/> rows, offers no candidate.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("One pass per candidate feature over the node's rows, accumulating the two sides of a single random threshold.")]
+    private (int featureIndex, double threshold, double reduction, double nodeVariance) FindBestRandomSplit(
+        double[][] columns, double[] yArr, ReadOnlySpan<int> indices, ReadOnlySpan<int> featureIndices, int minSamplesLeaf)
+    {
+        int count = indices.Length;
+        double totalSumY = 0.0, totalSumY2 = 0.0;
+        for (int i = 0; i < count; i++)
+        {
+            double yi = yArr[indices[i]];
+            totalSumY += yi;
+            totalSumY2 += yi * yi;
+        }
+
+        double totalMean = totalSumY / count;
+        double totalVar = (totalSumY2 / count) - (totalMean * totalMean);
+        int bestFeature = -1;
+        double bestThreshold = 0.0;
+        double bestReduction = double.NegativeInfinity;
+        foreach (int f in featureIndices)
+        {
+            var col = columns[f];
+            double min = double.PositiveInfinity, max = double.NegativeInfinity;
+            for (int i = 0; i < count; i++)
+            {
+                double v = col[indices[i]];
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
+
+            if (!(max > min))
+            {
+                continue;
+            }
+
+            double threshold = min + (_random.NextDouble() * (max - min));
+            double leftSumY = 0.0, leftSumY2 = 0.0;
+            int leftCount = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int row = indices[i];
+                if (col[row] < threshold)
+                {
+                    double yi = yArr[row];
+                    leftSumY += yi;
+                    leftSumY2 += yi * yi;
+                    leftCount++;
+                }
+            }
+
+            int rightCount = count - leftCount;
+            if (leftCount < minSamplesLeaf || rightCount < minSamplesLeaf)
+            {
+                continue;
+            }
+
+            double leftMean = leftSumY / leftCount;
+            double rightMean = (totalSumY - leftSumY) / rightCount;
+            double leftVar = (leftSumY2 / leftCount) - (leftMean * leftMean);
+            double rightVar = ((totalSumY2 - leftSumY2) / rightCount) - (rightMean * rightMean);
+            double red = totalVar - (((double)leftCount / count * leftVar) + ((double)rightCount / count * rightVar));
+            if (red > bestReduction)
+            {
+                bestReduction = red;
+                bestFeature = f;
+                bestThreshold = threshold;
+            }
+        }
+
+        return (bestFeature, bestThreshold, bestReduction, totalVar);
+    }
+
     private static (int featureIndex, double threshold, double reduction, double nodeVariance) FindBestSplitFast(
         double[][] columns, double[] yArr, ReadOnlySpan<int> indices, ReadOnlySpan<int> featureIndices, SplitScratch scratch,
         int minSamplesLeaf)
@@ -1033,7 +1117,13 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
                     {
                         bestReduction = red;
                         bestFeature = f;
-                        bestThreshold = keys[k];
+                        // Midway between the two values the split separates, as CART and the weighted path
+                        // (BestSortedSplit) place it. The upper value itself sent every unseen value in the
+                        // gap to the right; on Diabetes that changed half the held-out predictions. (Rows go
+                        // left when value < threshold, so a midpoint that rounds down onto the lower value
+                        // is replaced by the upper one, which still separates the two.)
+                        double midpoint = 0.5 * (keys[k - 1] + keys[k]);
+                        bestThreshold = midpoint > keys[k - 1] ? midpoint : keys[k];
                     }
                 }
                 // A missing value is routed right when the tree is built and when it predicts, so it never joins the
