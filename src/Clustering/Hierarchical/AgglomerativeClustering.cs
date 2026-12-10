@@ -105,6 +105,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        TrainingDataRef = x;
         int n = x.Rows;
 
         if (n < 2)
@@ -400,7 +401,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
         var centers = ClusterCenters.Rows == NumClusters
             ? ClusterCenters
             : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
+        return PredictKeepingTrainingLabels(x, metric, centers);
     }
 
     /// <inheritdoc />
