@@ -164,78 +164,180 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>
             throw new ArgumentException("The number of rows in X must match the length of y.");
         TrainingFeatureCount = X.Columns;
 
-        // Shift y to be positive (NB requires positive targets)
-        // Use a local copy to avoid modifying the caller's vector
-        _yShift = NumOps.Zero;
+        // Counts are non-negative; zero is the most common count of all. This used to shift the target by
+        // |min| + 1 whenever it contained a zero, which fitted log(mu + 1) instead of log(mu).
         if (y.Length > 0)
         {
-            T minY = Engine.TensorMinValue(Tensor<T>.FromVector(y));
-            if (NumOps.LessThanOrEquals(minY, NumOps.Zero))
+            T smallest = Engine.TensorMinValue(Tensor<T>.FromVector(y));
+            if (!NumOps.GreaterThanOrEquals(smallest, NumOps.Zero))
             {
-                _yShift = NumOps.Add(NumOps.Abs(minY), NumOps.One);
-                y = Engine.Add(y, Engine.Fill(y.Length, _yShift));
+                throw new ArgumentException(
+                    $"Negative binomial regression requires non-negative counts. Found value {NumOps.ToDouble(smallest)}.",
+                    nameof(y));
             }
         }
 
-        // This method previously fitted ORDINARY LEAST SQUARES and returned immediately. The
-        // guard that followed it was written as a condition but is always true for any real
-        // problem, so it acted as an unconditional return and left the real estimation below
-        // unreachable: callers received a plain linear least-squares fit from a model named for a
-        // different algorithm. The real estimation now runs.
-
+        _yShift = NumOps.Zero;
         InitializeCoefficients(X.Columns);
-
-        // Initialize intercept to log(mean(y)) for better convergence
         T meanY = NumOps.Divide(Engine.Sum(y), NumOps.FromDouble(y.Length));
         T meanFloor = NumOps.FromDouble(1e-10);
-        Intercept = NumOps.Log(NumOps.IsNaN(meanY) || NumOps.GreaterThan(meanY, meanFloor) ? meanY : meanFloor);
+        Intercept = NumOps.Log(NumOps.GreaterThan(meanY, meanFloor) ? meanY : meanFloor);
+        var xWithIntercept = X.AddColumn(Vector<T>.CreateDefault(X.Rows, NumOps.One));
 
+        // Joint maximum likelihood of the coefficients and the overdispersion alpha (NB2: Var = mu + alpha mu^2;
+        // Lawless 1987, statsmodels' NegativeBinomial). Coordinate ascent: IRLS for the coefficients at fixed
+        // alpha, then Newton for alpha at fixed means, until neither moves. The model used to run IRLS once at
+        // its initial dispersion and then set the dispersion from a Pearson ratio, which is not the MLE.
+        _dispersion = NumOps.One;
+        for (int outer = 0; outer < _options.MaxIterations; outer++)
+        {
+            int steps = FitCoefficientsAtFixedDispersion(X, xWithIntercept, y);
+            if (UpdateDispersion(X, y) && steps <= 1)
+            {
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sets the dispersion to its maximum-likelihood value for the current coefficients and reports whether it
+    /// moved by less than the tolerance (on the log scale).
+    /// </summary>
+    private bool UpdateDispersion(Matrix<T> X, Vector<T> y)
+    {
+        double previous = NumOps.ToDouble(_dispersion);
+        double next = EstimateDispersionMle(y, PredictMeans(X), previous);
+        _dispersion = NumOps.FromDouble(next);
+        return Math.Abs(Math.Log(next) - Math.Log(previous)) < _options.Tolerance;
+    }
+
+    /// <summary>
+    /// IRLS for the coefficients with the dispersion held fixed; returns the number of steps taken.
+    /// </summary>
+    private int FitCoefficientsAtFixedDispersion(Matrix<T> X, Matrix<T> xWithIntercept, Vector<T> y)
+    {
+        T etaFloor = NumOps.FromDouble(-700.0);
+        T etaCeiling = NumOps.FromDouble(700.0);
+        T tolerance = NumOps.FromDouble(_options.Tolerance);
+        var userStrength = Regularization?.GetOptions().Strength ?? 0.0;
+        var ridge = userStrength > 0
+            ? Matrix<T>.CreateDiagonal(Engine.Fill(X.Columns + 1, NumOps.FromDouble(userStrength)))
+            : null;
         for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
         {
-            var oldCoefficients = Coefficients.Clone();
-
-            // Calculate linear predictors and means (clamp to prevent exp overflow)
+            var oldCoefficients = RegressionEngineOps2.Append(Coefficients, Intercept);
             var linearPredictors = X.Multiply(Coefficients).Add(Intercept);
-            var means = Engine.Exp(Engine.Clamp(linearPredictors, NumOps.FromDouble(-20.0), NumOps.FromDouble(20.0)));
-
-            // Calculate weights and working response
+            var means = Engine.Exp(Engine.Clamp(linearPredictors, etaFloor, etaCeiling));
             var weights = CalculateWeights(means);
             var workingResponse = CalculateWorkingResponse(y, means, linearPredictors);
-
-            // Add intercept column to design matrix
-            var xWithIntercept = X.AddColumn(Vector<T>.CreateDefault(X.Rows, NumOps.One));
-
-            // Weighted least squares: solve (X^T * W * X) * coefficients = X^T * W * z
             var sqrtWeights = Engine.Sqrt(weights);
             var weightedX = sqrtWeights.CreateDiagonal().Multiply(xWithIntercept);
             var weightedZ = workingResponse.PointwiseMultiply(sqrtWeights);
-
             var xTwx = weightedX.Transpose().Multiply(weightedX);
             var xTwz = weightedX.Transpose().Multiply(weightedZ);
-
-            // Add ridge regularization to ensure numerical stability
-            var minRegularization = 1e-10;
-            var userStrength = Regularization?.GetOptions().Strength ?? 0.0;
-            var effectiveStrength = NumOps.FromDouble(Math.Max(minRegularization, userStrength));
-            xTwx = Engine.MatrixAdd(xTwx, Matrix<T>.CreateDiagonal(Engine.Fill(xTwx.Rows, effectiveStrength)));
+            if (ridge is not null)
+            {
+                xTwx = Engine.MatrixAdd(xTwx, ridge);
+            }
 
             var newCoefficients = MatrixSolutionHelper.SolveLinearSystem(xTwx, xTwz, _options.DecompositionType);
-
-            // Apply regularization to the coefficients (shrinkage) if regularization is configured
             if (Regularization != null)
             {
                 newCoefficients = Regularization.Regularize(newCoefficients);
             }
 
-            // Extract coefficients and intercept (intercept is in last column)
             UnpackCoefficients(newCoefficients, X.Columns);
-
-            // Check for convergence
-            if (NumOps.LessThan(Coefficients.Subtract(oldCoefficients).Norm(), NumOps.FromDouble(_options.Tolerance)))
-                break;
+            if (HasConverged(oldCoefficients, newCoefficients, tolerance))
+            {
+                return iteration + 1;
+            }
         }
 
-        UpdateDispersion(X, y);
+        return _options.MaxIterations;
+    }
+
+    private bool HasConverged(Vector<T> oldCoefficients, Vector<T> newCoefficients, T tolerance)
+        => NumOps.LessThan(newCoefficients.Subtract(oldCoefficients).Norm(), tolerance);
+
+    private Vector<T> PredictMeans(Matrix<T> X)
+        => Engine.Exp(Engine.Clamp(X.Multiply(Coefficients).Add(Intercept), NumOps.FromDouble(-700.0), NumOps.FromDouble(700.0)));
+
+    /// <summary>
+    /// The maximum-likelihood overdispersion alpha for fixed means, by Newton's method on log(1/alpha).
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Newton's method for one scalar parameter; each pass sums digamma and trigamma terms, which have no engine op, over the rows.")]
+    private static double EstimateDispersionMle(Vector<T> y, Vector<T> means, double start)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int n = y.Length;
+        var counts = new double[n];
+        var mu = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            counts[i] = numOps.ToDouble(y[i]);
+            mu[i] = numOps.ToDouble(means[i]);
+        }
+
+        // Work with theta = 1/alpha: the log-likelihood in theta is
+        //   sum lgamma(y + theta) - lgamma(theta) + theta log theta - (theta + y) log(theta + mu) + const.
+        const double MaxTheta = 1e8; // alpha below 1e-8 is the Poisson limit
+        double t = Math.Log(Math.Min(MaxTheta, 1.0 / Math.Max(start, 1e-8)));
+        for (int iteration = 0; iteration < 200; iteration++)
+        {
+            double theta = Math.Exp(t);
+            double score = 0.0, curvature = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double tm = theta + mu[i];
+                score += Digamma(counts[i] + theta) - Digamma(theta) + Math.Log(theta) + 1.0 - Math.Log(tm) - (counts[i] + theta) / tm;
+                curvature += Trigamma(counts[i] + theta) - Trigamma(theta) + 1.0 / theta - 2.0 / tm + (counts[i] + theta) / (tm * tm);
+            }
+
+            // Derivatives with respect to t = log theta.
+            double gradient = theta * score;
+            double hessian = gradient + theta * theta * curvature;
+            double step = hessian < 0 ? -gradient / hessian : Math.Sign(gradient);
+            step = Math.Max(-2.0, Math.Min(2.0, step));
+            t += step;
+            if (t > Math.Log(MaxTheta))
+            {
+                t = Math.Log(MaxTheta);
+                break;
+            }
+
+            if (Math.Abs(step) < 1e-12)
+            {
+                break;
+            }
+        }
+
+        return 1.0 / Math.Exp(t);
+    }
+
+    private static double Digamma(double x)
+    {
+        double result = 0.0;
+        while (x < 10.0)
+        {
+            result -= 1.0 / x;
+            x += 1.0;
+        }
+
+        double x2 = 1.0 / (x * x);
+        return result + Math.Log(x) - 0.5 / x - x2 * (1.0 / 12.0 - x2 * (1.0 / 120.0 - x2 * (1.0 / 252.0 - x2 * (1.0 / 240.0 - x2 / 132.0))));
+    }
+
+    private static double Trigamma(double x)
+    {
+        double result = 0.0;
+        while (x < 10.0)
+        {
+            result += 1.0 / (x * x);
+            x += 1.0;
+        }
+
+        double x2 = 1.0 / (x * x);
+        return result + 1.0 / x + x2 * (0.5 + 1.0 / x * (1.0 / 6.0 - x2 * (1.0 / 30.0 - x2 * (1.0 / 42.0 - x2 / 30.0))));
     }
 
     /// <summary>
@@ -297,15 +399,16 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> X)
     {
-        // Use base linear prediction: X * Coefficients + Intercept
-        var predictions = X.Multiply(Coefficients).Add(Intercept);
-
-        // Subtract shift if data was shifted during training
+        // The predicted count is the mean mu = exp(X b + intercept). This used to return the linear predictor
+        // itself, log(mu).
+        var means = PredictMeans(X);
         if (NumOps.GreaterThan(_yShift, NumOps.Zero))
         {
-            predictions = Engine.Subtract(predictions, Engine.Fill(predictions.Length, _yShift));
+            // Only a model serialized before the target shift was removed carries one.
+            means = Engine.Subtract(means, Engine.Fill(means.Length, _yShift));
         }
-        return predictions;
+
+        return means;
     }
 
     /// <summary>
@@ -332,7 +435,8 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>
     /// </remarks>
     private Vector<T> CalculateWeights(Vector<T> means)
     {
-        return means.Transform(mu => NumOps.Divide(NumOps.Square(mu), NumOps.Add(mu, NumOps.Divide(NumOps.Square(mu), _dispersion))));
+        // W = (dmu/deta)^2 / Var(y) = mu^2 / (mu + alpha mu^2) = mu / (1 + alpha mu) under the log link.
+        return means.Transform(mu => NumOps.Divide(mu, NumOps.Add(NumOps.One, NumOps.Multiply(_dispersion, mu))));
     }
 
     /// <summary>
@@ -362,38 +466,5 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>
     private Vector<T> CalculateWorkingResponse(Vector<T> y, Vector<T> means, Vector<T> linearPredictors)
     {
         return linearPredictors.Add(y.Subtract(means).PointwiseDivide(means));
-    }
-
-    /// <summary>
-    /// Updates the dispersion parameter based on the Pearson residuals.
-    /// </summary>
-    /// <param name="X">The feature matrix used for training.</param>
-    /// <param name="y">The observed count values.</param>
-    /// <remarks>
-    /// <para>
-    /// This method updates the dispersion parameter by calculating the Pearson residuals (the standardized differences
-    /// between observed and predicted values) and computing their mean square. The dispersion parameter is estimated as
-    /// the sum of squared Pearson residuals divided by the degrees of freedom (sample size minus number of parameters).
-    /// </para>
-    /// <para><b>For Beginners:</b> This method adjusts the "extra randomness" parameter based on the actual data.
-    /// 
-    /// To update the dispersion:
-    /// 1. Calculate how far off each prediction is from the actual value
-    /// 2. Standardize these differences to account for the expected variation
-    /// 3. Square these standardized differences and find their average
-    /// 4. This average tells us how much extra variation exists in the data
-    /// 
-    /// A larger dispersion value means there's more unexplained randomness in the counts,
-    /// which the model needs to account for when making predictions and estimating uncertainty.
-    /// </para>
-    /// </remarks>
-    private void UpdateDispersion(Matrix<T> X, Vector<T> y)
-    {
-        var predictions = Predict(X);
-        var pearsonResiduals = y.Subtract(predictions).Transform(
-            (yi, predi) => NumOps.Divide(NumOps.Subtract(yi, NumOps.FromDouble(predi)), NumOps.Sqrt(NumOps.FromDouble(predi))));
-        var sumSquaredResiduals = pearsonResiduals.Transform(NumOps.Square).Sum();
-        var degreesOfFreedom = NumOps.FromDouble(X.Rows - X.Columns);
-        _dispersion = NumOps.Divide(sumSquaredResiduals, degreesOfFreedom);
     }
 }
