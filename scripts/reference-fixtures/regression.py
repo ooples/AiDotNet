@@ -453,8 +453,301 @@ def build_mixed_and_learned(datasets):
 # ---------------------------------------------------------------------------------------------
 
 
+def float64_route(est, xfit, x, ties_left=False):
+    """Leaf of every row of x when est's tree (grown on xfit, e.g. a bootstrap sample) is read in double precision.
+
+    The float64_tree_apply rule, but the thresholds are restored from the rows the tree was GROWN on: a forest's tree
+    places its midpoint between the in-bag values it saw, not between all training values. ties_left sends a value
+    exactly ON a restored midpoint left, for AiDotNet models that document "not greater than the threshold goes
+    left" (DART) rather than DecisionTreeRegression's "strictly below goes left".
+    """
+    t = est.tree_
+    path = est.decision_path(xfit).tocsc()
+    thresholds = t.threshold.copy()
+    x32 = xfit.astype(np.float32)
+    for node in range(t.node_count):
+        if t.children_left[node] == -1:
+            continue
+        f = t.feature[node]
+        rows = path[:, node].nonzero()[0]
+        left = x32[rows, f] <= t.threshold[node]
+        thresholds[node] = xfit[rows, f][left].max() / 2.0 + xfit[rows, f][~left].min() / 2.0
+    leaves = np.empty(len(x), dtype=int)
+    for i, row in enumerate(x):
+        node = 0
+        while t.children_left[node] != -1:
+            v, thr = row[t.feature[node]], thresholds[node]
+            node = t.children_left[node] if (v <= thr if ties_left else v < thr) else t.children_right[node]
+        leaves[i] = node
+    return leaves
+
+
+def meinshausen_quantile(forest, xtr, ytr, xte, alpha):
+    """Meinshausen (2006) quantile regression forest read from a fitted scikit-learn forest.
+
+    Every training observation is dropped down every tree; a new point x gives observation i the weight
+    w_i(x) = (1/K) sum_t 1{X_i in leaf_t(x)} / #{j : X_j in leaf_t(x)}, and the alpha-quantile is
+    inf{y : sum_i w_i(x) 1{Y_i <= y} >= alpha}.
+    """
+    from sklearn.ensemble._forest import _generate_sample_indices
+    n = len(xtr)
+    weights = np.zeros((len(xte), n))
+    for est in forest.estimators_:
+        inbag = _generate_sample_indices(est.random_state, n, n, None)
+        train_leaf = float64_route(est, xtr[inbag], xtr)
+        test_leaf = float64_route(est, xtr[inbag], xte)
+        same = test_leaf[:, None] == train_leaf[None, :]
+        weights += same / same.sum(axis=1, keepdims=True)
+    weights /= len(forest.estimators_)
+    order = np.argsort(ytr, kind="stable")
+    cumulative = np.cumsum(weights[:, order], axis=1)
+    return ytr[order][np.argmax(cumulative >= alpha, axis=1)]
+
+
+def require_seed_invariant(name, fit_predict):
+    """The seed_invariant check of build(): a deterministic tree reference must not depend on random_state."""
+    runs = [fit_predict(s) for s in SEEDS]
+    for r in runs[1:]:
+        if not np.allclose(r, runs[0], rtol=0, atol=1e-9):
+            raise SystemExit(f"{name}: predictions depend on random_state; not a deterministic reference")
+    return runs[0]
+
+
+def ctree_fit_predict(xtr, ytr, xte, alpha=0.05, minsplit=20, minbucket=7, maxdepth=30):
+    """Conditional inference tree, Hothorn, Hornik and Zeileis (2006), Algorithm 1, for a numeric response.
+
+    Step 1: for every covariate the linear statistic T_j = sum_i x_ji y_i (g and h the identity) is standardized by its
+    conditional mean and variance under permutation (Strasser and Weber 1999, the paper's equations 3-4) and referred
+    to chi-square(1) (scipy.stats.chi2.sf); p-values are Bonferroni-adjusted (times the number of covariates) and the
+    node is a leaf unless the smallest adjusted p-value is below alpha. Step 2: the most significant covariate is split
+    at the observed value s maximizing the standardized two-sample statistic of {x <= s} over splits leaving minbucket
+    rows per side (the next most significant covariate if it has none). Leaves predict the mean response.
+    """
+    from scipy.stats import chi2
+
+    def quadratic(g, h):
+        n = len(h)
+        eh = h.mean()
+        vh = ((h - eh) ** 2).mean()
+        sg, sgg = g.sum(), (g * g).sum()
+        var = n / (n - 1) * vh * sgg - 1 / (n - 1) * vh * sg * sg
+        return np.nan if not var > 0 else (g @ h - sg * eh) ** 2 / var
+
+    def grow(rows, depth):
+        y = ytr[rows]
+        node = {"value": y.mean()}
+        if len(rows) < minsplit or depth >= maxdepth:
+            return node
+        stats = np.array([quadratic(xtr[rows, j], y) for j in range(xtr.shape[1])])
+        for j in sorted(range(len(stats)), key=lambda j: -np.nan_to_num(stats[j], nan=-np.inf)):
+            if np.isnan(stats[j]) or not min(1.0, chi2.sf(stats[j], 1) * len(stats)) < alpha:
+                break
+            x = xtr[rows, j]
+            best, split = -np.inf, None
+            for s in np.unique(x)[:-1]:
+                left = x <= s
+                if left.sum() < minbucket or (~left).sum() < minbucket:
+                    continue
+                c = quadratic(left.astype(float), y)
+                if c > best:
+                    best, split = c, s
+            if split is not None:
+                return {"feature": j, "split": split, "left": grow(rows[x <= split], depth + 1),
+                        "right": grow(rows[x > split], depth + 1)}
+        return node
+
+    tree = grow(np.arange(len(ytr)), 0)
+    out = []
+    for row in xte:
+        node = tree
+        while "feature" in node:
+            node = node["left"] if row[node["feature"]] <= node["split"] else node["right"]
+        out.append(node["value"])
+    return np.array(out)
+
+
+def ngboost_normal(xtr, ytr, xte, seed, n_estimators=500, learning_rate=0.01, max_depth=3, tol=1e-4):
+    """NGBoost (Duan et al. 2019, Algorithm 1) with a Normal distribution and the log score, in numpy.
+
+    Parameters theta = (mu, log sigma), initialised at the marginal MLE (mean, population std). Each iteration takes
+    the natural gradient of every row, I(theta_i)^-1 grad S = (mu - y, (1 - (y - mu)^2 / sigma^2) / 2) for the Fisher
+    information diag(1 / sigma^2, 2); fits one sklearn DecisionTreeRegressor(max_depth=3) per parameter to it; finds
+    the scaling rho by the line search of the authors' implementation (double from 1 while the mean score does not
+    rise, up to 256; then halve until it is below the start or the step's mean row norm is below tol, and that norm is
+    below 5); and updates theta -= learning_rate * rho * f(x). It stops early once the fitted step's mean row norm is
+    below tol. Held-out rows are routed in double precision (float64_tree_apply). Returns the predicted means mu.
+    """
+    from sklearn.tree import DecisionTreeRegressor
+
+    def score(theta, y):
+        mu, logs = theta
+        return np.mean(logs + 0.5 * np.log(2 * np.pi) + 0.5 * ((y - mu) / np.exp(logs)) ** 2)
+
+    n = len(ytr)
+    init = np.array([ytr.mean(), np.log(ytr.std())])
+    theta = np.repeat(init[:, None], n, axis=1)
+    test = np.repeat(init[:, None], len(xte), axis=1)
+    for _ in range(n_estimators):
+        mu, sigma = theta[0], np.exp(theta[1])
+        grads = np.array([mu - ytr, (1 - ((ytr - mu) / sigma) ** 2) / 2])
+        trees = [DecisionTreeRegressor(max_depth=max_depth, random_state=seed).fit(xtr, g) for g in grads]
+        fit = np.array([t.predict(xtr) for t in trees])
+        start = score(theta, ytr)
+        rho = 1.0
+        while True:
+            loss = score(theta - rho * fit, ytr)
+            if not np.isfinite(loss) or loss > start or rho > 256:
+                break
+            rho *= 2
+        while True:
+            loss = score(theta - rho * fit, ytr)
+            norm = np.mean(np.linalg.norm(rho * fit, axis=0))
+            if np.isfinite(loss) and (loss < start or norm < tol) and norm < 5.0:
+                break
+            rho *= 0.5
+        theta = theta - learning_rate * rho * fit
+        test = test - learning_rate * rho * np.array([float64_tree_predict(t, xtr, xte) for t in trees])
+        if np.mean(np.linalg.norm(fit, axis=0)) < tol:
+            break
+    return test[0]
+
+
+def m5_fit_predict(xtr, ytr, xte, min_leaf=4, smoothing=15.0, max_depth=30):
+    """M5 model tree, Quinlan (1992) "Learning with continuous classes", in numpy.
+
+    Grow: split on the feature/midpoint maximizing SDR = sd(T) - sum |T_i|/|T| sd(T_i) (population sd), each side at
+    least min_leaf cases; a node stays a leaf when no split reduces sd, when sd < 5% of the root's, or at max_depth.
+    Models: at every node, least squares (numpy.linalg.lstsq) of its cases on the attributes tested in its subtree,
+    greedily dropping the attribute whose removal most lowers the estimated error (n + v)/(n - v) * mean|residual|
+    while it falls. Prune bottom-up where the node model's estimated error is <= the case-weighted error of its
+    children. Smooth: from the leaf up, PV = (n_child * PV + k * M_node) / (n_child + k). Rows <= threshold go left.
+    """
+    root_sd = ytr.std()
+
+    def est_error(rows, attrs):
+        a = np.column_stack([np.ones(len(rows))] + [xtr[rows, j] for j in attrs])
+        beta = np.linalg.lstsq(a, ytr[rows], rcond=None)[0]
+        n, v = len(rows), len(attrs) + 1
+        err = (n + v) / (n - v) * np.mean(np.abs(ytr[rows] - a @ beta)) if n > v else np.inf
+        model = np.zeros(xtr.shape[1] + 1)
+        model[0] = beta[0]
+        for k, j in enumerate(attrs):
+            model[j + 1] = beta[k + 1]
+        return model, err
+
+    def grow(rows, depth):
+        y = ytr[rows]
+        node = {"rows": rows, "attrs": set()}
+        best, split = 0.0, None
+        if depth < max_depth and len(rows) >= 2 * min_leaf and y.std() >= 0.05 * root_sd:
+            for j in range(xtr.shape[1]):
+                order = rows[np.argsort(xtr[rows, j], kind="stable")]
+                xs, ys = xtr[order, j], ytr[order]
+                for k in range(min_leaf, len(rows) - min_leaf + 1):
+                    if not xs[k - 1] < xs[k]:
+                        continue
+                    sdr = y.std() - k / len(rows) * ys[:k].std() - (len(rows) - k) / len(rows) * ys[k:].std()
+                    if sdr > best:
+                        best, split = sdr, (j, xs[k - 1] + (xs[k] - xs[k - 1]) / 2)
+        if split is not None:
+            j, t = split
+            node.update(feature=j, threshold=t, left=grow(rows[xtr[rows, j] <= t], depth + 1),
+                        right=grow(rows[xtr[rows, j] > t], depth + 1))
+            node["attrs"] = {j} | node["left"]["attrs"] | node["right"]["attrs"]
+        attrs = sorted(node["attrs"])
+        model, err = est_error(rows, attrs)
+        while attrs:
+            trials = [(est_error(rows, [a for a in attrs if a != d]), [a for a in attrs if a != d]) for d in attrs]
+            (m2, e2), a2 = min(trials, key=lambda t: t[0][1])
+            if not e2 < err:
+                break
+            model, err, attrs = m2, e2, a2
+        node["model"], node["error"] = model, err
+        return node
+
+    def prune(node):
+        if "feature" not in node:
+            return node["error"]
+        el, er = prune(node["left"]), prune(node["right"])
+        nl, nr = len(node["left"]["rows"]), len(node["right"]["rows"])
+        sub = (nl * el + nr * er) / (nl + nr)
+        if node["error"] <= sub:
+            for key in ("feature", "threshold", "left", "right"):
+                del node[key]
+            return node["error"]
+        return sub
+
+    tree = grow(np.arange(len(ytr)), 0)
+    prune(tree)
+    out = []
+    for row in xte:
+        path, node = [], tree
+        while "feature" in node:
+            child = node["left"] if row[node["feature"]] <= node["threshold"] else node["right"]
+            path.append((node, len(child["rows"])))
+            node = child
+        value = node["model"][0] + node["model"][1:] @ row
+        for parent, n in reversed(path):
+            value = (n * value + smoothing * (parent["model"][0] + parent["model"][1:] @ row)) / (n + smoothing)
+        out.append(value)
+    return np.array(out)
+
+
 def build_tree_ensembles(datasets):
     """Quantile forests, DART, NGBoost, EBM, M5, conditional-inference trees, transfer-learning forests."""
+    from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+
+    d = datasets["diabetes"]
+
+    # ---- quantile regression forest (Meinshausen 2006) -----------------------------------------
+    seed_entry("Meinshausen (2006) quantile regression forest, median: leaf co-membership weights of the training "
+               "targets over sklearn.ensemble.RandomForestRegressor(n_estimators=100, max_depth=10, max_features=1.0)",
+               "QuantileRegressionForests", d,
+               lambda s: meinshausen_quantile(
+                   RandomForestRegressor(n_estimators=100, max_depth=10, max_features=1.0, random_state=s)
+                   .fit(d.xtr, d.ytr), d.xtr, d.ytr, d.xte, 0.5))
+
+    # ---- DART (Rashmi and Gilad-Bachrach 2015) ----------------------------------------------------
+    # With dropout rate 0 no tree is ever dropped and every normalization factor is 1, so DART is exactly
+    # least-squares gradient boosting from the mean: F_m = F_{m-1} + lr * tree_m(y - F_{m-1}).
+    def gbr(seed):
+        return GradientBoostingRegressor(n_estimators=100, learning_rate=0.1, max_depth=6, min_samples_leaf=20,
+                                         random_state=seed).fit(d.xtr, d.ytr)
+
+    require_seed_invariant("GradientBoostingRegressor [DART]", lambda s: gbr(s).predict(d.xte))
+    gb = gbr(0)
+    pred = gb.init_.predict(d.xte).astype(float) + sum(
+        0.1 * e.tree_.value[float64_route(e, d.xtr, d.xte, ties_left=True)].ravel() for e in gb.estimators_[:, 0])
+    entry("sklearn.ensemble.GradientBoostingRegressor(n_estimators=100, learning_rate=0.1, max_depth=6, "
+          "min_samples_leaf=20) [DART with DropoutRate=0]", "DARTRegression", d, pred,
+          tol_iterative(1e-9, "Deterministic least-squares boosting of exhaustive-split trees (held-out rows routed in "
+                              "double precision with DART's ties-left rule, see float64_route); 100 rounds of residual "
+                              "updates accumulate rounding."))
+
+    # ---- conditional inference tree (Hothorn, Hornik and Zeileis 2006) ---------------------------------------
+    entry("Conditional inference tree (Hothorn et al. 2006, Algorithm 1): Strasser-Weber permutation test, chi-square(1) "
+          "via scipy.stats.chi2, Bonferroni, alpha=0.05, minsplit=20, minbucket=7", "ConditionalInferenceTreeRegression",
+          d, ctree_fit_predict(d.xtr, d.ytr, d.xte),
+          tol_exact("The same tests, the same split points and the same leaf means; only summation order differs."))
+
+    # ---- NGBoost (Duan et al. 2019) ------------------------------------------------------------------------
+    pred = require_seed_invariant("NGBoost Normal", lambda s: ngboost_normal(d.xtr, d.ytr, d.xte, s))
+    entry("NGBoost(Dist=Normal, Score=LogScore, Base=DecisionTreeRegressor(max_depth=3), n_estimators=500, "
+          "learning_rate=0.01, minibatch_frac=1.0) per Duan et al. 2019 Algorithm 1, numpy", "NGBoostRegression", d, pred,
+          tol_iterative(1e-9, "Deterministic natural-gradient boosting of exhaustive-split trees (held-out rows routed in "
+                              "double precision); 500 rounds of parameter updates and line searches accumulate "
+                              "rounding."))
+
+    # ---- M5 model tree (Quinlan 1992) ------------------------------------------------------------------------
+    entry("M5 model tree (Quinlan 1992): SDR splits, min 4 cases per side, subtree-attribute linear models with greedy "
+          "elimination, pruning, smoothing k=15; numpy", "M5ModelTree", d, m5_fit_predict(d.xtr, d.ytr, d.xte),
+          tol_closed_form(d.xtr))
+
+    # ---- transfer-learning wrapper: same-domain MappedRandomForestModel is the wrapped random forest -----------
+    seed_entry("sklearn.ensemble.RandomForestRegressor(n_estimators=100, max_depth=10, max_features=1.0) "
+               "[MappedRandomForestModel, same-domain LinearFeatureMapper]", "MappedRandomForestModel", d,
+               lambda s: RandomForestRegressor(n_estimators=100, max_depth=10, max_features=1.0, random_state=s)
+               .fit(d.xtr, d.ytr).predict(d.xte))
 
 
 # ---------------------------------------------------------------------------------------------

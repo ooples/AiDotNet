@@ -31,4 +31,11 @@ public class MappedRandomForestModelTests : RegressionModelTestBase
         var mapper = new LinearFeatureMapper<double>();
         return new MappedRandomForestModel<double>(baseModel, mapper, Features);
     }
+
+    protected override string? Reference => "sklearn.ensemble.RandomForestRegressor(n_estimators=100, max_depth=10, max_features=1.0) [MappedRandomForestModel, same-domain LinearFeatureMapper]";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new MappedRandomForestModel<double>(
+            new RandomForestRegression<double>(new AiDotNet.Models.Options.RandomForestRegressionOptions { NumberOfTrees = 100, MaxDepth = 10, MaxFeatures = 1.0, Seed = 0 }),
+            new LinearFeatureMapper<double>(), featureCount);
 }
