@@ -1823,6 +1823,37 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         => Task.Factory.StartNew(rank, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     [Fact(Timeout = 90000)]
+    public async Task SharedMemory_CapacityMismatchBeforeRank0Publishes_AbortsRank0InsteadOfTimingOut()
+    {
+        // The race is in the Windows named-mapping path: a larger rank cannot open a smaller existing mapping.
+        if (!System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows))
+            return;
+
+        string session = "shm_abort_order_" + Guid.NewGuid().ToString("N");
+        using var r0 = new SharedMemoryCommunicationBackend<float>(0, 2, session, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 30_000);
+        using var r1 = new SharedMemoryCommunicationBackend<float>(1, 2, session, slotCapacityBytes: 128 * 1024, timeoutMilliseconds: 30_000);
+
+        // Rank 0's mapping exists but the session is not published yet: the window in which rank 1's abort used to be lost.
+        using var unpublished = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateOrOpen(
+            "Local\\AiDotNet_Shm_" + r0.SessionName,
+            SharedMemoryCommunicationBackend<float>.SessionCapacityBytes(2, 64 * 1024),
+            System.IO.MemoryMappedFiles.MemoryMappedFileAccess.ReadWrite);
+
+        var rank1 = OnOwnThread(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
+        // Rank 1 holds its abort until rank 0 publishes (a signal before that is wiped by rank 0's scrub).
+        await Task.WhenAny(rank1, Task.Delay(500));
+        Assert.False(rank1.IsCompleted, "rank 1 gave up before rank 0 published the session, so rank 0 never learns of the mismatch");
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var rank0Failure = await Record.ExceptionAsync(() => OnOwnThread(() => r0.Initialize()));
+        await rank1;
+
+        Assert.IsType<IOException>(rank0Failure);
+        Assert.Contains("aborted", rank0Failure!.Message);
+        Assert.True(watch.ElapsedMilliseconds < 10_000, $"rank 0 took {watch.ElapsedMilliseconds} ms to see the abort");
+    }
+
+    [Fact(Timeout = 90000)]
     public async Task SharedMemoryAndGlooBackends_HeaderValidationReceiveCountAndDynamicBroadcast()
     {
         // 1a. SharedMemory rejects Rank 1 requesting larger slotCapacityBytes than existing Rank 0 mapping

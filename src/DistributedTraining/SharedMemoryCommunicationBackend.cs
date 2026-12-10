@@ -210,6 +210,14 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
     /// </summary>
     public string SessionName => _sessionName;
 
+    /// <summary>Bytes a session of <paramref name="worldSize"/> ranks maps for a given per-rank slot capacity.</summary>
+    internal static long SessionCapacityBytes(int worldSize, long slotCapacityBytes)
+    {
+        long pairCount = (long)worldSize * worldSize;
+        long p2pSlotStride = P2PHeaderStride + P2PChunkCapacityBytes;
+        return checked(CollectiveRegionOffset + ((long)worldSize * AlignUp(slotCapacityBytes, 64)) + (pairCount * p2pSlotStride));
+    }
+
     /// <inheritdoc/>
     protected override void OnInitialize()
     {
@@ -222,7 +230,7 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
         long pairCount = (long)_worldSize * _worldSize;
         long p2pSlotStride = P2PHeaderStride + P2PChunkCapacityBytes;
         _p2pBaseOffset = checked(CollectiveRegionOffset + ((long)_worldSize * _slotCapacityBytes));
-        long totalCapacityBytes = checked(_p2pBaseOffset + (pairCount * p2pSlotStride));
+        long totalCapacityBytes = SessionCapacityBytes(_worldSize, _slotCapacityBytes);
 
         _backingFileUnlinked = false;
 
