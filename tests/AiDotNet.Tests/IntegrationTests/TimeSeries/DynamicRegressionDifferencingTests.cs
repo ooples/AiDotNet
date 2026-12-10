@@ -195,4 +195,46 @@ public class DynamicRegressionDifferencingTests
             Assert.Equal(fromTraining[h], fromHistory[h], 10);
         }
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void A_regularized_fit_forecasts_from_the_errors_and_mean_of_its_final_coefficients(int d)
+    {
+        var (allX, allY) = Series(d, TrainLength + Horizon);
+        var trainX = allX.GetSubMatrix(0, 0, TrainLength, 1);
+        var trainY = allY.GetSubVector(0, TrainLength);
+        var futureX = allX.GetSubMatrix(TrainLength, 0, Horizon, 1);
+        var model = new DynamicRegressionWithARIMAErrors<double>(new DynamicRegressionWithARIMAErrorsOptions<double>
+        {
+            AROrder = 1,
+            DifferenceOrder = d,
+            MAOrder = 1,
+            Regularization = new AiDotNet.Regularization.L2Regularization<double, Matrix<double>, Vector<double>>(
+                new AiDotNet.Models.RegularizationOptions { Strength = 0.2, L1Ratio = 0.0 }),
+        });
+        model.Train(trainX, trainY);
+
+        var info = model.GetModelMetadata().AdditionalInfo;
+        var beta = Assert.IsType<Vector<double>>(info["RegressionCoefficients"]);
+        double intercept = Assert.IsType<double>(info["Intercept"]);
+        // The regularizer has to bind, or the test cannot tell the final slopes from the OLS ones.
+        Assert.True(Math.Abs(beta[0] - DifferencedSlope(trainX, trainY, d)) > 1e-3, $"slope {beta[0]} was not shrunk");
+        if (d == 0)
+        {
+            // The mean is the least-squares one for the shrunk slope, not the one for the OLS slope.
+            double meanResidual = 0.0;
+            for (int t = 0; t < TrainLength; t++) meanResidual += trainY[t] - intercept - beta[0] * trainX[t, 0];
+            Assert.Equal(0.0, meanResidual / TrainLength, 9);
+        }
+
+        // The training-end forecast seeds its error recursion from the same errors a forecast from the training data
+        // recomputes with the final coefficients.
+        var fromHistory = model.Forecast(trainY, trainX, futureX);
+        var fromTraining = model.ForecastWithExogenous(futureX);
+        for (int h = 0; h < Horizon; h++)
+        {
+            Assert.Equal(fromHistory[h], fromTraining[h], 10);
+        }
+    }
 }

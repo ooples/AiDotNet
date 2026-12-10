@@ -1486,6 +1486,18 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
         // Step 5: Update model parameters
         UpdateModelParameters();
 
+        // A configured regularizer has just shrunk the slopes, so the mean and the errors computed from the OLS slopes no
+        // longer belong to the fitted coefficients. Recompute both from the final slopes: with d = 0 the mean is the
+        // least-squares one for those slopes, and the forecast seeds its ARMA recursion with the errors of the model it
+        // reports (the same errors Forecast(history, ...) computes from the training data).
+        if (order == 0)
+        {
+            Vector<T> unexplained = Engine.Subtract(diffY, diffX * _regressionCoefficients);
+            _intercept = NumOps.Divide(Engine.Sum(unexplained), NumOps.FromDouble(unexplained.Length));
+        }
+
+        _trainingResiduals = ExtractResiduals(diffX, diffY);
+
         // Populate ModelParameters for GetParameters()
         // [intercept, regression..., AR..., MA...]
         ModelParameters = Vector<T>.Concatenate(
