@@ -249,6 +249,54 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     /// </remarks>
     protected virtual bool IdentityLinkInvariantsApplicable => true;
 
+    /// <summary>
+    /// The reference implementation this model is checked against: the <c>reference</c> string of an entry in
+    /// <c>ModelFamilyTests/Regression/ReferenceData/regression-references.json</c> (issue #2809), e.g.
+    /// <c>"sklearn.linear_model.Lasso(alpha=1.0)"</c>. Every concrete regression model must have one; the coverage
+    /// gate (<c>RegressionReferenceCoverageTests</c>) fails for a model type that does not.
+    /// </summary>
+    protected virtual string? Reference => null;
+
+    /// <summary>
+    /// Builds the model for the reference check, configured to match the reference estimator's settings explicitly
+    /// (never relying on a default happening to agree). Defaults to <see cref="CreateModel(int)"/>.
+    /// </summary>
+    protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => CreateModel(featureCount);
+
+    // =====================================================
+    // REFERENCE ORACLE (issue #2809)
+    // Every held-out prediction must match an independent implementation of the same algorithm -- scikit-learn,
+    // statsmodels or SciPy -- on a real public dataset, within the tolerance stored with its reason. A randomized
+    // model must land inside the reference's own spread over 10 seeds. The invariants below catch broken
+    // estimators; only this catches a model that is consistently fitting the wrong algorithm.
+    // =====================================================
+
+    [Fact(Timeout = 300000)]
+    public async Task ReferenceImplementation_ReproducesHeldOutPredictions()
+    {
+        await Task.Yield();
+        if (Reference is null || typeof(T) != typeof(double))
+        {
+            // Only concrete regression model types are covered (RegressionReferenceCoverageTests enforces it); the
+            // fixtures are double precision.
+            return;
+        }
+
+        var reference = RegressionReferenceFixtures.Get(Reference);
+        var data = reference.LoadData();
+        var model = (IFullModel<double, Matrix<double>, Vector<double>>)(object)CreateReferenceModel(reference, data.TrainX.Columns);
+        Assert.Equal(reference.Model, StripArity(model.GetType().Name));
+        model.Train(data.TrainX, data.TrainY);
+        reference.AssertMatches(model.Predict(data.TestX), data.TestY);
+    }
+
+    private static string StripArity(string name)
+    {
+        int tick = name.IndexOf('`');
+        return tick < 0 ? name : name.Substring(0, tick);
+    }
+
     protected virtual int TrainSamples => 100;
     protected virtual int TestSamples => 30;
     protected virtual int Features => 3;
