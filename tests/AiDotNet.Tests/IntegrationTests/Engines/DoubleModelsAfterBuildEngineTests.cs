@@ -89,7 +89,8 @@ public class DoubleModelsAfterBuildEngineTests
         try
         {
             GpuBackendOptions.BackendOrder = new[] { backend };
-            var gpu = new DirectGpuTensorEngine();
+            // Scoped to the try block: disposed after each case, including when Skip.IfNot or an assertion throws.
+            using var gpu = new DirectGpuTensorEngine();
             Skip.IfNot(gpu.IsGpuAvailable, $"No {backend} device.");
             _output.WriteLine($"{backend}: {gpu.Name}");
             AiDotNetEngine.Current = gpu;

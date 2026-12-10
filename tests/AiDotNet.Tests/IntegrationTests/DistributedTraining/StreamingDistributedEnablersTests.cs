@@ -1839,9 +1839,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
             SharedMemoryCommunicationBackend<float>.SessionCapacityBytes(2, 64 * 1024),
             System.IO.MemoryMappedFiles.MemoryMappedFileAccess.ReadWrite);
 
+        // Rank 0 starts only after rank 1 has read the unpublished header, so the test exercises that window rather than
+        // depending on how soon rank 1's thread happens to run.
+        var sawUnpublished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        r1.UnpublishedSessionObserved = () => sawUnpublished.TrySetResult(true);
         var rank1 = OnOwnThread(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
+        var first = await Task.WhenAny(sawUnpublished.Task, rank1, Task.Delay(20_000));
+        Assert.True(first == sawUnpublished.Task, "rank 1 did not observe the unpublished session header within 20 s");
         // Rank 1 holds its abort until rank 0 publishes (a signal before that is wiped by rank 0's scrub).
-        await Task.WhenAny(rank1, Task.Delay(500));
         Assert.False(rank1.IsCompleted, "rank 1 gave up before rank 0 published the session, so rank 0 never learns of the mismatch");
 
         var watch = System.Diagnostics.Stopwatch.StartNew();

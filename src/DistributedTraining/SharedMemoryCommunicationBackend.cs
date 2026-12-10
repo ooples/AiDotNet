@@ -1539,6 +1539,12 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
         Thread.MemoryBarrier();
     }
 
+    /// <summary>
+    /// Invoked when this rank, failing to open a smaller existing Windows mapping, reads the session header before rank 0
+    /// has published it and starts waiting to deliver its abort (tests use it to start rank 0 only after that point).
+    /// </summary>
+    internal Action? UnpublishedSessionObserved { get; set; }
+
     /// <summary>How a peer's exit is queried (tests substitute a query that fails as a restricted handle does).</summary>
     internal Func<Process, bool> HasExitedQuery { get; set; } = static p => p.HasExited;
 
@@ -1877,7 +1883,7 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
         }
         catch (UnauthorizedAccessException ex)
         {
-            TrySignalExistingWindowsSessionAbort(mapName, eventName, _timeoutMilliseconds);
+            TrySignalExistingWindowsSessionAbort(mapName, eventName, _timeoutMilliseconds, UnpublishedSessionObserved);
             throw new InvalidOperationException(
                 $"Failed to open Windows shared-memory session '{_sessionName}' with requested capacity {totalCapacityBytes} bytes. " +
                 "Another rank may have created the session with a smaller slotCapacityBytes or worldSize, or with incompatible access permissions.",
@@ -1888,7 +1894,7 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
 #if !AIDN_LEGACY_TFM
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 #endif
-    private static void TrySignalExistingWindowsSessionAbort(string mapName, string eventName, int timeoutMilliseconds)
+    private static void TrySignalExistingWindowsSessionAbort(string mapName, string eventName, int timeoutMilliseconds, Action? onUnpublishedObserved)
     {
         try
         {
@@ -1899,6 +1905,8 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
             // only then writes the magic. A flag set before the magic is wiped, and one not set at all leaves rank 0 waiting
             // its whole timeout for this rank. Wait (within this rank's own timeout) for the magic, then signal.
             var wait = Stopwatch.StartNew();
+            if (headerView.ReadInt32(GlobalMagicOffset) != expectedHeader)
+                onUnpublishedObserved?.Invoke();
             while (headerView.ReadInt32(GlobalMagicOffset) != expectedHeader && wait.ElapsedMilliseconds < timeoutMilliseconds)
                 Thread.Sleep(1);
             if (headerView.ReadInt32(GlobalMagicOffset) == expectedHeader)
