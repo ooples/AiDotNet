@@ -164,6 +164,47 @@ public class ExactWriteOptimizerFacadeTests
     }
 
     [Fact(Timeout = 180000)]
+    public async Task BuildAsync_WeightWiderThanTheOutputFactor_TakesTheAdamWStep()
+    {
+        // A 600-output layer is past the 512 outputs the output factor covers: its write would be whitened on the input
+        // side only, so it takes the AdamW step and is never captured; the narrow layer it feeds is still exact-written.
+        const int Wide = 600;
+        var (_, _, sx, sy) = CreateDataset(seed: 31);
+        var rng = RandomHelper.CreateSeededRandom(5);
+        var wide = CreateSeededDense(InputDim, Wide, new TanhActivation<float>(), rng);
+        var narrow = CreateSeededDense(Wide, OutputDim, new IdentityActivation<float>(), rng);
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            complexity: NetworkComplexity.Simple,
+            inputSize: InputDim,
+            outputSize: OutputDim,
+            layers: new List<ILayer<float>> { wide, narrow });
+        using var model = new FeedForwardNeuralNetwork<float>(
+            arch, lossFunction: new MeanSquaredErrorLoss<float>(), options: new FeedForwardNeuralNetworkOptions());
+        var wideBefore = wide.GetParameters().ToArray();
+        double before = Mse(model.Predict(sx), sy);
+        var optimizer = CreateExactWrite(epochs: 20);
+
+        await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .BuildAsync(sx, sy);
+
+        Assert.Equal(1, optimizer.LastStepExactWriteCount);
+        var wideAfter = wide.GetParameters().ToArray();
+        double moved = 0;
+        for (int i = 0; i < wideAfter.Length; i++)
+        {
+            Assert.True(IsFinite(wideAfter[i]));
+            moved = Math.Max(moved, Math.Abs(wideAfter[i] - wideBefore[i]));
+        }
+        Assert.True(moved > 0, "The wide weight was not updated by the AdamW step.");
+        double after = Mse(model.Predict(sx), sy);
+        Assert.True(after < before, $"Training did not reduce the MSE: before {before:G6}, after {after:G6}.");
+    }
+
+    [Fact(Timeout = 180000)]
     public async Task BuildAsync_InMemory_WritesEveryDenseWeight_TransportsAndReducesLoss()
     {
         var (_, _, sx, sy) = CreateDataset(seed: 7);
@@ -325,6 +366,63 @@ public class ExactWriteOptimizerFacadeTests
         _output.WriteLine($"max |cpu - gpu| = {maxDiff:E3} (max |w| = {scale:G4})");
         Assert.True(maxDiff > 0, "Bit-identical CPU and GPU runs: the GPU run did not train on the device.");
         Assert.True(maxDiff <= 2e-3 * scale, $"GPU exact write diverged from the CPU run: maxDiff = {maxDiff:E3}.");
+    }
+
+    [Fact(Timeout = 300000)]
+    [Trait("Category", "GPU")]
+    public async Task BuildAsync_OnTheGpuEngine_ReplaysTheRecordedStepGraphLikeTheEagerStep()
+    {
+        var (_, _, sx, sy) = CreateDataset(seed: 23);
+
+        async Task<(float[] Params, ExactWriteOptimizer<float, Tensor<float>, Tensor<float>> Opt)> Train(bool graphs)
+        {
+            using var model = CreateMlp(seed: 8);
+            var opt = CreateExactWrite(epochs: 30);
+            opt.StepGraphsEnabled = graphs;
+            await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(model)
+                .ConfigureOptimizer(opt)
+                .ConfigureGpuAcceleration(new AiDotNet.Engines.GpuAccelerationConfig
+                {
+                    DeviceType = AiDotNet.Engines.GpuDeviceType.CUDA,
+                    UsageLevel = AiDotNet.Engines.GpuUsageLevel.AlwaysGpu,
+                })
+                .BuildAsync(sx, sy);
+            return (model.GetParameters().ToArray(), opt);
+        }
+
+        var previous = AiDotNetEngine.Current;
+        var disableGpu = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
+        (float[] Params, ExactWriteOptimizer<float, Tensor<float>, Tensor<float>> Opt) eager, graphed;
+        try
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            using var gpu = new RequiredGpuTestContract(_output);
+            AiDotNetEngine.Current = gpu.Engine;
+            eager = await Train(graphs: false);
+            graphed = await Train(graphs: true);
+            gpu.AssertExecuted();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disableGpu);
+            AiDotNetEngine.Current = previous;
+        }
+
+        _output.WriteLine($"graphs recorded = {graphed.Opt.StepGraphCount}, replays = {graphed.Opt.StepGraphReplays}");
+        Assert.Equal(0, eager.Opt.StepGraphReplays);
+        Assert.True(graphed.Opt.StepGraphCount > 0, "No exact-write step was recorded as a device graph.");
+        Assert.True(graphed.Opt.StepGraphReplays > 0, "No recorded exact-write step graph was replayed.");
+        Assert.Equal(eager.Opt.TransportCount, graphed.Opt.TransportCount);
+        double maxDiff = 0, scale = 0;
+        for (int i = 0; i < eager.Params.Length; i++)
+        {
+            Assert.True(IsFinite(graphed.Params[i]));
+            maxDiff = Math.Max(maxDiff, Math.Abs(eager.Params[i] - graphed.Params[i]));
+            scale = Math.Max(scale, Math.Abs(eager.Params[i]));
+        }
+        _output.WriteLine($"max |eager - graphed| = {maxDiff:E3} (max |w| = {scale:G4})");
+        Assert.True(maxDiff <= 1e-4 * scale, $"Replayed step graphs diverged from the eager steps: maxDiff = {maxDiff:E3}.");
     }
 
     [Theory]

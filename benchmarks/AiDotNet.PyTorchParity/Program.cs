@@ -744,7 +744,7 @@ internal abstract class AiDotNetBenchmarkModel : IBenchmarkModel
                     UseNewtonSchulzRefresh = Environment.GetEnvironmentVariable("AIDOTNET_PARITY_EW_NS") == "1",
                     Eta = double.TryParse(Environment.GetEnvironmentVariable("AIDOTNET_PARITY_EW_ETA"),
                         System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var eta) ? eta : 0.3,
-                }),
+                }) { StepGraphsEnabled = Environment.GetEnvironmentVariable("AIDOTNET_PARITY_STEP_GRAPHS") != "0" },
             "muon" => new MuonOptimizer<float, Tensor<float>, Tensor<float>>(null,
                 new MuonOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = lrOverride ?? 0.02, WeightDecay = 0.01 }),
             _ => new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(null,

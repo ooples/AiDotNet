@@ -59,6 +59,11 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     private readonly Dictionary<Tensor<T>, LayerState> _layers = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private readonly Dictionary<int, Tensor<T>> _eye = new();
     private readonly Dictionary<int, Tensor<T>> _onesSquare = new();
+    private readonly Dictionary<(int, double), Tensor<T>> _filled = new();
+    private readonly List<Action> _deviceWork = new();
+    private readonly System.Text.StringBuilder _planKey = new();
+    private readonly List<Tensor<T>> _bound = new();
+    private Tensor<T>? _lrScale;
     private readonly List<Tensor<T>> _adamParameters = new();
     private bool _firstStepDone;
     // Layer state read from a checkpoint, keyed by the weight's position in the step's parameter list until the first
@@ -114,6 +119,11 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     /// <remarks>No streaming optimizer implements the exact write, so streaming always runs this one.</remarks>
     internal override bool RequiresNativeStreamingStep => true;
 
+    // A weight with more outputs than the output factor covers would get a write whitened on its input side only (the
+    // output factor is the identity there), a worse step than AdamW's per-element one: on a 128 -> 8192 language-model
+    // head the half-whitened write cost 0.03 nats of held-out loss against AdamW. Such weights take the AdamW step.
+    private protected override bool WantsLayerStatistics(Tensor<T> weight) => weight.Rank == 2 && weight.Shape[1] <= OutputFactorMaxDim;
+
     /// <inheritdoc />
     protected override LayerStatisticsCapture<T> CreateLayerStatisticsCapture()
         => new(_ewOptions.StatSubsample, minimumRows: 16, seed: 12345);
@@ -137,12 +147,14 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         ew.Validate();
         base.UpdateOptions(options);
         _ewOptions = ew;
+        ReleaseStepGraphs();
     }
 
     /// <inheritdoc />
     public override void Reset()
     {
         base.Reset();
+        ReleaseStepGraphs();
         _layers.Clear();
         _restoredLayers.Clear();
         _adamParameters.Clear();
@@ -176,7 +188,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             // restore, whose capture Step opens only now), so a matrix is left unchanged rather than given an AdamW step.
             if (p.Rank == 2 && (!_firstStepDone || capture is null || capture.StepIndex < 0))
                 continue;
-            if (p.Rank == 2 && capture is not null && capture.Statistics.TryGetValue(p, out var stats)
+            if (p.Rank == 2 && WantsLayerStatistics(p) && capture is not null && capture.Statistics.TryGetValue(p, out var stats)
                 && stats.Step == capture.StepIndex && stats.CaptureCount == 1
                 && stats.InputRows is not null && stats.PreActivationRows is not null && stats.PreActivationGradientRows is not null
                 && context.Gradients.ContainsKey(p))
@@ -200,82 +212,171 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             base.StepCore(new TapeStepContext<T>(context.Parameters, adamGradients, context.Loss));
         }
 
-        double lrScale = GetCurrentLearningRate() / _ewOptions.InitialLearningRate;
+        SetStepScalar(_lrScale ??= new Tensor<T>(Array.Empty<int>()), GetCurrentLearningRate() / _ewOptions.InitialLearningRate);
         var done = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
         var byWeight = new Dictionary<Tensor<T>, LinearLayerStatistics<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
         foreach (var (w, s) in written) byWeight[w] = s;
         // Every written layer has its state before the first write, so a feeder written first hands its change to a
         // consumer that is new on this step instead of dropping it.
         foreach (var (w, _) in written) LayerFor(w);
-        foreach (var (w, s) in written) WriteInOrder(w, s, byWeight, done, context, lrScale);
+        _deviceWork.Clear();
+        _planKey.Clear();
+        _bound.Clear();
+        BeginStepStaging();
+        foreach (var (w, s) in written) PlanInOrder(w, s, byWeight, done, context);
+        var parameters = written.Select(ws => ws.W).ToArray();
+        _bound.Add(_lrScale);
+        RunDeviceStep(_planKey.ToString(), _bound, parameters, StateTensors(), () =>
+        {
+            foreach (var work in _deviceWork) work();
+        });
+        _deviceWork.Clear();
+        _bound.Clear();
         LastStepExactWriteCount = written.Count;
         LastStepOnGpu = Engine is DirectGpuTensorEngine;
     }
 
     // Lower layers first: a layer's transport uses the change its feeder made on this step.
-    private void WriteInOrder(Tensor<T> w, LinearLayerStatistics<T> s,
-        Dictionary<Tensor<T>, LinearLayerStatistics<T>> byWeight, HashSet<Tensor<T>> done,
-        TapeStepContext<T> context, double lrScale)
+    private void PlanInOrder(Tensor<T> w, LinearLayerStatistics<T> s,
+        Dictionary<Tensor<T>, LinearLayerStatistics<T>> byWeight, HashSet<Tensor<T>> done, TapeStepContext<T> context)
     {
         if (!done.Add(w)) return;
-        if (s.Feeder is { } f && byWeight.TryGetValue(f, out var fs)) WriteInOrder(f, fs, byWeight, done, context, lrScale);
-        Write(w, s, byWeight, context, lrScale);
+        if (s.Feeder is { } f && byWeight.TryGetValue(f, out var fs)) PlanInOrder(f, fs, byWeight, done, context);
+        Plan(w, s, byWeight, context);
     }
 
-    private void Write(Tensor<T> w, LinearLayerStatistics<T> s,
-        Dictionary<Tensor<T>, LinearLayerStatistics<T>> byWeight, TapeStepContext<T> context, double lrScale)
+    // The host half of a layer's step: every decision and counter, and the per-step scalars (refreshed in place). The device
+    // half it queues is then a fixed sequence of engine ops on tensors the optimizer owns, the same on every step that makes
+    // the same decisions.
+    private void Plan(Tensor<T> w, LinearLayerStatistics<T> s,
+        Dictionary<Tensor<T>, LinearLayerStatistics<T>> byWeight, TapeStepContext<T> context)
     {
-        var e = Engine;
         int inF = w.Shape[0], outF = w.Shape[1];
         var x = s.InputRows ?? throw new InvalidOperationException("Missing input rows.");
         var z = s.PreActivationRows ?? throw new InvalidOperationException("Missing pre-activation rows.");
         var g = s.PreActivationGradientRows ?? throw new InvalidOperationException("Missing gradient rows.");
         double sw = s.RowScale;
+        var grad = context.Gradients[w];
 
         var st = LayerFor(w);
-
-        // A += sw Xs^T Xs  (compensated summation in float32, so the infinite-memory sum keeps full precision)
-        var xtx = e.TensorMultiplyScalar(e.TensorMatMul(e.TensorTranspose(x), x), NumOps.FromDouble(sw));
-        st.AddToA(e, xtx);
         st.Seen++;
 
         // Transport through the feeder's change (statistics of both layers come from the same sampled rows).
-        bool transported = false;
+        LayerState? below = null;
+        Tensor<T>? xb = null;
+        Tensor<T>? feederDerivative = null;
+        bool transportNow = false;
         if (_ewOptions.TransportEvery > 0 && s.Feeder is { } feeder && byWeight.TryGetValue(feeder, out var fs)
-            && _layers.TryGetValue(feeder, out var below) && fs.InputRows is { } xb && xb.Shape[0] == x.Shape[0]
+            && _layers.TryGetValue(feeder, out var b) && fs.InputRows is { } fx && fx.Shape[0] == x.Shape[0]
             && feeder.Shape[1] == inF)
         {
-            st.K = Accumulate(st.K, e.TensorMultiplyScalar(e.TensorMatMul(e.TensorTranspose(xb), x), NumOps.FromDouble(sw)));
-            var dsum = fs.ActivationDerivativeRows is { } d ? e.ReduceSum(d, new[] { 0 }, false) : Ones(inF, x.Shape[0]);
-            st.DSum = Accumulate(st.DSum, e.TensorMultiplyScalar(dsum, NumOps.FromDouble(sw)));
+            below = b;
+            xb = fx;
+            feederDerivative = fs.ActivationDerivativeRows;
             st.DCount += x.Shape[0] * sw;
-            if (st.Seen % _ewOptions.TransportEvery == 0 && st.Pending is { } dWb && st.K is { } k && st.DSum is { } ds)
+            transportNow = st.Seen % _ewOptions.TransportEvery == 0 && st.PendingLive;
+            if (transportNow)
             {
-                var dbar = e.TensorMultiplyScalar(ds, NumOps.FromDouble(1.0 / Math.Max(1.0, st.DCount)));
+                SetStepScalar(st.InverseDCount ??= new Tensor<T>(Array.Empty<int>()), 1.0 / Math.Max(1.0, st.DCount));
+                st.PendingLive = false;
+                TransportCount++;
+            }
+        }
+
+        bool warm = st.Seen >= WarmupRefreshMultiple * _ewOptions.FactorRefreshEvery;
+        bool refresh = st.HInv is null || transportNow || !warm || st.Seen % _ewOptions.FactorRefreshEvery == 0;
+        bool newtonSchulz = false;
+        if (refresh)
+        {
+            // Newton-Schulz from the previous inverse only after warmup and between exact re-anchors; never right after a
+            // transport (the factor jumped).
+            if (!_ewOptions.UseNewtonSchulzRefresh || transportNow || st.HInv is null || typeof(T) != typeof(float) || !warm
+                || ++st.HNewtonSchulzRun >= NewtonSchulzReanchorEvery)
+                st.HNewtonSchulzRun = 0;
+            else
+                newtonSchulz = true;
+        }
+        // Only on the refresh schedule: a capture opened before restored state was bound to its weight requests a Gram
+        // for a layer it has no count for, and that extra Gram must not change the factor.
+        var gram = outF <= OutputFactorMaxDim && st.Seen % OutputFactorRefreshEvery == 1 ? s.OutputGradientGram : null;
+        SetStepScalar(st.PriorPerStep ??= new Tensor<T>(Array.Empty<int>()), _ewOptions.PriorSteps / st.Seen);
+
+        // Every written layer this one feeds takes the applied change for its next transport.
+        var recipients = new List<(LayerState Above, bool Fresh)>();
+        if (_ewOptions.TransportEvery > 0)
+        {
+            foreach (var kv in byWeight)
+            {
+                if (!ReferenceEquals(kv.Value.Feeder, w) || !_layers.TryGetValue(kv.Key, out var above)) continue;
+                recipients.Add((above, !above.PendingLive));
+                above.PendingLive = true;
+            }
+        }
+
+        _planKey.Append(refresh ? 'R' : '-').Append(newtonSchulz ? 'N' : '-').Append(gram is null ? '-' : 'S')
+            .Append(below is null ? '-' : transportNow ? 'T' : 'K').Append(st.SInv is null ? '-' : 'I')
+            .Append(x.Shape[0]).Append(':').Append(sw.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+        foreach (var (_, fresh) in recipients) _planKey.Append(fresh ? 'f' : 'a');
+        _planKey.Append('|');
+        _bound.Add(st.PriorPerStep);
+        if (transportNow && st.InverseDCount is { } inverseCount) _bound.Add(inverseCount);
+        // The device half reads staged copies (fixed addresses when it runs as a recorded graph).
+        grad = StageStepInput(grad);
+        x = StageStepInput(x);
+        z = StageStepInput(z);
+        g = StageStepInput(g);
+        if (xb is not null) xb = StageStepInput(xb);
+        if (feederDerivative is not null) feederDerivative = StageStepInput(feederDerivative);
+        if (gram is not null) gram = StageStepInput(gram);
+        _bound.Add(grad);
+        _bound.Add(x);
+        _bound.Add(z);
+        _bound.Add(g);
+        if (xb is not null) _bound.Add(xb);
+        if (feederDerivative is not null) _bound.Add(feederDerivative);
+        if (gram is not null) _bound.Add(gram);
+
+        _deviceWork.Add(() => Apply(w, st, x, g, z, sw, grad, below, xb, feederDerivative, transportNow, refresh, newtonSchulz,
+            gram, recipients));
+    }
+
+    // The device half of a layer's step.
+    private void Apply(Tensor<T> w, LayerState st, Tensor<T> x, Tensor<T> g, Tensor<T> z, double sw, Tensor<T> grad,
+        LayerState? below, Tensor<T>? xb, Tensor<T>? feederDerivative, bool transportNow, bool refresh, bool newtonSchulz,
+        Tensor<T>? gram, List<(LayerState Above, bool Fresh)> recipients)
+    {
+        var e = Engine;
+        int inF = w.Shape[0], outF = w.Shape[1];
+        double t0 = _ewOptions.PriorSteps;
+
+        // A += sw Xs^T Xs  (compensated summation in float32, so the infinite-memory sum keeps full precision)
+        st.AddToA(e, e.TensorMultiplyScalar(e.TensorMatMul(e.TensorTranspose(x), x), NumOps.FromDouble(sw)));
+
+        if (below is not null && xb is not null)
+        {
+            st.K = Accumulate(st.K, e.TensorMultiplyScalar(e.TensorMatMul(e.TensorTranspose(xb), x), NumOps.FromDouble(sw)));
+            var dsum = feederDerivative is { } d ? e.ReduceSum(d, new[] { 0 }, false) : Filled(inF, x.Shape[0]);
+            st.DSum = Accumulate(st.DSum, e.TensorMultiplyScalar(dsum, NumOps.FromDouble(sw)));
+            if (transportNow && st.Pending is { } dWb && st.K is { } k && st.DSum is { } ds && st.InverseDCount is { } inverseCount)
+            {
+                var dbar = e.TensorMultiply(ds, inverseCount);
                 var pMat = e.TensorMultiply(dWb, dbar);                          // [in_below, in] = dW_below diag(dbar)
                 var pT = e.TensorTranspose(pMat);
                 var t1 = e.TensorMatMul(pT, k);                                  // [in, in]
                 var quad = e.TensorMatMul(pT, e.TensorMatMul(below.A, pMat));    // P^T A_below P
                 st.AddToA(e, e.TensorAdd(e.TensorAdd(t1, e.TensorTranspose(t1)), quad));
                 e.TensorAddInPlace(k, e.TensorMatMul(below.A, pMat));
-                st.Pending = null;
-                transported = true;
-                TransportCount++;
             }
         }
 
         // lambda = t0 mean(diag A) / t, hbar = mean(diag A) + lambda   (device scalars)
         var meanDiag = MeanDiagonal(st.A, inF);
-        double t0 = _ewOptions.PriorSteps;
-        var hbar = e.TensorMultiplyScalar(meanDiag, NumOps.FromDouble(1.0 + t0 / st.Seen));
-        bool refresh = st.HInv is null || transported || st.Seen < WarmupRefreshMultiple * _ewOptions.FactorRefreshEvery
-            || st.Seen % _ewOptions.FactorRefreshEvery == 0;
+        var lambda = e.TensorMultiply(meanDiag, st.PriorPerStep ?? throw new InvalidOperationException("Missing step scalar."));
+        var hbar = e.TensorAdd(meanDiag, lambda);
         if (refresh)
         {
-            var lambda = e.TensorMultiplyScalar(meanDiag, NumOps.FromDouble(t0 / st.Seen));
             var h = e.TensorAdd(st.A, e.TensorMultiply(Eye(inF), lambda));
-            st.HInv = Persist(st.HInv, RefreshInverse(h, inF, transported ? null : st.HInv,
-                st.Seen >= WarmupRefreshMultiple * _ewOptions.FactorRefreshEvery, ref st.HNewtonSchulzRun));
+            st.HInv = Persist(st.HInv, newtonSchulz && st.HInv is { } previous ? NewtonSchulzInverse(h, inF, previous) : SpdInverse(h, inF));
             st.HBar0 = Persist(st.HBar0, hbar);
         }
         var rsc = e.TensorDivide(st.HBar0 ?? hbar, hbar);
@@ -283,9 +384,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         // Output factor (refreshed from the full-batch Gram when one was captured on this step).
         var gsc = e.TensorSqrt(e.TensorDivide(e.ReduceSum(e.TensorSquare(z), null),
             e.TensorAddScalar(e.ReduceSum(e.TensorSquare(g), null), NumOps.FromDouble(1e-30))));
-        // Only on the refresh schedule: a capture opened before restored state was bound to its weight requests a Gram
-        // for a layer it has no count for, and that extra Gram must not change the factor.
-        if (outF <= OutputFactorMaxDim && s.OutputGradientGram is { } gram && st.Seen % OutputFactorRefreshEvery == 1)
+        if (gram is not null)
         {
             var add = e.TensorMultiply(e.TensorMultiplyScalar(gram, NumOps.FromDouble(OutputFactorRefreshEvery)), e.TensorSquare(gsc));
             st.S = Accumulate(st.S, add);
@@ -294,12 +393,12 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             st.SInv = Persist(st.SInv, SpdInverse(e.TensorAdd(sn, e.TensorMultiplyScalar(Eye(outF), NumOps.FromDouble(OutputFactorDamping))), outF));
         }
 
-        // dW = eta t0 rsc gsc HInv (dL/dW) SInv, capped at TrustRegion ||W||
-        var grad = context.Gradients[w];
+        // dW = eta t0 lrScale rsc gsc HInv (dL/dW) SInv, capped at TrustRegion ||W||
         if (!grad._shape.SequenceEqual(w._shape)) grad = e.Reshape(grad, w._shape);
         var step = e.TensorMatMul(st.HInv ?? throw new InvalidOperationException("Missing factor."), grad);
         if (st.SInv is { } sInv) step = e.TensorMatMul(step, sInv);
-        var coef = e.TensorMultiplyScalar(e.TensorMultiply(rsc, gsc), NumOps.FromDouble(_ewOptions.Eta * lrScale * t0));
+        var coef = e.TensorMultiply(e.TensorMultiplyScalar(e.TensorMultiply(rsc, gsc), NumOps.FromDouble(_ewOptions.Eta * t0)),
+            _lrScale ?? throw new InvalidOperationException("Missing step scalar."));
         step = e.TensorMultiply(step, coef);
         var wNorm = e.TensorSqrt(e.ReduceSum(e.TensorSquare(w), null));
         var dNorm = e.TensorAddScalar(e.TensorSqrt(e.ReduceSum(e.TensorSquare(step), null)), NumOps.FromDouble(1e-30));
@@ -307,17 +406,25 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         step = e.TensorMultiply(step, cap);
         if (!TrySubtractFromParameterOnDevice(w, step)) e.TensorSubtractInPlace(w, step);
 
-        // Hand the applied change to every written layer this one feeds (for their next transport).
-        if (_ewOptions.TransportEvery > 0)
+        // applied change = -step
+        foreach (var (above, fresh) in recipients)
         {
-            foreach (var kv in byWeight)
-            {
-                if (!ReferenceEquals(kv.Value.Feeder, w) || !_layers.TryGetValue(kv.Key, out var above)) continue;
-                // applied change = -step
-                if (above.Pending is null) above.Pending = Persist(null, e.TensorNegate(step));
-                else e.TensorSubtractInPlace(above.Pending, step);
-            }
+            if (fresh || above.Pending is null) above.Pending = Persist(above.Pending, e.TensorNegate(step));
+            else e.TensorSubtractInPlace(above.Pending, step);
         }
+    }
+
+    // Every state tensor the device half writes.
+    private List<Tensor<T>> StateTensors()
+    {
+        var state = new List<Tensor<T>>();
+        foreach (var st in _layers.Values)
+        {
+            state.Add(st.A);
+            foreach (var t in new[] { st.Compensation, st.HInv, st.HBar0, st.S, st.SInv, st.K, st.DSum, st.Pending })
+                if (t is not null) state.Add(t);
+        }
+        return state;
     }
 
     private const int LayerStateFormat = 1;
@@ -344,7 +451,8 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             writer.Write(st.Seen);
             writer.Write(st.HNewtonSchulzRun);
             writer.Write(st.DCount);
-            foreach (var t in new[] { st.A, st.Compensation, st.HInv, st.HBar0, st.S, st.SInv, st.K, st.DSum, st.Pending })
+            // A transported change no longer pending is not carried (its buffer is reused by the next one).
+            foreach (var t in new[] { st.A, st.Compensation, st.HInv, st.HBar0, st.S, st.SInv, st.K, st.DSum, st.PendingLive ? st.Pending : null })
                 WriteStateTensor(writer, t);
         }
     }
@@ -380,6 +488,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
                 DSum = ReadStateTensor(reader),
                 Pending = ReadStateTensor(reader),
             };
+            st.PendingLive = st.Pending is not null;
             if (index < 0 || restored.ContainsKey(index))
                 throw new InvalidDataException($"Invalid exact-write layer index {index}.");
             restored[index] = st;
@@ -390,6 +499,8 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         return () =>
         {
             applyBase();
+            // Recorded step graphs name the replaced state's buffers.
+            ReleaseStepGraphs();
             _layers.Clear();
             _restoredLayers.Clear();
             foreach (var kv in restored) _restoredLayers[kv.Key] = kv.Value;
@@ -488,10 +599,15 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         return acc;
     }
 
-    private Tensor<T> Ones(int n, int count)
+    // A persistent vector of n copies of value (a fixed device address, so a replayed step reads the same buffer).
+    private Tensor<T> Filled(int n, double value)
     {
-        var t = new Tensor<T>(new[] { n });
-        t.AsWritableSpan().Fill(NumOps.FromDouble(count));
+        if (!_filled.TryGetValue((n, value), out var t))
+        {
+            var host = new Tensor<T>(new[] { n });
+            host.AsWritableSpan().Fill(NumOps.FromDouble(value));
+            _filled[(n, value)] = t = Persist(null, host);
+        }
         return t;
     }
 
@@ -558,20 +674,10 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     // previous inverse is kept.
     private const double NewtonSchulzMaxResidual = 0.25;
 
-    // Input factor only: the output factor, refreshed every OutputFactorRefreshEvery steps and lightly damped, moves
-    // ||I - S X|| = 3..20 between refreshes even after warmup, outside the convergence region, so it keeps Cholesky.
-    // During warmup the factor moves O(1) per refresh (the prior term scales as 1/t), outside Newton-Schulz's
+    // Newton-Schulz refreshes the input factor only: the output factor, refreshed every OutputFactorRefreshEvery steps and
+    // lightly damped, moves ||I - S X|| = 3..20 between refreshes even after warmup, outside the convergence region, so it
+    // keeps Cholesky. During warmup the factor moves O(1) per refresh (the prior term scales as 1/t), outside Newton-Schulz's
     // convergence region (r < 1): the warm start is used only once the factor moves O(k/t) per refresh.
-    private Tensor<T> RefreshInverse(Tensor<T> h, int n, Tensor<T>? previous, bool warm, ref int run)
-    {
-        if (!_ewOptions.UseNewtonSchulzRefresh || previous is null || typeof(T) != typeof(float) || !warm
-            || ++run >= NewtonSchulzReanchorEvery)
-        {
-            run = 0;
-            return SpdInverse(h, n);
-        }
-        return NewtonSchulzInverse(h, n, previous);
-    }
 
     // X <- X (2I - H X) from the previous inverse, in true fp32 (TF32 GEMMs would floor the residual near 1e-3 times
     // the condition number). The accept test runs on the device: no host read, so no stream synchronization.
@@ -639,6 +745,9 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         public Tensor<T>? DSum;
         public double DCount;
         public Tensor<T>? Pending;
+        public bool PendingLive;               // Pending holds changes not yet transported
+        public Tensor<T>? PriorPerStep;        // t0 / Seen, refreshed every step
+        public Tensor<T>? InverseDCount;       // 1 / max(1, DCount), refreshed on a transport step
 
         // Kahan: A += x with the rounding error of each add carried into the next.
         public void AddToA(IEngine e, Tensor<T> x)
