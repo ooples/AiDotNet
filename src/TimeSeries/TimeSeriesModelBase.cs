@@ -607,6 +607,61 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         return deviations;
     }
 
+    /// <summary>The quasi-Newton iterations a likelihood fit with no option of its own may take per start.</summary>
+    private protected const int ArmaFitMaxIterations = 1000;
+
+    /// <summary>
+    /// The improvement of the log-likelihood below which a likelihood fit with no option of its own stops: 1e-8, the
+    /// order of statsmodels' own stopping point, so the fit's forecast is within rounding of the maximum's.
+    /// </summary>
+    private protected const double ArmaFitTolerance = 1e-8;
+
+    /// <summary>
+    /// Fits the deterministic baseline <see cref="TimeSeriesRegressionOptions{T}.Trend"/> asks for (chosen as in
+    /// <see cref="FitBaselineAndRemove"/>), the regressors, and ARMA(p, q) errors around them together by exact
+    /// Gaussian maximum likelihood (<see cref="ArimaMaximumLikelihood.FitRegression"/>, the estimator of
+    /// statsmodels' <c>SARIMAX(endog, exog, order=(p, 0, q), trend=...)</c>), and returns the series less the
+    /// fitted baseline and regressor effects with the errors' coefficients. Least squares for the baseline and a
+    /// separate fit of the errors, as <see cref="FitBaselineAndRemove"/> leaves to its caller, is a different
+    /// estimator: the baseline it gives ignores the errors' correlation. When the likelihood cannot be evaluated
+    /// (too few values, a perfect fit) the least-squares baseline and the Hannan-Rissanen fit of what it leaves are
+    /// returned instead.
+    /// </summary>
+    private protected (double[] Deviations, double[] Ar, double[] Ma) FitBaselineWithArmaErrors(
+        double[] series, int p, int q, double[][]? regressors, int maxIterations, double tolerance)
+    {
+        int period = Options.SeasonalPeriod >= 2
+            ? Options.SeasonalPeriod
+            : Options.Trend == AiDotNet.Enums.AutoRegressiveTrend.Auto ? ArimaEstimation.DetectSeasonalPeriod(series) : 0;
+        var terms = ArimaEstimation.ChooseBaselineTerms(series, Options.Trend, period, Math.Max(1, p), regressors);
+        double[][] columns = ArimaEstimation.BaselineColumns(series.Length, terms.Constant, terms.Linear, terms.Period, regressors);
+        var fit = ArimaMaximumLikelihood.FitRegression(series, columns, p, q, maxIterations, tolerance, TrainingCancellationToken);
+        if (fit is null)
+        {
+            double[] fallback = FitBaselineAndRemove(series, Math.Max(1, p), regressors);
+            var first = ArimaEstimation.FitArma(
+                fallback, Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: false);
+            var ar = new double[p];
+            var ma = new double[q];
+            Array.Copy(first.Ar, ar, Math.Min(p, first.Ar.Length));
+            Array.Copy(first.Ma, ma, Math.Min(q, first.Ma.Length));
+            return (fallback, ar, ma);
+        }
+
+        (_baselineLevel, _baselineSlope, _baselineSeasonal, _baselineCoefficients) = ArimaEstimation.BaselineFromCoefficients(
+            fit.Beta, terms.Constant, terms.Linear, terms.Period, regressors?.Length ?? 0);
+        double[] deviations = WithoutBaseline(series);
+        if (regressors is not null)
+        {
+            for (int k = 0; k < regressors.Length; k++)
+            {
+                for (int t = 0; t < deviations.Length; t++) deviations[t] -= _baselineCoefficients[k] * regressors[k][t];
+            }
+        }
+
+        return (deviations, fit.Ar, fit.Ma);
+    }
+
     // The time at which TrendOffsetAt is zero: the last training observation.
     private double _trendAnchor;
 

@@ -856,18 +856,36 @@ internal static class ArimaEstimation
     internal static (double Level, double Slope, double[] Seasonal, double[] Coefficients) ChooseBaseline(
         double[] series, AiDotNet.Enums.AutoRegressiveTrend trend, int period, int arOrder, double[][]? regressors = null)
     {
-        int n = series.Length;
         regressors ??= Array.Empty<double[]>();
-        if (n == 0)
+        if (series.Length == 0)
         {
             return (0.0, 0.0, Array.Empty<double>(), new double[regressors.Length]);
         }
 
-        if (trend == AiDotNet.Enums.AutoRegressiveTrend.None)
+        var terms = ChooseBaselineTerms(series, trend, period, arOrder, regressors);
+        if (!terms.Constant)
         {
             // No level or trend, but the regressors still explain what they explain.
             double[] only = regressors.Length == 0 ? Array.Empty<double>() : LeastSquares(regressors, series);
             return (0.0, 0.0, Array.Empty<double>(), only);
+        }
+
+        return FitBaseline(series, terms.Linear, terms.Period, regressors);
+    }
+
+    /// <summary>
+    /// The terms <see cref="ChooseBaseline"/> picks: whether there is a level at all (not for
+    /// <see cref="AiDotNet.Enums.AutoRegressiveTrend.None"/>), whether a linear trend, and the seasonal period of the
+    /// per-phase levels (0 for none).
+    /// </summary>
+    internal static (bool Constant, bool Linear, int Period) ChooseBaselineTerms(
+        double[] series, AiDotNet.Enums.AutoRegressiveTrend trend, int period, int arOrder, double[][]? regressors = null)
+    {
+        int n = series.Length;
+        regressors ??= Array.Empty<double[]>();
+        if (trend == AiDotNet.Enums.AutoRegressiveTrend.None || n == 0)
+        {
+            return (false, false, 0);
         }
 
         arOrder = Math.Max(1, arOrder);
@@ -881,8 +899,7 @@ internal static class ArimaEstimation
             _ => n >= 10 + arOrder ? new[] { false, true } : new[] { false },
         };
 
-        (double Level, double Slope, double[] Seasonal, double[] Coefficients) best =
-            (Mean(series), 0.0, Array.Empty<double>(), new double[regressors.Length]);
+        (bool Constant, bool Linear, int Period) best = (true, false, 0);
         double bestScore = double.PositiveInfinity;
         foreach (bool seasonal in seasonalPossible ? new[] { false, true } : new[] { false })
         {
@@ -893,12 +910,59 @@ internal static class ArimaEstimation
                 if (score < bestScore)
                 {
                     bestScore = score;
-                    best = candidate;
+                    best = (true, linear, seasonal ? period : 0);
                 }
             }
         }
 
         return best;
+    }
+
+    /// <summary>
+    /// The columns of a baseline's regression, in the order <see cref="BaselineFromCoefficients"/> reads them: a
+    /// column of ones (with <paramref name="constant"/>), time from the first observation (with
+    /// <paramref name="linear"/>), one dummy per phase after the first (with a period of 2 or more), then the
+    /// regressors.
+    /// </summary>
+    internal static double[][] BaselineColumns(int n, bool constant, bool linear, int period, double[][]? regressors = null)
+    {
+        var columns = new List<double[]>();
+        if (constant)
+        {
+            var ones = new double[n];
+            for (int t = 0; t < n; t++) ones[t] = 1.0;
+            columns.Add(ones);
+            if (linear)
+            {
+                var time = new double[n];
+                for (int t = 0; t < n; t++) time[t] = t;
+                columns.Add(time);
+            }
+
+            for (int phase = 1; phase < period; phase++)
+            {
+                var dummy = new double[n];
+                for (int t = phase; t < n; t += period) dummy[t] = 1.0;
+                columns.Add(dummy);
+            }
+        }
+
+        if (regressors is not null) columns.AddRange(regressors);
+        return columns.ToArray();
+    }
+
+    /// <summary>The baseline the coefficients of <see cref="BaselineColumns"/> describe.</summary>
+    internal static (double Level, double Slope, double[] Seasonal, double[] Coefficients) BaselineFromCoefficients(
+        double[] beta, bool constant, bool linear, int period, int regressorCount)
+    {
+        int index = 0;
+        double level = constant ? beta[index++] : 0.0;
+        double slope = constant && linear ? beta[index++] : 0.0;
+        var seasonal = new double[constant && period >= 2 ? period : 0];
+        for (int phase = 1; phase < seasonal.Length; phase++) seasonal[phase] = beta[index++];
+        var coefficients = new double[regressorCount];
+        Array.Copy(beta, index, coefficients, 0, regressorCount);
+        return (level, slope, seasonal, coefficients);
     }
 
     /// <summary>The value of a baseline from <see cref="ChooseBaseline"/> at time <paramref name="time"/>.</summary>

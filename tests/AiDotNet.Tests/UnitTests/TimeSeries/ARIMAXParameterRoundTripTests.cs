@@ -93,7 +93,9 @@ public class ARIMAXParameterRoundTripTests
         int count = model.GetParameters().Length;
 
         // AR, MA, exogenous coefficients and the intercept: 1 + 1 + 1 + 1
-        Assert.Equal(4, count);
+        // Then the state the forecast continues from (buffers): the training series and its regression errors, N each
+        // (no differencing, so no regressor tail).
+        Assert.Equal(4 + 2 * N, count);
 
         // Pack by durable field identity: resizable sources can occupy the manifest tail.
         // The expected coefficients and forecast remain independent of their flat offsets.
@@ -113,7 +115,7 @@ public class ARIMAXParameterRoundTripTests
         Assign("_exogenousCoefficients", 0.2);
         Assign("_intercept", 0.3);
         Assign("_maCoefficients", 0.4);
-        Assert.Equal(count, assignedOffsets.Count);
+        Assert.Equal(4, assignedOffsets.Count);
 
         var viaWith = model.WithParameters(distinct);
         AssertSame(distinct, viaWith.GetParameters());
@@ -121,6 +123,7 @@ public class ARIMAXParameterRoundTripTests
         model.SetParameters(distinct);
         AssertSame(distinct, model.GetParameters());
         Assert.Equal(0.3, Convert.ToDouble(model.GetModelMetadata().AdditionalInfo["Intercept"]));
+        // The buffers were set to zero, so the errors the forecast continues from are zero: it is the regression alone.
         var forecast = model.Predict(x);
         for (int i = 0; i < x.Rows; i++)
             Assert.Equal(0.3 + 0.2 * x[i, 0], forecast[i], 12);

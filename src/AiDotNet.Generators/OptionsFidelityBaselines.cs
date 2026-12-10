@@ -377,8 +377,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.LinearMixedModelOptions<T>.EstimationMethod",
             "AiDotNet.Models.Options.LinearMixedModelOptions<T>.UseSVD",
             "AiDotNet.Models.Options.MAModelOptions<T>.LearningRate",
-            "AiDotNet.Models.Options.MAModelOptions<T>.MaxIterations",
-            "AiDotNet.Models.Options.MAModelOptions<T>.Tolerance",
             "AiDotNet.Models.Options.MQCNNOptions<T>.BatchSize",
             "AiDotNet.Models.Options.MQCNNOptions<T>.Epochs",
             "AiDotNet.Models.Options.MQCNNOptions<T>.KernelSize",

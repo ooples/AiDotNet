@@ -574,6 +574,8 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
             
                 // Model coefficients
                 { "ARCoefficientsCount", _arCoefficients.Length },
+                { "ARCoefficients", _arCoefficients },
+                { "MACoefficients", _maCoefficients },
                 { "MACoefficientsCount", _maCoefficients.Length },
                 { "Constant", Convert.ToDouble(_constant) },
             

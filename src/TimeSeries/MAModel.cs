@@ -103,14 +103,10 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     private T _noiseVariance;
 
     /// <summary>
-    /// Maximum number of iterations for optimization algorithms.
+    /// The series the model was trained on, kept for in-sample predictions and forecasts from its end.
     /// </summary>
-    private readonly int _maxIterations = 100;
-
-    /// <summary>
-    /// Convergence tolerance for optimization algorithms.
-    /// </summary>
-    private readonly T _convergenceTolerance;
+    [Buffer]
+    private Vector<T> _trainedSeries;
 
     /// <summary>
     /// Creates a new MA model with the specified options.
@@ -120,7 +116,7 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     /// <b>For Beginners:</b>
     /// This constructor creates a new MA model. You can customize the model by providing options:
     /// - q: How many past prediction errors to consider
-    /// 
+    ///
     /// If you don't provide options, default values will be used, but it's usually best
     /// to choose values that make sense for your specific data.
     /// </remarks>
@@ -131,8 +127,8 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
         _maCoefficients = new Vector<T>(_maOptions.MAOrder);
         _recentErrors = new Vector<T>(_maOptions.MAOrder);
         _noiseVariance = NumOps.One;
+        _trainedSeries = Vector<T>.Empty();
         IsTrained = false;
-        _convergenceTolerance = NumOps.FromDouble(1e-6);
     }
 
     /// <summary>
@@ -141,682 +137,142 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     /// <param name="x">Feature matrix (typically just time indices for MA models).</param>
     /// <param name="y">Target vector (the time series values to be modeled).</param>
     /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method contains the core implementation of the training process. It:
-    /// 
-    /// 1. Calculates the mean of the time series to use as a baseline
-    /// 2. Estimates the MA coefficients using a robust maximum likelihood estimation
-    /// 3. Calculates the variance of the white noise process
-    /// 4. Initializes the recent errors vector for making future predictions
-    /// 
-    /// Training an MA model is complex because we can't directly observe the past errors.
-    /// The method uses sophisticated statistical techniques to estimate the most likely
-    /// values for the MA coefficients given the observed data.
+    /// <para>
+    /// The level (and a trend or seasonal levels when <see cref="TimeSeriesRegressionOptions{T}.Trend"/> asks for
+    /// them) and the moving-average coefficients are fitted together by exact Gaussian maximum likelihood, the
+    /// estimator of statsmodels' <c>ARIMA(order=(0, 0, q), trend='c')</c>: the Kalman filter evaluates the exact
+    /// likelihood from the stationary start, the level is profiled out by generalised least squares, and the
+    /// coefficients are searched over the invertible region. This replaced a conditional likelihood on the series
+    /// less its sample mean with every coefficient clamped to [-0.99, 0.99], whose forecasts matched no standard
+    /// estimator.
+    /// </para>
+    /// <para><b>For Beginners:</b>
+    /// Training an MA model is complex because we can't directly observe the past errors. The method finds the
+    /// level and coefficients under which the observed series is most likely.
+    /// </para>
     /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        // Validate input
         if (y == null || y.Length == 0)
         {
             throw new ArgumentException("Time series data cannot be null or empty", nameof(y));
         }
 
-        if (y.Length <= _maOptions.MAOrder)
+        int q = Math.Max(0, _maOptions.MAOrder);
+        if (y.Length <= q)
         {
-            throw new ArgumentException($"Time series length ({y.Length}) must be greater than the MA order ({_maOptions.MAOrder})", nameof(y));
+            throw new ArgumentException($"Time series length ({y.Length}) must be greater than the MA order ({q})", nameof(y));
         }
 
-        // Step 1: Calculate the mean of the time series
-        _mean = StatisticsHelper<T>.CalculateMean(y);
+        _trainedSeries = y.Clone();
+        var (deviations, _, ma) = FitBaselineWithArmaErrors(
+            ArimaEstimation.ToDoubles(y), 0, q, null, _maOptions.MaxIterations, _maOptions.Tolerance);
+        var theta = new double[q];
+        Array.Copy(ma, theta, Math.Min(q, ma.Length));
+        _maCoefficients = ArimaEstimation.ToVector<T>(theta);
+        _mean = NumOps.FromDouble(DeterministicBaselineAt(0));
 
-        // Step 2: Center the time series (subtract mean)
-        // VECTORIZED: Use Engine.Subtract with scalar broadcasting
-        Vector<T> centeredY = Engine.Subtract(y, Engine.Fill(y.Length, _mean));
-
-        // Step 3: Estimate MA coefficients
-        _maCoefficients = EstimateMACoefficients(centeredY, _maOptions.MAOrder);
-
-        // Step 4: Calculate the variance of the white noise process
-        _noiseVariance = EstimateNoiseVariance(centeredY, _maCoefficients);
-
-        // Step 5: Calculate the most recent errors for making future predictions
-        _recentErrors = CalculateRecentErrors(y);
+        double[] innovations = ArimaEstimation.InnovationsOf(CurrentFit(), deviations);
+        double sum = 0.0;
+        foreach (double e in innovations) sum += e * e;
+        _noiseVariance = NumOps.FromDouble(innovations.Length > 0 ? sum / innovations.Length : 0.0);
+        var recent = new double[q];
+        for (int i = 0; i < q && innovations.Length - q + i >= 0; i++) recent[i] = innovations[innovations.Length - q + i];
+        _recentErrors = ArimaEstimation.ToVector<T>(recent);
 
         // Store learned coefficients as ModelParameters for GetParameters() / serialization
-        int q = _maOptions.MAOrder;
-        ModelParameters = Vector<T>.Concatenate(new Vector<T>(new[] { _mean }), _maCoefficients.GetSubVector(0, q));
-
+        ModelParameters = Vector<T>.Concatenate(new Vector<T>(new[] { _mean }), _maCoefficients);
         IsTrained = true;
     }
 
+    // The differencing polynomial of a series that is not differenced.
+    private static readonly double[] NoDifferencing = { 1.0 };
+
+    // The fitted coefficients in the form the shared ARMA recursion takes them.
+    private ArmaFit CurrentFit() => new ArmaFit
+    {
+        ArLags = Array.Empty<int>(),
+        Ar = Array.Empty<double>(),
+        MaLags = Enumerable.Range(1, _maCoefficients.Length).ToArray(),
+        Ma = ArimaEstimation.ToDoubles(_maCoefficients),
+    };
+
     /// <summary>
-    /// Estimates the Moving Average coefficients using maximum likelihood estimation.
+    /// Predicts the value one step past the end of the training series.
     /// </summary>
-    /// <param name="y">The centered time series data.</param>
-    /// <param name="q">The order of the MA model.</param>
-    /// <returns>The estimated MA coefficients.</returns>
+    /// <param name="input">Input vector (not used: an MA model's prediction depends only on the past errors).</param>
+    /// <returns>The one-step-ahead forecast.</returns>
     /// <remarks>
     /// <b>For Beginners:</b>
-    /// This method estimates how much each past error influences the current prediction.
-    /// 
-    /// It uses a sophisticated statistical approach called Maximum Likelihood Estimation (MLE),
-    /// which finds the coefficient values that make the observed data most probable.
-    /// 
-    /// The method combines several techniques to ensure robustness:
-    /// 1. Initial estimates based on autocorrelation
-    /// 2. Iterative refinement using numerical optimization
-    /// 3. Boundary checking to ensure coefficients stay within valid ranges
-    /// 
-    /// This approach helps find the best possible coefficients even for complex time series.
-    /// </remarks>
-    private Vector<T> EstimateMACoefficients(Vector<T> y, int q)
-    {
-        if (q == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        // Initial estimates using method of moments (via autocorrelation)
-        Vector<T> initialTheta = InitialMACoefficientsEstimate(y, q);
-
-        // Refine estimates using maximum likelihood estimation
-        return OptimizeMACoefficients(y, initialTheta);
-    }
-
-    /// <summary>
-    /// Provides initial estimates of MA coefficients based on autocorrelation.
-    /// </summary>
-    /// <param name="y">The centered time series data.</param>
-    /// <param name="q">The order of the MA model.</param>
-    /// <returns>Initial estimates of MA coefficients.</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method creates a starting point for the optimization process by analyzing
-    /// how values in the time series relate to each other over time (autocorrelation).
-    /// 
-    /// Good initial estimates are important because they help the optimization process
-    /// find the best coefficients more quickly and reliably.
-    /// </remarks>
-    private Vector<T> InitialMACoefficientsEstimate(Vector<T> y, int q)
-    {
-        // Calculate the autocorrelation function (ACF) up to lag q+1
-        var acf = TimeSeriesHelper<T>.CalculateMultipleAutoCorrelation(y, q + 1);
-
-        // For a pure MA(q) process, we use the innovations algorithm
-        // to get initial estimates of the MA coefficients
-        Vector<T> theta = new Vector<T>(q);
-        Vector<T> v = new Vector<T>(q + 1);
-
-        // Set initial innovation variance to variance of the series
-        v[0] = acf[0];
-
-        for (int k = 1; k <= q; k++)
-        {
-            // Calculate the sum term
-            T sum = NumOps.Zero;
-            for (int j = 1; j < k; j++)
-            {
-                sum = NumOps.Add(sum, NumOps.Multiply(theta[j - 1], NumOps.Multiply(v[k - j], v[0])));
-            }
-
-            // Calculate the k-th MA coefficient
-            if (NumOps.GreaterThan(v[0], NumOps.Zero))
-            {
-                theta[k - 1] = NumOps.Divide(NumOps.Subtract(acf[k], sum), v[0]);
-            }
-
-            // Ensure the coefficient is within the invertibility bounds (-1, 1)
-            if (NumOps.GreaterThan(NumOps.Abs(theta[k - 1]), NumOps.FromDouble(0.98)))
-            {
-                T sign = NumOps.GreaterThan(theta[k - 1], NumOps.Zero) ?
-                    NumOps.FromDouble(0.98) : NumOps.FromDouble(-0.98);
-                theta[k - 1] = sign;
-            }
-
-            // Update the innovation variance for the next iteration
-            if (k < q)
-            {
-                v[k] = NumOps.Multiply(
-                    NumOps.Subtract(NumOps.One, NumOps.Multiply(theta[k - 1], theta[k - 1])),
-                    v[k - 1]
-                );
-            }
-        }
-
-        return theta;
-    }
-
-    /// <summary>
-    /// Optimizes MA coefficients using numerical optimization with the Broyden-Fletcher-Goldfarb-Shanno (BFGS) algorithm.
-    /// </summary>
-    /// <param name="y">The centered time series data.</param>
-    /// <param name="initialTheta">Initial estimates of MA coefficients.</param>
-    /// <returns>Optimized MA coefficients.</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method refines the initial coefficient estimates using a sophisticated
-    /// mathematical technique called the BFGS algorithm.
-    /// 
-    /// Think of it like fine-tuning the dial on a radio to get the clearest signal.
-    /// The algorithm systematically adjusts the coefficients to maximize how well
-    /// the model explains the observed data.
-    /// 
-    /// Each iteration improves the coefficients until they converge to the best possible values
-    /// or reach the maximum number of iterations.
-    /// </remarks>
-    private Vector<T> OptimizeMACoefficients(Vector<T> y, Vector<T> initialTheta)
-    {
-        int q = initialTheta.Length;
-        if (q == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        // Copy initial estimates
-        Vector<T> theta = new Vector<T>(initialTheta);
-
-        // Initialize optimization variables
-        Vector<T> gradient = new Vector<T>(q);
-        Matrix<T> hessianApprox = Matrix<T>.CreateIdentity(q);
-        T prevLogLikelihood = CalculateNegativeLogLikelihood(y, theta);
-
-        // BFGS optimization
-        for (int iter = 0; iter < _maxIterations; iter++)
-        {
-            // Calculate gradient
-            CalculateGradient(y, theta, gradient);
-
-            // Calculate search direction
-            Vector<T> searchDir = CalculateSearchDirection(hessianApprox, gradient);
-
-            // Line search to find step size
-            T alpha = LineSearch(y, theta, searchDir, prevLogLikelihood);
-
-            // Update parameters
-            // VECTORIZED: Compute new theta using Engine operations
-            var alphaScaled = (Vector<T>)Engine.Multiply(searchDir, alpha);
-
-            // Apply invertibility constraints element-wise
-            Vector<T> newTheta = ClampToInvertible((Vector<T>)Engine.Add(theta, alphaScaled));
-
-            // Calculate new log-likelihood
-            T newLogLikelihood = CalculateNegativeLogLikelihood(y, newTheta);
-
-            // Check convergence
-            if (HasConverged(prevLogLikelihood, newLogLikelihood))
-            {
-                theta = newTheta;
-                break;
-            }
-
-            // Update BFGS approximation of the Hessian
-            UpdateHessianApproximation(y, hessianApprox, theta, newTheta, gradient);
-
-            // Update for next iteration
-            theta = newTheta;
-            prevLogLikelihood = newLogLikelihood;
-        }
-
-        return theta;
-    }
-
-    /// <summary>
-    /// Calculates the negative log-likelihood of the MA model given the parameters.
-    /// </summary>
-    /// <param name="y">The centered time series data.</param>
-    /// <param name="theta">The MA coefficients.</param>
-    /// <returns>The negative log-likelihood value.</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method calculates how well the model with specific coefficients explains the observed data.
-    /// 
-    /// Think of it as a "score" for the model - the lower the negative log-likelihood,
-    /// the better the model fits the data. During optimization, we try to minimize this value.
-    /// 
-    /// The calculation is based on probability theory and measures how probable the
-    /// observed data is under the current model parameters.
-    /// </remarks>
-    private T CalculateNegativeLogLikelihood(Vector<T> y, Vector<T> theta)
-    {
-        int n = y.Length;
-        int q = theta.Length;
-
-        // Initialize errors and their variance
-        Vector<T> errors = new Vector<T>(n);
-        T variance = NumOps.Zero;
-
-        // Calculate residuals using Kalman filter-like approach
-        for (int t = 0; t < n; t++)
-        {
-            T prediction = NumOps.Zero;
-
-            // MA component (previous errors)
-            for (int i = 0; i < q && t - i - 1 >= 0; i++)
-            {
-                prediction = NumOps.Add(prediction,
-                    NumOps.Multiply(theta[i], errors[t - i - 1]));
-            }
-
-            // Calculate error
-            errors[t] = NumOps.Subtract(y[t], prediction);
-
-            // Accumulate squared errors for variance estimation
-            variance = NumOps.Add(variance, NumOps.Multiply(errors[t], errors[t]));
-        }
-
-        // Calculate log-likelihood (ignoring constant terms)
-        if (NumOps.GreaterThan(variance, NumOps.Zero))
-        {
-            variance = NumOps.Divide(variance, NumOps.FromDouble(n));
-
-            // log-likelihood = -n/2 * log(2p) - n/2 * log(variance) - 1/(2*variance) * sum(errors²)
-            // We ignore the constant terms and return negative log-likelihood
-            T logVariance = NumOps.Log(variance);
-            T scaledVariance = NumOps.Multiply(NumOps.FromDouble(n), logVariance);
-
-            return scaledVariance;
-        }
-
-        // If variance is zero (highly unlikely), return a large number
-        return NumOps.FromDouble(1e10);
-    }
-
-    /// <summary>
-    /// Calculates the gradient of the negative log-likelihood with respect to the MA coefficients.
-    /// </summary>
-    /// <param name="y">The centered time series data.</param>
-    /// <param name="theta">The current MA coefficients.</param>
-    /// <param name="gradient">The output vector to store the gradient.</param>
-    /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method calculates how sensitive the model's performance is to small changes
-    /// in each coefficient. It's like finding which direction to adjust each knob
-    /// to improve the model.
-    /// 
-    /// The gradient points in the direction of steepest increase, so during optimization,
-    /// we move in the opposite direction to minimize the negative log-likelihood.
-    /// </remarks>
-    private void CalculateGradient(Vector<T> y, Vector<T> theta, Vector<T> gradient)
-    {
-        int q = theta.Length;
-
-        // Use finite differences to approximate the gradient
-        T h = NumOps.FromDouble(1e-5); // Small step size
-
-        // Central differences (f(θ + h e_i) - f(θ - h e_i)) / 2h for every coordinate i.
-        var plus = new List<T>(q);
-        var minus = new List<T>(q);
-        for (int i = 0; i < q; i++)
-        {
-            var step = Engine.Multiply(Vector<T>.CreateStandardBasis(q, i), h);
-            plus.Add(CalculateNegativeLogLikelihood(y, Engine.Add(theta, step)));
-            minus.Add(CalculateNegativeLogLikelihood(y, Engine.Subtract(theta, step)));
-        }
-
-        if (q == 0)
-        {
-            return;
-        }
-
-        var differences = Engine.Subtract(new Vector<T>(plus), new Vector<T>(minus));
-        Engine.Divide(differences, NumOps.Multiply(NumOps.FromDouble(2.0), h)).CopyTo(gradient.AsWritableSpan());
-    }
-
-    /// <summary>
-    /// Calculates the search direction for optimization using the approximated Hessian.
-    /// </summary>
-    /// <param name="hessianApprox">The approximation of the Hessian matrix.</param>
-    /// <param name="gradient">The gradient vector.</param>
-    /// <returns>The search direction vector.</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method determines which way to adjust the coefficients during optimization.
-    /// 
-    /// The search direction combines information from the gradient (which way to go)
-    /// and the Hessian approximation (how the gradients change), to make more efficient
-    /// progress toward the optimal values.
-    /// 
-    /// It's like planning a route that considers both the current direction and the
-    /// terrain ahead to find the fastest path to the destination.
-    /// </remarks>
-    private Vector<T> CalculateSearchDirection(Matrix<T> hessianApprox, Vector<T> gradient)
-    {
-        // Solve the system H * d = -g for the search direction d
-        // where H is the Hessian approximation and g is the gradient
-        Vector<T> negGradient = Engine.Negate(gradient);
-
-        try
-        {
-            return MatrixSolutionHelper.SolveLinearSystem(
-                hessianApprox,
-                negGradient,
-                MatrixDecompositionType.Qr
-            );
-        }
-        catch (Exception)
-        {
-            return negGradient;
-        }
-    }
-
-    /// <summary>
-    /// Performs line search to find an appropriate step size for the optimization algorithm.
-    /// </summary>
-    /// <param name="y">The centered time series data.</param>
-    /// <param name="theta">The current MA coefficients.</param>
-    /// <param name="searchDir">The search direction.</param>
-    /// <param name="currentLogLikelihood">The current negative log-likelihood value.</param>
-    /// <returns>The step size to use.</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method determines how big of a step to take in the chosen direction during optimization.
-    /// 
-    /// It's like deciding how far to walk in a particular direction. Too small a step
-    /// means slow progress; too large a step might overshoot the target.
-    /// 
-    /// The method tries different step sizes and chooses one that gives a good improvement
-    /// in the model's performance.
-    /// </remarks>
-    private T LineSearch(Vector<T> y, Vector<T> theta, Vector<T> searchDir, T currentLogLikelihood)
-    {
-        int q = theta.Length;
-
-        // Backtracking line search with Armijo condition
-        T c = NumOps.FromDouble(0.1); // Armijo parameter
-        T rho = NumOps.FromDouble(0.5); // Reduction factor
-
-        // VECTORIZED: Calculate directional derivative using Engine.DotProduct
-        Vector<T> gradient = new Vector<T>(q);
-        CalculateGradient(y, theta, gradient);
-        T directionalDerivative = Engine.DotProduct(gradient, searchDir);
-
-        // If directional derivative is non-negative, use steepest descent direction
-        if (!NumOps.LessThan(directionalDerivative, NumOps.Zero))
-        {
-            // VECTORIZED: Calculate gradient norm squared using Engine.DotProduct
-            T gradientDotProduct = Engine.DotProduct(gradient, gradient);
-
-            // The caller's search direction is replaced in place by the negative gradient.
-            Engine.Negate(gradient).CopyTo(searchDir.AsWritableSpan());
-            directionalDerivative = NumOps.Negate(gradientDotProduct);
-        }
-
-        // Perform backtracking line search over the step sizes 1, rho, rho^2, ... (10 tries)
-        int maxBacktracks = 10;
-        foreach (T alpha in BacktrackingSteps(rho, maxBacktracks))
-        {
-            if (SatisfiesArmijo(y, theta, searchDir, currentLogLikelihood, directionalDerivative, c, alpha))
-            {
-                return alpha;
-            }
-        }
-
-        // If backtracking failed, return a small step size
-        return NumOps.FromDouble(0.01);
-    }
-
-    /// <summary>The step sizes 1, rho, rho², ... (<paramref name="count"/> of them), as repeated products.</summary>
-    private Vector<T> BacktrackingSteps(T rho, int count)
-    {
-        var factors = Vector<T>.Concatenate(new Vector<T>(new[] { NumOps.One }), Engine.Fill(count - 1, rho));
-        return Engine.TensorCumProd(Tensor<T>.FromVector(factors), 0).ToVector();
-    }
-
-    /// <summary>
-    /// Whether the clamped step θ + α·d satisfies the Armijo condition
-    /// f(θ + α·d) ≤ f(θ) + c·α·∇f·d.
-    /// </summary>
-    private bool SatisfiesArmijo(Vector<T> y, Vector<T> theta, Vector<T> searchDir, T currentLogLikelihood,
-        T directionalDerivative, T c, T alpha)
-    {
-        // Apply invertibility constraints element-wise
-        var newTheta = ClampToInvertible(Engine.Add(theta, Engine.Multiply(searchDir, alpha)));
-        T newLogLikelihood = CalculateNegativeLogLikelihood(y, newTheta);
-        T armijo = NumOps.Add(currentLogLikelihood,
-            NumOps.Multiply(NumOps.Multiply(c, alpha), directionalDerivative));
-        return NumOps.LessThanOrEquals(newLogLikelihood, armijo);
-    }
-
-    /// <summary>Clamps every coefficient into [-0.99, 0.99] (MA invertibility region).</summary>
-    private Vector<T> ClampToInvertible(Vector<T> theta)
-        => Engine.Clamp(theta, NumOps.FromDouble(-0.99), NumOps.FromDouble(0.99));
-
-    /// <summary>Whether two successive negative log-likelihoods differ by less than the tolerance.</summary>
-    private bool HasConverged(T previous, T current)
-        => NumOps.LessThan(NumOps.Abs(NumOps.Subtract(previous, current)), _convergenceTolerance);
-
-    /// <summary>
-    /// Updates the approximation of the Hessian matrix using the BFGS update formula.
-    /// </summary>
-    /// <param name="hessianApprox">The current Hessian approximation matrix to update.</param>
-    /// <param name="oldTheta">The previous MA coefficients.</param>
-    /// <param name="newTheta">The updated MA coefficients.</param>
-    /// <param name="oldGradient">The gradient at the previous point.</param>
-    /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method updates the Hessian approximation, which helps the optimization algorithm
-    /// understand how the gradient changes as the coefficients change.
-    /// 
-    /// Think of it as building a map of the optimization landscape. The Hessian approximation
-    /// helps the algorithm understand the curvature of the landscape, allowing it to
-    /// take more efficient steps toward the optimal solution.
-    /// </remarks>
-    private void UpdateHessianApproximation(Vector<T> data, Matrix<T> hessianApprox, Vector<T> oldTheta,
-                                            Vector<T> newTheta, Vector<T> oldGradient)
-    {
-        int q = oldTheta.Length;
-
-        // Calculate the new gradient at the updated parameters
-        Vector<T> newGradient = new Vector<T>(q);
-        CalculateGradient(data, newTheta, newGradient);
-
-        // s = θ_new - θ_old, y = ∇f(θ_new) - ∇f(θ_old)
-        Vector<T> s = Engine.Subtract(newTheta, oldTheta);
-        Vector<T> y = Engine.Subtract(newGradient, oldGradient);
-
-        // Skip the update when the curvature condition is too weak
-        T dotProduct = y.DotProduct(s);
-        if (NumOps.LessThan(NumOps.Abs(dotProduct), NumOps.FromDouble(1e-10)))
-        {
-            return;
-        }
-
-        // BFGS inverse-Hessian update: H' = (I - ρ s yᵀ) H (I - ρ y sᵀ) + ρ s sᵀ, ρ = 1 / (yᵀ s)
-        T rho = NumOps.Divide(NumOps.One, dotProduct);
-        var identity = Matrix<T>.CreateIdentity(q);
-        var term1 = Engine.MatrixSubtract(identity, Engine.MatrixMultiplyScalar(Engine.OuterProduct(s, y), rho));
-        var term2 = Engine.MatrixSubtract(identity, Engine.MatrixMultiplyScalar(Engine.OuterProduct(y, s), rho));
-        var term1Hterm2 = Engine.MatrixMultiply(Engine.MatrixMultiply(term1, hessianApprox), term2);
-        var rhoss = Engine.MatrixMultiplyScalar(Engine.OuterProduct(s, s), rho);
-
-        // The caller's Hessian approximation is updated in place.
-        hessianApprox.SetSubMatrix(0, 0, Engine.MatrixAdd(term1Hterm2, rhoss));
-    }
-
-    /// <summary>
-    /// Estimates the variance of the white noise process in the MA model.
-    /// </summary>
-    /// <param name="y">The centered time series data.</param>
-    /// <param name="maCoefficients">The MA coefficients.</param>
-    /// <returns>The estimated noise variance.</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method estimates how much random noise is in your time series data.
-    /// 
-    /// Think of it as measuring the "unpredictable" part of your data. Even with
-    /// the best model, there will always be some randomness that can't be predicted.
-    /// This method quantifies that randomness.
-    /// 
-    /// The variance is used in calculating prediction intervals and understanding
-    /// the uncertainty in the model's forecasts.
-    /// </remarks>
-    private T EstimateNoiseVariance(Vector<T> y, Vector<T> maCoefficients)
-    {
-        int n = y.Length;
-        int q = maCoefficients.Length;
-
-        // Calculate residuals
-        Vector<T> residuals = new Vector<T>(n);
-        Vector<T> errors = new Vector<T>(n);
-
-        for (int t = 0; t < n; t++)
-        {
-            T prediction = NumOps.Zero;
-
-            // Add MA component
-            for (int i = 0; i < q && t - i - 1 >= 0; i++)
-            {
-                prediction = NumOps.Add(prediction,
-                    NumOps.Multiply(maCoefficients[i], errors[t - i - 1]));
-            }
-
-            // Calculate error
-            residuals[t] = NumOps.Subtract(y[t], prediction);
-            errors[t] = residuals[t];
-        }
-
-        // Calculate variance starting after the initial q values, the sum of squares in double: in Half it passes
-        // 65504 long before the variance does.
-        int effectiveN = n - q;
-        double sumSquaredResiduals = effectiveN > 0
-            ? TensorReductionHelper.SumOfSquaresAsDouble(Engine, residuals.Slice(q, effectiveN).AsTensor())
-            : 0.0;
-
-        // Adjust for degrees of freedom
-        return NumOps.FromDouble(sumSquaredResiduals / effectiveN);
-    }
-
-    /// <summary>
-    /// Calculates the most recent errors for making future predictions.
-    /// </summary>
-    /// <param name="y">The time series data.</param>
-    /// <returns>A vector of the most recent errors.</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method calculates the differences between the actual values and what the model
-    /// would have predicted. These "errors" or "residuals" are essential for the MA model
-    /// to make future predictions.
-    /// 
-    /// The method keeps track of the most recent errors, which will be used to adjust
-    /// future predictions. For example, if the model has consistently underestimated
-    /// recent values, it will use this information to adjust future forecasts upward.
-    /// </remarks>
-    private Vector<T> CalculateRecentErrors(Vector<T> y)
-    {
-        int n = y.Length;
-        int q = _maOptions.MAOrder;
-
-        // Calculate all errors
-        Vector<T> allErrors = new Vector<T>(n);
-
-        for (int t = 0; t < n; t++)
-        {
-            T prediction = _mean;
-
-            // Add MA component
-            for (int i = 0; i < q && t - i - 1 >= 0; i++)
-            {
-                prediction = NumOps.Add(prediction,
-                    NumOps.Multiply(_maCoefficients[i], allErrors[t - i - 1]));
-            }
-
-            // Calculate error
-            allErrors[t] = NumOps.Subtract(y[t], prediction);
-        }
-
-        // Extract the most recent q errors
-        Vector<T> recentErrors = new Vector<T>(q);
-        for (int i = 0; i < q; i++)
-        {
-            if (n - q + i >= 0)
-            {
-                recentErrors[i] = allErrors[n - q + i];
-            }
-        }
-
-        return recentErrors;
-    }
-
-    /// <summary>
-    /// Predicts a single value based on the input vector.
-    /// </summary>
-    /// <param name="input">Input vector containing features for prediction (not used in MA models).</param>
-    /// <returns>The predicted value.</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method generates a single prediction for the next time period.
-    /// 
-    /// In an MA model, predictions start with the mean of the series and then
-    /// get adjusted based on recent prediction errors. The input parameter is typically
-    /// not used in pure MA models since predictions depend only on past errors.
-    /// 
-    /// For example, if the average temperature is 70—F but we've been consistently
-    /// underestimating by 2—F recently, the model might predict 72—F for tomorrow.
+    /// In an MA model, predictions start with the mean of the series and then get adjusted based on recent
+    /// prediction errors.
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        // Check if model has been trained
         if (!IsTrained)
         {
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
 
-        // Start with the mean as the baseline prediction
-        T prediction = _mean;
-
-        // VECTORIZED: Add MA component using dot product
-        if (_maCoefficients.Length > 0)
-        {
-            prediction = NumOps.Add(prediction, _maCoefficients.DotProduct(_recentErrors));
-        }
-
-        return prediction;
+        return Forecast(_trainedSeries, 1)[0];
     }
 
     /// <summary>
     /// Makes predictions using the trained MA model.
     /// </summary>
-    /// <param name="input">Input matrix for prediction (typically just time indices for future periods).</param>
+    /// <param name="input">One row per time to predict: its time index when training was given one, otherwise its row number.</param>
     /// <returns>A vector of predicted values.</returns>
     /// <remarks>
-    /// <b>For Beginners:</b>
-    /// This method uses the trained MA model to forecast future values.
-    /// 
-    /// The prediction process:
-    /// 1. Starts with the mean of the time series as a base value
-    /// 2. Adds the effects of recent prediction errors (MA component)
-    /// 3. For each prediction, updates the error history used for the next prediction
-    /// 
-    /// Since this is a pure MA model, predictions will gradually converge to the mean
-    /// as we forecast further into the future, because we assume zero errors for future
-    /// periods that we haven't observed yet.
+    /// A time inside the training series gets the one-step prediction from the observations before it; a time past
+    /// the end gets the forecast that many steps ahead, which reaches the mean after q steps because future errors
+    /// are zero.
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (!IsTrained)
+        if (!IsTrained || _trainedSeries.Length == 0)
         {
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
 
-        int horizon = input.Rows;
-        var predictions = Engine.Fill(horizon, _mean);
-        int q = _maCoefficients.Length;
-        if (q == 0 || horizon == 0)
+        if (input is null)
         {
-            return predictions;
+            throw new ArgumentNullException(nameof(input));
         }
 
-        // Future errors are zero, so the error window shifts right by one step per forecast:
-        // prediction[t] = mean + Σ_{i>=t} θ_i · recentErrors[i - t], and just the mean once t >= q.
-        int active = Math.Min(horizon, q);
-        var maTerms = new List<T>(active);
-        for (int t = 0; t < active; t++)
+        int[] positions = TimePositions(input);
+        double[] values = ArimaEstimation.PredictAt(
+            CurrentFit(), NoDifferencing, WithoutBaseline(ArimaEstimation.ToDoubles(_trainedSeries)), positions, exact: true);
+        for (int i = 0; i < values.Length; i++) values[i] += DeterministicBaselineAt(positions[i]);
+        return ArimaEstimation.ToVector<T>(values);
+    }
+
+    /// <summary>
+    /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>, a series taken to start
+    /// where the training series started: the exact forecast from the Kalman-filtered state of its deviations from
+    /// the fitted level, plus the level.
+    /// </summary>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        if (!IsTrained)
         {
-            maTerms.Add(Engine.DotProduct(_maCoefficients.GetSubVector(t, q - t), _recentErrors.GetSubVector(0, q - t)));
+            throw new InvalidOperationException("The model must be trained before forecasting.");
         }
 
-        var terms = Vector<T>.Concatenate(new Vector<T>(maTerms), new Vector<T>(horizon - active));
-        return Engine.Add(predictions, terms);
+        if (history is null)
+        {
+            throw new ArgumentNullException(nameof(history));
+        }
+
+        if (steps <= 0)
+        {
+            throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        }
+
+        double[] forecast = ArimaEstimation.ForecastSeries(
+            CurrentFit(), NoDifferencing, WithoutBaseline(ArimaEstimation.ToDoubles(history)),
+            ArimaEstimation.EnsureHorizon(steps), exact: true);
+        for (int h = 0; h < forecast.Length; h++) forecast[h] += DeterministicBaselineAt(history.Length + h);
+        return ArimaEstimation.ToVector<T>(forecast);
     }
 
     /// <summary>
