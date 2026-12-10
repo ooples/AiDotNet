@@ -100,6 +100,16 @@ async function liveSubscription(s: Stripe, customer: string): Promise<Stripe.Sub
   return newest;
 }
 
+// Stripe's portal cancels a trial that has no payment method when the customer confirms a plan
+// change on it (observed 2026-12-07: status "canceled", plan unchanged). Such a trial must get a card
+// before any plan change is offered.
+async function trialNeedsPaymentMethod(s: Stripe, sub: Stripe.Subscription, customer: string): Promise<boolean> {
+  if (sub.status !== "trialing" || sub.default_payment_method || sub.default_source) return false;
+  const c = await s.customers.retrieve(customer);
+  if ("deleted" in c && c.deleted) return true;
+  return !(c as Stripe.Customer).invoice_settings?.default_payment_method && !(c as Stripe.Customer).default_source;
+}
+
 function summarize(sub: Stripe.Subscription | null) {
   if (!sub) return { subscription: null };
   const item = sub.items.data[0];
@@ -255,6 +265,14 @@ serve(async (req: Request) => {
         if (!target) return json({ error: "plan_unavailable", message: `The ${tier} plan is not available for online purchase.` }, 409);
         if (item?.price?.id === target.id) {
           return json({ error: "already_on_plan", message: "You are already on this plan." }, 409);
+        }
+        if (await trialNeedsPaymentMethod(s, sub, customer)) {
+          params.flow_data = {
+            type: "payment_method_update",
+            after_completion: { type: "redirect", redirect: { return_url: returnUrl } },
+          };
+          const session = await s.billingPortal.sessions.create(params);
+          return json({ url: session.url, payment_method_required: true });
         }
         params.flow_data = {
           type: "subscription_update_confirm",
