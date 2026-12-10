@@ -27825,3 +27825,17 @@ AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.Privile
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedTeacher.get -> AiDotNet.Interfaces.IPrivilegedTeacherModel<T>?
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedTeacher.set -> void
 override AiDotNet.Classification.NaiveBayes.ComplementNaiveBayes<T>.ComputeLogPriors(int totalSamples) -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.EarlyStoppingTolerance.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.EarlyStoppingTolerance.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.GreedyRatio.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.GreedyRatio.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxRounds.get -> int
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxRounds.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MinHessian.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MinHessian.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MinSamplesLeaf.get -> int
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MinSamplesLeaf.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.SmoothingRounds.get -> int
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.SmoothingRounds.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ValidationSize.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ValidationSize.set -> void

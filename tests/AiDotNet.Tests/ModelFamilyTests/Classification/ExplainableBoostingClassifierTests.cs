@@ -1,4 +1,5 @@
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Classification.Boosting;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
@@ -14,4 +15,8 @@ public class ExplainableBoostingClassifierTests : ClassificationModelTestBase
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new ExplainableBoostingClassifier<double>();
+
+    // The defaults are InterpretML's; the reference boosts main effects only (interactions=0).
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
+        => new ExplainableBoostingClassifier<double>(new ExplainableBoostingClassifierOptions<double> { MaxInteractions = 0 });
 }
