@@ -27604,3 +27604,5 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrust
 AiDotNet.NeuralNetworks.Layers.AttentionLayer<T>.AttentionLayer(int attentionSize, AiDotNet.Interfaces.IVectorActivationFunction<T>? activation) -> void
 *REMOVED*AiDotNet.Training.Memory.TrainingMemoryConfig.UseGradientCheckpointing.get -> bool
 AiDotNet.Training.Memory.TrainingMemoryConfig.UseGradientCheckpointing.get -> bool?
+*REMOVED*AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int horizon, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! exogenousVariables) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! historyExogenous, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! futureExogenous) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
