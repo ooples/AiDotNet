@@ -97,7 +97,6 @@ public partial class Wan22Model<T> : VideoDiffusionModelBase<T>
     /// <inheritdoc />
     public override bool SupportsVideoToVideo => false;
 
-
     /// <summary>
     /// Initializes a new instance of Wan22Model with full customization support.
     /// </summary>
@@ -162,17 +161,6 @@ public partial class Wan22Model<T> : VideoDiffusionModelBase<T>
             causalMode: true,
             latentScaleFactor: 0.13025,
             seed: seed);
-    }
-
-    /// <inheritdoc />
-    protected override Tensor<T> PredictVideoNoise(
-        Tensor<T> latents,
-        int timestep,
-        Tensor<T> imageEmbedding,
-        Tensor<T> motionEmbedding)
-    {
-        EnsureInitialized();
-        return _predictor.PredictNoise(latents, timestep, imageEmbedding);
     }
 
     /// <inheritdoc />

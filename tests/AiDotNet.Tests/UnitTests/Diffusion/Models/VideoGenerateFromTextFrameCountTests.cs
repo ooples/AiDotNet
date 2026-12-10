@@ -95,11 +95,15 @@ public class VideoGenerateFromTextFrameCountTests
     public async System.Threading.Tasks.Task StableVideoDiffusion_GenerateFromImage_ReturnsRequestedFramesFramesFirst()
     {
         await System.Threading.Tasks.Task.Yield();
-        // Image-to-video runs SVD's 3D U-Net over the whole clip, and its temporal mixing is sized to the clip
-        // length it was built for (16 here), so the clip is that long.
+        // The 3D U-Net was built for 16-frame clips; its temporal convolutions and attention run over the frame axis,
+        // so shorter and longer clips come from the same weights, as with diffusers' StableVideoDiffusionPipeline.
         var image = new Tensor<float>(new[] { 1, 3, 32, 32 });
-        var video = StableVideo().GenerateFromImage(image, numFrames: 16, numInferenceSteps: 1, seed: 1);
-        AssertClip(video, 16, 32, 32);
+        var model = StableVideo();
+        foreach (int frames in new[] { 16, 3, 20 })
+        {
+            var video = model.GenerateFromImage(image, numFrames: frames, numInferenceSteps: 1, seed: 1);
+            AssertClip(video, frames, 32, 32);
+        }
     }
 
     [Fact(Timeout = 600000)]

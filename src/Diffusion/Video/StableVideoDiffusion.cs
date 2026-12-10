@@ -301,7 +301,11 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
     /// The conditioning image tensor [batch, channels, height, width].
     /// Should be normalized to [-1, 1] range.
     /// </param>
-    /// <param name="numFrames">Number of frames to generate. Default: 25.</param>
+    /// <param name="numFrames">
+    /// Number of frames to generate. Default: 25. Any length works with the same weights: the 3D U-Net's temporal
+    /// layers are (3, 1, 1) convolutions and attention over the frame axis, as in diffusers'
+    /// <c>StableVideoDiffusionPipeline</c>, which defaults to the U-Net's training length (14 or 25) but accepts others.
+    /// </param>
     /// <param name="fps">Frames per second. Default: 7.</param>
     /// <param name="numInferenceSteps">Number of denoising steps. Default: 25.</param>
     /// <param name="motionBucketId">
@@ -599,7 +603,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         var latentWidth = width / _temporalVAE.DownsampleFactor;
 
         // Create initial video latents with interpolation guidance
-        var videoLatentShape = new[] { 1, numFrames, LatentChannels, latentHeight, latentWidth };
+        var videoLatentShape = new[] { 1, GetLatentFrameCount(numFrames), LatentChannels, latentHeight, latentWidth };
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 

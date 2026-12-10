@@ -152,6 +152,8 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Generate initial noise for all frames
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
+        if (ConditionsOnFirstLatentFrame)
+            latents = ReplaceFirstLatentFrame(latents, imageEmbedding);
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
@@ -168,6 +170,8 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
 
             // Scheduler step for each frame
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);
+            if (ConditionsOnFirstLatentFrame)
+                latents = ReplaceFirstLatentFrame(latents, imageEmbedding);
         }
 
         // Decode video latents to frames
@@ -468,18 +472,60 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     }
 
     /// <summary>
+    /// Gets whether image-to-video conditions on the image by holding the first latent frame at the image's latent.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A model whose noise predictor denoises single frames (a DiT or 2D U-Net) has no input for an image condition, so
+    /// <see cref="GenerateFromImage"/> conditions it the way Open-Sora 1.2's mask strategy and LTX-Video's first-frame
+    /// conditioning do: the first latent frame is the encoded image, written back after every denoising step, and the
+    /// other frames are denoised around it. A model whose predictor takes the image itself (Stable Video Diffusion's
+    /// 3D U-Net, which adds or concatenates the image latent to every frame) returns <c>false</c> and conditions through
+    /// <see cref="PredictVideoNoise"/> instead.
+    /// </para>
+    /// </remarks>
+    protected virtual bool ConditionsOnFirstLatentFrame => true;
+
+    /// <summary>
     /// Predicts noise for video frames conditioned on image and motion.
     /// </summary>
-    /// <param name="latents">Current video latents.</param>
+    /// <param name="latents">Current video latents, frames-first: [batch, frames, channels, height, width].</param>
     /// <param name="timestep">Current timestep.</param>
-    /// <param name="imageEmbedding">Conditioning image embedding.</param>
+    /// <param name="imageEmbedding">The conditioning image's latent [batch, channels, height, width].</param>
     /// <param name="motionEmbedding">Motion embedding.</param>
-    /// <returns>Predicted noise for all frames.</returns>
-    protected abstract Tensor<T> PredictVideoNoise(
+    /// <returns>Predicted noise for all frames, frames-first like <paramref name="latents"/>.</returns>
+    /// <remarks>
+    /// The default runs <see cref="DiffusionModelBase{T}.NoisePredictor"/> on every frame as one batch
+    /// (<see cref="PredictNoisePerFrame"/>); the image enters through the first latent frame
+    /// (<see cref="ConditionsOnFirstLatentFrame"/>). A model with a video predictor that takes the image overrides this,
+    /// converting to the predictor's layout (a 3D U-Net reads [batch, channels, frames, height, width]).
+    /// </remarks>
+    protected virtual Tensor<T> PredictVideoNoise(
         Tensor<T> latents,
         int timestep,
         Tensor<T> imageEmbedding,
-        Tensor<T> motionEmbedding);
+        Tensor<T> motionEmbedding)
+        => PredictNoisePerFrame(NoisePredictor, latents, timestep, conditioning: null);
+
+    /// <summary>
+    /// Returns the clip with its first latent frame replaced by <paramref name="imageLatent"/>.
+    /// </summary>
+    /// <param name="latents">Frames-first video latents [batch, frames, channels, height, width].</param>
+    /// <param name="imageLatent">The image's latent [batch, channels, height, width].</param>
+    /// <returns>The conditioned clip.</returns>
+    protected Tensor<T> ReplaceFirstLatentFrame(Tensor<T> latents, Tensor<T> imageLatent)
+    {
+        var shape = latents._shape;
+        var frameShape = new[] { shape[0], 1, shape[2], shape[3], shape[4] };
+        if (imageLatent.Length != shape[0] * shape[2] * shape[3] * shape[4])
+            throw new ArgumentException(
+                $"The image latent [{string.Join(", ", imageLatent._shape)}] does not match a frame of the video " +
+                $"latents [{string.Join(", ", shape)}].", nameof(imageLatent));
+        var first = Engine.Reshape(imageLatent.Contiguous(), frameShape);
+        if (shape[1] == 1)
+            return first;
+        return Engine.TensorConcatenate(new[] { first, Engine.TensorNarrow(latents, 1, 1, shape[1] - 1) }, 1).Contiguous();
+    }
 
     /// <summary>
     /// Predicts noise for video frames conditioned on text.
@@ -553,6 +599,63 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
             throw new ArgumentException(
                 $"Expected a rank-5 video tensor; got [{string.Join(", ", video._shape)}].", nameof(video));
         return Engine.TensorPermute(video, new[] { 0, 2, 1, 3, 4 }).Contiguous();
+    }
+
+    /// <summary>
+    /// Predicts the noise of every frame of a clip with a predictor that denoises single frames (a DiT or 2D U-Net):
+    /// the frames fold into the batch, [batch, frames, channels, height, width] to [batch * frames, channels, height,
+    /// width], so the whole clip runs as one batched call, and the prediction unfolds back to the clip's layout.
+    /// </summary>
+    /// <param name="predictor">The per-frame noise predictor.</param>
+    /// <param name="latents">Frames-first video latents [batch, frames, channels, height, width].</param>
+    /// <param name="timestep">The diffusion timestep.</param>
+    /// <param name="conditioning">
+    /// Optional conditioning shared by every frame of a sample, [batch, ...]; it is repeated once per frame.
+    /// </param>
+    /// <returns>The predicted noise, frames-first like <paramref name="latents"/>.</returns>
+    protected Tensor<T> PredictNoisePerFrame(
+        INoisePredictor<T> predictor,
+        Tensor<T> latents,
+        int timestep,
+        Tensor<T>? conditioning)
+    {
+        if (latents.Rank != 5)
+            throw new ArgumentException(
+                $"Expected frames-first video latents [batch, frames, channels, height, width]; got [{string.Join(", ", latents._shape)}].",
+                nameof(latents));
+        var shape = latents._shape;
+        int batch = shape[0];
+        int frames = shape[1];
+        var frameBatch = Engine.Reshape(latents.Contiguous(), new[] { batch * frames, shape[2], shape[3], shape[4] });
+
+        Tensor<T>? frameConditioning = null;
+        if (conditioning is not null)
+        {
+            var condShape = conditioning._shape;
+            if (condShape.Length < 2 || condShape[0] != batch)
+                throw new ArgumentException(
+                    $"Conditioning must be [batch = {batch}, ...]; got [{string.Join(", ", condShape)}].",
+                    nameof(conditioning));
+            var expanded = new int[condShape.Length + 1];
+            var repeated = new int[condShape.Length + 1];
+            var folded = new int[condShape.Length];
+            expanded[0] = batch;
+            expanded[1] = 1;
+            repeated[0] = batch;
+            repeated[1] = frames;
+            folded[0] = batch * frames;
+            for (int i = 1; i < condShape.Length; i++)
+            {
+                expanded[i + 1] = condShape[i];
+                repeated[i + 1] = condShape[i];
+                folded[i] = condShape[i];
+            }
+            frameConditioning = Engine.Reshape(
+                Engine.TensorBroadcastTo(Engine.Reshape(conditioning, expanded), repeated).Contiguous(), folded);
+        }
+
+        var noise = predictor.PredictNoise(frameBatch, timestep, frameConditioning);
+        return Engine.Reshape(noise.Contiguous(), new[] { batch, frames, shape[2], shape[3], shape[4] });
     }
 
     /// <summary>
