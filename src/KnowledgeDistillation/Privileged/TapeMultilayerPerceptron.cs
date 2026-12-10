@@ -1,6 +1,6 @@
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
-using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Training;
 
 namespace AiDotNet.KnowledgeDistillation.Privileged;
 
@@ -89,33 +89,20 @@ internal sealed class TapeMultilayerPerceptron<T>
     }
 
     /// <summary>
-    /// Records <paramref name="loss"/> on a fresh tape, differentiates it with respect to <paramref name="parameters"/>
-    /// and takes one Adam step.
+    /// Takes one Adam step of <paramref name="parameters"/> on <paramref name="loss"/> through the shared training step
+    /// (<see cref="TapeTrainingStepper{T}.EagerObjectiveStep(IReadOnlyList{Tensor{T}}, Func{Tensor{T}}, IGradientBasedOptimizer{T, Tensor{T}, Tensor{T}}, Action{IReadOnlyDictionary{Tensor{T}, Tensor{T}}}?, double, Action?, bool)"/>).
     /// </summary>
     /// <returns>The loss value before the step.</returns>
+    /// <exception cref="InvalidOperationException">The objective was NaN or infinite. The step has already been applied
+    /// (the objective is not read on the host while it is traced, so a compiled plan can replay it); callers that own
+    /// the batch reject non-finite inputs before stepping.</exception>
     public static T Step(AdamOptimizer<T, Tensor<T>, Tensor<T>> optimizer, IReadOnlyList<Tensor<T>> parameters, Func<Tensor<T>> loss)
     {
-        Dictionary<Tensor<T>, Tensor<T>> gradients;
-        T value;
-        using (var tape = new GradientTape<T>())
-        {
-            var lossTensor = loss();
-            value = lossTensor.GetFlat(0);
-            double numeric = MathHelper.GetNumericOperations<T>().ToDouble(value);
-            if (double.IsNaN(numeric) || double.IsInfinity(numeric))
-                throw new InvalidOperationException(
-                    $"The training objective is {numeric}; check the batch's inputs and targets for non-finite values.");
-            gradients = tape.ComputeGradients(lossTensor, parameters);
-        }
-
-        // A parameter the loss never reached gets a zero gradient rather than being dropped from the step.
-        foreach (var parameter in parameters)
-        {
-            if (!gradients.ContainsKey(parameter))
-                gradients[parameter] = new Tensor<T>(parameter.Shape.ToArray());
-        }
-
-        optimizer.Step(new TapeStepContext<T>(parameters, gradients, value));
+        T value = TapeTrainingStepper<T>.EagerObjectiveStep(parameters, loss, optimizer);
+        double numeric = MathHelper.GetNumericOperations<T>().ToDouble(value);
+        if (double.IsNaN(numeric) || double.IsInfinity(numeric))
+            throw new InvalidOperationException(
+                $"The training objective is {numeric}; check the batch's inputs and targets for non-finite values.");
         return value;
     }
 

@@ -114,6 +114,9 @@ public abstract class PrivilegedTeacherModelBase<T> : TeacherModelBase<Tensor<T>
         var y = ValidateRows(targets, OutputDimension, nameof(targets));
         RequireSameRows(x, xStar);
         RequireSameRows(x, y);
+        RequireFinite(x, nameof(observable));
+        RequireFinite(xStar, nameof(privileged));
+        RequireFinite(y, nameof(targets));
         int rows = x.Shape[0];
         T invRows = NumOps.FromDouble(1.0 / rows);
 
@@ -153,6 +156,14 @@ public abstract class PrivilegedTeacherModelBase<T> : TeacherModelBase<Tensor<T>
 
     private static Tensor<T> ValidateRows(Tensor<T> tensor, int width, string name)
         => PrivilegedDistillationOps<T>.As2D(tensor, width, name);
+
+    // Checked on the host before the step, so a non-finite batch never reaches the optimizer.
+    private void RequireFinite(Tensor<T> tensor, string name)
+    {
+        if (!TensorReductionHelper.AllFinite(Engine, tensor))
+            throw new InvalidOperationException(
+                $"The training objective is non-finite: {name} holds a NaN or infinite value; check the batch's inputs and targets for non-finite values.");
+    }
 
     private static void RequireSameRows(Tensor<T> a, Tensor<T> b)
     {
