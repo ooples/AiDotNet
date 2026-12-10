@@ -591,6 +591,59 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// built from the options' temperature and alpha when none is configured.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// Splits the last <paramref name="privilegedCount"/> columns off a <c>[rows, features]</c> tensor input.
+    /// </summary>
+    private static (TInput Observable, Tensor<T>? Privileged) SplitPrivilegedColumns(
+        TInput input, int privilegedCount, bool keepPrivileged)
+    {
+        if (input is not Tensor<T> { Rank: 2 } table)
+            throw new NotSupportedException(
+                "Privileged distillation needs [rows, features] Tensor<T> inputs whose last PrivilegedFeatureCount "
+                + $"columns are the privileged features; this build supplied {typeof(TInput).Name}.");
+        int columns = table.Shape[1];
+        if (privilegedCount >= columns)
+            throw new ArgumentException(
+                $"PrivilegedFeatureCount ({privilegedCount}) must leave at least one observable column of {columns}.");
+        var engine = AiDotNetEngine.Current;
+        var observable = engine.TensorNarrow(table, 1, 0, columns - privilegedCount).Contiguous();
+        var privileged = keepPrivileged
+            ? engine.TensorNarrow(table, 1, columns - privilegedCount, privilegedCount).Contiguous()
+            : null;
+        return ((TInput)(object)observable, privileged);
+    }
+
+    /// <summary>
+    /// Trains the privileged teacher on the training rows and distills it into the student with the imitation-gap
+    /// weighted strategy (ADVISOR), reading the privileged columns this build split off the input.
+    /// </summary>
+    private void RunPrivilegedDistillation(
+        KnowledgeDistillationOptions<T, TInput, TOutput> kd,
+        IImitationGapWeightedDistillationStrategy<T> strategy,
+        IGradientComputable<T, TInput, TOutput> student,
+        Tensor<T> observable,
+        Tensor<T> targets,
+        IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        var teacher = kd.PrivilegedTeacher ?? throw new InvalidOperationException(
+            $"{strategy.GetType().Name} weights imitation of a privileged teacher: set KnowledgeDistillationOptions."
+            + "PrivilegedTeacher and PrivilegedFeatureCount (the privileged features are the input's last columns).");
+        var privileged = _privilegedTrainFeatures ?? throw new NotSupportedException(
+            "Privileged distillation reads its privileged columns from the standard train/validation/test split; this "
+            + "build's data path (a data loader with its own partitions, or federated data) does not provide them.");
+        if (student is not NeuralNetworks.NeuralNetworkBase<T> network)
+            throw new NotSupportedException(
+                $"Privileged distillation needs a neural-network student; got '{student.GetType().Name}'.");
+        if (privileged.Shape[0] != observable.Shape[0])
+            throw new InvalidOperationException(
+                $"{privileged.Shape[0]} privileged rows do not match {observable.Shape[0]} training rows.");
+        var gradientOptimizer = (object)optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
+        var trainer = new KnowledgeDistillation.Privileged.PrivilegedDistillationTrainer<T>(
+            teacher, strategy, kd.PrivilegedDistillation);
+        trainer.FitTeacher(observable, privileged, targets);
+        trainer.DistillStudent(network, observable, privileged, targets, gradientOptimizer);
+    }
+
     private void RunKnowledgeDistillationTraining(
         IGradientComputable<T, TInput, TOutput> student,
         TInput xTrain, TOutput yTrain,
@@ -609,6 +662,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var validatedKd = kd ?? throw new InvalidOperationException("kd is null where it is required.");
         validatedKd.ValidateTeacherSources();
+        if (validatedKd.Strategy is IImitationGapWeightedDistillationStrategy<T> imitationStrategy)
+        {
+            RunPrivilegedDistillation(validatedKd, imitationStrategy, student, studentInputs, studentTargets, optimizer);
+            return;
+        }
         var sparseTeacherForward = validatedKd.SparseTeacherForward;
         var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = sparseTeacherForward is null
             ? ResolveTeacherForward(validatedKd)
@@ -5258,6 +5316,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 (XTrain, yTrain, XVal, yVal, XTest, yTest) = DataSplitter.Split<T, TInput, TOutput>(
                     preparedX, preparedY, trainRatio: 0.7, validationRatio: 0.15, shuffle: shuffleBeforeSplit,
                     embargo: splitEmbargo);
+            }
+
+            // Privileged features ride as the last columns, so the split kept them on their rows. They are removed
+            // here, before preparation, preprocessing and every later reader: the student only ever sees x.
+            _privilegedTrainFeatures = null;
+            if (_knowledgeDistillationOptions is { PrivilegedFeatureCount: > 0 } privilegedKd)
+            {
+                if (_dataPreparationPipeline is { Count: > 0 })
+                    throw new NotSupportedException(
+                        "Privileged distillation cannot be combined with data preparation that adds or removes rows; "
+                        + "the privileged features would no longer line up with their rows.");
+                int privilegedCount = privilegedKd.PrivilegedFeatureCount;
+                (XTrain, _privilegedTrainFeatures) = SplitPrivilegedColumns(XTrain, privilegedCount, keepPrivileged: true);
+#pragma warning disable CS8604 // XVal and XTest are assigned by DataSplitter.Split above
+                XVal = SplitPrivilegedColumns(XVal, privilegedCount, keepPrivileged: false).Observable;
+                XTest = SplitPrivilegedColumns(XTest, privilegedCount, keepPrivileged: false).Observable;
+#pragma warning restore CS8604
             }
 
             // Apply data preparation (SMOTE, outlier removal, etc.) to training data ONLY after split.

@@ -11,7 +11,7 @@ namespace AiDotNet.ReinforcementLearning.RewardShaping;
 /// potential-based shaping is invariant for any function of the state.</para>
 /// <para><b>For Beginners:</b> The teacher's "how good is this situation" score becomes the potential.</para>
 /// </remarks>
-public class TeacherValuePotential<T> : IStatePotential<T>
+internal class TeacherValuePotential<T> : IStatePotential<T>
 {
     private readonly ITeacherModel<Tensor<T>, Tensor<T>> _teacher;
 

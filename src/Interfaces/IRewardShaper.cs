@@ -5,7 +5,7 @@ namespace AiDotNet.Interfaces;
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks><para><b>For Beginners:</b> A reward shaper adds hints to the environment's rewards to speed learning.</para></remarks>
-public interface IRewardShaper<T>
+internal interface IRewardShaper<T>
 {
     /// <summary>
     /// Returns the shaped rewards of a batch of transitions <c>(s, a, r, s', done)</c>.

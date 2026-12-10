@@ -2473,6 +2473,25 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// Builds the reward shaper the RL options ask for: a state potential, or a one-output teacher's value used as the
+    /// potential; null when neither is set.
+    /// </summary>
+    private static AiDotNet.ReinforcementLearning.RewardShaping.PotentialBasedRewardShaper<T>? CreateRewardShaper(
+        RLTrainingOptions<T> options)
+    {
+        if (options.RewardShapingPotential is not null && options.RewardShapingTeacher is not null)
+            throw new InvalidOperationException(
+                "Set RLTrainingOptions.RewardShapingPotential or RewardShapingTeacher, not both.");
+        IStatePotential<T>? potential = options.RewardShapingPotential
+            ?? (options.RewardShapingTeacher is { } teacher
+                ? new AiDotNet.ReinforcementLearning.RewardShaping.TeacherValuePotential<T>(teacher)
+                : null);
+        return potential is null
+            ? null
+            : new AiDotNet.ReinforcementLearning.RewardShaping.PotentialBasedRewardShaper<T>(potential, options.RewardShapingDiscount);
+    }
+
+    /// <summary>
     /// Internal method that performs reinforcement learning training.
     /// This contains all the core RL training logic.
     /// </summary>
@@ -2570,6 +2589,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? _rlOptions.IntrinsicRewardWeight
             : _configuredIntrinsicRewardWeight;
         T intrinsicRewardScale = numOps.FromDouble(intrinsicRewardWeight);
+
+        // Potential-based reward shaping: the agent stores r + gamma * Phi(s') - Phi(s) (Phi = 0 at a terminal state).
+        var rewardShaper = CreateRewardShaper(_rlOptions);
         T intrinsicRewardSum = numOps.Zero;
         long intrinsicRewardCount = 0;
 
@@ -2622,7 +2644,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 bool truncated = AiDotNet.ReinforcementLearning.Environments.EnvironmentInfoKeys.IsTruncated(info)
                     || (!isDone && steps + 1 >= _rlOptions.MaxStepsPerEpisode);
                 bool terminated = isDone && !truncated;
-                rlAgent.StoreExperience(state, action, reward, nextState, terminated, truncated);
+                // A truncated episode bootstraps V(s'), so only a terminated one drops Phi(s').
+                var experienceReward = rewardShaper is null
+                    ? reward
+                    : rewardShaper.ShapeTransition(reward, state, nextState, terminated);
+                rlAgent.StoreExperience(state, action, experienceReward, nextState, terminated, truncated);
 
                 // Train agent
                 var loss = rlAgent.Train();

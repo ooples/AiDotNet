@@ -8,7 +8,8 @@ namespace AiDotNet.KnowledgeDistillation.Privileged;
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
-/// <para>This is the facade over the privileged-information pieces: an <see cref="IPrivilegedTeacherModel{T}"/> (for
+/// <para>Reached through the builder: <c>ConfigureKnowledgeDistillation</c> with a
+/// <c>PrivilegedTeacher</c> and an imitation-gap weighted strategy. It joins the privileged-information pieces: an <see cref="IPrivilegedTeacherModel{T}"/> (for
 /// example <see cref="Teachers.PrivilegedResidualTeacherModel{T}"/>), an
 /// <see cref="IImitationGapWeightedDistillationStrategy{T}"/> (for example
 /// <see cref="Strategies.AdvisorDistillationStrategy{T}"/>) and any <see cref="NeuralNetworkBase{T}"/> student. The
@@ -16,7 +17,7 @@ namespace AiDotNet.KnowledgeDistillation.Privileged;
 /// <para><b>For Beginners:</b> Give it today's data <c>x</c>, the future <c>x*</c> and the answers. It trains an oracle
 /// teacher, then trains your student to copy the oracle wherever today's data could have told it the same thing.</para>
 /// </remarks>
-public class PrivilegedDistillationTrainer<T>
+internal class PrivilegedDistillationTrainer<T>
 {
     private readonly Random _random;
 
