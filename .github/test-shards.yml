@@ -311,6 +311,10 @@ shard:
     filter: >-
       FullyQualifiedName~ModelFamilyTests.NeuralNetworks&
       (FullyQualifiedName~NeuralNetworks.U|FullyQualifiedName~NeuralNetworks.V|FullyQualifiedName~NeuralNetworks.W|FullyQualifiedName~NeuralNetworks.X|FullyQualifiedName~NeuralNetworks.Y|FullyQualifiedName~NeuralNetworks.Z)
+  # Holds the time-series reference oracle (#2809): every TimeSeries model class's
+  # Reference_MatchesAStandardEstimator_OnARealSeries and the coverage gate
+  # TimeSeriesReferenceCoverageTests. The exact-answer classes the gate's exemptions name live in
+  # UnitTests.TimeSeries (shard "Unit - 11 Serving/TimeSeries/Token/Transfer").
   - name: ModelFamily - TimeSeries/Activation/Loss
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0

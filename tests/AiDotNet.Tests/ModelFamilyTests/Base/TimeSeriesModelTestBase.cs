@@ -2,6 +2,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
+using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Tensors.Helpers;
 
@@ -206,6 +207,14 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
     public async Task Reference_MatchesAStandardEstimator_OnARealSeries()
     {
         await Task.Yield();
+        if (Reference is null && IsAnomalyDetector())
+        {
+            // Time-series anomaly detectors (AnomalyDetectorBase) share this fixture but predict anomaly labels, not
+            // forecasts; they are anomaly-detection models, outside the forecasting reference gate, which covers every
+            // TimeSeriesModelBase model (TimeSeriesReferenceCoverageTests).
+            return;
+        }
+
         if (Reference is null)
         {
             // Covered elsewhere: TimeSeriesReferenceCoverageTests requires an external reference check or a
@@ -236,6 +245,13 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
             string.Join("; ", reference.Alternatives.Select(a => $"{a.Estimator} {a.Tolerance} x training sd ({a.ToleranceReason})")
                 .Distinct().Take(6)) + "\n" +
             string.Join("\n", failures.Take(30)));
+    }
+
+    private bool IsAnomalyDetector()
+    {
+        var model = CreateModel();
+        try { return model.GetType().GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IAnomalyDetector<>)); }
+        finally { (model as System.IDisposable)?.Dispose(); }
     }
 
     protected virtual int TrainLength => 100;
