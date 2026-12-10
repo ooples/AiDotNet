@@ -164,6 +164,47 @@ public class ExactWriteOptimizerFacadeTests
     }
 
     [Fact(Timeout = 180000)]
+    public async Task BuildAsync_WeightWiderThanTheOutputFactor_TakesTheAdamWStep()
+    {
+        // A 600-output layer is past the 512 outputs the output factor covers: its write would be whitened on the input
+        // side only, so it takes the AdamW step and is never captured; the narrow layer it feeds is still exact-written.
+        const int Wide = 600;
+        var (_, _, sx, sy) = CreateDataset(seed: 31);
+        var rng = RandomHelper.CreateSeededRandom(5);
+        var wide = CreateSeededDense(InputDim, Wide, new TanhActivation<float>(), rng);
+        var narrow = CreateSeededDense(Wide, OutputDim, new IdentityActivation<float>(), rng);
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            complexity: NetworkComplexity.Simple,
+            inputSize: InputDim,
+            outputSize: OutputDim,
+            layers: new List<ILayer<float>> { wide, narrow });
+        using var model = new FeedForwardNeuralNetwork<float>(
+            arch, lossFunction: new MeanSquaredErrorLoss<float>(), options: new FeedForwardNeuralNetworkOptions());
+        var wideBefore = wide.GetParameters().ToArray();
+        double before = Mse(model.Predict(sx), sy);
+        var optimizer = CreateExactWrite(epochs: 20);
+
+        await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .BuildAsync(sx, sy);
+
+        Assert.Equal(1, optimizer.LastStepExactWriteCount);
+        var wideAfter = wide.GetParameters().ToArray();
+        double moved = 0;
+        for (int i = 0; i < wideAfter.Length; i++)
+        {
+            Assert.True(IsFinite(wideAfter[i]));
+            moved = Math.Max(moved, Math.Abs(wideAfter[i] - wideBefore[i]));
+        }
+        Assert.True(moved > 0, "The wide weight was not updated by the AdamW step.");
+        double after = Mse(model.Predict(sx), sy);
+        Assert.True(after < before, $"Training did not reduce the MSE: before {before:G6}, after {after:G6}.");
+    }
+
+    [Fact(Timeout = 180000)]
     public async Task BuildAsync_InMemory_WritesEveryDenseWeight_TransportsAndReducesLoss()
     {
         var (_, _, sx, sy) = CreateDataset(seed: 7);

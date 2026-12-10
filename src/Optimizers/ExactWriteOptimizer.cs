@@ -119,6 +119,11 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     /// <remarks>No streaming optimizer implements the exact write, so streaming always runs this one.</remarks>
     internal override bool RequiresNativeStreamingStep => true;
 
+    // A weight with more outputs than the output factor covers would get a write whitened on its input side only (the
+    // output factor is the identity there), a worse step than AdamW's per-element one: on a 128 -> 8192 language-model
+    // head the half-whitened write cost 0.03 nats of held-out loss against AdamW. Such weights take the AdamW step.
+    private protected override bool WantsLayerStatistics(Tensor<T> weight) => weight.Rank == 2 && weight.Shape[1] <= OutputFactorMaxDim;
+
     /// <inheritdoc />
     protected override LayerStatisticsCapture<T> CreateLayerStatisticsCapture()
         => new(_ewOptions.StatSubsample, minimumRows: 16, seed: 12345);
@@ -183,7 +188,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             // restore, whose capture Step opens only now), so a matrix is left unchanged rather than given an AdamW step.
             if (p.Rank == 2 && (!_firstStepDone || capture is null || capture.StepIndex < 0))
                 continue;
-            if (p.Rank == 2 && capture is not null && capture.Statistics.TryGetValue(p, out var stats)
+            if (p.Rank == 2 && WantsLayerStatistics(p) && capture is not null && capture.Statistics.TryGetValue(p, out var stats)
                 && stats.Step == capture.StepIndex && stats.CaptureCount == 1
                 && stats.InputRows is not null && stats.PreActivationRows is not null && stats.PreActivationGradientRows is not null
                 && context.Gradients.ContainsKey(p))

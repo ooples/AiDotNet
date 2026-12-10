@@ -4426,12 +4426,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         context.LayerStatistics ??= capture;
     }
 
+    /// <summary>Whether this optimizer needs layer statistics for the matrix parameter <paramref name="weight"/>. A weight it
+    /// declines is never captured (no capture cost) and takes the optimizer's fallback step.</summary>
+    private protected virtual bool WantsLayerStatistics(Tensor<T> weight) => true;
+
     private void WatchLayerStatisticsCandidates(LayerStatisticsCapture<T> capture, IReadOnlyList<Tensor<T>> parameters)
     {
         foreach (var p in parameters)
         {
             // Matrix parameters are the candidate linear-map weights; one no linear op consumes is simply never captured.
-            if (p.Rank != 2 || !_layerStatisticsCandidates.Add(p)) continue;
+            if (p.Rank != 2 || !WantsLayerStatistics(p) || !_layerStatisticsCandidates.Add(p)) continue;
             // Another optimizer's capture can own the weight (two optimizers over shared weights): that one keeps it,
             // and this optimizer steps the weight without statistics.
             if (!capture.TryWatch(p))
