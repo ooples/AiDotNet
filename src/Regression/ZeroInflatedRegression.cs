@@ -438,8 +438,15 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
         var eta = LinearPredictor(x, _countCoefficients, _countIntercept);
         var lambda = RegressionEngineOps2.ClampMin(Engine.Exp(eta), minWeight);
 
-        // Working weight and response for log link
+        // Working weight and response for the log link. The Fisher weight is the mean over the variance:
+        // lambda for the Poisson, lambda / (1 + lambda / r) for the NB2 negative binomial with dispersion r.
+        // (The negative binomial used the Poisson weight, so its IRLS step did not maximize its own likelihood.)
         var weights = Engine.Multiply(wi, lambda);
+        if (_options.DistributionFamily == ZeroInflatedDistributionFamily.NegativeBinomial)
+        {
+            weights = Engine.Divide(weights, RegressionEngineOps2.AddScalar(
+                Engine.Multiply(lambda, NumOps.Divide(NumOps.One, _dispersion)), NumOps.One));
+        }
         var z = Engine.Add(eta, Engine.Divide(Engine.Subtract(y, lambda), lambda));
 
         if (_countCoefficients is null)
@@ -478,44 +485,89 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     /// <summary>
     /// Updates dispersion parameter for Negative Binomial.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("One-dimensional Newton iteration on the scalar dispersion; every per-row term is a whole-vector engine op.")]
     private void UpdateDispersion(Vector<T> y, Vector<T> lambdas, Vector<T> posteriorZero)
     {
-        // Method of moments estimate
-        T sumSqDev = NumOps.Zero;
-        T sumLambda = NumOps.Zero;
-        T totalWeight = NumOps.Zero;
-        T minWeight = NumOps.FromDouble(1e-10);
+        // The M-step for the dispersion: the maximum-likelihood r of the count component, each row weighted by its
+        // posterior probability of coming from it (1 - P(structural zero | y)). Together with the coefficient steps
+        // this EM climbs the joint ZINB likelihood of the count coefficients, the inflation coefficients and
+        // alpha = 1 / r. This was a method-of-moments estimate r = mean^2 / (variance - mean), skipped when the excess
+        // variance was below 0.1 and clamped to [0.1, 1000] -- not the likelihood's r.
+        //
+        // With w the weights, d log L / d r = sum w [digamma(y + r) - digamma(r) + log(r / (r + lambda)) + 1
+        // - (y + r) / (r + lambda)], solved by Newton's method on log r with step halving.
+        var weights = OneMinus(posteriorZero).AsTensor();
+        var yTensor = y.AsTensor();
+        var lambdaTensor = lambdas.AsTensor();
 
-        // Only rows with weight 1 - posterior >= minWeight contribute.
-        var kept = KeptRows(OneMinus(posteriorZero), minWeight);
-        if (kept.Length > 0)
+        T Objective(T r)
         {
-            var wi = RegressionEngineOps2.Gather(OneMinus(posteriorZero), kept);
-            var keptLambdas = RegressionEngineOps2.Gather(lambdas, kept);
-            var diff = Engine.Subtract(RegressionEngineOps2.Gather(y, kept), keptLambdas);
-            sumSqDev = Engine.Sum(Engine.Multiply(wi, Engine.Multiply(diff, diff)));
-            sumLambda = Engine.Sum(Engine.Multiply(wi, keptLambdas));
-            totalWeight = Engine.Sum(wi);
+            var rPlusLambda = Engine.TensorAddScalar(lambdaTensor, r);
+            var terms = Engine.TensorAdd(
+                Engine.TensorSubtractScalar(Engine.TensorLgamma(Engine.TensorAddScalar(yTensor, r)),
+                    Engine.TensorLgamma(Engine.Fill(1, r).AsTensor())[0]),
+                Engine.TensorAdd(
+                    Engine.TensorMultiplyScalar(Engine.TensorLog(Engine.TensorDivideScalar(rPlusLambda, r)), NumOps.Negate(r)),
+                    Engine.TensorMultiply(yTensor, Engine.TensorLog(Engine.TensorDivide(lambdaTensor, rPlusLambda)))));
+            return Engine.TensorSum(Engine.TensorMultiply(weights, terms));
         }
 
-        if (NumOps.GreaterThan(totalWeight, NumOps.Zero) && NumOps.GreaterThan(sumLambda, NumOps.Zero))
+        T logR = NumOps.Log(_dispersion);
+        T current = Objective(_dispersion);
+        for (int iteration = 0; iteration < 100; iteration++)
         {
-            T varianceEstimate = NumOps.Divide(sumSqDev, totalWeight);
-            T meanEstimate = NumOps.Divide(sumLambda, totalWeight);
+            T r = NumOps.Exp(logR);
+            var rPlusLambda = Engine.TensorAddScalar(lambdaTensor, r);
+            var yPlusR = Engine.TensorAddScalar(yTensor, r);
+            var ratio = Engine.TensorDivide(yPlusR, rPlusLambda);
+            T digammaR = Engine.TensorDigamma(Engine.Fill(1, r).AsTensor())[0];
+            T trigammaR = Engine.TensorPolygamma(1, Engine.Fill(1, r).AsTensor())[0];
 
-            // For NB: Var = μ + μ²/r, so r = μ² / (Var - μ)
-            T excess = NumOps.Subtract(varianceEstimate, meanEstimate);
-            T minExcess = NumOps.FromDouble(0.1);
-            if (NumOps.GreaterThan(excess, minExcess))
+            // Gradient and second derivative in r.
+            var gradientTerms = Engine.TensorAdd(
+                Engine.TensorSubtractScalar(Engine.TensorDigamma(yPlusR), digammaR),
+                Engine.TensorSubtract(
+                    Engine.ScalarMinusTensor(NumOps.One, Engine.TensorLog(Engine.TensorDivideScalar(rPlusLambda, r))),
+                    ratio));
+            var curvatureTerms = Engine.TensorAdd(
+                Engine.TensorSubtractScalar(Engine.TensorPolygamma(1, yPlusR), trigammaR),
+                Engine.TensorAdd(
+                    Engine.TensorAddScalar(
+                        Engine.TensorMultiplyScalar(Engine.TensorReciprocal(rPlusLambda), NumOps.FromDouble(-2)),
+                        NumOps.Divide(NumOps.One, r)),
+                    Engine.TensorDivide(ratio, rPlusLambda)));
+            T gradient = Engine.TensorSum(Engine.TensorMultiply(weights, gradientTerms));
+            T curvature = Engine.TensorSum(Engine.TensorMultiply(weights, curvatureTerms));
+
+            // On log r: g = r * dL/dr, h = r^2 * d2L/dr2 + r * dL/dr. A non-concave point takes a gradient step.
+            T gLog = NumOps.Multiply(r, gradient);
+            T hLog = NumOps.Add(NumOps.Multiply(NumOps.Multiply(r, r), curvature), gLog);
+            T step = NumOps.LessThan(hLog, NumOps.Zero) ? NumOps.Negate(NumOps.Divide(gLog, hLog)) : gLog;
+
+            bool accepted = false;
+            for (int halving = 0; halving < 60 && !accepted; halving++)
             {
-                T r = NumOps.Divide(NumOps.Multiply(meanEstimate, meanEstimate), excess);
-                T minR = NumOps.FromDouble(0.1);
-                T maxR = NumOps.FromDouble(1000);
-                if (NumOps.LessThan(r, minR)) r = minR;
-                if (NumOps.GreaterThan(r, maxR)) r = maxR;
-                _dispersion = r;
+                T candidateLogR = NumOps.Add(logR, step);
+                T candidate = Objective(NumOps.Exp(candidateLogR));
+                if (!NumOps.IsNaN(candidate) && !NumOps.LessThan(candidate, current))
+                {
+                    logR = candidateLogR;
+                    current = candidate;
+                    accepted = true;
+                }
+                else
+                {
+                    step = NumOps.Multiply(step, NumOps.FromDouble(0.5));
+                }
+            }
+
+            if (!accepted || NumOps.LessThan(NumOps.Abs(step), NumOps.FromDouble(1e-12)))
+            {
+                break;
             }
         }
+
+        _dispersion = NumOps.Exp(logR);
     }
 
     /// <summary>
