@@ -432,6 +432,7 @@ jobs:
           exit 0
 
       - name: Enforce coverage, ceilings and environment-qualified baseline
+        id: enforce
         shell: pwsh
         run: |
           $arguments = @(
@@ -478,6 +479,63 @@ jobs:
           }
           # So this run's measurements can be attributed when a later run detects a step at them.
           $arguments += @('--commit', '${{ github.sha }}')
+          # The fixtures with a timing error, which the next step runs again before the verdict.
+          $suspectsPath = 'artifacts/model-performance/suspects.txt'
+          $arguments += @('--suspects', $suspectsPath)
+          & dotnet @arguments
+          $code = $LASTEXITCODE
+          $suspects = @(Get-Content -LiteralPath $suspectsPath -ErrorAction SilentlyContinue | Where-Object { $_ })
+          # A timing regression across many fixtures at once is a change, not a noisy neighbour: it is not re-run.
+          if ($code -eq 1 -and $suspects.Count -gt 0 -and $suspects.Count -le 25) {
+            ConvertTo-Json -InputObject $arguments -Compress |
+              Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'census-arguments.json') -Encoding utf8
+            Write-Host "re-measuring $($suspects.Count) timing suspect(s) before the verdict: $($suspects -join ', ')"
+            'remeasure=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+          exit $code
+
+      # ONE SAMPLE FROM A SHARED RUNNER IS NOT A VERDICT. Each census measures a fixture once, on a
+      # 4-vCPU VM next to unknown neighbours, and a different fixture tripped the timing limit each
+      # night (Moshi, CoCa, EMA-VFI, PathVLM, MeshCNN, TinyBERT-NER) with no code change between the
+      # passing and the failing run. The timing suspects run twice more here, on this job's runner,
+      # and the verdict judges the best re-measured value: a real regression reproduces, a noisy
+      # neighbour does not. Every other error stands as the first pass found it.
+      - name: Re-measure the timing suspects
+        if: ${{ steps.enforce.outputs.remeasure == 'true' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AIDOTNET_LICENSE_KEY: ${{ secrets.AIDOTNET_LICENSE_KEY }}
+          DOTNET_gcServer: '0'
+        run: |
+          gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name perf-test-bundle --dir test-bundle
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the test bundle to re-measure the timing suspects.' }
+          $suspects = @(Get-Content -LiteralPath 'artifacts/model-performance/suspects.txt' | Where-Object { $_ })
+          $inventory = Join-Path $env:RUNNER_TEMP 'suspects-inventory.txt'
+          @($suspects | ForEach-Object { "$_.ModelPerformanceCensus" }) | Set-Content -LiteralPath $inventory -Encoding utf8
+          foreach ($pass in 1, 2) {
+            & test-bundle/Invoke-ModelPerfShard.ps1 `
+              -Runner test-bundle/ModelPerfFixtureRunner.dll `
+              -Inventory $inventory `
+              -OutputDirectory (Join-Path $env:RUNNER_TEMP "remeasured/pass-$pass") `
+              -ShardIndex 0 `
+              -ShardCount 1 `
+              -TimeoutSeconds $env:PERF_MODEL_TIMEOUT_SECONDS `
+              -MemoryLimitBytes 12884901888
+          }
+
+      - name: Judge the timing suspects on their re-measurement
+        if: ${{ !cancelled() && steps.enforce.outputs.remeasure == 'true' }}
+        shell: pwsh
+        run: |
+          $arguments = @(Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'census-arguments.json') -Raw | ConvertFrom-Json)
+          $remeasured = Join-Path $env:RUNNER_TEMP 'remeasured'
+          if (Test-Path $remeasured) {
+            $arguments += @('--remeasured', $remeasured)
+          } else {
+            Write-Host 'the re-measurement produced no records; the census errors stand'
+          }
           & dotnet @arguments
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

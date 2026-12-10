@@ -54,7 +54,7 @@ Add `ConfigureQuantization(...)` to quantize the frozen base before attaching ad
 ```csharp
 using AiDotNet;
 using AiDotNet.Data.Loaders;
-using AiDotNet.Deployment.Configuration;
+using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.Enums;
 using AiDotNet.LoRA;
 using AiDotNet.NeuralNetworks;
@@ -64,7 +64,7 @@ var model = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
     inputFeatures: 64, numClasses: 8, complexity: NetworkComplexity.Simple));
 
 var loraConfig = new DefaultLoRAConfiguration<double>(rank: 8, alpha: 16, freezeBaseLayer: true);
-var quantConfig = new QuantizationConfig { Mode = AiDotNet.Enums.QuantizationMode.Int8 };
+var quantizer = new Int8Quantizer<double, Tensor<double>, Tensor<double>>();
 
 var rng = new Random(7);
 var trainX = new Tensor<double>(new[] { 64, 64 });
@@ -77,7 +77,7 @@ for (int i = 0; i < 64; i++)
 
 var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
     .ConfigureModel(model)
-    .ConfigureQuantization(quantConfig)
+    .ConfigureQuantization(quantizer)
     .ConfigureLoRA(loraConfig)
     .ConfigureDataLoader(DataLoaders.FromTensors(trainX, trainY))
     .BuildAsync();
