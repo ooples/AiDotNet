@@ -354,11 +354,11 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         // Create motion embedding
         var motionEmbedding = CreateMotionEmbedding(effectiveMotionBucket, effectiveFPS);
 
-        // Calculate video latent dimensions
-        // TemporalVAE expects [batch, channels, frames, height, width]
+        // Video latents are [batch, frames, channels, height, width] like every latent of this class;
+        // PredictVideoNoise and DecodeVideoLatents convert to the channels-first layout of the 3D UNet and VAE.
         var latentHeight = height / _temporalVAE.DownsampleFactor;
         var latentWidth = width / _temporalVAE.DownsampleFactor;
-        var videoLatentShape = new[] { 1, LatentChannels, effectiveNumFrames, latentHeight, latentWidth };
+        var videoLatentShape = new[] { 1, GetLatentFrameCount(effectiveNumFrames), LatentChannels, latentHeight, latentWidth };
 
         // Generate initial noise for all frames
         var rng = CreateInferenceRng(seed);
@@ -388,7 +388,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
     /// <summary>
     /// Predicts noise for video frames conditioned on image and motion.
     /// </summary>
-    /// <param name="latents">Current video latents [batch, channels, frames, height, width].</param>
+    /// <param name="latents">Current video latents [batch, frames, channels, height, width].</param>
     /// <param name="timestep">Current diffusion timestep.</param>
     /// <param name="imageEmbedding">Encoded conditioning image.</param>
     /// <param name="motionEmbedding">Motion embedding for motion intensity control.</param>
@@ -408,13 +408,13 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         // The image embedding is used as cross-attention context
         // Motion embedding is combined with time embedding internally
 
-        // For SVD, we predict noise for all frames at once using the 3D U-Net
-        // The VideoUNet handles the 5D input internally
-        return _videoUNet.PredictNoiseWithImageCondition(
-            latents,
+        // For SVD, we predict noise for all frames at once using the 3D U-Net, which convolves
+        // [batch, channels, frames, height, width]; the result goes back to this class's frames-first layout.
+        return SwapFrameAndChannelAxes(_videoUNet.PredictNoiseWithImageCondition(
+            SwapFrameAndChannelAxes(latents),
             timestep,
             imageEmbedding,
-            textConditioning: null);
+            textConditioning: null));
     }
 
     /// <summary>
@@ -508,17 +508,6 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         if (embedDim > 2 * halfDim)
             pieces.Add(new Tensor<double>(new[] { embedDim - 2 * halfDim }));
         return engine.TensorConcatenate(pieces.ToArray(), 0).Cast<T>();
-    }
-
-    /// <summary>
-    /// Decodes video latents using the temporal VAE.
-    /// </summary>
-    /// <param name="latents">Video latents [batch, frames, channels, height, width].</param>
-    /// <returns>Decoded video [batch, frames, channels, height, width].</returns>
-    protected override Tensor<T> DecodeVideoLatents(Tensor<T> latents)
-    {
-        // Use the temporal VAE to decode all frames with temporal consistency
-        return _temporalVAE.Decode(latents);
     }
 
     /// <summary>

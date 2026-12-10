@@ -27600,3 +27600,21 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequa
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequantizeInterval.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.get -> double
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.set -> void
+AiDotNet.Diffusion.VAE.TemporalVAE<T>.GetLatentFrameCount(int frames) -> int
+AiDotNet.Diffusion.VAE.TemporalVAE<T>.TemporalCompression.get -> int
+AiDotNet.Diffusion.Video.CogVideoModel<T>.CogVideoModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor<T>? videoUnet = null, AiDotNet.Diffusion.VAE.Causal3DVAE<T>? temporalVae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, string! variant = "5B", int defaultNumFrames = 49, int defaultFPS = 8, int? seed = null) -> void
+AiDotNet.Diffusion.VideoDiffusionModelBase<T>.SwapFrameAndChannelAxes(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! video) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer
+AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.Model.get -> AiDotNet.Tokenization.Algorithms.SentencePieceModel!
+AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SentencePieceModelTokenizer(AiDotNet.Tokenization.Algorithms.SentencePieceModel! model, AiDotNet.Tokenization.Models.SpecialTokens! specialTokens, int extraIds = 0, bool prependBos = false, bool appendEos = false) -> void
+override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.AddSpecialTokensToSequence(System.Collections.Generic.List<string!>! tokens) -> System.Collections.Generic.List<string!>!
+override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.CleanupTokens(System.Collections.Generic.List<string!>! tokens) -> string!
+override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.Tokenize(string! text) -> System.Collections.Generic.List<string!>!
+virtual AiDotNet.Diffusion.VideoDiffusionModelBase<T>.GetLatentFrameCount(int frames) -> int
+*REMOVED*AiDotNet.Diffusion.Video.CogVideoModel<T>.CogVideoModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor<T>? videoUnet = null, AiDotNet.Diffusion.VAE.TemporalVAE<T>? temporalVae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, string! variant = "5B", int defaultNumFrames = 49, int defaultFPS = 8, int? seed = null) -> void
+*REMOVED*override AiDotNet.Diffusion.Video.StableVideoDiffusion<T>.DecodeVideoLatents(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latents) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.Video.VideoCrafterModel<T>.DecodeVideoLatents(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latents) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IVideoVAEModel<T>.GetDecodedFrameCount(int latentFrames) -> int
+AiDotNet.Diffusion.VAE.Causal3DVAE<T>.GetDecodedFrameCount(int latentFrames) -> int
+AiDotNet.Diffusion.VAE.TemporalInterpolationVAE<T>.GetDecodedFrameCount(int latentFrames) -> int
+AiDotNet.Diffusion.VAE.TemporalVAE<T>.GetDecodedFrameCount(int latentFrames) -> int

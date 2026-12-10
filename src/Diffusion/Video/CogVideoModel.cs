@@ -108,7 +108,7 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
     #region Fields
 
     private VideoUNetPredictor<T> _videoUnet;
-    private TemporalVAE<T> _temporalVae;
+    private Causal3DVAE<T> _temporalVae;
     private readonly IConditioningModule<T>? _conditioner;
     private readonly string _variant;
 
@@ -157,7 +157,10 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
     /// <param name="options">Configuration options. If null, uses CogVideoX defaults.</param>
     /// <param name="scheduler">Custom noise scheduler.</param>
     /// <param name="videoUnet">Custom video U-Net/transformer predictor.</param>
-    /// <param name="temporalVae">Custom 3D causal VAE.</param>
+    /// <param name="temporalVae">
+    /// Custom 3D causal VAE. Defaults to CogVideoX's (16 latent channels, 8x spatial and 4x temporal compression),
+    /// so a clip must have 4k + 1 frames: 49 frames are generated from 13 latent frames.
+    /// </param>
     /// <param name="conditioner">Text encoder conditioning module (typically T5-XXL).</param>
     /// <param name="variant">Model variant: "2B" or "5B" (default: "5B").</param>
     /// <param name="defaultNumFrames">Default number of frames (default: 49).</param>
@@ -168,7 +171,7 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
         DiffusionModelOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
         VideoUNetPredictor<T>? videoUnet = null,
-        TemporalVAE<T>? temporalVae = null,
+        Causal3DVAE<T>? temporalVae = null,
         IConditioningModule<T>? conditioner = null,
         string variant = "5B",
         int defaultNumFrames = 49,
@@ -202,7 +205,7 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
     [MemberNotNull(nameof(_videoUnet), nameof(_temporalVae))]
     private void InitializeLayers(
         VideoUNetPredictor<T>? videoUnet,
-        TemporalVAE<T>? temporalVae,
+        Causal3DVAE<T>? temporalVae,
         int? seed)
     {
         var baseChannels = _variant == "5B" ? 384 : 320;
@@ -214,12 +217,12 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
             numTemporalLayers: 2,
             seed: seed);
 
-        _temporalVae = temporalVae ?? new TemporalVAE<T>(
+        // CogVideoX's 3D causal VAE (Yang et al. 2024, section 2.1): 8x8 spatial and 4x temporal compression into
+        // 16 channels, the first frame kept on its own, so 49 frames are 13 latent frames.
+        _temporalVae = temporalVae ?? new Causal3DVAE<T>(
             inputChannels: 3,
             latentChannels: COG_LATENT_CHANNELS,
-            baseChannels: 128,
-            numTemporalLayers: 2,
-            causalMode: true,
+            temporalCompression: 4,
             seed: seed);
     }
 
@@ -234,7 +237,8 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
         Tensor<T> imageEmbedding,
         Tensor<T> motionEmbedding)
     {
-        return _videoUnet.PredictNoise(latents, timestep, imageEmbedding);
+        // The video U-Net convolves [batch, channels, frames, height, width]; latents here are frames-first.
+        return SwapFrameAndChannelAxes(_videoUnet.PredictNoise(SwapFrameAndChannelAxes(latents), timestep, imageEmbedding));
     }
 
     #endregion
