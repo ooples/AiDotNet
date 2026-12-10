@@ -119,6 +119,9 @@
 	       while net471 still needs the compatibility package. -->
 	  <PackageReference Include="Microsoft.CSharp" Condition="'$(TargetFramework)' == 'net471' or '$(TargetFramework)' == 'net462' or '$(TargetFramework)' == 'netstandard2.0'" />
 	  <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
+	  <!-- Lifts the transitive System.Text.Json above GHSA-jhxf-6qff-p2jg (Directory.Packages.props). net10.0 uses the
+	       shared framework's copy, where the package reference would be pruned with NU1510. -->
+	  <PackageReference Include="System.Text.Json" Condition="'$(TargetFramework)' != 'net10.0'" />
 	  <!-- Microsoft.Data.Sqlite extracted to the opt-in AiDotNet.Storage.Sqlite
 	       metapackage in audit-2026-05 phase 2c (finding #14). Core code used it
 	       only in NeuralProgramSynthesizer for precise SQL validation, which now
