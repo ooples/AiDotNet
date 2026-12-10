@@ -58,12 +58,18 @@ public class PublicTypeExampleAnalyzer : DiagnosticAnalyzer
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSyntaxNodeAction(
-            Analyze,
-            SyntaxKind.ClassDeclaration,
-            SyntaxKind.StructDeclaration,
-            SyntaxKind.InterfaceDeclaration,
-            SyntaxKind.RecordDeclaration);
+        // The example requirement is this library's documentation policy (the docs job compiles the examples);
+        // a consumer's own public types, or the test project's, are not held to it.
+        context.RegisterCompilationStartAction(start =>
+        {
+            if (!GoldenPatternAnalyzer.IsAiDotNetLibrary(start.Compilation)) return;
+            start.RegisterSyntaxNodeAction(
+                Analyze,
+                SyntaxKind.ClassDeclaration,
+                SyntaxKind.StructDeclaration,
+                SyntaxKind.InterfaceDeclaration,
+                SyntaxKind.RecordDeclaration);
+        });
     }
 
     private static void Analyze(SyntaxNodeAnalysisContext context)
