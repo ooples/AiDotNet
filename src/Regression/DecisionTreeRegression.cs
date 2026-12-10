@@ -1210,6 +1210,45 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     internal T PredictRowOf(Matrix<T> input, int row) => PredictRow(input, row);
 
     /// <summary>
+    /// The leaf every row of <paramref name="input"/> reaches, as a leaf number (leaves numbered in the
+    /// order they are first reached), routed exactly as <see cref="Predict"/> routes them.
+    /// </summary>
+    /// <param name="input">The rows to route.</param>
+    /// <param name="leafNumbers">The numbering to extend; pass the same dictionary to number a second
+    /// matrix consistently with the first.</param>
+    /// <returns>One leaf number per row.</returns>
+    [AiDotNet.Attributes.ScalarKernel("A tree walk compares one feature per level, depth-many per row, against a node threshold; there is no array operation to vectorize.")]
+    internal int[] ApplyLeaves(Matrix<T> input, Dictionary<DecisionTreeNode<T>, int> leafNumbers)
+    {
+        var leaves = new int[input.Rows];
+        for (int row = 0; row < input.Rows; row++)
+        {
+            var features = input.GetRowReadOnlySpan(row);
+            var node = Root;
+            while (node != null && !node.IsLeaf)
+            {
+                node = NumOps.LessThan(features[node.FeatureIndex], node.SplitValue) ? node.Left : node.Right;
+            }
+
+            if (node is null)
+            {
+                leaves[row] = -1;
+                continue;
+            }
+
+            if (!leafNumbers.TryGetValue(node, out int number))
+            {
+                number = leafNumbers.Count;
+                leafNumbers[node] = number;
+            }
+
+            leaves[row] = number;
+        }
+
+        return leaves;
+    }
+
+    /// <summary>
     /// Predicts the target value for one row of <paramref name="input"/> by traversing the decision tree,
     /// reading only the features on the row's root-to-leaf path.
     /// </summary>
