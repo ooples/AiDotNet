@@ -681,15 +681,31 @@ internal static class ArimaEstimation
     }
 
     /// <summary>
-    /// Assembles the recursion from a model's stored coefficients: the regular and seasonal polynomials multiply,
-    /// <c>φ(L) Φ(L^s)</c> and <c>θ(L) Θ(L^s)</c>, so the product holds the cross lags <c>i + j s</c> as well.
+    /// Assembles the recursion from a model's stored coefficients. With <paramref name="multiplicative"/> (an exact
+    /// maximum-likelihood fit) the regular and seasonal polynomials multiply, <c>φ(L) Φ(L^s)</c> and
+    /// <c>θ(L) Θ(L^s)</c>, so the product holds the cross lags <c>i + j s</c> as well. Without it (the Hannan-Rissanen
+    /// fallback, which regresses on the regular and seasonal lags side by side) the terms add, on lags
+    /// <c>1 … p</c> and <c>s … P s</c> only. The two are different equations for the same coefficients.
     /// </summary>
-    internal static ArmaFit Compose(double[] ar, double[] seasonalAr, double[] ma, double[] seasonalMa, double constant, int period)
+    internal static ArmaFit Compose(
+        double[] ar, double[] seasonalAr, double[] ma, double[] seasonalMa, double constant, int period, bool multiplicative)
     {
         if (period < 2)
         {
             seasonalAr = Array.Empty<double>();
             seasonalMa = Array.Empty<double>();
+        }
+
+        if (!multiplicative)
+        {
+            return new ArmaFit
+            {
+                ArLags = Lags(ar.Length, seasonalAr.Length, period),
+                Ar = ar.Concat(seasonalAr).ToArray(),
+                MaLags = Lags(ma.Length, seasonalMa.Length, period),
+                Ma = ma.Concat(seasonalMa).ToArray(),
+                Constant = constant,
+            };
         }
 
         int[] arLags = ArimaMaximumLikelihood.ProductLags(ar.Length, seasonalAr.Length, period);
@@ -715,7 +731,7 @@ internal static class ArimaEstimation
     {
         int n = series.Length;
         int furthest = positions.Length == 0 ? -1 : positions.Max();
-        double[] fitted = positions.Any(position => position < n) ? FittedSeries(fit, polynomial, series) : Array.Empty<double>();
+        double[] fitted = positions.Any(position => position < n) ? FittedSeries(fit, polynomial, series, exact) : Array.Empty<double>();
         double[] forecast = furthest >= n
             ? ForecastSeries(fit, polynomial, series, EnsureHorizon((long)furthest - n + 1), exact)
             : Array.Empty<double>();
@@ -758,14 +774,30 @@ internal static class ArimaEstimation
     /// differencing and the lags have enough history there is no model prediction, and the previous value stands in
     /// (the first value stands for itself).
     /// </summary>
-    internal static double[] FittedSeries(ArmaFit fit, double[] polynomial, double[] y)
+    /// <remarks>
+    /// With <paramref name="exact"/> the differenced values are predicted by the Kalman filter that
+    /// <see cref="ForecastSeries"/> continues in exact mode, so the in-sample prediction of a value is the one-step
+    /// forecast from the history before it; the filter needs no autoregressive warm-up, only the differencing. When
+    /// that filter cannot run (a non-stationary recursion) the conditional recursion is used, as the forecast does.
+    /// </remarks>
+    internal static double[] FittedSeries(ArmaFit fit, double[] polynomial, double[] y, bool exact = false)
     {
         int n = y.Length;
         int degree = polynomial.Length - 1;
         var fitted = new double[n];
         double[] w = ApplyDifferencing(y, polynomial);
-        Recursion(fit, w, out double[] predicted);
-        int warmup = FirstModelledIndex(fit, polynomial);
+        double[]? filtered = exact ? ArimaMaximumLikelihood.OneStepPredictions(fit, w) : null;
+        double[] predicted;
+        if (filtered is null)
+        {
+            Recursion(fit, w, out predicted);
+        }
+        else
+        {
+            predicted = filtered;
+        }
+
+        int warmup = filtered is null ? FirstModelledIndex(fit, polynomial) : degree;
         for (int t = 0; t < n; t++)
         {
             if (t >= warmup && t - degree < predicted.Length)
