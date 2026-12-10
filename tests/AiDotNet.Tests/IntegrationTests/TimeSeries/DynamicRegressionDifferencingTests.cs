@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
@@ -193,6 +194,195 @@ public class DynamicRegressionDifferencingTests
         for (int h = 0; h < Horizon; h++)
         {
             Assert.Equal(fromTraining[h], fromHistory[h], 10);
+        }
+
+        if (d == 0)
+        {
+            return;
+        }
+
+        // A history that differs from the training data: the same series raised by a constant. Differencing removes the
+        // constant, so the regression errors are unchanged and only the integration level moves; every forecast moves by
+        // the constant. A forecast that ignored the history it was given would not move.
+        const double shift = 250.0;
+        var shiftedY = trainY.Clone();
+        for (int t = 0; t < shiftedY.Length; t++) shiftedY[t] += shift;
+        var fromShifted = model.Forecast(shiftedY, trainX, futureX);
+        for (int h = 0; h < Horizon; h++)
+        {
+            Assert.Equal(fromHistory[h] + shift, fromShifted[h], 8);
+        }
+    }
+
+    [Fact]
+    public void A_constant_regressor_gets_a_zero_slope_and_the_mean_fit_still_trains()
+    {
+        // The constant column duplicates the intercept: centring it gives a zero column and a singular normal matrix.
+        var x = new Matrix<double>(new double[,] { { 1 }, { 1 }, { 1 }, { 1 } });
+        var y = new Vector<double>(new[] { 1.0, 2.0, 4.0, 5.0 });
+        var model = Model(0);
+
+        model.Train(x, y);
+
+        var info = model.GetModelMetadata().AdditionalInfo;
+        var beta = Assert.IsType<Vector<double>>(info["RegressionCoefficients"]);
+        Assert.Equal(0.0, beta[0]);
+        Assert.Equal(3.0, Assert.IsType<double>(info["Intercept"]), 12);
+        var forecast = model.ForecastWithExogenous(new Matrix<double>(new double[,] { { 1 }, { 1 } }));
+        Assert.All(forecast, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v), $"forecast {v} is not finite"));
+    }
+
+    [Fact]
+    public void A_constant_regressor_beside_a_varying_one_keeps_the_varying_slope()
+    {
+        var x = new Matrix<double>(6, 2);
+        var y = new Vector<double>(6);
+        double[] noise = { 0.1, -0.2, 0.05, 0.15, -0.1, 0.0 };
+        for (int t = 0; t < 6; t++)
+        {
+            x[t, 0] = 2.0;
+            x[t, 1] = t * t;
+            y[t] = 4.0 + 1.5 * x[t, 1] + noise[t];
+        }
+
+        var model = Model(0);
+        model.Train(x, y);
+
+        var beta = Assert.IsType<Vector<double>>(model.GetModelMetadata().AdditionalInfo["RegressionCoefficients"]);
+        Assert.Equal(0.0, beta[0]);
+        Assert.InRange(beta[1], 1.45, 1.55);
+    }
+
+    [Theory]
+    [InlineData(0, new[] { 0.0, 1.0, 2.0, 3.0 }, new[] { 7.0, 7.0, 7.0, 7.0 }, new[] { 4.0, 5.0 }, new[] { 7.0, 7.0 })]
+    [InlineData(1, new[] { 0.0, 1.0, 3.0, 6.0 }, new[] { 0.0, 0.0, 0.0, 0.0 }, new[] { 10.0, 15.0 }, new[] { 0.0, 0.0 })]
+    public void Residuals_without_variation_train_to_the_regression_forecast(
+        int d, double[] xs, double[] ys, double[] futureXs, double[] expected)
+    {
+        var x = new Matrix<double>(xs.Length, 1);
+        for (int t = 0; t < xs.Length; t++) x[t, 0] = xs[t];
+        var future = new Matrix<double>(futureXs.Length, 1);
+        for (int t = 0; t < futureXs.Length; t++) future[t, 0] = futureXs[t];
+        var model = Model(d);
+
+        model.Train(x, new Vector<double>(ys));
+
+        var forecast = model.ForecastWithExogenous(future);
+        for (int h = 0; h < expected.Length; h++)
+        {
+            Assert.Equal(expected[h], forecast[h], 10);
+        }
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task A_difference_order_too_large_for_the_series_is_rejected_before_training()
+    {
+        var x = new Matrix<double>(new double[,] { { 0 }, { 1 }, { 2 }, { 3 } });
+        var y = new Vector<double>(new[] { 1.0, 2.0, 3.0, 5.0 });
+        var model = new DynamicRegressionWithARIMAErrors<double>(new DynamicRegressionWithARIMAErrorsOptions<double>
+        {
+            AROrder = 1,
+            MAOrder = 1,
+            DifferenceOrder = int.MaxValue,
+        });
+
+        await Task.Run(() => Assert.Throws<ArgumentException>(() => model.Train(x, y)));
+    }
+
+    [Fact]
+    public void A_fit_that_throws_part_way_cannot_be_forecast_from_until_a_fit_completes()
+    {
+        var (allX, allY) = Series(0, TrainLength + Horizon);
+        var trainX = allX.GetSubMatrix(0, 0, TrainLength, 1);
+        var trainY = allY.GetSubVector(0, TrainLength);
+        var futureX = allX.GetSubMatrix(TrainLength, 0, Horizon, 1);
+        var regularizer = new FailsOnceRegularization();
+        var model = new DynamicRegressionWithARIMAErrors<double>(new DynamicRegressionWithARIMAErrorsOptions<double>
+        {
+            AROrder = 1,
+            DifferenceOrder = 0,
+            MAOrder = 1,
+            Regularization = regularizer,
+        });
+
+        Assert.ThrowsAny<Exception>(() => model.Train(trainX, trainY));
+        Assert.Throws<InvalidOperationException>(() => model.ForecastWithExogenous(futureX));
+        Assert.Throws<InvalidOperationException>(() => model.Forecast(trainY, trainX, futureX));
+
+        model.Train(trainX, trainY);
+        Assert.Equal(Horizon, model.ForecastWithExogenous(futureX).Length);
+    }
+
+    [Fact]
+    public void Forecasts_use_the_fitted_difference_order_not_a_later_options_change()
+    {
+        var (allX, allY) = Series(1, TrainLength + Horizon);
+        var trainX = allX.GetSubMatrix(0, 0, TrainLength, 1);
+        var trainY = allY.GetSubVector(0, TrainLength);
+        var futureX = allX.GetSubMatrix(TrainLength, 0, Horizon, 1);
+        var options = new DynamicRegressionWithARIMAErrorsOptions<double> { AROrder = 1, DifferenceOrder = 1, MAOrder = 1 };
+        var model = new DynamicRegressionWithARIMAErrors<double>(options);
+        model.Train(trainX, trainY);
+        var before = model.ForecastWithExogenous(futureX);
+        var beforeFromHistory = model.Forecast(trainY, trainX, futureX);
+
+        options.DifferenceOrder = 0;
+
+        var after = model.ForecastWithExogenous(futureX);
+        var afterFromHistory = model.Forecast(trainY, trainX, futureX);
+        for (int h = 0; h < Horizon; h++)
+        {
+            Assert.Equal(before[h], after[h], 12);
+            Assert.Equal(beforeFromHistory[h], afterFromHistory[h], 12);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void A_saved_and_loaded_model_keeps_its_regression_slope(int d)
+    {
+        var (allX, allY) = Series(d, TrainLength + Horizon);
+        var trainX = allX.GetSubMatrix(0, 0, TrainLength, 1);
+        var trainY = allY.GetSubVector(0, TrainLength);
+        var futureX = allX.GetSubMatrix(TrainLength, 0, Horizon, 1);
+        var model = Model(d);
+        model.Train(trainX, trainY);
+
+        var loaded = Model(d);
+        loaded.Deserialize(model.Serialize());
+
+        var beta = Assert.IsType<Vector<double>>(loaded.GetModelMetadata().AdditionalInfo["RegressionCoefficients"]);
+        Assert.InRange(beta[0], TrueBeta - 0.05, TrueBeta + 0.05);
+        var expectedPredict = model.Predict(allX);
+        var actualPredict = loaded.Predict(allX);
+        var expectedForecast = model.Forecast(trainY, trainX, futureX);
+        var actualForecast = loaded.Forecast(trainY, trainX, futureX);
+        for (int t = 0; t < expectedPredict.Length; t++)
+        {
+            Assert.Equal(expectedPredict[t], actualPredict[t], 10);
+        }
+
+        for (int h = 0; h < Horizon; h++)
+        {
+            Assert.Equal(expectedForecast[h], actualForecast[h], 10);
+        }
+    }
+
+    /// <summary>A regularizer that throws the first time it shrinks the slopes, then leaves them unchanged.</summary>
+    private sealed class FailsOnceRegularization : AiDotNet.Regularization.NoRegularization<double, Matrix<double>, Vector<double>>
+    {
+        private bool _failed;
+
+        public override Vector<double> Regularize(Vector<double> data)
+        {
+            if (!_failed)
+            {
+                _failed = true;
+                throw new InvalidOperationException("regularizer failure");
+            }
+
+            return base.Regularize(data);
         }
     }
 

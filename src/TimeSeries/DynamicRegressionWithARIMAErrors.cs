@@ -94,11 +94,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
             throw new ArgumentNullException(nameof(futureExogenous));
         }
 
-        if (_trainingSeries.Length == 0)
-        {
-            throw new InvalidOperationException("The model must be trained before it can forecast.");
-        }
-
+        EnsureForecastReady();
         return ForecastFrom(_trainingSeries, ExogenousTailMatrix(), _trainingResiduals, futureExogenous);
     }
 
@@ -155,7 +151,12 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// The model learns these coefficients from your historical data to quantify relationships
     /// between external factors and what you're predicting.
     /// </remarks>
-    [AiDotNet.Attributes.Scratch]
+    /// <para>
+    /// Declared as persistent state so a saved model keeps its fitted slopes: Predict and every forecast multiply the
+    /// regressors by this vector. It is not counted among the trainable parameters, whose layout is fixed by the
+    /// constructor while the slope count follows the regressor columns seen in training.
+    /// </para>
+    [Buffer]
     private Vector<T> _regressionCoefficients;
 
     /// <summary>
@@ -212,6 +213,19 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// the baseline daily sales you'd expect regardless of temperature, promotions, etc.
     /// </remarks>
     private T _intercept;
+
+    /// <summary>
+    /// The differencing order the stored coefficients, residuals and regressor tail were fitted with. Forecasts use this
+    /// order, not the options object (which the caller can still change), until the next successful fit.
+    /// </summary>
+    private int _fittedDifferenceOrder;
+
+    /// <summary>
+    /// Whether the last fit completed: the final slopes, mean, errors and regressor tail all belong to one fit. Cleared
+    /// by <see cref="Reset"/> and when a fit starts, set only as the last step of a fit, so a fit that throws or is
+    /// cancelled part-way cannot be forecast from.
+    /// </summary>
+    private bool _forecastReady;
 
     /// <summary>Stored training series for in-sample predictions.</summary>
     [Buffer]
@@ -378,7 +392,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// </remarks>
     private Vector<T> ForecastFrom(Vector<T> history, Matrix<T> exogenousTail, Vector<T> regressionErrors, Matrix<T> futureExogenous)
     {
-        int order = _arimaOptions.DifferenceOrder;
+        int order = _fittedDifferenceOrder;
         int horizon = futureExogenous.Rows;
         if (horizon == 0)
         {
@@ -439,6 +453,16 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
         return path.GetSubVector(n, horizon);
     }
 
+    /// <summary>Throws unless the last fit completed (see <see cref="_forecastReady"/>).</summary>
+    private void EnsureForecastReady()
+    {
+        if (!_forecastReady)
+        {
+            throw new InvalidOperationException(
+                "The model has no completed fit to forecast from. Train it (a fit that failed or was cancelled does not count).");
+        }
+    }
+
     /// <summary>The rows of <paramref name="top"/> followed by the rows of <paramref name="bottom"/>.</summary>
     private Matrix<T> StackRows(Matrix<T> top, Matrix<T> bottom)
     {
@@ -453,7 +477,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// <summary><see cref="_exogenousTail"/> as a matrix of <c>DifferenceOrder</c> rows.</summary>
     private Matrix<T> ExogenousTailMatrix()
     {
-        int order = _arimaOptions.DifferenceOrder;
+        int order = _fittedDifferenceOrder;
         int columns = _regressionCoefficients.Length;
         if (order == 0 || columns == 0 || _exogenousTail.Length != order * columns)
         {
@@ -504,8 +528,28 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
             target = Engine.Subtract(y, Engine.Fill(y.Length, meanY));
         }
 
-        Matrix<T> xT = design.Transpose();
-        _regressionCoefficients = MatrixSolutionHelper.SolveLinearSystem(xT * design, xT * target, _arimaOptions.DecompositionType);
+        // A column with no variation in the design (a constant regressor, which the intercept already carries, or one
+        // that differencing turns into zeros) has no slope to identify and would make the normal equations singular.
+        // Its slope is zero; the other columns are solved alone and their slopes scattered back to their positions.
+        // With a mean, "no variation" is a column whose values are all equal (tested on the raw column: its centred
+        // values can be rounding residue rather than exact zeros); without one, a column that is all zeros.
+        var columns = Tensor<T>.FromMatrix(x);
+        var variation = includeMean
+            ? Engine.TensorSubtract(Engine.ReduceMax(columns, new[] { 0 }, false), Engine.TensorAmin(columns, new[] { 0 }, keepDims: false))
+            : Engine.ReduceSum(Engine.TensorAbs(columns), new[] { 0 }, keepDims: false);
+        int[] varying = x.Columns == 0 || x.Rows == 0 ? Array.Empty<int>() : Engine.TensorNonzero(variation).ToArray();
+        _regressionCoefficients = new Vector<T>(design.Columns);
+        if (varying.Length > 0)
+        {
+            var varyingIndex = new Tensor<int>(varying, new[] { varying.Length });
+            Matrix<T> solved = varying.Length == design.Columns
+                ? design
+                : Engine.TensorIndexSelect(Tensor<T>.FromMatrix(design), varyingIndex, 1).ToMatrix();
+            Matrix<T> xT = solved.Transpose();
+            Vector<T> slopes = MatrixSolutionHelper.SolveLinearSystem(xT * solved, xT * target, _arimaOptions.DecompositionType);
+            _regressionCoefficients = Engine.TensorScatter(
+                Tensor<T>.FromVector(_regressionCoefficients), varyingIndex, Tensor<T>.FromVector(slopes), 0).ToVector();
+        }
 
         _intercept = includeMean
             ? NumOps.Subtract(meanY, Engine.DotProduct(_regressionCoefficients, columnMeans))
@@ -562,6 +606,16 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
         int p = _arimaOptions.AROrder;
         int q = _arimaOptions.MAOrder;
         int maxLag = Math.Max(p, q);
+
+        // Residuals without variation (the regression explains the differenced series exactly, or leaves a constant)
+        // have no autocorrelation to estimate: the sample autocorrelations divide by their zero variance. The error
+        // process is then zero-coefficient ARMA, and the forecast is the regression's.
+        if (NumOps.Equals(StatisticsHelper<T>.CalculateVariance(residuals), NumOps.Zero))
+        {
+            _arCoefficients = new Vector<T>(p);
+            _maCoefficients = new Vector<T>(q);
+            return;
+        }
 
         // Calculate autocorrelations
         Vector<T> autocorrelations = CalculateAutocorrelations(residuals, maxLag);
@@ -1284,6 +1338,8 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
         _maCoefficients = new Vector<T>(_arimaOptions.MAOrder);
 
         // Reset the stored training state
+        _forecastReady = false;
+        _fittedDifferenceOrder = 0;
         _exogenousTail = Vector<T>.Empty();
         _trainingSeries = Vector<T>.Empty();
         _trainingResiduals = Vector<T>.Empty();
@@ -1342,6 +1398,16 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// <para><b>For Beginners:</b> Give the model a stretch of the series together with the external factors that
     /// went with it, and the external factors of the periods you want predicted; it continues the series from the end
     /// of that stretch.</para>
+    /// <para><b>Migrating from <c>Forecast(history, horizon, exogenousVariables)</c>:</b> that overload was removed (an
+    /// intentional break; there is no forwarding overload). The horizon is now the number of rows of
+    /// <paramref name="futureExogenous"/>, and the regressors observed with the history are passed separately, one row
+    /// per value of <paramref name="history"/> and in the same order, because differencing pairs each observation with
+    /// its own regressors:</para>
+    /// <code>
+    /// // Before: model.Forecast(history, horizon: 12, exogenousVariables: futureX);
+    /// // After:  historyX has history.Length rows; futureX has one row for each of the 12 periods to forecast.
+    /// Vector&lt;double&gt; forecast = model.Forecast(history, historyX, futureX);
+    /// </code>
     /// </remarks>
     public Vector<T> Forecast(Vector<T> history, Matrix<T> historyExogenous, Matrix<T> futureExogenous)
     {
@@ -1349,7 +1415,8 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
         if (historyExogenous is null) throw new ArgumentNullException(nameof(historyExogenous));
         if (futureExogenous is null) throw new ArgumentNullException(nameof(futureExogenous));
 
-        int order = _arimaOptions.DifferenceOrder;
+        EnsureForecastReady();
+        int order = _fittedDifferenceOrder;
         int columns = _regressionCoefficients.Length;
         if (historyExogenous.Rows != history.Length || historyExogenous.Columns != columns)
         {
@@ -1455,12 +1522,17 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
             throw new ArgumentException($"The regressors have {x.Rows} rows for {y.Length} observations.", nameof(x));
         }
 
-        if (y.Length <= order + Math.Max(_arimaOptions.AROrder, _arimaOptions.MAOrder))
+        // Widened: an order near int.MaxValue would wrap the int sum negative and pass the check.
+        if (y.Length <= (long)order + Math.Max(_arimaOptions.AROrder, _arimaOptions.MAOrder))
         {
             throw new ArgumentException(
                 $"{y.Length} observations are too few for an ARIMA({_arimaOptions.AROrder}, {order}, {_arimaOptions.MAOrder}) error model.",
                 nameof(y));
         }
+
+        // A fit that throws or is cancelled from here on leaves no forecastable state behind.
+        _forecastReady = false;
+        _fittedDifferenceOrder = order;
 
         // Store training series for in-sample predictions
         _trainingSeries = y.Clone();
@@ -1502,6 +1574,9 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
         // [intercept, regression..., AR..., MA...]
         ModelParameters = Vector<T>.Concatenate(
             new Vector<T>(new[] { _intercept }), _regressionCoefficients, _arCoefficients, _maCoefficients);
+
+        // Last: the slopes, mean, errors and regressor tail above now all belong to this fit.
+        _forecastReady = true;
     }
 
     /// <summary>
