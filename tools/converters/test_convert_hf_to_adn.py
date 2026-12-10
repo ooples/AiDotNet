@@ -55,7 +55,6 @@ class ChatTemplateTests(unittest.TestCase):
                     self.assertEqual((destination / name).read_bytes(), content.encode())
 
 
-
 class PackageTests(unittest.TestCase):
     """A converted package holds the source's exact tensors and configuration, and reloads to the same logits."""
 
