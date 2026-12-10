@@ -27839,3 +27839,15 @@ AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.SmoothingRounds.
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.SmoothingRounds.set -> void
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ValidationSize.get -> double
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ValidationSize.set -> void
+AiDotNet.Models.Options.DARTClassifierOptions<T>.MaxBins.get -> int
+AiDotNet.Models.Options.DARTClassifierOptions<T>.MaxBins.set -> void
+AiDotNet.Models.Options.DARTClassifierOptions<T>.MaxDrop.get -> int
+AiDotNet.Models.Options.DARTClassifierOptions<T>.MaxDrop.set -> void
+AiDotNet.Models.Options.DARTClassifierOptions<T>.MinSamplesPerBin.get -> int
+AiDotNet.Models.Options.DARTClassifierOptions<T>.MinSamplesPerBin.set -> void
+AiDotNet.Models.Options.DARTClassifierOptions<T>.MinSumHessianInLeaf.get -> double
+AiDotNet.Models.Options.DARTClassifierOptions<T>.MinSumHessianInLeaf.set -> void
+AiDotNet.Models.Options.DARTClassifierOptions<T>.SkipDropRate.get -> double
+AiDotNet.Models.Options.DARTClassifierOptions<T>.SkipDropRate.set -> void
+AiDotNet.Models.Options.DARTDropoutType.Weighted = 2 -> AiDotNet.Models.Options.DARTDropoutType
+*REMOVED*override AiDotNet.Classification.Boosting.DARTClassifier<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
