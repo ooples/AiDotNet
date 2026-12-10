@@ -62,7 +62,10 @@ internal static class Program
                     .GroupBy(r => r.Fixture, StringComparer.Ordinal)
                     .ToDictionary(g => g.Key, g => g.First().Workload, StringComparer.Ordinal);
 
-            CompareBaseline(records, baseline, options, diagnostics, history, intents, priorWorkloads);
+            IReadOnlyList<CensusRecord>? remeasured = options.RemeasuredDirectory is null
+                ? null
+                : LoadRecords(options.RemeasuredDirectory);
+            CompareBaseline(records, baseline, options, diagnostics, history, intents, priorWorkloads, remeasured);
             DetectCohortOutliers(records, diagnostics);
             ValidateAbsoluteCeilings(records, options, diagnostics);
 
@@ -72,6 +75,16 @@ internal static class Program
                 WriteJson(options.WriteBaselinePath, BuildBaseline(records, options.Commit));
 
             PrintSummary(summary, options.OutputPath!);
+            if (options.SuspectsPath is not null)
+            {
+                // Fixtures a re-measurement can clear: an error on a timing metric. The other errors stand as they are.
+                File.WriteAllLines(options.SuspectsPath, diagnostics
+                    .Where(d => d.Severity == "error"
+                        && ClassifyMetric(d.Metric) is MetricStability.Timing or MetricStability.VolatileTiming)
+                    .Select(d => d.Fixture)
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(fixture => fixture, StringComparer.Ordinal));
+            }
             return diagnostics.Any(d => d.Severity == "error") ? 1 : 0;
         }
         catch (Exception ex)
@@ -251,7 +264,8 @@ internal static class Program
         ICollection<Diagnostic> diagnostics,
         IReadOnlyList<BaselineDocument>? historyDocuments = null,
         IReadOnlyList<PerfIntent>? declaredIntents = null,
-        IReadOnlyDictionary<string, string>? priorWorkloads = null)
+        IReadOnlyDictionary<string, string>? priorWorkloads = null,
+        IReadOnlyList<CensusRecord>? remeasuredRecords = null)
     {
         IReadOnlyList<BaselineDocument> history = historyDocuments ?? Array.Empty<BaselineDocument>();
         IReadOnlyList<PerfIntent> intents = declaredIntents ?? Array.Empty<PerfIntent>();
@@ -489,6 +503,39 @@ internal static class Program
                         + (directIntent.Origin.Length > 0 ? $", caused by {directIntent.Origin}" : "")
                         + $"; declared: {directIntent.Reason}"));
                     continue;
+                }
+
+                // RE-MEASURED BEFORE IT FAILS. One sample from a shared 4-vCPU runner is all the census
+                // has, and a noisy neighbour lands on a different fixture each night: MoshiTests'
+                // trainStepMs read 386.0 ms against 102.4 ms with nothing in between but a JWT and a
+                // YAML package bump, and CoCa, EMA-VFI, PathVLM, MeshCNN and TinyBERT-NER each failed
+                // one night and passed the next. A timing regression has to reproduce: the verify job
+                // runs every suspect again, and the best re-measured value is judged the same way.
+                if (timing && remeasuredRecords is not null)
+                {
+                    double[] again = remeasuredRecords
+                        .Where(r => string.Equals(r.Fixture, record.Fixture, StringComparison.Ordinal))
+                        .Select(r => r.Metrics.TryGetValue(metric, out double value) ? value : double.NaN)
+                        .Where(value => !double.IsNaN(value) && value > 0.0)
+                        .ToArray();
+                    if (again.Length > 0)
+                    {
+                        double best = again.Min();
+                        double bestRatio = best / previous;
+                        if (bestRatio <= limit || best - previous <= noiseFloor)
+                        {
+                            diagnostics.Add(Diagnostic.Warning(record.Fixture, metric,
+                                $"read {ratio:F2}x ({previous:F2} -> {current:F2}) in the census, but re-measured "
+                                + $"{again.Length} time(s) at best {best:F2} ({bestRatio:F2}x, limit {limit:F2}x); "
+                                + "not reproduced, so treated as runner variance"));
+                            continue;
+                        }
+
+                        diagnostics.Add(Diagnostic.Error(record.Fixture, metric,
+                            $"regressed {ratio:F2}x ({previous:F2} -> {current:F2}) and reproduced: re-measured "
+                            + $"{again.Length} time(s) at best {best:F2} ({bestRatio:F2}x); limit is {limit:F2}x"));
+                        continue;
+                    }
                 }
 
                 diagnostics.Add(Diagnostic.Error(record.Fixture, metric,
@@ -772,6 +819,32 @@ internal static class Program
             tight);
         if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == TimingMetric))
             return Fail("a timing value above everything the fixture has measured must remain an error");
+
+        // The same suspect, re-measured: back at its level it is runner variance; still high it stays an error.
+        comparisonDiagnostics.Clear();
+        CompareBaseline(
+            [TimingRun(2765.9)],
+            TimingPoint("eeeeeee", 5, 825.9, 100_000_000),
+            new Options(),
+            comparisonDiagnostics,
+            tight,
+            remeasuredRecords: [TimingRun(2700.0), TimingRun(870.2)]);
+        if (comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == TimingMetric)
+            || !comparisonDiagnostics.Any(d => d.Metric == TimingMetric
+                && d.Message.Contains("not reproduced", StringComparison.Ordinal)))
+            return Fail("a timing regression that does not reproduce on re-measure must be a warning");
+
+        comparisonDiagnostics.Clear();
+        CompareBaseline(
+            [TimingRun(2765.9)],
+            TimingPoint("eeeeeee", 5, 825.9, 100_000_000),
+            new Options(),
+            comparisonDiagnostics,
+            tight,
+            remeasuredRecords: [TimingRun(2700.0), TimingRun(2690.4)]);
+        if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == TimingMetric
+                && d.Message.Contains("reproduced", StringComparison.Ordinal)))
+            return Fail("a timing regression that reproduces on re-measure must remain an error");
 
         // The envelope is a timing-only allowance. Memory keeps comparing against the exact latest
         // point, so RepViT-SAM's kind of step still fails even though its series contains it.
@@ -1839,6 +1912,12 @@ internal static class Program
         /// <summary>The prior baseline run's own records, for the workloads a baseline written without them lacks.</summary>
         public string? PriorRecordsDirectory { get; private set; }
 
+        /// <summary>Records of the timing suspects run again; a timing error that does not reproduce there is a warning.</summary>
+        public string? RemeasuredDirectory { get; private set; }
+
+        /// <summary>Where to list the fixtures with a timing error, for the verify job to run again.</summary>
+        public string? SuspectsPath { get; private set; }
+
         public static Options? Parse(string[] args)
         {
             var options = new Options();
@@ -1853,6 +1932,8 @@ internal static class Program
                     case "--write-baseline": options.WriteBaselinePath = Next(); break;
                     case "--history": options.HistoryDirectory = Next(); break;
                     case "--prior-records": options.PriorRecordsDirectory = Next(); break;
+                    case "--remeasured": options.RemeasuredDirectory = Next(); break;
+                    case "--suspects": options.SuspectsPath = Next(); break;
                     case "--perf-intent": options.PerfIntentPath = Next(); break;
                     case "--commit": options.Commit = Next() ?? ""; break;
                     case "--expected-count": options.ExpectedCount = int.Parse(Next(), CultureInfo.InvariantCulture); break;
