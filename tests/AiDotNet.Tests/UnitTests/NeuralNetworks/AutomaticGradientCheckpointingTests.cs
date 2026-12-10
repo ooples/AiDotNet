@@ -153,6 +153,44 @@ public sealed class AutomaticGradientCheckpointingTests
     }
 
     [Theory]
+    [InlineData(GradientCheckpointingMode.Never, false)]
+    [InlineData(GradientCheckpointingMode.Always, true)]
+    public void AMemoryManagerSetDirectly_IsExplicit_EvenWhenItSaysNever(GradientCheckpointingMode configured, bool checkpoints)
+    {
+        var (network, _, input, target) = Pair();
+        network.EnableMemoryManagement(new TrainingMemoryConfig { CheckpointingMode = configured });
+        WithAvailableMemory(1, () =>
+        {
+            network.Train(input, target);
+            Assert.Equal(checkpoints, network.IsGradientCheckpointingEnabled);
+        });
+    }
+
+    [Fact]
+    public void AnAutomaticDecisionAfterAFusedPlanCommitted_KeepsThePlan_InsteadOfThrowing()
+    {
+        var (pressured, roomy, input, target) = Pair();
+        float[] expected = Array.Empty<float>();
+        WithAvailableMemory(1e15, () =>
+        {
+            pressured.Train(input, target);
+            pressured.Train(input, target);
+            expected = TrainFourSteps(roomy, input, target);
+        });
+        Assert.True(pressured.FusedSession.IsCommitted, "the precondition: the first steps committed a fused plan");
+
+        // Memory pressure arrives after the commit. The automatic rule keeps the segmentation the plan was traced with
+        // (none) rather than reporting its own choice as a configuration change, and the trajectory continues.
+        WithAvailableMemory(1, () =>
+        {
+            pressured.Train(input, target);
+            pressured.Train(input, target);
+            Assert.False(pressured.IsGradientCheckpointingEnabled);
+        });
+        Assert.Equal(expected, pressured.GetParameters().ToArray());
+    }
+
+    [Theory]
     [InlineData(GradientCheckpointingMode.Automatic, true)]
     [InlineData(GradientCheckpointingMode.Never, false)]
     [InlineData(GradientCheckpointingMode.Always, true)]

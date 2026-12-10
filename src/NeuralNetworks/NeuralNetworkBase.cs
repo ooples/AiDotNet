@@ -11525,10 +11525,22 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     private void RefreshAutomaticGradientCheckpointing(Tensor<T> input)
     {
+        // Ranks of a distributed step must run the same forward; their batches and memory can differ. A memory manager
+        // configured explicitly (Always or Never) decides instead of the automatic rule.
+        if (!_automaticGradientCheckpointing || _distributedCoordinator is not null
+            || (_memoryManager is not null
+                && _memoryManager.Config.CheckpointingMode != AiDotNet.Training.Memory.GradientCheckpointingMode.Automatic))
+        {
+            _automaticCheckpointSegmentSize = 0;
+            return;
+        }
+
+        // A committed fused plan was traced with the segmentation in force then, and its optimizer moments cannot move
+        // to another plan or the eager optimizer: the automatic decision stays as it was when the plan committed, so a
+        // later batch of another size never changes it. This is the automatic rule's own choice, not a configuration
+        // change, so it never reaches the fused guards that reject one (an explicit change is still rejected there).
+        if (_fusedSession is { IsCommitted: true }) return;
         _automaticCheckpointSegmentSize = 0;
-        // Ranks of a distributed step must run the same forward; their batches and memory can differ.
-        if (!_automaticGradientCheckpointing || _distributedCoordinator is not null) return;
-        if (_memoryManager is not null && _memoryManager.IsCheckpointingEnabled) return;
         int layerCount = Layers.Count;
         if (layerCount < 2 || input.Rank == 0) return;
         if (EstimateTrainingStepFootprintBytes(input.Shape[0]) > 0.5 * AvailableTrainingMemoryBytes())
