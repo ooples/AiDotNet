@@ -1,0 +1,493 @@
+"""Reference fixtures for the time-series model family (issue #2809).
+
+Writes tests/AiDotNet.Tests/ModelFamilyTests/TimeSeries/ReferenceData/timeseries_reference.json: real public
+series with a stored train/holdout split and, for every reference estimator a test class names, the forecast of
+the holdout from one or more standard estimators of that model (exact maximum likelihood, conditional sum of
+squares, Hannan-Rissanen, Yule-Walker, ...) and the parameters each estimator fitted. A model passes its
+reference check when every forecast step matches one of the alternatives within the case's stated tolerance.
+
+Nothing here runs at test time. Run it with the pinned interpreter (see README.md); it refuses to write when the
+library versions differ from the pinned ones, so a regenerated fixture always records what produced it.
+
+    python -I scripts/reference-fixtures/timeseries.py           # verify the stored fixture is reproduced
+    python -I scripts/reference-fixtures/timeseries.py --write   # regenerate it
+"""
+import argparse
+import json
+import math
+import os
+import sys
+import warnings
+
+import numpy as np
+import pandas as pd
+import scipy
+import scipy.optimize
+import scipy.signal
+import sklearn
+import statsmodels
+import statsmodels.api as sm
+from statsmodels.tsa.ar_model import AutoReg
+from statsmodels.tsa.arima.model import ARIMA
+from statsmodels.tsa.holtwinters import ExponentialSmoothing, SimpleExpSmoothing
+from statsmodels.tsa.seasonal import STL
+from statsmodels.tsa.statespace.sarimax import SARIMAX
+from statsmodels.tsa.statespace.structural import UnobservedComponents
+from statsmodels.tsa.statespace.varmax import VARMAX
+from statsmodels.tsa.api import VAR
+
+PINNED = {"numpy": "2.5.5", "scipy": "1.18.1", "statsmodels": "0.15.0", "scikit-learn": "1.10.0", "pandas": "3.1.2"}
+FIXTURE = os.path.join("tests", "AiDotNet.Tests", "ModelFamilyTests", "TimeSeries", "ReferenceData",
+                       "timeseries_reference.json")
+
+warnings.simplefilter("ignore")
+
+# Box & Jenkins series G, monthly international airline passengers 1949-1960 (thousands); in the public domain.
+AIRLINE = [
+    112, 118, 132, 129, 121, 135, 148, 148, 136, 119, 104, 118, 115, 126, 141, 135, 125, 149, 170, 170, 158, 133,
+    114, 140, 145, 150, 178, 163, 172, 178, 199, 199, 184, 162, 146, 166, 171, 180, 193, 181, 183, 218, 230, 242,
+    209, 191, 172, 194, 196, 196, 236, 235, 229, 243, 264, 272, 237, 211, 180, 201, 204, 188, 235, 227, 234, 264,
+    302, 293, 259, 229, 203, 229, 242, 233, 267, 269, 270, 315, 364, 347, 312, 274, 237, 278, 284, 277, 317, 313,
+    318, 374, 413, 405, 355, 306, 271, 306, 315, 301, 356, 348, 355, 422, 465, 467, 404, 347, 305, 336, 340, 318,
+    362, 348, 363, 435, 491, 505, 404, 359, 310, 337, 360, 342, 406, 396, 420, 472, 548, 559, 463, 407, 362, 405,
+    417, 391, 419, 461, 472, 535, 622, 606, 508, 461, 390, 432,
+]
+
+# Tolerances. Each is relative to the standard deviation of the training series (the scale of the forecast's
+# errors), and each says why it is not zero.
+TOL_CLOSED_FORM = (
+    1e-6, "the estimator is closed form (least squares, Yule-Walker, Burg, Hannan-Rissanen, a fixed filter): only "
+          "floating-point rounding separates the two implementations")
+TOL_MLE_OPTIMIZER = (
+    1e-3, "both sides maximise the same exact likelihood with quasi-Newton optimisers that stop at a gradient or "
+          "improvement tolerance near 1e-5 to 1e-8; on these series a stopping point that close to the optimum "
+          "moves the forecast by well under 1e-3 standard deviations")
+TOL_CSS_OPTIMIZER = (
+    1e-4, "both sides minimise the same conditional sum of squares; the reference stops at a BFGS gradient norm of "
+          "1e-10, a model stopping at a relative improvement of 1e-8 is within 1e-4 standard deviations of it")
+TOL_SSE_OPTIMIZER = (
+    2e-3, "both sides minimise the same sum of squared one-step errors over the smoothing factors and the starting "
+          "state with searches that stop at an improvement tolerance; the flat valley of the starting state moves "
+          "the forecast by up to about 2e-3 standard deviations at the stopping point")
+
+
+def series_case(train, holdout, kind="univariate"):
+    return {"kind": kind, "train": [float(v) for v in train], "holdout": [float(v) for v in holdout]}
+
+
+def tol(t):
+    return {"relative_to_train_sd": t[0], "reason": t[1]}
+
+
+# Fitted parameters. Closed-form estimators match to rounding; an estimator that stops an optimiser is compared in
+# units of each parameter's standard error, the scale on which the stopping point is set.
+PARAM_CLOSED_FORM = {"kind": "relative", "value": 1e-6,
+                     "reason": "closed form: only floating-point rounding separates the two implementations"}
+PARAM_MLE = {"kind": "standard_errors", "value": 0.05,
+             "reason": "an optimiser that stops within 1e-3 of the maximum log-likelihood leaves each coefficient "
+                       "within sqrt(2e-3) = 0.045 of its standard errors of the maximiser (the log-likelihood falls "
+                       "as (delta / se)^2 / 2 near it)"}
+PARAM_CSS = {"kind": "relative", "value": 1e-3,
+             "reason": "the conditional sum of squares is minimised by searches that stop at a relative improvement "
+                       "of 1e-8 or a gradient of 1e-10; the coefficients agree to 1e-3 at those stopping points"}
+PARAM_SSE = {"kind": "relative", "value": 2e-2,
+             "reason": "the sum of squared one-step errors is flat in the smoothing factors near its minimum: a "
+                       "search that stops at a relative improvement of 1e-8 leaves them within about 0.02 of the "
+                       "minimiser on these series"}
+
+
+def alt(estimator, forecast, params=None, tolerance=None, param_tolerance=None, se=None, **outputs):
+    a = {"estimator": estimator, "forecast": as_list(forecast)}
+    a.update({k: as_list(v) for k, v in outputs.items()})
+    if params is not None:
+        a["params"] = {k: float(v) for k, v in params.items()}
+    if se is not None:
+        a["param_se"] = {k: float(v) for k, v in se.items()}
+    a["tolerance"] = tol(tolerance)
+    if param_tolerance is not None:
+        a["param_tolerance"] = param_tolerance
+    return a
+
+
+def fitted(r):
+    return ({k: float(v) for k, v in zip(r.param_names, r.params)},
+            {k: float(v) for k, v in zip(r.param_names, np.asarray(r.bse))})
+
+
+def as_list(values):
+    return [float(v) for v in np.asarray(values, dtype=float).ravel()]
+
+
+def css_arma(y, p, q, constant):
+    """Conditional sum of squares: pre-sample innovations and values set to their expectations (zero innovations,
+    the series' first p values taken as given), minimised by BFGS from the Hannan-Rissanen start."""
+    y = np.asarray(y, float)
+    n = len(y)
+
+    def residuals(params):
+        c = params[0] if constant else 0.0
+        phi = params[int(constant):int(constant) + p]
+        theta = params[int(constant) + p:]
+        e = np.zeros(n)
+        for t in range(p, n):
+            pred = c + sum(phi[i] * y[t - 1 - i] for i in range(p)) + sum(
+                theta[j] * e[t - 1 - j] for j in range(q) if t - 1 - j >= p)
+            e[t] = y[t] - pred
+        return e[p:]
+
+    start = ARIMA(y - y.mean() if constant else y, order=(p, 0, q), trend="n").fit(method="hannan_rissanen").params
+    x0 = np.concatenate([[y.mean() * (1 - sum(start[:p]))] if constant else [], start[:p + q]])
+    result = scipy.optimize.minimize(lambda v: float(np.sum(residuals(v) ** 2)), x0, method="BFGS",
+                                     options={"gtol": 1e-10, "maxiter": 10000})
+    params = result.x
+    e = residuals(params)
+    c = params[0] if constant else 0.0
+    phi = params[int(constant):int(constant) + p]
+    theta = params[int(constant) + p:]
+    full_e = np.concatenate([np.zeros(p), e])
+    return c, phi, theta, full_e
+
+
+def css_forecast(y, c, phi, theta, e, steps):
+    hist = list(y)
+    errs = list(e)
+    out = []
+    for h in range(steps):
+        t = len(hist)
+        pred = c + sum(phi[i] * hist[t - 1 - i] for i in range(len(phi))) + sum(
+            theta[j] * errs[t - 1 - j] for j in range(len(theta)))
+        out.append(pred)
+        hist.append(pred)
+        errs.append(0.0)
+    return out
+
+
+def arima_alternatives(train, steps, p, d, q, trend, methods):
+    """Forecasts of ARIMA(p, d, q) from each statsmodels estimator named in methods."""
+    alts = []
+    for method in methods:
+        if method == "css":
+            if d != 0:
+                raise ValueError("css alternative is implemented for d = 0")
+            c, phi, theta, e = css_arma(train, p, q, trend == "c")
+            params = {"const": c, **{f"ar.L{i + 1}": v for i, v in enumerate(phi)},
+                      **{f"ma.L{i + 1}": v for i, v in enumerate(theta)}}
+            alts.append(alt("conditional sum of squares (scipy BFGS, gtol 1e-10)",
+                            css_forecast(train, c, phi, theta, e, steps), params, TOL_CSS_OPTIMIZER,
+                            PARAM_CSS))
+            continue
+        if method == "statespace":
+            r = mle(SARIMAX(train, order=(p, d, q), trend=trend))
+            params, se = fitted(r)
+            alts.append(alt("exact maximum likelihood (statsmodels SARIMAX, Kalman filter)", r.forecast(steps),
+                            params, TOL_MLE_OPTIMIZER, PARAM_MLE, se))
+            continue
+        r = ARIMA(train, order=(p, d, q), trend=trend).fit(method=method)
+        name = {"hannan_rissanen": "Hannan-Rissanen (statsmodels ARIMA method='hannan_rissanen')",
+                "innovations_mle": "exact maximum likelihood (statsmodels ARIMA method='innovations_mle')",
+                "innovations": "innovations algorithm (statsmodels ARIMA method='innovations')",
+                "yule_walker": "Yule-Walker (statsmodels ARIMA method='yule_walker')",
+                "burg": "Burg (statsmodels ARIMA method='burg')"}[method]
+        params = {k: float(v) for k, v in zip(r.param_names, r.params)}
+        if method == "innovations_mle":
+            params, se = fitted(r)
+            alts.append(alt(name, r.forecast(steps), params, TOL_MLE_OPTIMIZER, PARAM_MLE, se))
+        else:
+            alts.append(alt(name, r.forecast(steps), params, TOL_CLOSED_FORM, PARAM_CLOSED_FORM))
+    return alts
+
+
+def datasets():
+    nile = sm.datasets.nile.load_pandas().data["volume"].to_numpy(float)
+    sunspots = sm.datasets.sunspots.load_pandas().data["SUNACTIVITY"].to_numpy(float)
+    macro = sm.datasets.macrodata.load_pandas().data
+    growth = 100.0 * np.diff(np.log(macro[["realgdp", "realcons", "realinv"]].to_numpy(float)), axis=0)
+    return {"nile": nile, "sunspots": sunspots, "airline": np.asarray(AIRLINE, float), "growth": growth}
+
+
+def mle(model, extra_starts=()):
+    """The maximum of a statsmodels state-space likelihood: the default fit, the fits from further starts (every
+    ARMA coefficient at 0 and at +/-0.5), each refined by Nelder-Mead and BFGS to a gradient of 1e-10, and the best
+    log-likelihood kept. A default fit alone stops short of the maximum on some of these series (an MA coefficient
+    stuck at the invertibility bound, a seasonal smoothing factor at 1), and a reference must be the estimate."""
+    candidates = [model.fit(disp=False, maxiter=2000)]
+    base = np.asarray(model.start_params, float)
+    arma = [i for i, name in enumerate(model.param_names) if name.startswith(("ar.", "ma.", "L1.", "L2."))]
+    for value in (0.0, 0.5, -0.5):
+        start = base.copy()
+        start[arma] = value
+        try:
+            candidates.append(model.fit(start_params=start, disp=False, maxiter=2000))
+        except Exception:
+            pass
+    for start in extra_starts:
+        candidates.append(model.fit(start_params=start, disp=False, maxiter=2000))
+    best = max((c for c in candidates if np.isfinite(c.llf)), key=lambda c: c.llf)
+    for _ in range(3):
+        improved = False
+        for method, kw in (("nm", {"maxiter": 50000, "xtol": 1e-12, "ftol": 1e-14}),
+                           ("bfgs", {"maxiter": 10000, "gtol": 1e-10})):
+            r = model.fit(start_params=best.params, method=method, disp=False, **kw)
+            if np.isfinite(r.llf) and r.llf > best.llf + 1e-12:
+                best, improved = r, True
+        if not improved:
+            break
+    return best
+
+
+def holt_winters_least_squares(y, period):
+    """The least-squares Holt-Winters fit (additive trend, multiplicative season): the smoothing factors and the
+    starting level, trend and seasonal factors minimising statsmodels' own sum of squared one-step errors. statsmodels'
+    fit() stops at a local minimum on the airline series (SSE 10764, a seasonal factor of 0.64) where the minimum is
+    7560 (a fixed season), so the minimum is searched from many starts with Nelder-Mead and Powell, and the forecast
+    is statsmodels' at that minimum (initialization_method='known', optimized=False)."""
+    y = np.asarray(y, float)
+    base = ExponentialSmoothing(y, trend="add", seasonal="mul", seasonal_periods=period,
+                                initialization_method="estimated").fit()
+
+    def sse(x):
+        a, b, g, level, trend = x[:5]
+        season = list(x[5:5 + period])
+        if not (0 <= a <= 1 and 0 <= b <= 1 and 0 <= g <= 1):
+            return 1e300
+        total = 0.0
+        for t, v in enumerate(y):
+            s = season[t % period]
+            error = v - (level + trend) * s
+            total += error * error
+            new_level = a * v / s + (1 - a) * (level + trend)
+            new_trend = b * (new_level - level) + (1 - b) * trend
+            season[t % period] = g * v / (level + trend) + (1 - g) * s
+            level, trend = new_level, new_trend
+        return total
+
+    x0 = np.r_[base.params["smoothing_level"], base.params["smoothing_trend"], base.params["smoothing_seasonal"],
+               base.params["initial_level"], base.params["initial_trend"], base.params["initial_seasons"]]
+    if abs(sse(x0) - base.sse) > 1e-6 * base.sse:
+        raise RuntimeError("the sum of squares here is not statsmodels'")
+    rng = np.random.default_rng(2809)
+    best = scipy.optimize.OptimizeResult(x=x0, fun=sse(x0))
+    for k in range(24):
+        start = x0.copy()
+        if k:
+            start[:3] = rng.uniform(0.0, 1.0, 3)
+        r = scipy.optimize.minimize(sse, start, method="Nelder-Mead",
+                                    options={"maxiter": 40000, "maxfev": 40000, "xatol": 1e-10, "fatol": 1e-10})
+        r = scipy.optimize.minimize(sse, r.x, method="Powell", options={"maxiter": 40000, "xtol": 1e-10, "ftol": 1e-14})
+        if r.fun < best.fun:
+            best = r
+    x = best.x
+    fit = ExponentialSmoothing(y, trend="add", seasonal="mul", seasonal_periods=period, initialization_method="known",
+                               initial_level=x[3], initial_trend=x[4], initial_seasonal=x[5:5 + period]).fit(
+        smoothing_level=x[0], smoothing_trend=x[1], smoothing_seasonal=x[2], optimized=False)
+    return fit, fit.sse
+
+
+def sarimax_alt(name, endog, steps, **kw):
+    exog_future = kw.pop("exog_future", None)
+    r = mle(SARIMAX(endog, **kw))
+    params, se = fitted(r)
+    f = r.forecast(steps, exog=exog_future) if exog_future is not None else r.forecast(steps)
+    return alt(name, f, params, TOL_MLE_OPTIMIZER, PARAM_MLE, se)
+
+
+def build():
+    data = datasets()
+    nile, sunspots, airline, growth = data["nile"], data["sunspots"], data["airline"], data["growth"]
+    cases = {}
+
+    # ---------------- autoregressive family ----------------
+    tr, ho = sunspots[:289], sunspots[289:]
+    case = series_case(tr, ho)
+    case["dataset"] = "sunspots (yearly, statsmodels.datasets.sunspots), 1700-1988 train, 1989-2008 holdout"
+    r = AutoReg(tr, lags=2, trend="c").fit()
+    case["alternatives"] = [alt("conditional least squares (statsmodels AutoReg)", r.forecast(len(ho)),
+                                dict(zip(["const", "ar.L1", "ar.L2"], r.params)), TOL_CLOSED_FORM, PARAM_CLOSED_FORM)]
+    case["alternatives"] += arima_alternatives(tr, len(ho), 2, 0, 0, "c", ["statespace", "yule_walker", "burg"])
+    cases["statsmodels.tsa.ar_model.AutoReg(lags=2, trend='c')"] = case
+
+    dn = np.diff(nile)
+    tr, ho = dn[:89], dn[89:]
+    case = series_case(tr, ho)
+    case["dataset"] = "first differences of the Nile flow (statsmodels.datasets.nile), 89 train, 10 holdout"
+    case["alternatives"] = arima_alternatives(tr, len(ho), 0, 0, 1, "c",
+                                              ["statespace", "css", "innovations", "hannan_rissanen"])
+    cases["statsmodels.tsa.arima.model.ARIMA(order=(0,0,1), trend='c')"] = case
+
+    tr, ho = nile[:90], nile[90:]
+    case = series_case(tr, ho)
+    case["dataset"] = "Nile flow (statsmodels.datasets.nile), 1871-1960 train, 1961-1970 holdout"
+    case["alternatives"] = arima_alternatives(tr, len(ho), 1, 0, 1, "c",
+                                              ["statespace", "css", "hannan_rissanen"])
+    cases["statsmodels.tsa.arima.model.ARIMA(order=(1,0,1), trend='c')"] = case
+
+    case = series_case(tr, ho)
+    case["dataset"] = "Nile flow (statsmodels.datasets.nile), 1871-1960 train, 1961-1970 holdout"
+    case["alternatives"] = arima_alternatives(tr, len(ho), 1, 1, 1, "n", ["statespace"])
+    cases["statsmodels.tsa.arima.model.ARIMA(order=(1,1,1))"] = case
+
+    # Box and Jenkins' airline model on the log passengers: its likelihood has one maximum. (With a regular AR term
+    # the raw series' likelihood has two, 0.3 apart, and which one an optimiser reaches depends on where it starts.)
+    tr, ho = np.log(airline[:120]), np.log(airline[120:])
+    case = series_case(tr, ho)
+    case["dataset"] = "log airline passengers (Box & Jenkins series G), 1949-1958 train, 1959-1960 holdout"
+    case["alternatives"] = [sarimax_alt("exact maximum likelihood (statsmodels SARIMAX)", tr, len(ho),
+                                        order=(0, 1, 1), seasonal_order=(0, 1, 1, 12))]
+    cases["statsmodels.tsa.statespace.sarimax.SARIMAX(order=(0,1,1), seasonal_order=(0,1,1,12))"] = case
+
+    # ---------------- regression with ARMA errors ----------------
+    # Real consumption growth on real GDP growth, AR(1) errors.
+    y, x = growth[:, 1], growth[:, 0]
+    case = series_case(y[:190], y[190:], kind="exogenous")
+    case["dataset"] = ("US quarterly growth (100 x diff log, statsmodels.datasets.macrodata): real consumption on "
+                       "real GDP, 1959Q3-2006Q4 train, 2007Q1-2009Q4 holdout")
+    case["exog_train"] = [[float(v)] for v in x[:190]]
+    case["exog_future"] = [[float(v)] for v in x[190:]]
+    case["alternatives"] = [sarimax_alt("exact maximum likelihood (statsmodels SARIMAX with exog)", y[:190], 12,
+                                        exog=x[:190], exog_future=x[190:], order=(1, 0, 0), trend="c")]
+    cases["statsmodels.tsa.statespace.sarimax.SARIMAX(exog, order=(1,0,0), trend='c')"] = case
+
+    # Intervention: the Nile's level fell when the first Aswan dam opened in 1899 (Cobb 1978); a step at index 28.
+    tr, ho = nile[:90], nile[90:]
+    step = (np.arange(len(nile)) >= 28).astype(float)
+    case = series_case(tr, ho)
+    case["dataset"] = "Nile flow 1871-1960 train, 1961-1970 holdout, a step intervention from 1899 (index 28)"
+    case["intervention_start"] = 28
+    # AR(1) noise: with an MA term the likelihood's supremum sits on the invertibility bound (theta = -1), where
+    # the step and the noise cannot be told apart.
+    case["alternatives"] = [sarimax_alt("exact maximum likelihood (statsmodels SARIMAX, step dummy as exog)", tr,
+                                        len(ho), exog=step[:90], exog_future=step[90:], order=(1, 0, 0), trend="c")]
+    cases["statsmodels.tsa.statespace.sarimax.SARIMAX(order=(1,0,0), trend='c', exog=step(1899))"] = case
+
+    # Transfer function with input lags 0 and 1 and AR(1) noise: SARIMAX with [x_t, x_{t-1}] as exog. The model is
+    # given the input from 1959Q3 on, so the input a quarter before its first observation is unknown to it; it takes
+    # it as the first input (its documented convention), and so does the reference's exog.
+    xs, ys = x[1:], y[1:]
+    lagged = np.concatenate([[xs[0]], xs[:-1]])
+    X = np.column_stack([xs, lagged])
+    case = series_case(ys[:189], ys[189:], kind="exogenous")
+    case["dataset"] = ("US quarterly real consumption growth on real GDP growth now and one quarter back "
+                       "(statsmodels.datasets.macrodata), 189 train, 12 holdout")
+    case["exog_train"] = [[float(v)] for v in xs[:189]]
+    case["exog_future"] = [[float(v)] for v in xs[189:]]
+    case["alternatives"] = [sarimax_alt("exact maximum likelihood (statsmodels SARIMAX, exog = input lags 0 and 1)",
+                                        ys[:189], 12, exog=X[:189], exog_future=X[189:], order=(1, 0, 0),
+                                        trend="c")]
+    cases["statsmodels.tsa.statespace.sarimax.SARIMAX(exog=[x(t), x(t-1)], order=(1,0,0), trend='c')"] = case
+
+    # ---------------- exponential smoothing ----------------
+    tr, ho = airline[:120], airline[120:]
+    case = series_case(tr, ho)
+    case["dataset"] = "airline passengers 1949-1958 train, 1959-1960 holdout"
+    r, sse = holt_winters_least_squares(tr, 12)
+    case["alternatives"] = [alt("least squares over the smoothing factors and the starting state (statsmodels "
+                                "ExponentialSmoothing's sum of squares, minimised from many starts)", r.forecast(len(ho)),
+                                {"alpha": r.params["smoothing_level"], "beta": r.params["smoothing_trend"],
+                                 "gamma": r.params["smoothing_seasonal"]}, TOL_SSE_OPTIMIZER, PARAM_SSE)]
+    case["sum_of_squares"] = float(sse)
+    cases["statsmodels.tsa.holtwinters.ExponentialSmoothing(trend='add', seasonal='mul', seasonal_periods=12)"] = case
+
+    # ---------------- vector autoregression ----------------
+    tr, ho = growth[:190], growth[190:]
+    case = {"kind": "multivariate", "train": [as_list(row) for row in tr], "holdout": [as_list(row) for row in ho]}
+    case["dataset"] = ("US quarterly growth of real GDP, consumption and investment (100 x diff log, "
+                       "statsmodels.datasets.macrodata), 190 train, 12 holdout")
+    r = VAR(tr).fit(2, trend="c")
+    params = {f"L{lag + 1}.y{j}.eq{i}": r.coefs[lag, i, j] for lag in range(2) for i in range(3) for j in range(3)}
+    params.update({f"const.eq{i}": r.intercept[i] for i in range(3)})
+    case["alternatives"] = [alt("equation-by-equation least squares (statsmodels VAR)", r.forecast(tr[-2:], len(ho)),
+                                params, TOL_CLOSED_FORM, PARAM_CLOSED_FORM)]
+    cases["statsmodels.tsa.api.VAR(maxlags=2, trend='c')"] = case
+
+    tr2, ho2 = growth[:190, :2], growth[190:, :2]
+    case = {"kind": "multivariate", "train": [as_list(row) for row in tr2], "holdout": [as_list(row) for row in ho2]}
+    case["dataset"] = ("US quarterly growth of real GDP and consumption (statsmodels.datasets.macrodata), 190 train, "
+                       "12 holdout")
+    r = mle(VARMAX(tr2, order=(1, 1), trend="c"))
+    params, se = fitted(r)
+    case["alternatives"] = [alt("exact maximum likelihood (statsmodels VARMAX)", r.forecast(len(ho2)), params,
+                                TOL_MLE_OPTIMIZER, PARAM_MLE, se)]
+    cases["statsmodels.tsa.statespace.varmax.VARMAX(order=(1,1), trend='c')"] = case
+
+    # ---------------- structural models ----------------
+    tr, ho = nile[:90], nile[90:]
+    case = series_case(tr, ho)
+    case["dataset"] = "Nile flow 1871-1960 train, 1961-1970 holdout"
+    r = mle(UnobservedComponents(tr, level="local level"))
+    params, se = fitted(r)
+    case["alternatives"] = [alt("exact maximum likelihood (statsmodels UnobservedComponents, diffuse level)",
+                                r.forecast(len(ho)), params, TOL_MLE_OPTIMIZER, PARAM_MLE, se)]
+    cases["statsmodels.tsa.statespace.structural.UnobservedComponents(level='local level')"] = case
+
+    tr, ho = airline[:120], airline[120:]
+    case = series_case(tr, ho)
+    case["dataset"] = "airline passengers 1949-1958 train, 1959-1960 holdout"
+    r = mle(UnobservedComponents(tr, level="local linear trend", seasonal=12))
+    params, se = fitted(r)
+    case["alternatives"] = [alt("exact maximum likelihood (statsmodels UnobservedComponents, diffuse state)",
+                                r.forecast(len(ho)), params, TOL_MLE_OPTIMIZER, PARAM_MLE, se)]
+    cases["statsmodels.tsa.statespace.structural.UnobservedComponents(level='local linear trend', seasonal=12)"] = case
+
+    # STL decomposition of the airline series.
+    case = series_case(airline, [])
+    case["kind"] = "decomposition"
+    case["dataset"] = "airline passengers 1949-1960 (all 144 months)"
+    r = STL(airline, period=12, robust=False).fit()
+    case["alternatives"] = [alt("STL (statsmodels STL, Cleveland et al. 1990, period 12, default windows)", [], None,
+                                TOL_CLOSED_FORM, trend=r.trend, seasonal=r.seasonal, resid=r.resid)]
+    cases["statsmodels.tsa.seasonal.STL(period=12, robust=False)"] = case
+
+    # Periodogram of the sunspot numbers.
+    case = series_case(sunspots, [])
+    case["kind"] = "spectrum"
+    case["dataset"] = "sunspots 1700-2008 (all 309 years)"
+    f, pxx = scipy.signal.periodogram(sunspots, fs=1.0, window="boxcar", detrend="constant", scaling="density")
+    case["alternatives"] = [alt("periodogram (scipy.signal.periodogram, boxcar window, mean removed)", [], None,
+                                TOL_CLOSED_FORM, frequencies=f, power=pxx)]
+    cases["scipy.signal.periodogram(window='boxcar', detrend='constant')"] = case
+
+    return cases
+
+
+def versions():
+    return {"python": sys.version.split()[0], "numpy": np.__version__, "scipy": scipy.__version__,
+            "statsmodels": statsmodels.__version__, "scikit-learn": sklearn.__version__, "pandas": pd.__version__}
+
+
+def round_floats(obj):
+    if isinstance(obj, float):
+        return float(f"{obj:.12g}") if math.isfinite(obj) else obj
+    if isinstance(obj, list):
+        return [round_floats(v) for v in obj]
+    if isinstance(obj, dict):
+        return {k: round_floats(v) for k, v in obj.items()}
+    return obj
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--write", action="store_true")
+    args = parser.parse_args()
+    v = versions()
+    mismatched = {k: (v[k], want) for k, want in PINNED.items() if v[k] != want}
+    if mismatched:
+        sys.exit(f"library versions differ from the pinned ones: {mismatched}")
+    fixture = round_floats({"generator": "scripts/reference-fixtures/timeseries.py", "versions": v, "cases": build()})
+    text = json.dumps(fixture, indent=1) + "\n"
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.join(root, FIXTURE)
+    if args.write:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", newline="\n") as handle:
+            handle.write(text)
+        print(f"wrote {path} ({len(fixture['cases'])} cases)")
+        return
+    with open(path) as handle:
+        stored = json.load(handle)
+    if stored != json.loads(text):
+        sys.exit("the stored fixture differs from a fresh run; regenerate with --write")
+    print("the stored fixture is reproduced")
+
+
+if __name__ == "__main__":
+    main()

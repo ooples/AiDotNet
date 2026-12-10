@@ -85,6 +85,159 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
 
     protected abstract IFullModel<T, Matrix<T>, Vector<T>> CreateModel();
 
+    // =====================================================
+    // REFERENCE CHECK (issue #2809)
+    // Every invariant below holds for a model that runs the wrong algorithm. This one does not: the model is fitted
+    // on a real series and its forecast of the held-out part must match, step by step, what a standard estimator of
+    // the same model gives (statsmodels / SciPy, recorded in ReferenceData/timeseries_reference.json by
+    // scripts/reference-fixtures/timeseries.py). Several standard estimators are recorded where they legitimately
+    // differ (exact likelihood, conditional sum of squares, Hannan-Rissanen, ...); each step must match one of them
+    // within the case's stated tolerance, whose reason is stored beside it.
+    // =====================================================
+
+    /// <summary>
+    /// The reference estimator this model is checked against, as its case is keyed in the fixture, e.g.
+    /// <c>statsmodels.tsa.arima.model.ARIMA(order=(1,1,1))</c>. A class without one must give an
+    /// <see cref="ExternalReferenceCheck"/> or a <see cref="ReferenceExemption"/>; the coverage gate
+    /// (<c>TimeSeriesReferenceCoverageTests</c>) fails otherwise.
+    /// </summary>
+    public virtual string? Reference => null;
+
+    /// <summary>A reference check of the model against its original implementation held in another test class.</summary>
+    public virtual ExternalReference? ExternalReferenceCheck => null;
+
+    /// <summary>Why no reference library implements this model, and the exact-answer test that checks it instead.</summary>
+    public virtual ReferenceExemption? ReferenceExemption => null;
+
+    /// <summary>
+    /// The model configured as the reference estimator is: every option that changes the fit set explicitly to the
+    /// reference's setting. Defaults to <see cref="CreateModel"/>.
+    /// </summary>
+    protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateReferenceModel(TimeSeriesReferenceFixture.ReferenceCase reference)
+        => CreateModel();
+
+    /// <summary>
+    /// The fitted parameters the model exposes, by the reference's names (e.g. <c>ar.L1</c>, <c>alpha</c>). Empty
+    /// when the model exposes none in a form that maps onto the reference's.
+    /// </summary>
+    protected virtual IReadOnlyDictionary<string, double> FittedParameters(IFullModel<T, Matrix<T>, Vector<T>> model)
+        => new Dictionary<string, double>();
+
+    /// <summary>
+    /// Trains the reference model on the case's training span and returns what it is compared on, by the
+    /// fixture's output names. The default forecasts the holdout: a univariate model from its training series,
+    /// an exogenous one from the future inputs, a multivariate one row-major over the variables.
+    /// </summary>
+    protected virtual IReadOnlyDictionary<string, double[]> ReferenceOutputs(
+        IFullModel<T, Matrix<T>, Vector<T>> model, TimeSeriesReferenceFixture.ReferenceCase reference)
+    {
+        int h = reference.Horizon;
+        switch (reference.Kind)
+        {
+            case "exogenous":
+            {
+                var y = new Vector<double>(reference.Train);
+                model.Train(ToT(ToMatrix(reference.ExogTrain)), ToT(y));
+                if (model is IExogenousForecastModel<T> exogenous)
+                {
+                    var forecast = exogenous.ForecastWithExogenous(ToT(ToMatrix(reference.ExogFuture)));
+                    return new Dictionary<string, double[]> { ["forecast"] = ToD(forecast).ToArray() };
+                }
+
+                // A model without the exogenous forecast entry point reads row i of Predict as time i from the start
+                // of training, carrying the input at that time: the training inputs, then the future ones.
+                var all = ToMatrix(reference.ExogTrain.Concat(reference.ExogFuture).ToArray());
+                var predicted = ToD(model.Predict(ToT(all))).ToArray();
+                return new Dictionary<string, double[]> { ["forecast"] = predicted.Skip(reference.Train.Length).ToArray() };
+            }
+            case "multivariate":
+            {
+                var rows = ToMatrix(reference.TrainRows);
+                model.Train(ToT(rows), ToT(rows.GetColumn(0)));
+                var multivariate = (IMultivariateForecastModel<T>)model;
+                var forecast = multivariate.ForecastMultivariate(ToT(rows), h);
+                var flat = new double[forecast.Rows * forecast.Columns];
+                for (int i = 0; i < forecast.Rows; i++)
+                    for (int j = 0; j < forecast.Columns; j++)
+                        flat[i * forecast.Columns + j] = NumOps.ToDouble(forecast[i, j]);
+                return new Dictionary<string, double[]> { ["forecast"] = flat };
+            }
+            default:
+            {
+                double[] train = reference.Train;
+                var x = new Matrix<double>(train.Length, 1);
+                for (int i = 0; i < train.Length; i++) x[i, 0] = i;
+                var y = new Vector<double>(train);
+                model.Train(ToT(x), ToT(y));
+                var forecaster = (AiDotNet.TimeSeries.TimeSeriesModelBase<T>)model;
+                return new Dictionary<string, double[]> { ["forecast"] = ToD(forecaster.Forecast(ToT(y), h)).ToArray() };
+            }
+        }
+    }
+
+    /// <summary>
+    /// A fitted value the model reports in its metadata (<see cref="ModelMetadata{T}.AdditionalInfo"/>), as doubles:
+    /// a vector, an array or a single number.
+    /// </summary>
+    protected static double[] MetadataValues(IFullModel<T, Matrix<T>, Vector<T>> model, string key)
+    {
+        object value = model.GetModelMetadata().AdditionalInfo[key];
+        return value switch
+        {
+            Vector<T> v => ToD(v).ToArray(),
+            double[] a => a,
+            double d => new[] { d },
+            T t => new[] { NumOps.ToDouble(t) },
+            _ => throw new InvalidOperationException($"Metadata '{key}' is a {value.GetType().Name}, not a number or vector."),
+        };
+    }
+
+    /// <summary>A matrix from rows.</summary>
+    protected static Matrix<double> ToMatrix(double[][] rows)
+    {
+        var m = new Matrix<double>(rows.Length, rows.Length == 0 ? 0 : rows[0].Length);
+        for (int i = 0; i < rows.Length; i++)
+            for (int j = 0; j < rows[i].Length; j++)
+                m[i, j] = rows[i][j];
+        return m;
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task Reference_MatchesAStandardEstimator_OnARealSeries()
+    {
+        await Task.Yield();
+        if (Reference is null)
+        {
+            // Covered elsewhere: TimeSeriesReferenceCoverageTests requires an external reference check or a
+            // written exemption with an exact-answer test for every model without a fixture case.
+            Assert.True(ExternalReferenceCheck is not null || ReferenceExemption is not null,
+                $"{GetType().Name} names no Reference, no ExternalReferenceCheck and no ReferenceExemption.");
+            return;
+        }
+
+        var reference = TimeSeriesReferenceFixture.Get(Reference);
+        using var _arena = TensorArena.Create();
+        using var model = CreateReferenceModel(reference);
+        var outputs = ReferenceOutputs(model, reference);
+
+        double[] sds = reference.TrainStandardDeviations;
+        var failures = TimeSeriesReferenceFixture.Compare(reference, outputs, (_, i) => sds[i % sds.Length]);
+
+        var fitted = FittedParameters(model);
+        if (fitted.Count > 0)
+        {
+            var parameterFailures = TimeSeriesReferenceFixture.CompareParameters(reference, fitted);
+            if (parameterFailures.Count > 0)
+                failures.Add("fitted parameters match no reference estimator: " + string.Join(" | ", parameterFailures));
+        }
+
+        Assert.True(failures.Count == 0,
+            $"{GetType().Name} does not match {Reference} on {reference.Dataset}. Tolerances: " +
+            string.Join("; ", reference.Alternatives.Select(a => $"{a.Estimator} {a.Tolerance} x training sd ({a.ToleranceReason})")
+                .Distinct().Take(6)) + "\n" +
+            string.Join("\n", failures.Take(30)));
+    }
+
     protected virtual int TrainLength => 100;
     protected virtual int TestLength => 20;
 
