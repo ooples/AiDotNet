@@ -1818,16 +1818,23 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         }
     }
 
+    // A rank's blocking handshake on a dedicated thread: a thread-pool task can start seconds late under a loaded run.
+    private static Task OnOwnThread(Action rank)
+        => Task.Factory.StartNew(rank, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
     [Fact(Timeout = 90000)]
     public async Task SharedMemoryAndGlooBackends_HeaderValidationReceiveCountAndDynamicBroadcast()
     {
         // 1a. SharedMemory rejects Rank 1 requesting larger slotCapacityBytes than existing Rank 0 mapping
         string mismatchLargerSession = "shm_mismatch_lg_" + Guid.NewGuid().ToString("N");
-        using (var r0 = new SharedMemoryCommunicationBackend<float>(0, 2, mismatchLargerSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 10_000))
+        // Rank 0 gives its mapping up when its wait for rank 1 times out, and rank 1 then waits its whole timeout for a rank 0
+        // that is gone. Rank 0 waited 10 s: when a loaded test run starved the thread pool, rank 1 started later than that
+        // and timed out after 30 s. Both ranks now wait 30 s and run on their own threads (OnOwnThread).
+        using (var r0 = new SharedMemoryCommunicationBackend<float>(0, 2, mismatchLargerSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 30_000))
         using (var r1 = new SharedMemoryCommunicationBackend<float>(1, 2, mismatchLargerSession, slotCapacityBytes: 128 * 1024, timeoutMilliseconds: 30_000))
         {
-            var t0 = Task.Run(() => r0.Initialize());
-            var t1 = Task.Run(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
+            var t0 = OnOwnThread(() => r0.Initialize());
+            var t1 = OnOwnThread(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
             await t1;
             r0.Shutdown();
             try { await t0; } catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException) { }
@@ -1835,14 +1842,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
 
         // 1b. SharedMemory header validation rejects Rank 1 opening smaller slotCapacityBytes against existing Rank 0 mapping
         string mismatchSmallerSession = "shm_mismatch_sm_" + Guid.NewGuid().ToString("N");
-        using (var r0 = new SharedMemoryCommunicationBackend<float>(0, 2, mismatchSmallerSession, slotCapacityBytes: 128 * 1024, timeoutMilliseconds: 10_000))
+        using (var r0 = new SharedMemoryCommunicationBackend<float>(0, 2, mismatchSmallerSession, slotCapacityBytes: 128 * 1024, timeoutMilliseconds: 30_000))
         // Rank 1 waits for rank 0's mapping before it can read the header, and rank 0 gives the mapping up when its own
         // wait for rank 1 times out: with 1.5 s each, a loaded machine let rank 0 time out and leave before rank 1
         // attached. Both waits now have slack; the mismatch is still detected as soon as rank 1 reads the header.
         using (var r1 = new SharedMemoryCommunicationBackend<float>(1, 2, mismatchSmallerSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 30_000))
         {
-            var t0 = Task.Run(() => r0.Initialize());
-            var t1 = Task.Run(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
+            var t0 = OnOwnThread(() => r0.Initialize());
+            var t1 = OnOwnThread(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
             await t1;
             r0.Shutdown();
             try { await t0; } catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException) { }
@@ -1850,10 +1857,10 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
 
         // 2. SharedMemory Receive validates count == totalElements sent and aborts sender cleanly without hanging
         string countSession = "shm_count_" + Guid.NewGuid().ToString("N");
-        using (var s0 = new SharedMemoryCommunicationBackend<float>(0, 2, countSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 10_000))
-        using (var s1 = new SharedMemoryCommunicationBackend<float>(1, 2, countSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 10_000))
+        using (var s0 = new SharedMemoryCommunicationBackend<float>(0, 2, countSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 30_000))
+        using (var s1 = new SharedMemoryCommunicationBackend<float>(1, 2, countSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 30_000))
         {
-            await Task.WhenAll(Task.Run(() => s0.Initialize()), Task.Run(() => s1.Initialize()));
+            await Task.WhenAll(OnOwnThread(() => s0.Initialize()), OnOwnThread(() => s1.Initialize()));
             var sendTask = Task.Run(() => Assert.Throws<IOException>(() => s0.Send(new Vector<float>(new[] { 1f, 2f, 3f, 4f, 5f }), destinationRank: 1, tag: 9)));
             var recvTask = Task.Run(() => Assert.Throws<InvalidOperationException>(() => s1.Receive(sourceRank: 0, count: 3, tag: 9)));
             await Task.WhenAll(sendTask, recvTask);
