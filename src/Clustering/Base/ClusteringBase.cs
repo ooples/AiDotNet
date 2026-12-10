@@ -93,9 +93,17 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
 
     /// <summary>
     /// Reference to the training data matrix. Used for safe in-sample prediction
-    /// checks via ReferenceEquals (not row count which is unreliable).
+    /// checks via ReferenceEquals (not row count which is unreliable). Models that predict through
+    /// <see cref="PredictKeepingTrainingLabels"/> store a private copy here instead (see
+    /// <see cref="RetainLabelledTrainingRows"/>), because that method compares query rows with these rows' values.
     /// </summary>
     protected Matrix<T>? TrainingDataRef { get; set; }
+
+    /// <summary>
+    /// Stores a private copy of the training rows as <see cref="TrainingDataRef"/>: a caller that edits its matrix after
+    /// training must not change which rows count as training rows in <see cref="PredictKeepingTrainingLabels"/>.
+    /// </summary>
+    private protected void RetainLabelledTrainingRows(Matrix<T> x) => TrainingDataRef = x.Clone();
 
     /// <summary>
     /// Gets the clustering options.
@@ -805,13 +813,10 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             return ClusteringTensorOps.FromIntArray<T>(nearestCenter);
         }
 
-        if (ReferenceEquals(x, training))
-        {
-            return new Vector<T>(Labels);
-        }
-
-        // Closest training row of each query row, and whether the two rows are equal
-        var closest = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.Distances(x, training));
+        // Closest training row of each query row (block by block, never the whole query-by-training distance matrix),
+        // and whether the two rows are equal. Every query is compared with the snapshot, including the caller's own
+        // training matrix: its rows may have been edited since the fit.
+        var closest = ClusteringTensorOps.NearestRowIndices(x, training);
         var difference = Engine.TensorAbs(Engine.TensorSubtract(
             ClusteringTensorOps.ToTensor(x), ClusteringTensorOps.ToTensor(ClusteringTensorOps.SelectRows(training, closest))));
         var largestDifference = Engine.ReduceMax(difference, new[] { 1 }, false).ToVector();

@@ -261,14 +261,14 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
             return NumOps.Divide(engine.Sum(neighborTargets), NumOps.FromDouble(k));
         }
 
-        // As scikit-learn's weights="distance": w = 1/d. If any neighbor is at (near) zero distance, those
-        // neighbors get weight 1 and the others 0. The weights are scaled by the smallest distance (the
-        // prediction is a ratio, so this cancels) to stay in (0, 1] instead of overflowing small types.
+        // As scikit-learn's weights="distance": w = 1/d. If any neighbor is at exactly zero distance, those
+        // neighbors get weight 1 and the others 0. Otherwise the weights are scaled by the smallest distance
+        // (the prediction is a ratio, so this cancels) to stay in (0, 1] instead of overflowing small types;
+        // nearest / distance never exceeds 1, so no near-zero threshold is needed.
         var neighborDistances = Tensor<T>.FromVector(RegressionEngineOps.Gather(distanceVector, neighborIndices));
-        T closeThreshold = NumOps.FromDouble(1e-10);
-        bool anyClose = NumOps.Compare(nearestNeighbors[0].distance, closeThreshold) < 0; // sorted: [0] is nearest
-        var weights = anyClose
-            ? engine.TensorLessThan(neighborDistances, closeThreshold)
+        bool anyExact = NumOps.Equals(nearestNeighbors[0].distance, NumOps.Zero); // sorted: [0] is nearest
+        var weights = anyExact
+            ? engine.TensorEquals(neighborDistances, NumOps.Zero)
             : engine.TensorDivide(
                 Tensor<T>.FromVector(engine.Fill(k, nearestNeighbors[0].distance)), neighborDistances);
         var weightVector = weights.ToVector();

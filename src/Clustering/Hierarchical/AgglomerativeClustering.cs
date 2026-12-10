@@ -105,7 +105,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        TrainingDataRef = x;
+        RetainLabelledTrainingRows(x);
         int n = x.Rows;
 
         if (n < 2)

@@ -1,7 +1,9 @@
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
+using Xunit;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 
@@ -17,4 +19,22 @@ public class KNearestNeighborsRegressionTests : RegressionModelTestBase
     /// invariant does not apply.
     /// </summary>
     protected override bool MonotonicResponseInvariantApplicable => false;
+
+    [Fact]
+    public void DistanceWeighting_OnlyExactZeroDistanceNeighborsOverrideTheRatioWeights()
+    {
+        // The second row is 5e-11 from the query: positive, so it keeps its ratio weight (0 / 5e-11 = 0)
+        // instead of joining the exact match with weight 1. The prediction is the exact match's target.
+        var model = new KNearestNeighborsRegression<double>(new KNearestNeighborsOptions
+        {
+            K = 2,
+            Weights = WeightingScheme.Distance
+        });
+        var x = new Matrix<double>(new double[,] { { 0.0 }, { 5e-11 } });
+        model.Train(x, new Vector<double>(new[] { 10.0, 30.0 }));
+
+        var prediction = model.Predict(new Matrix<double>(new double[,] { { 0.0 } }));
+
+        Assert.Equal(10.0, prediction[0], 12);
+    }
 }
