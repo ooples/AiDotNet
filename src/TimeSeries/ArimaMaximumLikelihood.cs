@@ -30,6 +30,18 @@ internal static class ArimaMaximumLikelihood
     // Iterations of the doubling recursion for the stationary state covariance.
     private const int MaxDoublings = 80;
 
+    /// <summary>
+    /// The largest state the exact filter is built with. Its initialisation multiplies r x r matrices, O(r³) work
+    /// repeated for every likelihood evaluation, so past this size the exact fit is not attempted: <see cref="Fit"/>
+    /// returns null, <see cref="FitSeasonal"/> keeps the Hannan-Rissanen fit and reports it as additive, and the
+    /// forecast runs the conditional recursion. A model whose lags all share a factor g (a purely seasonal model) is
+    /// filtered as g independent subseries, so its state is that of the reduced polynomials, not of lag P·s.
+    /// </summary>
+    internal const int MaxStateDimension = 128;
+
+    // Observations filtered between checks of the cancellation token.
+    private const int CancellationStride = 256;
+
     /// <summary>A fitted multiplicative seasonal ARMA model.</summary>
     internal sealed class Result
     {
@@ -96,11 +108,19 @@ internal static class ArimaMaximumLikelihood
     /// <summary>
     /// Fits the model by exact maximum likelihood, starting from the given coefficients (a consistent first
     /// estimate such as the Hannan-Rissanen fit) and from zero, and keeping the better optimum. Returns null when
-    /// the likelihood cannot be evaluated (a constant series, or fewer values than parameters).
+    /// the likelihood cannot be evaluated (a constant series, fewer values than parameters, a state larger than
+    /// <see cref="MaxStateDimension"/>) or when <paramref name="cancellationToken"/> fires before any start has been
+    /// evaluated.
     /// </summary>
+    /// <remarks>
+    /// The token is observed inside every likelihood evaluation (the filter's initialisation and its pass over the
+    /// series), not only between optimiser iterations. Cancellation does not escape: the search stops at the last
+    /// iterate whose evaluation completed, and the better complete candidate is returned, so a caller always commits
+    /// a complete fit (this one, or its own fallback when this returns null).
+    /// </remarks>
     internal static Result? Fit(
         double[] w, double[] startAr, double[] startSeasonalAr, double[] startMa, double[] startSeasonalMa,
-        int period, bool constant, int maxIterations, double tolerance)
+        int period, bool constant, int maxIterations, double tolerance, CancellationToken cancellationToken = default)
     {
         int p = startAr.Length, sp = period >= 2 ? startSeasonalAr.Length : 0;
         int q = startMa.Length, sq = period >= 2 ? startSeasonalMa.Length : 0;
@@ -108,7 +128,8 @@ internal static class ArimaMaximumLikelihood
         if (w.Length <= parameters + (constant ? 1 : 0) + 1) return null;
 
         var layout = new Layout(p, sp, q, sq, period);
-        Func<double[], double> objective = u => -Evaluate(layout, u, w, constant, out _) / w.Length;
+        if (layout.StateDimension > MaxStateDimension) return null;
+        Func<double[], double> objective = u => -Evaluate(layout, u, w, constant, cancellationToken, out _) / w.Length;
 
         var starts = new List<double[]>
         {
@@ -120,19 +141,34 @@ internal static class ArimaMaximumLikelihood
         double bestValue = double.PositiveInfinity;
         foreach (double[] start in starts)
         {
-            if (!IsFinite(objective(start))) continue;
-            double[] candidate = parameters == 0 ? start : Minimize(objective, start, Math.Max(1, maxIterations), tolerance);
-            double value = objective(candidate);
+            double startValue;
+            try
+            {
+                startValue = objective(start);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            if (!IsFinite(startValue)) continue;
+            var (candidate, value) = parameters == 0
+                ? (start, startValue)
+                : Minimize(objective, start, startValue, Math.Max(1, maxIterations), tolerance / w.Length);
             if (IsFinite(value) && value < bestValue)
             {
                 bestValue = value;
                 best = candidate;
             }
+
+            if (cancellationToken.IsCancellationRequested) break;
         }
 
         if (best is null) return null;
 
-        double logLikelihood = Evaluate(layout, best, w, constant, out double mean);
+        // The committed candidate's profiled mean, from one complete evaluation. It is not interruptible, so a
+        // cancelled search still commits a consistent fit; its cost is bounded by MaxStateDimension.
+        double logLikelihood = Evaluate(layout, best, w, constant, CancellationToken.None, out double mean);
         var (ar, seasonalAr, ma, seasonalMa) = layout.Constrain(best);
         double arSum = Expand(ar, seasonalAr, period, autoregressive: true).Sum();
         return new Result
@@ -151,9 +187,15 @@ internal static class ArimaMaximumLikelihood
     /// gives the first estimate, exact maximum likelihood the fit. When the likelihood cannot be maximised (too
     /// few values, a constant series) the Hannan-Rissanen fit is kept.
     /// </summary>
-    /// <returns>The regular and seasonal coefficients, the intercept, and the recursion they compose to.</returns>
-    internal static (double[] Ar, double[] SeasonalAr, double[] Ma, double[] SeasonalMa, double Constant, ArmaFit Recursion) FitSeasonal(
-        double[] w, int p, int q, int seasonalP, int seasonalQ, int period, bool constant, int maxIterations, double tolerance)
+    /// <returns>
+    /// The regular and seasonal coefficients, the intercept, whether they belong to the multiplicative recursion
+    /// (an exact fit) or to the additive one the Hannan-Rissanen regression estimated (the fallback), and the
+    /// recursion they compose to. The two forms are different equations, so the caller must keep the flag with the
+    /// coefficients and compose them the same way (<see cref="ArimaEstimation.Compose"/>).
+    /// </returns>
+    internal static (double[] Ar, double[] SeasonalAr, double[] Ma, double[] SeasonalMa, double Constant, bool Multiplicative, ArmaFit Recursion) FitSeasonal(
+        double[] w, int p, int q, int seasonalP, int seasonalQ, int period, bool constant, int maxIterations, double tolerance,
+        CancellationToken cancellationToken = default)
     {
         if (period < 2)
         {
@@ -174,19 +216,18 @@ internal static class ArimaMaximumLikelihood
         double[] seasonalMa = first.Ma.Skip(q).ToArray();
         double intercept = first.Constant;
 
-        Result? fit = Fit(w, ar, seasonalAr, ma, seasonalMa, period, constant, maxIterations, tolerance);
-        if (fit is not null)
+        Result? fit = Fit(w, ar, seasonalAr, ma, seasonalMa, period, constant, maxIterations, tolerance, cancellationToken);
+        if (fit is null)
         {
-            ar = fit.Ar;
-            seasonalAr = fit.SeasonalAr;
-            ma = fit.Ma;
-            seasonalMa = fit.SeasonalMa;
-            intercept = fit.Constant;
+            // The Hannan-Rissanen regression estimated the additive recursion (regular and seasonal lags side by side,
+            // with its own intercept); multiplying the factors would add cross lags nothing was fitted for.
+            first.Residuals = ArimaEstimation.InnovationsOf(first, w);
+            return (ar, seasonalAr, ma, seasonalMa, intercept, false, first);
         }
 
-        ArmaFit recursion = ArimaEstimation.Compose(ar, seasonalAr, ma, seasonalMa, intercept, period);
+        ArmaFit recursion = ArimaEstimation.Compose(fit.Ar, fit.SeasonalAr, fit.Ma, fit.SeasonalMa, fit.Constant, period, multiplicative: true);
         recursion.Residuals = ArimaEstimation.InnovationsOf(recursion, w);
-        return (ar, seasonalAr, ma, seasonalMa, intercept, recursion);
+        return (fit.Ar, fit.SeasonalAr, fit.Ma, fit.SeasonalMa, fit.Constant, true, recursion);
     }
 
     /// <summary>
@@ -200,59 +241,68 @@ internal static class ArimaMaximumLikelihood
         double arSum = a.Sum();
         if (Math.Abs(1.0 - arSum) < 1e-10) return null;
         double mean = fit.Constant / (1.0 - arSum);
-        var filter = new Filter(a, b);
-        if (!filter.Initialise()) return null;
-
-        var state = new double[filter.Dimension];
-        var unused = new double[filter.Dimension];
-        for (int t = 0; t < w.Length; t++)
-        {
-            if (!filter.Step(state, w[t] - mean, unused, 0.0, out _, out _, out _)) return null;
-        }
+        var phases = RunFilter(a, b, w, mean, withOnes: false, CancellationToken.None, null, null, null, null);
+        if (phases is null) return null;
 
         var forecast = new double[steps];
-        for (int h = 0; h < steps; h++)
-        {
-            forecast[h] = mean + state[0];
-            filter.Propagate(state);
-        }
-
+        for (int h = 0; h < steps; h++) forecast[h] = mean + phases.Next(w.Length + h);
         return forecast;
+    }
+
+    /// <summary>
+    /// The one-step prediction of every value of <paramref name="w"/> from the values before it, from the same
+    /// Kalman filter <see cref="Forecast"/> continues: the first is the stationary mean, each later one the filtered
+    /// state before that value is observed. So the prediction of <c>w[t]</c> equals the one-step forecast from the
+    /// prefix <c>w[0..t)</c>. Returns null where <see cref="Forecast"/> does (no stationary distribution, or a
+    /// state larger than <see cref="MaxStateDimension"/>).
+    /// </summary>
+    internal static double[]? OneStepPredictions(ArmaFit fit, double[] w)
+    {
+        var (a, b) = Dense(fit);
+        double arSum = a.Sum();
+        if (Math.Abs(1.0 - arSum) < 1e-10) return null;
+        double mean = fit.Constant / (1.0 - arSum);
+        var predictions = new double[w.Length];
+        if (RunFilter(a, b, w, mean, withOnes: false, CancellationToken.None, null, null, null, predictions) is null) return null;
+        for (int t = 0; t < predictions.Length; t++) predictions[t] += mean;
+        return predictions;
     }
 
     // The concentrated (σ²) and profiled (μ) log-likelihood at unconstrained parameters u; NaN when it cannot be
     // evaluated.
-    private static double Evaluate(Layout layout, double[] u, double[] w, bool constant, out double mean)
+    // With a mean, the series is filtered about its sample mean and the GLS correction is profiled on top of that
+    // reference: s1w and the residual sum then stay of the size of the variation, not of the level, so a series far
+    // from zero keeps its residual variance instead of losing it to cancellation (sww - s1w·μ with both terms ~ μ²).
+    // The residual sum is accumulated from the corrected innovations themselves.
+    private static double Evaluate(Layout layout, double[] u, double[] w, bool constant, CancellationToken cancellationToken, out double mean)
     {
         mean = 0.0;
         var (ar, seasonalAr, ma, seasonalMa) = layout.Constrain(u);
         double[] a = Expand(ar, seasonalAr, layout.Period, autoregressive: true);
         double[] b = Expand(ma, seasonalMa, layout.Period, autoregressive: false);
-        var filter = new Filter(a, b);
-        if (!filter.Initialise()) return double.NaN;
 
         int n = w.Length;
-        var stateW = new double[filter.Dimension];
-        var stateOne = new double[filter.Dimension];
-        double sww = 0.0, s1w = 0.0, s11 = 0.0, logF = 0.0;
+        double reference = constant && n > 0 ? w.Average() : 0.0;
+        var vw = new double[n];
+        var v1 = new double[n];
+        var variances = new double[n];
+        if (RunFilter(a, b, w, reference, constant, cancellationToken, vw, v1, variances, null) is null) return double.NaN;
+
+        double s1w = 0.0, s11 = 0.0, logF = 0.0;
         for (int t = 0; t < n; t++)
         {
-            if (!filter.Step(stateW, w[t], stateOne, constant ? 1.0 : 0.0, out double vw, out double v1, out double f))
-            {
-                return double.NaN;
-            }
-
-            sww += vw * vw / f;
-            s1w += v1 * vw / f;
-            s11 += v1 * v1 / f;
-            logF += Math.Log(f);
+            s1w += v1[t] * vw[t] / variances[t];
+            s11 += v1[t] * v1[t] / variances[t];
+            logF += Math.Log(variances[t]);
         }
 
-        double sum = sww;
-        if (constant && s11 > 0.0)
+        double shift = constant && s11 > 0.0 ? s1w / s11 : 0.0;
+        mean = reference + shift;
+        double sum = 0.0;
+        for (int t = 0; t < n; t++)
         {
-            mean = s1w / s11;
-            sum = sww - s1w * mean;
+            double residual = vw[t] - shift * v1[t];
+            sum += residual * residual / variances[t];
         }
 
         double variance = sum / n;
@@ -270,20 +320,138 @@ internal static class ArimaMaximumLikelihood
         return (a, b);
     }
 
-    // Quasi-Newton (BFGS) minimisation with central-difference gradients and a backtracking line search. Stops
-    // when the largest gradient component falls below the tolerance, a step no longer lowers the objective, or
-    // the iterations run out.
-    private static double[] Minimize(Func<double[], double> f, double[] x0, int maxIterations, double tolerance)
+    // The phase factor of a dense recursion: the largest g dividing every lag with a nonzero coefficient (1 when
+    // there is none), and the polynomials in L^g. With g > 1 the subseries x[φ], x[φ + g], ... are independent ARMA
+    // processes in the reduced polynomials, so their exact likelihoods and forecasts are those of g small filters.
+    private static (int Period, double[] Ar, double[] Ma) Reduce(double[] a, double[] b)
     {
-        int k = x0.Length;
+        int g = 0;
+        for (int k = 1; k <= a.Length; k++) if (a[k - 1] != 0.0) g = Gcd(g, k);
+        for (int k = 1; k <= b.Length; k++) if (b[k - 1] != 0.0) g = Gcd(g, k);
+        if (g <= 1) return (1, a, b);
+
+        var ra = new double[a.Length / g];
+        for (int j = 1; j <= ra.Length; j++) ra[j - 1] = a[j * g - 1];
+        var rb = new double[b.Length / g];
+        for (int j = 1; j <= rb.Length; j++) rb[j - 1] = b[j * g - 1];
+        return (g, ra, rb);
+    }
+
+    private static int Gcd(int x, int y)
+    {
+        while (y != 0)
+        {
+            int r = x % y;
+            x = y;
+            y = r;
+        }
+
+        return x;
+    }
+
+    // Filters x - level (and, with withOnes, a column of ones sharing the gains) through the exact filter of the
+    // recursion (a, b), phase by phase (see Reduce). Fills the innovations, their variances and the one-step
+    // predictions of x - level where arrays are given, and returns the filtered phases for forecasting; null when the
+    // filter cannot run (no stationary distribution, or a state larger than MaxStateDimension, which is checked before
+    // anything is allocated).
+    private static PhaseStates? RunFilter(
+        double[] a, double[] b, double[] x, double level, bool withOnes, CancellationToken cancellationToken,
+        double[]? innovations, double[]? onesInnovations, double[]? variances, double[]? predictions)
+    {
+        var (g, ra, rb) = Reduce(a, b);
+        int dimension = Math.Max(Math.Max(ra.Length, rb.Length + 1), 1);
+        if (dimension > MaxStateDimension) return null;
+
+        int n = x.Length;
+        var phases = new PhaseStates(g);
+        for (int phase = 0; phase < g; phase++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var filter = new Filter(ra, rb);
+            if (!filter.Initialise(cancellationToken)) return null;
+
+            var state = new double[filter.Dimension];
+            var onesState = new double[filter.Dimension];
+            int observed = 0;
+            for (int t = phase; t < n; t += g)
+            {
+                if (++observed % CancellationStride == 0) cancellationToken.ThrowIfCancellationRequested();
+                if (predictions is not null) predictions[t] = state[0];
+                if (!filter.Step(state, x[t] - level, onesState, withOnes ? 1.0 : 0.0, out double v, out double v1, out double f))
+                {
+                    return null;
+                }
+
+                if (innovations is not null) innovations[t] = v;
+                if (onesInnovations is not null) onesInnovations[t] = v1;
+                if (variances is not null) variances[t] = f;
+            }
+
+            phases.Filters[phase] = filter;
+            phases.States[phase] = state;
+        }
+
+        return phases;
+    }
+
+    // The filtered state of every phase after the last observation, continued forward one time at a time.
+    private sealed class PhaseStates
+    {
+        internal PhaseStates(int period)
+        {
+            Filters = new Filter[period];
+            States = new double[period][];
+        }
+
+        internal Filter[] Filters { get; }
+
+        internal double[][] States { get; }
+
+        // The prediction (about the level) of time t, which must follow the last time asked for (or the series' end)
+        // directly: each phase's state predicts its next value, and is propagated past it.
+        internal double Next(int t)
+        {
+            int phase = t % States.Length;
+            double value = States[phase][0];
+            Filters[phase].Propagate(States[phase]);
+            return value;
+        }
+    }
+
+    // Quasi-Newton (BFGS) minimisation with central-difference gradients and a backtracking line search, from x0
+    // whose objective value is f0. Stops when an iteration improves the objective by no more than
+    // improvementTolerance (Fit passes the configured tolerance as an improvement of the log-likelihood, as
+    // ARIMAOptions.Tolerance documents, divided by the series length because the objective is per value), when the largest gradient
+    // component is negligible, when the line search finds no lower point, or when the iterations run out. A
+    // cancelled evaluation stops the search at the last iterate whose evaluation completed.
+    private static (double[] X, double Value) Minimize(Func<double[], double> f, double[] x0, double f0, int maxIterations, double improvementTolerance)
+    {
         var x = (double[])x0.Clone();
-        double fx = f(x);
+        double fx = f0;
+        try
+        {
+            MinimizeFrom(f, ref x, ref fx, maxIterations, improvementTolerance);
+        }
+        catch (OperationCanceledException)
+        {
+            // x and fx are only ever replaced together, after the step's evaluations completed.
+        }
+
+        return (x, fx);
+    }
+
+    private static void MinimizeFrom(Func<double[], double> f, ref double[] x, ref double fx, int maxIterations, double improvementTolerance)
+    {
+        int k = x.Length;
         double[] g = Gradient(f, x);
         var h = Identity(k);
-        double gradientTolerance = tolerance > 0.0 ? Math.Min(tolerance, 1e-5) * 1e-2 : 1e-7;
+        // Numerical safeguards, independent of the configured tolerance: a gradient this small is at the noise floor of
+        // the central differences, and an improvement this small is rounding.
+        const double gradientFloor = 1e-7;
+        improvementTolerance = Math.Max(0.0, improvementTolerance);
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
-            if (MaxAbs(g) < gradientTolerance) break;
+            if (MaxAbs(g) < gradientFloor) break;
 
             var direction = new double[k];
             for (int i = 0; i < k; i++)
@@ -357,10 +525,9 @@ internal static class ArimaMaximumLikelihood
                 }
             }
 
-            if (improvement <= 1e-15 * Math.Max(1.0, Math.Abs(fx))) break;
+            double scale = Math.Max(1.0, Math.Abs(fx));
+            if (improvement <= improvementTolerance || improvement <= 1e-15 * scale) break;
         }
-
-        return x;
     }
 
     private static double[] Gradient(Func<double[], double> f, double[] x)
@@ -421,6 +588,12 @@ internal static class ArimaMaximumLikelihood
         }
 
         internal int Period { get; }
+
+        // The dimension of the filter the likelihood runs: a purely seasonal model is filtered per phase in its
+        // reduced polynomials (see Reduce); any other in the full product's degree.
+        internal int StateDimension => _p == 0 && _q == 0 && Period >= 2
+            ? Math.Max(Math.Max(_sp, _sq + 1), 1)
+            : Math.Max(Math.Max(_p + _sp * Math.Max(Period, 0), _q + _sq * Math.Max(Period, 0) + 1), 1);
 
         internal (double[] Ar, double[] SeasonalAr, double[] Ma, double[] SeasonalMa) Constrain(double[] u)
         {
@@ -514,7 +687,7 @@ internal static class ArimaMaximumLikelihood
         internal int Dimension { get; }
 
         // The stationary state covariance, P = T P Tᵀ + R Rᵀ, by doubling: P ← P + A P Aᵀ, A ← A².
-        internal bool Initialise()
+        internal bool Initialise(CancellationToken cancellationToken = default)
         {
             int r = Dimension;
             var transition = new double[r, r];
@@ -533,6 +706,7 @@ internal static class ArimaMaximumLikelihood
             var increment = new double[r, r];
             for (int iteration = 0; iteration < MaxDoublings; iteration++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 // increment = A P Aᵀ
                 Multiply(transition, _p, temp, transposeRight: false);
                 Multiply(temp, transition, increment, transposeRight: true);
