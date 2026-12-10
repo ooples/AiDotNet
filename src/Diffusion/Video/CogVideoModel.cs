@@ -159,7 +159,8 @@ public partial class CogVideoModel<T> : VideoDiffusionModelBase<T>
     /// <param name="videoUnet">Custom video U-Net/transformer predictor.</param>
     /// <param name="temporalVae">
     /// Custom 3D causal VAE. Defaults to CogVideoX's (16 latent channels, 8x spatial and 4x temporal compression),
-    /// so a clip must have 4k + 1 frames: 49 frames are generated from 13 latent frames.
+    /// which decodes clips of 1, 8k or 8k + 1 frames: 49 frames are generated from 13 latent frames, and a 5-frame
+    /// request is rejected naming 1 or 8. A custom VAE with another temporal compression has its own valid lengths.
     /// </param>
     /// <param name="conditioner">Text encoder conditioning module (typically T5-XXL).</param>
     /// <param name="variant">Model variant: "2B" or "5B" (default: "5B").</param>

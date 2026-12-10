@@ -78,7 +78,8 @@ public class VideoUNetPredictorIntegrationTests
         var video = new Tensor<float>(data, new[] { B, C, F, H, W });
 
         var block = new TemporalResnetBlock3DLayer<float>(channels: C, timeEmbeddingDim: 4);
-        var output = block.Forward(video, Make2D(rows: 1, cols: 4, seed: 3));
+        var time = Make2D(rows: 1, cols: 4, seed: 3);
+        var output = block.Forward(video, time);
 
         for (int c = 0; c < C; c++)
         for (int f = 0; f < F; f++)
@@ -89,6 +90,20 @@ public class VideoUNetPredictorIntegrationTests
             Assert.Equal(p00, output[0, c, f, 1, 1], precision: 4);
         }
         Assert.NotEqual(output[0, 0, 0, 0, 0], output[0, 0, F - 1, 0, 0]);
+
+        // Mixing across frames: with frame 0 and the timestep unchanged, changing only its neighbour frame 1 changes
+        // frame 0's output (an identity or per-frame block would leave it as it was).
+        var neighbourData = (float[])data.Clone();
+        for (int c = 0; c < C; c++)
+        for (int i = 0; i < H * W; i++)
+            neighbourData[(c * F + 1) * H * W + i] += 5f;
+        var neighbourOutput = block.Forward(new Tensor<float>(neighbourData, new[] { B, C, F, H, W }), time);
+        double frame0Change = 0;
+        for (int c = 0; c < C; c++)
+        for (int h = 0; h < H; h++)
+        for (int w = 0; w < W; w++)
+            frame0Change += Math.Abs(neighbourOutput[0, c, 0, h, w] - output[0, c, 0, h, w]);
+        Assert.True(frame0Change > 1e-4, $"Frame 0's output did not change when frame 1 did (total change {frame0Change}).");
     }
 
     /// <summary>
@@ -148,5 +163,34 @@ public class VideoUNetPredictorIntegrationTests
         Assert.True(anyDifference,
             "FiLM conditioning did not modulate the feature map — output identical to input. " +
             "The timestep embedding is not threading through the projection path correctly.");
+    }
+
+    /// <summary>
+    /// The image condition is added per channel to every frame of the channels-first features: frame 0 at full
+    /// strength, the others at 0.1. Two channels, three frames, one pixel, image values [10, 20]: channel 0 gains
+    /// [10, 1, 1] and channel 1 [20, 2, 2] (flattening frames and channels together gave [10, 20, 1] and [2, 1, 2]).
+    /// </summary>
+    [Fact(Timeout = 60000)]
+    public async System.Threading.Tasks.Task AddImageCondition_AddsEachChannelsImageValueToEveryFrame()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var predictor = new VideoUNetPredictor<float>(
+            inputChannels: 1, outputChannels: 1, baseChannels: 8,
+            channelMultipliers: new[] { 1 }, numResBlocks: 1,
+            attentionResolutions: new int[0], numTemporalLayers: 1,
+            contextDim: 0, numHeads: 1, supportsImageConditioning: false,
+            inputHeight: 2, inputWidth: 2, numFrames: 2, clipTokenLength: 1);
+        var method = typeof(VideoUNetPredictor<float>).GetMethod("AddImageCondition", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("AddImageCondition not found.");
+
+        var features = new Tensor<float>(new[] { 1, 2, 3, 1, 1 });
+        var image = new Tensor<float>(new float[] { 10f, 20f }, new[] { 1, 2, 1, 1 });
+        var result = (Tensor<float>)method.Invoke(predictor, new object[] { features, image, 3 })!;
+
+        Assert.Equal(new[] { 1, 2, 3, 1, 1 }, result.Shape.ToArray());
+        var expected = new[,] { { 10f, 1f, 1f }, { 20f, 2f, 2f } };
+        for (int c = 0; c < 2; c++)
+        for (int f = 0; f < 3; f++)
+            Assert.Equal(expected[c, f], result[0, c, f, 0, 0], precision: 4);
     }
 }

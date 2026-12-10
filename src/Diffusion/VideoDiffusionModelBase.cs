@@ -152,11 +152,17 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Generate initial noise for all frames
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
-        if (ConditionsOnFirstLatentFrame)
-            latents = ReplaceFirstLatentFrame(latents, imageEmbedding);
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
+        if (ConditionsOnFirstLatentFrame && Scheduler.Timesteps.Length > 0)
+        {
+            // A predictor that denoises frames separately cannot carry the image from the first frame to the others,
+            // so every frame starts from the image latent noised to the first timestep (ConsistI2V's image-derived
+            // noise initialization, Ren et al. 2024) and the first frame is held at the image itself.
+            latents = NoiseImageLatentIntoEveryFrame(latents, imageEmbedding, Scheduler.Timesteps[0]);
+            latents = ReplaceFirstLatentFrame(latents, imageEmbedding);
+        }
 
         // Denoising loop with temporal conditioning
         foreach (var timestep in Scheduler.Timesteps)
@@ -508,6 +514,32 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         => PredictNoisePerFrame(NoisePredictor, latents, timestep, conditioning: null);
 
     /// <summary>
+    /// Returns every frame of the clip as <paramref name="imageLatent"/> noised with that frame's
+    /// <paramref name="noise"/> to <paramref name="timestep"/>, the scheduler's forward process.
+    /// </summary>
+    /// <param name="noise">Frames-first Gaussian noise [batch, frames, channels, height, width].</param>
+    /// <param name="imageLatent">The image's latent [batch, channels, height, width].</param>
+    /// <param name="timestep">The timestep denoising starts from.</param>
+    /// <returns>The initial latents, each frame depending on the image.</returns>
+    /// <remarks>
+    /// The start of image-to-video for a predictor that denoises frames separately (see
+    /// <see cref="ConditionsOnFirstLatentFrame"/>): with pure noise only the first frame would depend on the image.
+    /// Starting every frame from the noised image latent, as ConsistI2V's noise initialization does, gives every frame
+    /// the image's layout and colour to denoise toward.
+    /// </remarks>
+    protected Tensor<T> NoiseImageLatentIntoEveryFrame(Tensor<T> noise, Tensor<T> imageLatent, int timestep)
+    {
+        var shape = noise._shape;
+        if (imageLatent.Length != shape[0] * shape[2] * shape[3] * shape[4])
+            throw new ArgumentException(
+                $"The image latent [{string.Join(", ", imageLatent._shape)}] does not match a frame of the video " +
+                $"latents [{string.Join(", ", shape)}].", nameof(imageLatent));
+        var image = Engine.TensorBroadcastTo(
+            Engine.Reshape(imageLatent.Contiguous(), new[] { shape[0], 1, shape[2], shape[3], shape[4] }), shape).Contiguous();
+        return new Tensor<T>(shape, Scheduler.AddNoise(image.ToVector(), noise.Contiguous().ToVector(), timestep));
+    }
+
+    /// <summary>
     /// Returns the clip with its first latent frame replaced by <paramref name="imageLatent"/>.
     /// </summary>
     /// <param name="latents">Frames-first video latents [batch, frames, channels, height, width].</param>
@@ -578,13 +610,21 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         if (videoVae.GetDecodedFrameCount(latentFrames) == frames)
             return latentFrames;
 
+        bool RoundTrips(int length) => videoVae.GetDecodedFrameCount(videoVae.GetLatentFrameCount(length)) == length;
+
         int below = frames - 1;
-        while (below > 0 && videoVae.GetDecodedFrameCount(videoVae.GetLatentFrameCount(below)) != below) below--;
-        int above = frames + 1;
-        while (videoVae.GetDecodedFrameCount(videoVae.GetLatentFrameCount(above)) != above) above++;
+        while (below > 0 && !RoundTrips(below)) below--;
+        // Valid lengths of a temporal VAE recur within a few multiples of its compression; a VAE that caps its decoded
+        // length may have none above the request, so the search upward is bounded.
+        int searchLimit = (int)Math.Min(int.MaxValue, (long)frames + 4L * videoVae.TemporalCompression);
+        long above = (long)frames + 1;
+        while (above <= searchLimit && !RoundTrips((int)above)) above++;
+        var valid = new List<string>(2);
+        if (below > 0) valid.Add(below.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if (above <= searchLimit) valid.Add(above.ToString(System.Globalization.CultureInfo.InvariantCulture));
         throw new ArgumentOutOfRangeException(nameof(frames), frames,
             $"This model's VAE compresses time {videoVae.TemporalCompression}x and cannot decode a clip of {frames} " +
-            $"frames; request {(below > 0 ? below + " or " : string.Empty)}{above}.");
+            (valid.Count > 0 ? $"frames; request {string.Join(" or ", valid)}." : "frames."));
     }
 
     /// <summary>

@@ -57,6 +57,32 @@ public class VideoGenerateFromImageFrameCountTests
         Assert.Equal(new[] { 1, frames, 3, ImageSize, ImageSize }, video.Shape.ToArray());
     }
 
+    /// <summary>
+    /// A model whose predictor denoises frames separately still conditions every frame on the image, not only the
+    /// first: with the seed fixed, a different image changes the last frame too.
+    /// </summary>
+    [Theory(Timeout = 600000)]
+    [InlineData("OpenSoraModel")]
+    [InlineData("WanVideoModel")]
+    public async System.Threading.Tasks.Task GenerateFromImage_PerFrameModel_ConditionsTheLastFrameOnTheImage(string modelName)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = Build(modelName, out int frames);
+        Assert.True(model.SupportsImageToVideo);
+
+        var first = model.GenerateFromImage(Image(), numFrames: frames, numInferenceSteps: 2, seed: 7);
+        var other = Image();
+        for (int i = 0; i < other.Length; i++) other[i] = -other[i];
+        var second = model.GenerateFromImage(other, numFrames: frames, numInferenceSteps: 2, seed: 7);
+
+        int frameSize = 3 * ImageSize * ImageSize;
+        double change = 0;
+        var a = first.ToArray();
+        var b = second.ToArray();
+        for (int i = (frames - 1) * frameSize; i < frames * frameSize; i++) change += Math.Abs(a[i] - b[i]);
+        Assert.True(change > 1e-3, $"The last frame did not depend on the image (total change {change}).");
+    }
+
     private static Tensor<float> Image()
     {
         var data = new float[3 * ImageSize * ImageSize];

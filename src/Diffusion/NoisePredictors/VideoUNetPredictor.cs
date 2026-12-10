@@ -1429,22 +1429,26 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     private Tensor<T> AddImageCondition(Tensor<T> videoFeatures, Tensor<T> imageCond, int numFrames)
     {
         var engine = AiDotNetEngine.Current;
+        // Features are channels-first [batch, channels, frames, height, width]: the image is broadcast over the frame
+        // axis as [batch, channels, 1, height, width], and the per-frame weight over the rest as [1, 1, frames, 1, 1],
+        // so each frame receives every channel's own image value.
         int batch = videoFeatures.Shape[0];
         int channels = videoFeatures.Shape[1];
-        int spatialSize = videoFeatures.Shape[3] * videoFeatures.Shape[4];
-        int frameSize = channels * spatialSize;
+        int height = videoFeatures.Shape[3];
+        int width = videoFeatures.Shape[4];
+        var videoShape = videoFeatures._shape;
 
         // Add the image condition to every frame: at full strength on the first frame, scaled by 0.1 on the others
-        var frameShape = new[] { batch, numFrames, frameSize };
         var image = engine.TensorBroadcastTo(
-            engine.Reshape(engine.TensorNarrow(engine.Reshape(imageCond, new[] { imageCond.Length }), 0, 0, batch * frameSize),
-                new[] { batch, 1, frameSize }), frameShape);
+            engine.Reshape(
+                engine.TensorNarrow(engine.Reshape(imageCond, new[] { imageCond.Length }), 0, 0, batch * channels * height * width),
+                new[] { batch, channels, 1, height, width }),
+            videoShape);
         var frameScale = Vector<T>.Concatenate(
             DiffusionVectorOps.Full(Math.Min(1, numFrames), NumOps.One),
             DiffusionVectorOps.Full(Math.Max(0, numFrames - 1), NumOps.FromDouble(0.1)));
-        var scale = engine.TensorBroadcastTo(engine.Reshape(frameScale.AsTensor(), new[] { 1, numFrames, 1 }), frameShape);
-        var video = engine.Reshape(videoFeatures, frameShape);
-        return engine.Reshape(engine.TensorAdd(video, engine.TensorMultiply(image, scale)), videoFeatures._shape);
+        var scale = engine.TensorBroadcastTo(engine.Reshape(frameScale.AsTensor(), new[] { 1, 1, numFrames, 1, 1 }), videoShape);
+        return engine.TensorAdd(videoFeatures, engine.TensorMultiply(image, scale));
     }
 
     /// <summary>

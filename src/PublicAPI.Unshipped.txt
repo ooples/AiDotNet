@@ -27606,7 +27606,7 @@ AiDotNet.Diffusion.Video.CogVideoModel<T>.CogVideoModel(AiDotNet.NeuralNetworks.
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.SwapFrameAndChannelAxes(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! video) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer
 AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.Model.get -> AiDotNet.Tokenization.Algorithms.SentencePieceModel!
-AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SentencePieceModelTokenizer(AiDotNet.Tokenization.Algorithms.SentencePieceModel! model, AiDotNet.Tokenization.Models.SpecialTokens! specialTokens, int extraIds = 0, bool prependBos = false, bool appendEos = false) -> void
+AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SentencePieceModelTokenizer(AiDotNet.Tokenization.Algorithms.SentencePieceModel! model, AiDotNet.Tokenization.Models.SpecialTokens! specialTokens, int extraIds = 0, bool prependBos = false, bool appendEos = false, System.Collections.Generic.IReadOnlyList<AiDotNet.Tokenization.Algorithms.SentencePieceAddedToken!>? addedTokens = null) -> void
 override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.AddSpecialTokensToSequence(System.Collections.Generic.List<string!>! tokens) -> System.Collections.Generic.List<string!>!
 override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.CleanupTokens(System.Collections.Generic.List<string!>! tokens) -> string!
 override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.Tokenize(string! text) -> System.Collections.Generic.List<string!>!
@@ -27690,3 +27690,13 @@ override AiDotNet.Diffusion.NoisePredictors.TemporalResnetBlock3DLayer<T>.ResetS
 override AiDotNet.Diffusion.NoisePredictors.TemporalResnetBlock3DLayer<T>.SetTrainingMode(bool isTraining) -> void
 override AiDotNet.Diffusion.NoisePredictors.TemporalResnetBlock3DLayer<T>.SupportsTraining.get -> bool
 override AiDotNet.Diffusion.NoisePredictors.TemporalResnetBlock3DLayer<T>.UpdateParameters(T learningRate) -> void
+AiDotNet.Tokenization.Algorithms.SentencePieceAddedToken
+AiDotNet.Tokenization.Algorithms.SentencePieceAddedToken.Content.get -> string!
+AiDotNet.Tokenization.Algorithms.SentencePieceAddedToken.Id.get -> int
+AiDotNet.Tokenization.Algorithms.SentencePieceAddedToken.SentencePieceAddedToken(string! content, int id, bool special) -> void
+AiDotNet.Tokenization.Algorithms.SentencePieceAddedToken.Special.get -> bool
+override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.EncodesEmptyText.get -> bool
+override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SpecialTokensAddedCount.get -> int
+virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
+virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
+AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

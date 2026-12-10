@@ -45,9 +45,9 @@ namespace AiDotNet.Tokenization.HuggingFace
                 return LoadFromTokenizerJson(tokenizerJsonPath);
             }
 
-            // A SentencePiece model with no tokenizer.json is a "slow" tokenizer (T5, T5 v1.1, ALBERT, ...): the .model
-            // file is the vocabulary and the segmentation, so it is read as such rather than looking for a vocab file
-            // these repositories do not have.
+            // A SentencePiece model with no tokenizer.json is a "slow" tokenizer (T5, T5 v1.1, mT5): the .model file is
+            // the vocabulary and the segmentation, so it is read as such rather than looking for a vocab file these
+            // repositories do not have. Families that format the sequence otherwise (ALBERT, XLNet) are rejected there.
             var sentencePiecePath = GetSafePath(modelPath, SentencePieceModelFile);
             if (File.Exists(sentencePiecePath))
             {
@@ -249,13 +249,22 @@ namespace AiDotNet.Tokenization.HuggingFace
             var model = new SentencePieceModel(File.ReadAllBytes(modelPath));
             var configJson = File.Exists(configPath) ? File.ReadAllText(configPath) : "{}";
             var root = JObject.Parse(configJson);
-            var config = ParseTokenizerConfig(configJson, out var addBosToken, out _);
+            var config = ParseTokenizerConfig(configJson, out var addBosToken, out var decoderAddedTokens);
 
             string? Piece(int id) => id >= 0 && id < model.Count ? model.IdToPiece(id) : null;
             int extraIds = root["extra_ids"] is JValue { Type: JTokenType.Integer } extra ? extra.Value<int>() : 0;
             string tokenizerClass = config.TokenizerClass?.ToLowerInvariant() ?? string.Empty;
             // T5's tokenizer is recognised by its class or by its sentinels (the t5-v1_1 configs name no class).
             bool isT5 = tokenizerClass.Contains("t5") || extraIds > 0;
+            // Other SentencePiece families need their own formatting this tokenizer does not apply: ALBERT and XLNet
+            // wrap the text in [CLS]/[SEP] and lowercase it, Pegasus offsets every piece id. Their ids would be wrong,
+            // so they are rejected rather than encoded as plain pieces.
+            if (!isT5 && (tokenizerClass.Length > 0 || config.ClsToken is not null || config.SepToken is not null))
+            {
+                throw new NotSupportedException(
+                    $"The SentencePiece tokenizer class '{config.TokenizerClass ?? "(none)"}' is not supported without a "
+                    + "tokenizer.json; only the T5 family (T5, T5 v1.1, mT5) is. Load a repository that ships tokenizer.json.");
+            }
 
             var specialTokens = new SpecialTokens
             {
@@ -270,8 +279,11 @@ namespace AiDotNet.Tokenization.HuggingFace
             };
 
             bool addEos = root["add_eos_token"] is JValue { Type: JTokenType.Boolean } eos ? eos.Value<bool>() : isT5;
+            var addedTokens = decoderAddedTokens
+                .Select(t => new SentencePieceAddedToken(t.Content, t.Id, t.Special))
+                .ToList();
             return new SentencePieceModelTokenizer(
-                model, specialTokens, extraIds, prependBos: addBosToken ?? false, appendEos: addEos);
+                model, specialTokens, extraIds, prependBos: addBosToken ?? false, appendEos: addEos, addedTokens: addedTokens);
         }
 
         /// <summary>
