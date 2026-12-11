@@ -1,8 +1,8 @@
 name: Ensure CI tools
 description: >-
-  Puts gh (and optionally jq) on PATH for the CI control jobs. Hosted runners already have both; the self-hosted
-  aidotnet-control runners may not. Each tool is installed only when missing, from a pinned release checked against
-  its sha256. The one place these versions and checksums live.
+  Puts gh (and optionally jq, yq and bc) on PATH for CI jobs. Hosted runners already have all of them; the
+  self-hosted aidotnet-control and aidotnet-cpu runners may not. Each tool is installed only when missing, from a pinned release checked against
+  its sha256 (bc comes from the runner's apt sources). The one place these versions and checksums live.
 
 inputs:
   gh:
@@ -10,6 +10,12 @@ inputs:
     default: 'true'
   jq:
     description: Install jq when it is missing.
+    default: 'false'
+  yq:
+    description: Install yq (mikefarah/yq v4) when it is missing.
+    default: 'false'
+  bc:
+    description: Install bc when it is missing (apt, needs passwordless sudo).
     default: 'false'
 
 runs:
@@ -20,6 +26,8 @@ runs:
       env:
         WANT_GH: ${{ inputs.gh }}
         WANT_JQ: ${{ inputs.jq }}
+        WANT_YQ: ${{ inputs.yq }}
+        WANT_BC: ${{ inputs.bc }}
       run: |
         set -euo pipefail
         # Pinned releases. gh matches the version sonarcloud.yml and copilot-review-gate.yml install.
@@ -27,10 +35,14 @@ runs:
         gh_sha256=98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e
         jq_version=1.7.1
         jq_sha256=5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
+        yq_version=4.44.6
+        yq_sha256=0c2b24e645b57d8e7c0566d18643a6d4f5580feeea3878127354a46f2a1e4598
 
         needs_install=false
         if [ "$WANT_GH" = "true" ] && ! command -v gh >/dev/null; then needs_install=true; fi
         if [ "$WANT_JQ" = "true" ] && ! command -v jq >/dev/null; then needs_install=true; fi
+        if [ "$WANT_YQ" = "true" ] && ! command -v yq >/dev/null; then needs_install=true; fi
+        if [ "$WANT_BC" = "true" ] && ! command -v bc >/dev/null; then needs_install=true; fi
         [ "$needs_install" = true ] || exit 0
 
         # The checksums are for linux/amd64 builds, the only platform the control runners use; any other platform
@@ -55,4 +67,18 @@ runs:
           echo "${jq_sha256}  $dir/jq" | sha256sum -c -
           chmod +x "$dir/jq"
           echo "$dir" >> "$GITHUB_PATH"
+        fi
+
+        if [ "$WANT_YQ" = "true" ] && ! command -v yq >/dev/null; then
+          dir="$RUNNER_TEMP/yq-bin"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "https://github.com/mikefarah/yq/releases/download/v${yq_version}/yq_linux_amd64" -o "$dir/yq"
+          echo "${yq_sha256}  $dir/yq" | sha256sum -c -
+          chmod +x "$dir/yq"
+          echo "$dir" >> "$GITHUB_PATH"
+        fi
+
+        if [ "$WANT_BC" = "true" ] && ! command -v bc >/dev/null; then
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 bc
         fi
