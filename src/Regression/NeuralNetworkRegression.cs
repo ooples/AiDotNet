@@ -308,6 +308,13 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
                 // initialization through every one of the configured epochs, and nothing else in
                 // the class invoked a tape. The four pieces needed were already present and simply
                 // never called, so this wires them together.
+                if (CanBatchGradients())
+                {
+                    var (batchWeightGradients, batchBiasGradients) = ComputeGradientsBatched(batchX, batchY);
+                    UpdateParameters(batchWeightGradients, batchBiasGradients, batchX.Rows);
+                    continue;
+                }
+
                 var weightGradients = new List<Matrix<T>>();
                 var biasGradients = new List<Vector<T>>();
                 var sampleLosses = new List<T>(batchX.Rows);
@@ -510,6 +517,97 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         }
 
         return deltas;
+    }
+
+    /// <summary>
+    /// Whether a minibatch's gradients can be computed with matrix operations over the whole batch and come out as the
+    /// per-sample loop's: every activation acts element by element and the loss is a mean of per-element terms.
+    /// </summary>
+    private bool CanBatchGradients()
+    {
+        static bool Elementwise(IVectorActivationFunction<T>? activation)
+            => activation is null || (activation is AiDotNet.ActivationFunctions.ActivationFunctionBase<T> { IsBatchElementwise: true });
+
+        return _options.LossFunction.IsElementwiseMean()
+            && Elementwise(_options.HiddenVectorActivation) && Elementwise(_options.OutputVectorActivation);
+    }
+
+    /// <summary>
+    /// The summed weight and bias gradients of a minibatch, computed for the whole batch at once: one matrix product per
+    /// layer forward, the output errors from one loss-gradient tape, and per layer one product for the weight gradients,
+    /// a column sum for the bias gradients and one product to carry the deltas back. Sample by sample this is the
+    /// per-sample loop's arithmetic (<see cref="ForwardPass"/>, <see cref="BackwardPass"/>,
+    /// <see cref="AccumulateGradients"/>); only the order in which the products and sums add their terms differs.
+    /// </summary>
+    private (List<Matrix<T>> WeightGradients, List<Vector<T>> BiasGradients) ComputeGradientsBatched(Matrix<T> x, Vector<T> y)
+    {
+        int layers = _weights.Count;
+        int batchSize = x.Rows;
+        int outputs = _weights[layers - 1].Rows;
+
+        var activations = new List<Matrix<T>>(layers + 1) { x };
+        for (int i = 0; i < layers; i++)
+        {
+            var z = RegressionEngineOps2.DenseForward(activations[i], _weights[i], _biases[i]);
+            activations.Add(RegressionEngineOps2.FromRowMajor(
+                ApplyActivation(RegressionEngineOps.FlattenRowMajor(z), i == layers - 1), z.Rows, z.Columns));
+        }
+
+        // d loss / d output for every sample: each sample's loss is over its own outputs against its one target, so
+        // each element's l'(p, t) comes from one tape and the per-sample mean over the outputs scales it by 1 / outputs.
+        var output = activations[layers];
+        var targets = y.GetSubVector(0, batchSize);
+        Vector<T> flatErrors;
+        if (outputs == 1)
+        {
+            flatErrors = _options.LossFunction.ComputePerSampleGradients(output.GetColumn(0), targets);
+        }
+        else
+        {
+            var broadcastTargets = Engine.TensorBroadcastTo(
+                new Tensor<T>(new[] { batchSize, 1 }, targets), new[] { batchSize, outputs }).ToMatrix();
+            flatErrors = Engine.Multiply(
+                _options.LossFunction.ComputePerSampleGradients(
+                    RegressionEngineOps.FlattenRowMajor(output), RegressionEngineOps.FlattenRowMajor(broadcastTargets)),
+                NumOps.FromDouble(1.0 / outputs));
+        }
+
+        var weightGradients = new List<Matrix<T>>(new Matrix<T>[layers]);
+        var biasGradients = new List<Vector<T>>(new Vector<T>[layers]);
+        var delta = RegressionEngineOps2.FromRowMajor(
+            Engine.Multiply(flatErrors, ActivationDerivativeBatch(activations[layers], true)), batchSize, outputs);
+        for (int i = layers - 1; i >= 0; i--)
+        {
+            weightGradients[i] = RegressionEngineOps2.BatchOuterProductSum(delta, activations[i]);
+            biasGradients[i] = RegressionEngineOps2.ColumnSums(delta);
+            if (i > 0)
+            {
+                var carried = RegressionEngineOps2.BackpropagateThroughDense(delta, _weights[i]);
+                delta = RegressionEngineOps2.FromRowMajor(
+                    Engine.Multiply(RegressionEngineOps.FlattenRowMajor(carried), ActivationDerivativeBatch(activations[i], false)),
+                    carried.Rows, carried.Columns);
+            }
+        }
+
+        return (weightGradients, biasGradients);
+    }
+
+    /// <summary>
+    /// <see cref="ApplyActivationDerivative"/> for every row of a batch at once, as one flat vector. For an element-wise
+    /// vector activation the per-sample path took the diagonal of its Jacobian, which for these activations is the
+    /// element-wise derivative; taking that directly avoids building a (batch x width)-square Jacobian.
+    /// </summary>
+    private Vector<T> ActivationDerivativeBatch(Matrix<T> activated, bool isOutputLayer)
+    {
+        var flat = RegressionEngineOps.FlattenRowMajor(activated);
+        var scalarActivation = isOutputLayer ? _options.OutputActivationFunction : _options.HiddenActivationFunction;
+        var vectorActivation = isOutputLayer ? _options.OutputVectorActivation : _options.HiddenVectorActivation;
+        if (scalarActivation is null && vectorActivation is IActivationFunction<T> elementwise)
+        {
+            return flat.Transform(v => elementwise.Derivative(v));
+        }
+
+        return ApplyActivationDerivative(flat, isOutputLayer);
     }
 
     /// <summary>

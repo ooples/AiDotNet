@@ -475,6 +475,11 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     /// </remarks>
     private (T loss, List<Matrix<T>> weightGradients, List<Vector<T>> biasGradients) ComputeGradients(Matrix<T> X, Vector<T> y)
     {
+        if (CanBatchGradients())
+        {
+            return ComputeGradientsBatched(X, y);
+        }
+
         int numLayers = _weights.Count;
         int batchSize = X.Rows;
 
@@ -545,6 +550,107 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
         T avgLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(batchSize));
 
         return (avgLoss, totalWeightGradients, totalBiasGradients);
+    }
+
+    /// <summary>
+    /// Whether a minibatch's gradients can be computed with matrix operations over the whole batch and come out as the
+    /// per-sample loop's: every activation acts element by element (so a batch activates and differentiates as one flat
+    /// vector), and the loss is a mean of per-element terms (or absent: predictions - targets, single output).
+    /// </summary>
+    private bool CanBatchGradients()
+    {
+        static bool Elementwise(IVectorActivationFunction<T>? activation)
+            => activation is null || (activation is AiDotNet.ActivationFunctions.ActivationFunctionBase<T> { IsBatchElementwise: true });
+
+        bool lossSeparable = _options.LossFunction is null
+            ? _weights[_weights.Count - 1].Rows == 1
+            : _options.LossFunction.IsElementwiseMean();
+        return lossSeparable && Elementwise(_options.HiddenVectorActivation) && Elementwise(_options.OutputVectorActivation);
+    }
+
+    /// <summary>
+    /// <see cref="ComputeGradients"/> for a whole minibatch at once: one matrix product per layer forward, the output
+    /// errors from one loss-gradient tape, and per layer one product for the weight gradients (deltas' activations), a
+    /// column sum for the bias gradients and one product to carry the deltas back.
+    /// </summary>
+    /// <remarks>
+    /// Sample by sample this is the same arithmetic as the per-sample loop; only the order in which the matrix products
+    /// and the batch sums add their terms differs, so results agree to rounding (see the repeated-fit tests).
+    /// </remarks>
+    private (T loss, List<Matrix<T>> weightGradients, List<Vector<T>> biasGradients) ComputeGradientsBatched(Matrix<T> X, Vector<T> y)
+    {
+        int numLayers = _weights.Count;
+        int batchSize = X.Rows;
+        int outputs = _weights[numLayers - 1].Rows;
+
+        var activations = new List<Matrix<T>>(numLayers + 1) { X };
+        var zs = new List<Matrix<T>>(numLayers);
+        for (int i = 0; i < numLayers; i++)
+        {
+            var z = RegressionEngineOps2.DenseForward(activations[i], _weights[i], _biases[i]);
+            zs.Add(z);
+            activations.Add(ActivateBatch(z, i == numLayers - 1));
+        }
+
+        // Loss as the per-sample loop reports it: the squared error of the first output, summed over the batch.
+        var output = activations[numLayers];
+        var firstOutput = output.GetColumn(0);
+        var targets = y.GetSubVector(0, batchSize);
+        var firstError = Engine.Subtract(firstOutput, targets);
+        T totalLoss = batchSize == 0 ? NumOps.Zero : Engine.Sum(Engine.Multiply(firstError, firstError));
+        T avgLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(batchSize));
+
+        // d loss / d output for every sample: each sample's loss is over its own outputs against its one target.
+        Matrix<T> errors;
+        if (_options.LossFunction is null)
+        {
+            errors = RegressionEngineOps2.FromRowMajor(firstError, batchSize, 1);
+        }
+        else if (outputs == 1)
+        {
+            errors = RegressionEngineOps2.FromRowMajor(
+                _options.LossFunction.ComputePerSampleGradients(firstOutput, targets), batchSize, 1);
+        }
+        else
+        {
+            // Each element's l'(p, t) from one tape, then the per-sample mean over the sample's own outputs (1 / outputs).
+            var broadcastTargets = Engine.TensorBroadcastTo(
+                new Tensor<T>(new[] { batchSize, 1 }, targets), new[] { batchSize, outputs }).ToMatrix();
+            var elementGradients = _options.LossFunction.ComputePerSampleGradients(
+                RegressionEngineOps.FlattenRowMajor(output), RegressionEngineOps.FlattenRowMajor(broadcastTargets));
+            errors = RegressionEngineOps2.FromRowMajor(
+                Engine.Multiply(elementGradients, NumOps.FromDouble(1.0 / outputs)), batchSize, outputs);
+        }
+
+        var weightGradients = new List<Matrix<T>>(new Matrix<T>[numLayers]);
+        var biasGradients = new List<Vector<T>>(new Vector<T>[numLayers]);
+        var delta = BackpropagateBatch(errors, zs[numLayers - 1], true);
+        for (int i = numLayers - 1; i >= 0; i--)
+        {
+            weightGradients[i] = RegressionEngineOps2.BatchOuterProductSum(delta, activations[i]);
+            biasGradients[i] = RegressionEngineOps2.ColumnSums(delta);
+            if (i > 0)
+            {
+                delta = BackpropagateBatch(RegressionEngineOps2.BackpropagateThroughDense(delta, _weights[i]), zs[i - 1], false);
+            }
+        }
+
+        return (avgLoss, weightGradients, biasGradients);
+    }
+
+    /// <summary><see cref="ApplyActivation"/> for every row of a batch at once (element-wise activations only).</summary>
+    private Matrix<T> ActivateBatch(Matrix<T> z, bool isOutputLayer)
+    {
+        var flat = RegressionEngineOps.FlattenRowMajor(z);
+        return RegressionEngineOps2.FromRowMajor(ApplyActivation(flat, isOutputLayer), z.Rows, z.Columns);
+    }
+
+    /// <summary><see cref="BackpropagateThroughActivation"/> for every row of a batch at once (element-wise activations only).</summary>
+    private Matrix<T> BackpropagateBatch(Matrix<T> upstream, Matrix<T> z, bool isOutputLayer)
+    {
+        var flat = BackpropagateThroughActivation(
+            RegressionEngineOps.FlattenRowMajor(upstream), RegressionEngineOps.FlattenRowMajor(z), isOutputLayer);
+        return RegressionEngineOps2.FromRowMajor(flat, z.Rows, z.Columns);
     }
 
     /// <summary>

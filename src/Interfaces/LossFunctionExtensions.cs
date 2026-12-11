@@ -150,7 +150,7 @@ public static class LossFunctionExtensions
         }
 
         int n = predicted.Length;
-        if (n > 1 && lossFunction.GetType().IsDefined(typeof(AiDotNet.LossFunctions.ElementwiseMeanLossAttribute), inherit: false))
+        if (n > 1 && lossFunction.IsElementwiseMean())
         {
             var meanGradient = ComputeGradient(lossFunction, predicted, actual);
             var numOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
@@ -159,6 +159,13 @@ public static class LossFunctionExtensions
 
         return PerSampleGradients(lossFunction, predicted, actual);
     }
+
+    /// <summary>
+    /// Whether <paramref name="lossFunction"/> (exactly its type, not a subclass) is a mean of per-element terms.
+    /// </summary>
+    internal static bool IsElementwiseMean<T>(this ILossFunction<T> lossFunction)
+        => lossFunction != null
+            && lossFunction.GetType().IsDefined(typeof(AiDotNet.LossFunctions.ElementwiseMeanLossAttribute), inherit: false);
 
     [AiDotNet.Attributes.ScalarKernel("A loss with no per-element decomposition is differentiated one sample at a time; each iteration is a whole tape pass.")]
     private static Vector<T> PerSampleGradients<T>(ILossFunction<T> lossFunction, Vector<T> predicted, Vector<T> actual)
