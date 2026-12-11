@@ -56,11 +56,11 @@ internal sealed class ServingOptionsValidator : IValidateOptions<ServingOptions>
                 else if (o.MaxBatchSize < o.MinBatchSize)
                     failures.Add($"ServingOptions.MaxBatchSize must be at least MinBatchSize ({o.MinBatchSize}) " +
                         $"(was {o.MaxBatchSize}).");
-                if (!(o.TargetLatencyMs > 0) || double.IsInfinity(o.TargetLatencyMs))
-                    failures.Add($"ServingOptions.TargetLatencyMs must be a positive finite number (was {o.TargetLatencyMs}).");
-                if (!(o.LatencyToleranceFactor > 0) || double.IsInfinity(o.LatencyToleranceFactor))
-                    failures.Add($"ServingOptions.LatencyToleranceFactor must be a positive finite number " +
-                        $"(was {o.LatencyToleranceFactor}).");
+                // Same predicates as the AdaptiveBatchingStrategy constructor, so every value it accepts still starts.
+                if (o.TargetLatencyMs <= 0)
+                    failures.Add($"ServingOptions.TargetLatencyMs must be positive (was {o.TargetLatencyMs}).");
+                if (o.LatencyToleranceFactor <= 0)
+                    failures.Add($"ServingOptions.LatencyToleranceFactor must be positive (was {o.LatencyToleranceFactor}).");
                 break;
         }
     }

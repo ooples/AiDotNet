@@ -68,6 +68,29 @@ public class ServingOptionsStartupTests
     }
 
     [Fact]
+    public void Infinite_adaptive_latency_settings_the_strategy_accepts_still_start()
+    {
+        // The adaptive strategy only rejects non-positive values, so infinity served before and must keep starting.
+        using var factory = CreateFactory(new Dictionary<string, string?>
+        {
+            ["ServingOptions:TargetLatencyMs"] = "Infinity",
+            ["ServingOptions:LatencyToleranceFactor"] = "Infinity",
+        });
+        using var client = factory.CreateClient();
+
+        Assert.NotNull(factory.Services.GetRequiredService<IRequestBatcher>());
+    }
+
+    [Fact]
+    public void A_non_positive_adaptive_target_latency_stops_the_host()
+    {
+        using var factory = CreateFactory(new Dictionary<string, string?> { ["ServingOptions:TargetLatencyMs"] = "0" });
+
+        var error = Assert.Throws<OptionsValidationException>(() => factory.CreateClient());
+        Assert.Contains("ServingOptions.TargetLatencyMs", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Values_the_continuous_batcher_replaces_with_defaults_still_start()
     {
         // The continuous batcher substitutes defaults for non-positive sizes and windows, so these served before and
