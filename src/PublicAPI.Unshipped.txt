@@ -27826,3 +27826,4 @@ AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.Privile
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedTeacher.set -> void
 AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.get -> int?
 AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.set -> void
+override AiDotNet.Optimizers.GeneticAlgorithmOptimizer<T, TInput, TOutput>.SkipTrainingInEvaluation.get -> bool

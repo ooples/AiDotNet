@@ -161,6 +161,11 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
         _geneticAlgorithm.ConfigureGeneticParameters(geneticParams);
 
+        if (Options.Seed.HasValue)
+        {
+            _geneticAlgorithm.UseSeed(Options.Seed.Value);
+        }
+
         // Let the genetic algorithm handle the evolutionary process
         var evolutionStats = _geneticAlgorithm.Evolve(
             Options.MaxIterations,
@@ -199,6 +204,13 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
     /// </para>
     /// </remarks>
     /// <returns>The current genetic algorithm optimizer options.</returns>
+    /// <summary>
+    /// The evolved model's parameters ARE its genes, so evaluating it must not retrain it: Train on the linear
+    /// template is ordinary least squares, which replaced the evolved solution with the closed-form one and made the
+    /// whole evolution irrelevant to the result.
+    /// </summary>
+    protected override bool SkipTrainingInEvaluation => true;
+
     public override OptimizationAlgorithmOptions<T, TInput, TOutput> GetOptions()
     {
         return _geneticOptions;
