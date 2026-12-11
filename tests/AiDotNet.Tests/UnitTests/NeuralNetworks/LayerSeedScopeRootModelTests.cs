@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Reflection.Emit;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -24,9 +23,13 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// </remarks>
 public class LayerSeedScopeRootModelTests
 {
-    // Public components that build layers but are only ever constructed inside a model whose constructor has already
-    // armed the scope from that model's seed. Each entry names the owners; a component that gains a standalone use
-    // must arm the scope itself instead of staying here.
+    private static readonly Lazy<SeedScopeAnalysis> Library =
+        new(() => new SeedScopeAnalysis(typeof(NeuralNetworkBase<>).Assembly));
+
+    // Public components that build layers but do not arm the scope, because they are built inside a model whose own
+    // sequence is armed (arming would restart that model's sequence mid-construction). Each entry names the owners;
+    // EveryLayerBuildingComponent_IsBuiltOnlyWhileAModelsSequenceIsArmed checks that every place the library builds
+    // them is armed, and the stale check below removes an entry that no longer applies.
     private static readonly Dictionary<string, string> ComponentsBuiltInsideArmedModels = new()
     {
         ["AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv8Neck`1"] = "YOLOv8, YOLOv10 (ObjectDetectorBase)",
@@ -47,23 +50,14 @@ public class LayerSeedScopeRootModelTests
     [Fact]
     public void EveryPublicNonNetworkModelThatBuildsLayers_ArmsTheSeedScopeBeforeItsFirstLayer()
     {
-        var analysis = new ConstructorAnalysis(typeof(NeuralNetworkBase<>).Assembly);
-        var offenders = new List<string>();
-        foreach (var type in analysis.Types.Where(analysis.IsRootCandidate).OrderBy(t => t.FullName))
-        {
-            if (ComponentsBuiltInsideArmedModels.ContainsKey(type.FullName!)) continue;
-            foreach (var constructor in type.GetConstructors(
-                         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-            {
-                string? firstLayer = analysis.FirstLayerBeforeScopeReset(constructor);
-                if (firstLayer is not null)
-                {
-                    offenders.Add($"{type.FullName}: builds {firstLayer} before LayerInitializationSeedScope." +
-                                  "ResetForModelConstruction");
-                    break;
-                }
-            }
-        }
+        var offenders = Library.Value.Builders
+            .Where(t => t.IsVisible && !ComponentsBuiltInsideArmedModels.ContainsKey(t.FullName!))
+            .Select(t => t.FullName + ": builds " + t.GetConstructors(BindingFlags.Instance | BindingFlags.Public |
+                    BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                .Select(c => Library.Value.FirstLayerBeforeScopeReset(c)).First(l => l is not null)
+                + " before LayerInitializationSeedScope.ResetForModelConstruction")
+            .OrderBy(s => s, StringComparer.Ordinal)
+            .ToList();
 
         Assert.True(offenders.Count == 0,
             "Models outside NeuralNetworkBase must call LayerInitializationSeedScope.ResetForModelConstruction(seed) " +
@@ -71,26 +65,97 @@ public class LayerSeedScopeRootModelTests
     }
 
     [Fact]
+    public void EveryLayerBuildingComponent_IsBuiltOnlyWhileAModelsSequenceIsArmed()
+    {
+        // Internal components (and the allowed public ones) take their layer seeds from whatever sequence is armed when
+        // they are built: inside a model's construction, or inside BuildFromConstructionSequence for one built later.
+        // Built anywhere else they draw from the model constructed last on the thread.
+        var offenders = Library.Value.Builders
+            .Where(t => !t.IsVisible || ComponentsBuiltInsideArmedModels.ContainsKey(t.FullName!))
+            .SelectMany(t => Library.Value.UnarmedConstructionSites(t).Select(p => $"{t.FullName}: {p}"))
+            .OrderBy(s => s, StringComparer.Ordinal)
+            .ToList();
+
+        Assert.True(offenders.Count == 0,
+            "Components that build layers must be constructed while a model's seed sequence is armed (wrap a build " +
+            "after construction in BuildFromConstructionSequence):\n" + string.Join("\n", offenders));
+    }
+
+    [Fact]
     public void TheAllowedComponentsStillExistAndStillBuildLayers()
     {
         // Keeps the allow-list exact: a renamed or reworked component must leave it rather than hide a new type.
-        var analysis = new ConstructorAnalysis(typeof(NeuralNetworkBase<>).Assembly);
         foreach (var name in ComponentsBuiltInsideArmedModels.Keys)
         {
-            var type = analysis.Types.SingleOrDefault(t => t.FullName == name);
+            var type = Library.Value.Types.SingleOrDefault(t => t.FullName == name);
             Assert.True(type is not null, $"{name} no longer exists; remove it from the allow-list.");
-            Assert.True(analysis.IsRootCandidate(type!), $"{name} no longer builds layers unarmed; remove it from the allow-list.");
+            Assert.True(Library.Value.Builders.Contains(type!), $"{name} no longer builds layers unarmed; remove it from the allow-list.");
+            Assert.True(type!.IsVisible, $"{name} is no longer public; the internal-component check covers it, remove it.");
         }
     }
 
     [Fact]
-    public void TheCheckSeesALayerBuiltBeforeTheReset()
+    public void TheAnalysisSeesWhereLayersAreBuilt()
     {
-        // The analysis itself: a model that resets first passes, one that builds first is caught.
-        var analysis = new ConstructorAnalysis(typeof(NeuralNetworkBase<>).Assembly, typeof(LayerSeedScopeRootModelTests).Assembly);
+        var analysis = new SeedScopeAnalysis(typeof(LayerSeedScopeRootModelTests).Assembly,
+            t => t.DeclaringType == typeof(LayerSeedScopeRootModelTests) || t.DeclaringType?.DeclaringType == typeof(LayerSeedScopeRootModelTests));
+
+        // Constructor order: a model that resets first passes, one that builds first is caught, also through a helper
         Assert.Null(analysis.FirstLayerBeforeScopeReset(typeof(ResetsFirst).GetConstructors().Single()));
         Assert.Equal("DenseLayer`1", analysis.FirstLayerBeforeScopeReset(typeof(BuildsFirst).GetConstructors().Single()));
         Assert.Equal("DenseLayer`1", analysis.FirstLayerBeforeScopeReset(typeof(BuildsThroughHelper).GetConstructors().Single()));
+
+        // Construction sites: a component built in an armed constructor or in a resumed sequence is fine; one built
+        // lazily outside both is reported
+        Assert.Contains(typeof(Component), analysis.Builders);
+        var problems = analysis.UnarmedConstructionSites(typeof(Component));
+        Assert.Single(problems);
+        Assert.Contains("LazyModel.BuildLater", problems[0]);
+    }
+
+    [Fact]
+    public void ContrastivePretraining_SameSeed_ReproducesItsTrajectory_AndAnotherSeedChangesIt()
+    {
+        static double[] Trajectory(int seed)
+        {
+            var module = new ContrastivePretraining<double>(4, 3, projectionDim: 2, corruptionRate: 0.5, temperature: 0.1, seed: seed);
+            var input = new Tensor<double>(Enumerable.Range(0, 24).Select(i => 0.1 * i).ToArray(), new[] { 8, 3 });
+            var embeddings = new Tensor<double>(Enumerable.Range(0, 32).Select(i => Math.Sin(i)).ToArray(), new[] { 8, 4 });
+            var trajectory = new List<double>();
+            for (int step = 0; step < 3; step++)
+            {
+                trajectory.AddRange(module.CorruptSamples(input).ToArray());
+                trajectory.AddRange(module.GetCorruptionMask(8).ToArray());
+            }
+
+            trajectory.Add(module.ComputeContrastiveLoss(embeddings, embeddings));
+            return trajectory.ToArray();
+        }
+
+        Assert.Equal(Trajectory(5), Trajectory(5));
+        Assert.NotEqual(Trajectory(5), Trajectory(6));
+    }
+
+    [Fact]
+    public void InContextLearning_SameSeed_DrawsTheSameContextSubsamples_AndAnotherSeedChangesThem()
+    {
+        static double[] Subsamples(int seed)
+        {
+            var learner = new InContextLearning<double>(seed);
+            var features = new Tensor<double>(Enumerable.Range(0, 120).Select(i => (double)i).ToArray(), new[] { 40, 3 });
+            var labels = new Tensor<double>(Enumerable.Range(0, 40).Select(i => (double)i).ToArray(), new[] { 40, 1 });
+            var drawn = new List<double>();
+            for (int draw = 0; draw < 3; draw++)
+            {
+                learner.SetContext(features, labels, maxContextSamples: 6);
+                drawn.AddRange(learner.GetContextLabels()!.ToArray());
+            }
+
+            return drawn.ToArray();
+        }
+
+        Assert.Equal(Subsamples(5), Subsamples(5));
+        Assert.NotEqual(Subsamples(5), Subsamples(6));
     }
 
     public static IEnumerable<object[]> TabularFamilies()
@@ -169,147 +234,46 @@ public class LayerSeedScopeRootModelTests
         private static void Build() => _ = new DenseLayer<double>(2);
     }
 
-    /// <summary>
-    /// Walks constructor IL in order, following calls into the type's own chain, static helpers and constructors of the
-    /// analysed assemblies, and reports the first layer constructed before a scope reset.
-    /// </summary>
-    private sealed class ConstructorAnalysis
+    // A component: builds a layer and leaves the scope alone
+    private sealed class Component
     {
-        private const int MaxDepth = 8;
-        private static readonly Dictionary<short, OpCode> OpCodesByValue = typeof(OpCodes)
-            .GetFields(BindingFlags.Public | BindingFlags.Static)
-            .Select(f => (OpCode)f.GetValue(null)!)
-            .ToDictionary(o => o.Value);
+        public Component() => _ = new DenseLayer<double>(2);
+    }
 
-        private readonly HashSet<Module> _modules;
-        private readonly Type _layerInterface = typeof(ILayer<>);
-        private readonly Type _networkBase = typeof(NeuralNetworkBase<>);
-        private readonly MethodInfo _reset = typeof(LayerInitializationSeedScope).GetMethod(
-            nameof(LayerInitializationSeedScope.ResetForModelConstruction),
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
-
-        public ConstructorAnalysis(params Assembly[] assemblies)
+    private sealed class ArmedModel
+    {
+        public ArmedModel()
         {
-            _modules = new HashSet<Module>(assemblies.Select(a => a.ManifestModule));
-            Types = LoadableTypes(assemblies[0]);
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+            _ = new Component();
+        }
+    }
+
+    private sealed class LazyModel
+    {
+        public LazyModel() => LayerInitializationSeedScope.ResetForModelConstruction(1);
+
+        public void BuildLater() => _ = new Component();
+    }
+
+    private sealed class ResumingModel
+    {
+        private readonly Random? _sequence;
+
+        public ResumingModel()
+        {
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+            _sequence = LayerInitializationSeedScope.CurrentSequence;
         }
 
-        public Type[] Types { get; }
+        public void BuildLater() => Resume(() => _ = new Component());
 
-        // A public, concrete, non-layer, non-network class some constructor of which reaches a layer before a reset
-        public bool IsRootCandidate(Type type) =>
-            type.IsClass && !type.IsAbstract && (type.IsPublic || type.IsNestedPublic)
-            && !IsLayer(type) && !Derives(type, _networkBase) && !type.Name.Contains("<")
-            && type.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
-                .Any(c => FirstLayerBeforeScopeReset(c) is not null);
-
-        public string? FirstLayerBeforeScopeReset(ConstructorInfo constructor)
+        private void Resume(Action build)
         {
-            var result = FirstEvent(constructor, constructor.DeclaringType!, 0, new HashSet<MethodBase>());
-            return result == ResetMarker ? null : result;
-        }
-
-        private const string ResetMarker = "\0reset";
-
-        // ResetMarker when a reset comes first, a layer type name when a layer does, null when neither is reached
-        private string? FirstEvent(MethodBase method, Type root, int depth, HashSet<MethodBase> onPath)
-        {
-            if (depth > MaxDepth || !onPath.Add(method)) return null;
-            try
-            {
-                foreach (var (opCode, token) in Instructions(method))
-                {
-                    if (opCode != OpCodes.Call && opCode != OpCodes.Callvirt && opCode != OpCodes.Newobj) continue;
-                    MethodBase? callee;
-                    try
-                    {
-                        var declaring = method.DeclaringType;
-                        callee = method.Module.ResolveMethod(token,
-                            declaring is { IsGenericType: true } ? declaring.GetGenericArguments() : null,
-                            method.IsGenericMethod ? method.GetGenericArguments() : null);
-                    }
-                    catch (Exception e) when (e is ArgumentException or BadImageFormatException or TypeLoadException
-                                                  or System.IO.FileNotFoundException) { continue; }
-
-                    if (callee is null) continue;
-                    if (callee.Name == _reset.Name && callee.DeclaringType == _reset.DeclaringType) return ResetMarker;
-                    var calleeType = callee.DeclaringType;
-                    if (calleeType is null) continue;
-                    if (opCode == OpCodes.Newobj && IsLayer(calleeType)) return Definition(calleeType).Name;
-                    if (!_modules.Contains(calleeType.Module) || !Follows(callee, opCode, root)) continue;
-                    var nested = FirstEvent(callee, root, depth + 1, onPath);
-                    if (nested is not null) return nested;
-                }
-
-                return null;
-            }
-            finally
-            {
-                onPath.Remove(method);
-            }
-        }
-
-        // Constructors (own chain, or a component being built), statics and the root's own instance methods run
-        // during construction exactly as written; another type's virtual call could dispatch anywhere, so it is not
-        // followed.
-        private bool Follows(MethodBase callee, OpCode opCode, Type root)
-        {
-            if (callee.IsConstructor || callee.IsStatic) return !IsLayer(callee.DeclaringType!);
-            var declaring = Definition(callee.DeclaringType!);
-            for (var t = root; t is not null; t = t.BaseType)
-            {
-                var d = Definition(t);
-                if (d == declaring || declaring.DeclaringType is { } outer && Definition(outer) == d) return true;
-            }
-
-            return false;
-        }
-
-        private bool IsLayer(Type type) =>
-            Definition(type).GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == _layerInterface);
-
-        private static bool Derives(Type type, Type genericBase)
-        {
-            for (var t = type; t is not null; t = t.BaseType)
-                if (Definition(t) == genericBase) return true;
-            return false;
-        }
-
-        private static Type Definition(Type type) => type.IsGenericType ? type.GetGenericTypeDefinition() : type;
-
-        private static Type[] LoadableTypes(Assembly assembly)
-        {
-            try { return assembly.GetTypes(); }
-            catch (ReflectionTypeLoadException e) { return e.Types.Where(t => t is not null).ToArray()!; }
-        }
-
-        private static IEnumerable<(OpCode OpCode, int Token)> Instructions(MethodBase method)
-        {
-            byte[]? il;
-            try { il = method.GetMethodBody()?.GetILAsByteArray(); }
-            catch (InvalidOperationException) { yield break; }
-            catch (BadImageFormatException) { yield break; }
-            if (il is null) yield break;
-
-            int i = 0;
-            while (i < il.Length)
-            {
-                short value = il[i++];
-                if (value == 0xFE) value = (short)(0xFE00 | il[i++]);
-                if (!OpCodesByValue.TryGetValue(value, out var opCode)) yield break;
-                int size = opCode.OperandType switch
-                {
-                    OperandType.InlineNone => 0,
-                    OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
-                    OperandType.InlineVar => 2,
-                    OperandType.InlineI8 or OperandType.InlineR => 8,
-                    OperandType.InlineSwitch => 4 + 4 * BitConverter.ToInt32(il, i),
-                    _ => 4
-                };
-                int token = size == 4 && opCode.OperandType != OperandType.InlineSwitch ? BitConverter.ToInt32(il, i) : 0;
-                i += size;
-                yield return (opCode, token);
-            }
+            var enclosing = LayerInitializationSeedScope.CaptureScope();
+            LayerInitializationSeedScope.ResumeSequence(_sequence);
+            try { build(); }
+            finally { LayerInitializationSeedScope.RestoreScope(enclosing); }
         }
     }
 }

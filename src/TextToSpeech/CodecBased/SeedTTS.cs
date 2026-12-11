@@ -295,7 +295,10 @@ public partial class SeedTTS<T> : TtsModelBase<T>, ICodecTts<T>
         _acousticVocoder = new SeedTTSAcousticVocoder<T>(Engine, ComponentLayers, _options);
     }
 
-    private void EnsureCodecGan()
+    // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+    private void EnsureCodecGan() => BuildFromConstructionSequence(EnsureCodecGanCore);
+
+    private void EnsureCodecGanCore()
     {
         if (_codecGan is not null) return;
         _codecGan = new CodecWaveformGan<T>(Engine, _options.SampleRate, _options.TrainingMelWindows, _options.TrainingMelBins,

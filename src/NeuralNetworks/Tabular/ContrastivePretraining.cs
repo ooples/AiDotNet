@@ -67,9 +67,32 @@ public partial class ContrastivePretraining<T>
     public ContrastivePretraining(
         int embeddingDim,
         int numFeatures,
+        int projectionDim,
+        double corruptionRate,
+        double temperature)
+        : this(embeddingDim, numFeatures, projectionDim, corruptionRate, temperature, seed: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes contrastive pretraining module whose projection-head initialization and corruption draws all come
+    /// from <paramref name="seed"/>, so a seeded run reproduces its whole pretraining trajectory.
+    /// </summary>
+    /// <param name="embeddingDim">Input embedding dimension.</param>
+    /// <param name="numFeatures">Number of features.</param>
+    /// <param name="projectionDim">Dimension of projection head output.</param>
+    /// <param name="corruptionRate">Rate of feature corruption (default 0.3).</param>
+    /// <param name="temperature">Temperature for contrastive loss (default 0.1).</param>
+    /// <param name="seed">
+    /// The seed for every random draw, or null for the ambient test seed when one is set, else secure entropy.
+    /// </param>
+    public ContrastivePretraining(
+        int embeddingDim,
+        int numFeatures,
         int projectionDim = 128,
         double corruptionRate = 0.3,
-        double temperature = 0.1)
+        double temperature = 0.1,
+        int? seed = null)
     {
         if (temperature <= 0)
         {
@@ -85,7 +108,7 @@ public partial class ContrastivePretraining<T>
         _projectionDim = projectionDim;
         _corruptionRate = corruptionRate;
         _temperature = temperature;
-        _random = RandomHelper.CreateSecureRandom();
+        _random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(seed);
 
         // Initialize projection head
         _projectionWeights = new Tensor<T>([embeddingDim, projectionDim]);
@@ -98,7 +121,7 @@ public partial class ContrastivePretraining<T>
     {
         double scale = Math.Sqrt(2.0 / (_projectionWeights.Shape[0] + _projectionWeights.Shape[1]));
 
-        // N(0, scale^2) in one engine call, seeded from this module's (secure) Random.
+        // N(0, scale^2) in one engine call, seeded from this module's Random.
         Engine.TensorNormalInPlace(_projectionWeights, 0.0, scale, _random.Next());
 
         _projectionBias.Fill(NumOps.Zero);

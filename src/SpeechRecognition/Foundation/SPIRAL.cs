@@ -291,7 +291,10 @@ public partial class SPIRAL<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>
     {
         if (_teacher is not null) return _teacher;
         var network = _network ?? throw new InvalidOperationException("Pre-training runs on the native SPIRAL network.");
-        var teacher = new SpiralNetwork<T>(Engine, _teacherLayers, _options.ToConfiguration());
+        SpiralNetwork<T>? built = null;
+        // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+        BuildFromConstructionSequence(() => built = new SpiralNetwork<T>(Engine, _teacherLayers, _options.ToConfiguration()));
+        var teacher = built!;
         using (new NoGradScope<T>())
         {
             var x = network.ToTensor(features);

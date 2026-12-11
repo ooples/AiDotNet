@@ -521,11 +521,12 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
         var o = _options;
         var tokenizer = o.EmotionModelPath is { } dir && File.Exists(Path.Combine(dir, "tokenizer.json"))
             ? OuteTTSTokenizers.FromFile(Path.Combine(dir, "tokenizer.json")) : OuteTTSTokenizers.Qwen3;
-        _t2e = new IndexTtsTextToEmotion<T>(Engine, _t2eLayers, EmotionConfiguration(o), tokenizer, o.EmotionLabels,
-            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(o.TrainingSeed + 11));
+        // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+        BuildFromConstructionSequence(() => _t2e = new IndexTtsTextToEmotion<T>(Engine, _t2eLayers, EmotionConfiguration(o), tokenizer,
+            o.EmotionLabels, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(o.TrainingSeed + 11)));
         ComponentLayers.AddRange(_t2eLayers);
-        if (o.EmotionModelPath is { } path && File.Exists(Path.Combine(path, "model.safetensors"))) LoadTextToEmotionState(_t2e, path);
-        return _t2e;
+        if (o.EmotionModelPath is { } path && File.Exists(Path.Combine(path, "model.safetensors"))) LoadTextToEmotionState(_t2e!, path);
+        return _t2e!;
     }
 
     internal static LlamaConfiguration EmotionConfiguration(IndexTTS2Options o) => new()

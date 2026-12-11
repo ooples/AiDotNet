@@ -14,7 +14,11 @@ public partial class DiTToTTS<T>
     private bool IsCodecStage => CurrentStage is DiTToTrainingStage.MelVaePretraining or DiTToTrainingStage.MelVaeSemanticFinetuning;
     internal DiTToCodecTrainer<T>? CodecTrainer => _codecTrainer;
 
-    private void EnsureCodecTraining()
+    // Built after construction: the trainer's critics and semantic decoder draw layer seeds from this model's own
+    // construction sequence, not whatever the thread holds
+    private void EnsureCodecTraining() => BuildFromConstructionSequence(EnsureCodecTrainingCore);
+
+    private void EnsureCodecTrainingCore()
     {
         if (_codecTrainer is null)
         {
@@ -42,8 +46,8 @@ public partial class DiTToTTS<T>
         ThrowIfDisposed(); RequirePaperModel(); EnsureCodecTraining();
         if (_codecTrainer!.SemanticDecoder is null)
         {
-            _codecTrainer.InitializeSemanticDecoder(_options.LatentDim,
-                AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed + 111));
+            BuildFromConstructionSequence(() => _codecTrainer.InitializeSemanticDecoder(_options.LatentDim,
+                AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed + 111)));
             Layers.AddRange(_codecTrainer.ProjectionLayers); Layers.AddRange(_codecTrainer.DecoderLayers);
             Freeze(_codecTrainer.DecoderLayers);
         }

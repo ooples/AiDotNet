@@ -198,6 +198,30 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// </summary>
     private readonly DiffusionModelOptions<T> _options;
 
+    // The layer-seed sequence this model's construction armed, resumed by layers built after the constructor returned
+    private readonly Random? _constructionSequence;
+
+    /// <summary>
+    /// Runs <paramref name="build"/> with this model's own layer-seed sequence, so layers built after the constructor
+    /// returned (an encoder created on first use, say) draw their seeds from it instead of from whatever model was
+    /// constructed last on the thread. An unseeded model resumes no sequence, so those layers stay unseeded.
+    /// </summary>
+    /// <param name="build">The code that constructs layers.</param>
+    private protected void BuildFromConstructionSequence(Action build)
+    {
+        if (build is null) throw new ArgumentNullException(nameof(build));
+        var enclosing = LayerInitializationSeedScope.CaptureScope();
+        LayerInitializationSeedScope.ResumeSequence(_constructionSequence);
+        try
+        {
+            build();
+        }
+        finally
+        {
+            LayerInitializationSeedScope.RestoreScope(enclosing);
+        }
+    }
+
     /// <summary>
     /// Gets the configuration options for this model.
     /// </summary>
@@ -707,6 +731,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         // any model-owned layers; an architecture seed is the most specific initialization choice.
         LayerInitializationSeedScope.ResetForModelConstruction(
             architecture?.RandomSeed ?? _options.Seed);
+        _constructionSequence = LayerInitializationSeedScope.CurrentSequence;
 
         // Create scheduler from options if not provided
         if (scheduler != null)

@@ -27600,3 +27600,7 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequa
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequantizeInterval.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.get -> double
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.ContrastivePretraining<T>.ContrastivePretraining(int embeddingDim, int numFeatures, int projectionDim = 128, double corruptionRate = 0.3, double temperature = 0.1) -> void
+AiDotNet.NeuralNetworks.Tabular.ContrastivePretraining<T>.ContrastivePretraining(int embeddingDim, int numFeatures, int projectionDim, double corruptionRate, double temperature) -> void
+AiDotNet.NeuralNetworks.Tabular.ContrastivePretraining<T>.ContrastivePretraining(int embeddingDim, int numFeatures, int projectionDim = 128, double corruptionRate = 0.3, double temperature = 0.1, int? seed = null) -> void
+AiDotNet.NeuralNetworks.Tabular.InContextLearning<T>.InContextLearning(int? seed) -> void

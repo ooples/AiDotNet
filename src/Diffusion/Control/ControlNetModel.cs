@@ -311,13 +311,15 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
         }
 
         // Create a new encoder for this control type and cache it
-        var newEncoder = new ControlNetEncoder<T>(
+        // Built on first use: draw its layer seeds from this model's construction sequence
+        ControlNetEncoder<T>? newEncoder = null;
+        BuildFromConstructionSequence(() => newEncoder = new ControlNetEncoder<T>(
             inputChannels: GetControlChannels(controlType),
             baseChannels: 320,
-            channelMultipliers: new[] { 1, 2, 4, 4 });
+            channelMultipliers: new[] { 1, 2, 4, 4 }));
 
-        _encoderCache[controlType] = newEncoder;
-        return newEncoder;
+        _encoderCache[controlType] = newEncoder!;
+        return newEncoder!;
     }
 
     /// <summary>
