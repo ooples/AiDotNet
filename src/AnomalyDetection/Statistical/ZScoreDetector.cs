@@ -46,7 +46,8 @@ public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
     private Vector<T>? _stds;
 
     /// <summary>
-    /// Gets the Z-Score threshold. Points with |Z| > threshold are anomalies.
+    /// Gets the conventional Z-Score cut-off. It is reported for reference only: <see cref="AnomalyDetectorBase{T}.Predict"/>
+    /// flags the scores above <see cref="AnomalyDetectorBase{T}.Threshold"/>, which Fit sets from the contamination.
     /// </summary>
     public double ZThreshold => _zThreshold;
 
@@ -64,15 +65,16 @@ public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
     /// Creates a new Z-Score anomaly detector.
     /// </summary>
     /// <param name="zThreshold">
-    /// The Z-Score threshold for anomaly detection. Points with |Z| > threshold in any feature
-    /// are classified as anomalies. Default is 3.0 (industry standard).
+    /// The conventional Z-Score cut-off, reported through <see cref="ZThreshold"/>. Default is 3.0 (industry standard).
+    /// Predict does not use it: it flags the scores above <see cref="AnomalyDetectorBase{T}.Threshold"/>, set from
+    /// the contamination, like every other detector (compare ScoreAnomalies with ZThreshold for the fixed rule).
     /// Common values:
     /// - 2.0: More sensitive, flags ~5% of normal data
     /// - 3.0: Standard, flags ~0.3% of normal data
     /// - 4.0: Less sensitive, flags ~0.006% of normal data
     /// </param>
     /// <param name="contamination">
-    /// Expected proportion of anomalies. Used to auto-tune threshold if zThreshold is not provided.
+    /// Expected proportion of anomalies; Fit sets <see cref="AnomalyDetectorBase{T}.Threshold"/> from it.
     /// Default is 0.1 (10%).
     /// </param>
     /// <param name="randomSeed">Random seed for reproducibility.</param>
@@ -128,15 +130,5 @@ public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
 
         // Maximum absolute Z-score |x - mean| / std across features (constant, zero-std features skipped)
         return AnomalyTensorOps.MaxStandardizedDeviation(X, means, stds);
-    }
-
-    /// <inheritdoc/>
-    public override Vector<T> Predict(Matrix<T> X)
-    {
-        EnsureFitted();
-
-        var scores = ScoreAnomalies(X);
-        // Points with max |Z| > threshold are anomalies (-1), otherwise inliers (1)
-        return AnomalyTensorOps.LabelsFromThreshold(scores, NumOps.FromDouble(_zThreshold));
     }
 }

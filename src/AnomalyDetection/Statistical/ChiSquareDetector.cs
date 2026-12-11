@@ -58,7 +58,9 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
 
     /// <summary>
     /// Gets the Chi-Square critical value based on the fitted degrees of freedom (number of features) and alpha.
-    /// Use this for statistical threshold-based anomaly detection.
+    /// It is reported for reference only (compare ScoreAnomalies with it for the fixed-alpha test):
+    /// <see cref="AnomalyDetectorBase{T}.Predict"/> flags the scores above <see cref="AnomalyDetectorBase{T}.Threshold"/>,
+    /// which Fit sets from the contamination.
     /// </summary>
     public T ChiSquareCritical => _chiSquareCritical;
 
@@ -155,20 +157,6 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
         // Mahalanobis distance squared: D^2 = (x - mean)' * Cov^(-1) * (x - mean)
         var centered = AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), mean.AsTensor());
         return AnomalyTensorOps.MahalanobisSquared(centered, AnomalyTensorOps.ToTensor(covarianceInverse)).ToVector();
-    }
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// Uses the Chi-Square critical value for statistical anomaly classification.
-    /// Points with Mahalanobis distance squared greater than the critical value are classified as anomalies.
-    /// </remarks>
-    public override Vector<T> Predict(Matrix<T> X)
-    {
-        EnsureFitted();
-
-        var scores = ScoreAnomalies(X);
-        // Points with D^2 > chi-square critical are anomalies (-1), otherwise inliers (1)
-        return AnomalyTensorOps.LabelsFromThreshold(scores, _chiSquareCritical);
     }
 
     private double GetChiSquareCritical(int df, double p)
