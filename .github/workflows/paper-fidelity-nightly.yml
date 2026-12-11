@@ -49,7 +49,7 @@ permissions:
 jobs:
   build:
     name: Build and discover paper-fidelity classes
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 60
     outputs:
       classes: ${{ steps.discover.outputs.classes }}
@@ -131,7 +131,7 @@ jobs:
   sweep:
     name: Paper fidelity (${{ matrix.slice }}/20)
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 350
     # Twenty slices, ten at a time: the account runs at most twenty jobs and this lane must not starve PR CI.
     # The slice count matches PaperFidelityFullSweepSlices in tools/PaperFidelity/PaperFidelity.ps1, which a
@@ -193,7 +193,7 @@ jobs:
     name: Merge results and regenerate the runtime baseline
     needs: sweep
     if: always() && needs.sweep.result != 'skipped'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 20
     steps:
       - name: Checkout code
@@ -233,10 +233,12 @@ jobs:
     name: Report the nightly result
     needs: [build, sweep, report]
     if: always() && github.event_name == 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     permissions:
       issues: write
     steps:
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ooples/AiDotNet/.github/actions/ensure-ci-tools@b158d8d72a528f8c81f8930258e516ad8432abd7 # master
       - name: Open, update or close the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}

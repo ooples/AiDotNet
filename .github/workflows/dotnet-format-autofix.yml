@@ -32,7 +32,7 @@ env:
 jobs:
   format:
     name: Run dotnet format and open PR
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 20
 
     steps:
@@ -53,6 +53,9 @@ jobs:
           # in a push URL would be overridden by it. So the PAT goes here, and every later git command
           # talks to plain `origin`: the token is never in a URL or on a command line.
           token: ${{ secrets.AUTOFIX_PAT || github.token }}
+
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ./.github/actions/ensure-ci-tools
 
       - name: Setup .NET 10.0
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0

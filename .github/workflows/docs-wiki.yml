@@ -31,7 +31,7 @@ jobs:
   generate-and-gate:
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     name: Generate wiki + compile-check snippets
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 45
     permissions:
       contents: read

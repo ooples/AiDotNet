@@ -15,7 +15,7 @@ permissions:
 jobs:
   select-runner:
     if: ${{ (github.event.pull_request.draft != true) && (!startsWith(github.head_ref, 'release-please--')) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 2
     outputs:
       use_self_hosted: ${{ steps.probe.outputs.use_self_hosted }}
@@ -193,7 +193,7 @@ jobs:
     needs: [select-runner, auto-fix-pr-title-self-hosted]
     if: ${{ always() && !cancelled() && (github.event.pull_request.draft != true) && (!startsWith(github.head_ref, 'release-please--')) }}
     name: Auto-Fix PR Title
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
     steps:
       - name: Skip hosted fallback when self-hosted succeeded

@@ -45,7 +45,7 @@ env:
 jobs:
   prepare:
     name: Build and Inventory Model Fixtures
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 30
     outputs:
       count: ${{ steps.inventory.outputs.count }}
@@ -56,6 +56,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
           persist-credentials: false
+
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          gh: 'false'
+          yq: 'true'
 
       - name: Setup .NET 10.0
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -261,7 +267,7 @@ jobs:
     needs: prepare
     # A change that owns no fixture measures nothing.
     if: needs.prepare.outputs.count != '0'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -316,12 +322,15 @@ jobs:
     # artifacts/model-performance/all/test-list.txt" on 10 open PRs. A scope that owned no fixture
     # has nothing to verify.
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.count != '0' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
           persist-credentials: false
+
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ./.github/actions/ensure-ci-tools
 
       - name: Setup .NET 10.0
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0

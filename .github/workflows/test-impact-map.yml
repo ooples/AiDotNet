@@ -49,7 +49,7 @@ concurrency:
 jobs:
   build-map:
     name: Build and audit shard map
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     outputs:
       candidate_ready: ${{ steps.source.outputs.found }}
       # The coverage run this invocation harvested; empty when there was none. The Sunday retry
@@ -64,6 +64,11 @@ jobs:
         with:
           # The audit diffs from the map that was in effect for the source run.
           fetch-depth: 0
+
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          yq: 'true'
 
       - name: Verify impact lifecycle contracts
         shell: pwsh
@@ -635,11 +640,13 @@ jobs:
     # The Sunday schedule only retries: the step below dispatches then only when Saturday's run
     # left nothing to harvest.
     if: ${{ always() && github.event_name != 'push' && !inputs.skip_coverage_run && !inputs.run_id }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     permissions:
       actions: write
       contents: read
     steps:
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ooples/AiDotNet/.github/actions/ensure-ci-tools@b158d8d72a528f8c81f8930258e516ad8432abd7 # master
       - name: Dispatch coverage run
         env:
           GH_TOKEN: ${{ github.token }}

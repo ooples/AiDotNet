@@ -23,12 +23,14 @@ permissions:
 
 jobs:
   check-shard-still-red:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     # Only run on ci-failure-labeled issues. Other issue closures are out of
     # scope — this isn't a generic "did you fix it" guardrail, just a CI-shard
     # accountability check.
     if: contains(github.event.issue.labels.*.name, 'ci-failure')
     steps:
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ooples/AiDotNet/.github/actions/ensure-ci-tools@b158d8d72a528f8c81f8930258e516ad8432abd7 # master
       - name: Extract shard name from issue title
         id: extract
         env:
