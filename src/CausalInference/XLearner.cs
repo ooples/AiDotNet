@@ -283,7 +283,12 @@ public partial class XLearner<T> : CausalModelBase<T>
     /// <inheritdoc />
     public override (T estimate, T standardError) EstimateATE(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
     {
-        return MeanWithStandardError(EstimateTreatmentEffect(x));
+        // The standard error is the bootstrap over refitted learners, not sd(CATE)/sqrt(n), the spread of the
+        // predicted effects across people (issue #2842)
+        T ate = Engine.Mean(EstimateTreatmentEffect(x));
+        T se = RefitBootstrapStandardError<XLearner<T>>(
+            (model, xB, tB, oB) => Engine.Mean(model.EstimateTreatmentEffect(xB)), x, treatment, outcome);
+        return (ate, se);
     }
 
     /// <inheritdoc />
@@ -293,7 +298,15 @@ public partial class XLearner<T> : CausalModelBase<T>
         if (treatedIndices.Length == 0)
             return (NumOps.Zero, NumOps.Zero);
 
-        return MeanWithStandardError(EstimateTreatmentEffect(SelectRows(x, treatedIndices)));
+        T att = Engine.Mean(EstimateTreatmentEffect(SelectRows(x, treatedIndices)));
+        T se = RefitBootstrapStandardError<XLearner<T>>((model, xB, tB, oB) =>
+        {
+            var treated = model.GroupIndices(tB, 1);
+            return treated.Length == 0
+                ? throw new ArgumentException("The resample has no treated rows.")
+                : Engine.Mean(model.EstimateTreatmentEffect(model.SelectRows(xB, treated)));
+        }, x, treatment, outcome);
+        return (att, se);
     }
 
     /// <inheritdoc />

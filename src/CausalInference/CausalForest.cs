@@ -774,8 +774,10 @@ public partial class CausalForest<T> : CausalModelBase<T>
         T ate = Engine.Mean(EstimateCATEPerIndividual(x, treatment, outcome));
 
         // Bootstrap standard error
-        T se = CalculateBootstrapStandardError(
-            (xBoot, treatBoot, outBoot) => Engine.Mean(EstimateCATEPerIndividual(xBoot, treatBoot, outBoot)),
+        // Each resample regrows the forest (issue #2842): resampling the CATE of one fitted forest leaves out the
+        // forest's own estimation error
+        T se = RefitBootstrapStandardError<CausalForest<T>>(
+            (model, xBoot, treatBoot, outBoot) => Engine.Mean(model.EstimateCATEPerIndividual(xBoot, treatBoot, outBoot)),
             x, treatment, outcome, 50);
 
         return (ate, se);
@@ -803,8 +805,9 @@ public partial class CausalForest<T> : CausalModelBase<T>
         T att = MeanOverTreated(EstimateCATEPerIndividual(x, treatment, outcome), treatment);
 
         // Bootstrap standard error
-        T se = CalculateBootstrapStandardError(
-            (xBoot, treatBoot, outBoot) => MeanOverTreated(EstimateCATEPerIndividual(xBoot, treatBoot, outBoot), treatBoot),
+        T se = RefitBootstrapStandardError<CausalForest<T>>(
+            (model, xBoot, treatBoot, outBoot) =>
+                model.MeanOverTreated(model.EstimateCATEPerIndividual(xBoot, treatBoot, outBoot), treatBoot),
             x, treatment, outcome, 50);
 
         return (att, se);

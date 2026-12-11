@@ -995,6 +995,30 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
     }
 
     /// <summary>
+    /// The nonparametric bootstrap standard error of an estimate that refits the whole estimator on every resample
+    /// (Efron and Tibshirani 1993; econml's BootstrapInference and DoWhy's bootstrap refit the same way): a fresh
+    /// copy of this model with the same configuration is fitted on the resampled rows, propensity and outcome models
+    /// included, and <paramref name="estimate"/> evaluates it on them. Holding the full-sample fits fixed instead
+    /// leaves out their estimation error: the meta-learners' sd(CATE)/sqrt(n) was 0 for a linear S-learner, and
+    /// IPW with fixed propensities overstates the variance of IPW with estimated ones (Hirano, Imbens and Ridder
+    /// 2003), issue #2842.
+    /// </summary>
+    /// <typeparam name="TModel">The concrete model type, so <paramref name="estimate"/> can reach its internals.</typeparam>
+    private protected T RefitBootstrapStandardError<TModel>(
+        Func<TModel, Matrix<T>, Vector<int>, Vector<T>, T> estimate,
+        Matrix<T> x,
+        Vector<int> treatment,
+        Vector<T> outcome,
+        int numBootstraps = 100)
+        where TModel : CausalModelBase<T>
+        => CalculateBootstrapStandardError((xB, tB, oB) =>
+        {
+            var model = (TModel)CreateNewInstance();
+            model.Fit(xB, tB.AsTensor().Cast<T>().ToVector(), oB);
+            return estimate(model, xB, tB, oB);
+        }, x, treatment, outcome, numBootstraps);
+
+    /// <summary>
     /// Fits a logistic regression for propensity score estimation.
     /// </summary>
     /// <param name="x">Covariates, one row per subject.</param>

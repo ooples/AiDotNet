@@ -277,7 +277,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
 
         // PSM doesn't naturally produce heterogeneous effects
         // We return the estimated ATE for all individuals
-        var (ate, _) = EstimateATE(_cachedFeatures, _cachedTreatment, _cachedOutcome);
+        T ate = EstimateATEInternal(_cachedFeatures, _cachedTreatment, _cachedOutcome);
         return Constant(features.Rows, ate);
     }
 
@@ -431,8 +431,9 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         ValidateCausalData(x, treatment, outcome);
 
         T ate = EstimateATEInternal(x, treatment, outcome);
-        T se = CalculateBootstrapStandardError(
-            (xB, tB, oB) => EstimateATEInternal(xB, tB, oB),
+        // Each resample refits the propensity model before matching (issue #2842)
+        T se = RefitBootstrapStandardError<PropensityScoreMatching<T>>(
+            (model, xB, tB, oB) => model.EstimateATEInternal(xB, tB, oB),
             x, treatment, outcome);
 
         return (ate, se);
@@ -528,8 +529,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
 
         // Matching from treated to controls estimates the effect on the treated
         T att = EstimateATTInternal(x, treatment, outcome);
-        T se = CalculateBootstrapStandardError(
-            (xB, tB, oB) => EstimateATTInternal(xB, tB, oB),
+        T se = RefitBootstrapStandardError<PropensityScoreMatching<T>>(
+            (model, xB, tB, oB) => model.EstimateATTInternal(xB, tB, oB),
             x, treatment, outcome);
 
         return (att, se);
@@ -560,7 +561,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         var controlSide = MatchedEffect(propensityScores, treatment, outcome, 0);
 
         // Average effect for the unmatched
-        T avgEffect = EstimateATE(x, treatment, outcome).estimate;
+        T avgEffect = EstimateATEInternal(x, treatment, outcome);
 
         // Individual effects for the matched: each treated against its matched controls, each control against its
         // matched treated (a unit is a source in only one direction, so the two never overlap)
@@ -592,7 +593,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
 
         // PSM doesn't model heterogeneous effects well
         // Return a constant effect (the ATE from training data)
-        var (ate, _) = EstimateATE(_cachedFeatures, _cachedTreatment, _cachedOutcome);
+        T ate = EstimateATEInternal(_cachedFeatures, _cachedTreatment, _cachedOutcome);
         return Constant(x.Rows, ate);
     }
 
