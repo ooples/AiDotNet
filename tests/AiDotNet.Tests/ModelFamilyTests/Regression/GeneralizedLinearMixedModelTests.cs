@@ -52,7 +52,7 @@ public class GeneralizedLinearMixedModelTests : RegressionModelTestBase
     /// </summary>
     protected override ISet<int> StructuralFeatureIndices => new HashSet<int> { 0 };
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task TrainedClone_PreservesAndOwnsCompleteFittedState()
     {
         await Task.Yield();

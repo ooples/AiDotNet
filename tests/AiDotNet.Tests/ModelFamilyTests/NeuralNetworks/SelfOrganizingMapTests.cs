@@ -37,7 +37,7 @@ public class SelfOrganizingMapTests : NeuralNetworkModelTestBase<float>
     /// So the contract is asserted on its own terms: the map's neuron count, exactly one active
     /// neuron, and that neuron's value being one.
     /// </remarks>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Predict_ShouldReturnOneHotOverMapNeurons()
     {
         await Task.Yield();

@@ -17,6 +17,10 @@ public sealed class LicenseInfo
 
     public int MaxSeats { get; set; } = 1;
 
+    /// <summary>
+    /// Seats currently held: active machines seen within the activation lease (7 days), the same count that
+    /// admission checks against <see cref="MaxSeats"/>.
+    /// </summary>
     public int SeatsUsed { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
@@ -48,4 +52,11 @@ public sealed class LicenseActivationInfo
     public DateTimeOffset LastSeenAt { get; set; }
 
     public bool IsActive { get; set; }
+
+    /// <summary>
+    /// Whether this machine currently holds a seat: it is active and was seen within the activation lease (7 days).
+    /// An active machine that has not checked in for longer keeps its record but no longer counts toward
+    /// <see cref="LicenseInfo.SeatsUsed"/>, so another machine can be admitted in its place.
+    /// </summary>
+    public bool IsLeased { get; set; }
 }

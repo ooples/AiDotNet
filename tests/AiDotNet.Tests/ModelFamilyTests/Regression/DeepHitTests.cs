@@ -88,7 +88,7 @@ public class DeepHitTests : RegressionModelTestBase
         DropoutRate = 0.0
     };
 
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task RiskOrdering_HigherHazardFeatures_PredictShorterTime()
     {
         await Task.Yield();
@@ -117,7 +117,7 @@ public class DeepHitTests : RegressionModelTestBase
             $"(oracle {oracleC:F4}). The network recovered too little of the available risk ordering.");
     }
 
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task PredictedPmf_IsAProperDistribution()
     {
         await Task.Yield();
@@ -145,7 +145,7 @@ public class DeepHitTests : RegressionModelTestBase
         }
     }
 
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task Prediction_IsDeterministic_DropoutIsTrainingOnly()
     {
         await Task.Yield();
@@ -170,7 +170,7 @@ public class DeepHitTests : RegressionModelTestBase
         }
     }
 
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task CompetingRisks_EachCauseGetsItsOwnDistribution()
     {
         await Task.Yield();
@@ -225,7 +225,7 @@ public class DeepHitTests : RegressionModelTestBase
             "the cause-specific branches are not separating the two risks.");
     }
 
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task Serialization_RoundTrip_PreservesPredictions()
     {
         await Task.Yield();
@@ -248,7 +248,7 @@ public class DeepHitTests : RegressionModelTestBase
         }
     }
 
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task EventCodeBeyondNumRisks_Throws()
     {
         await Task.Yield();
