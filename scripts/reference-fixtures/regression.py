@@ -284,7 +284,7 @@ def build(datasets):
         return my + sy * (((data.xte - mx) / sx) @ beta), z
 
     pred, z = tls(smooth)
-    entry("Total least squares: scipy.linalg.svd of standardized [X | y], smallest singular vector [bmi, bp, s1, s5]",
+    entry("Total least squares: scipy.linalg.svd of standardized [X | y], smallest singular vector [age, bmi, bp, s5]",
           "OrthogonalRegression", smooth, pred, tol_closed_form(z[:, :-1], intercept=False))
 
     # ---- penalized / kernel ----------------------------------------------------------------
@@ -1000,6 +1000,82 @@ def build_tree_ensembles(datasets):
 # ---------------------------------------------------------------------------------------------
 
 
+def build_issue_cases(datasets):
+    """The exact cases reported in issues #2812-#2820: diabetes, all ten features, each model with the settings the
+    issue used (its parameterless constructor unless the issue names others)."""
+    from sklearn import linear_model as lm
+    from sklearn.kernel_ridge import KernelRidge
+    from sklearn.svm import SVR
+
+    d = datasets["diabetes"]
+
+    # #2812: NegativeBinomialRegression on the issue's diabetes data. AiDotNet estimates the dispersion alpha jointly
+    # with the coefficients (NB2), so the reference is statsmodels' joint NB2 MLE rather than GLM's fixed alpha = 1.
+    nb = sm.NegativeBinomial(d.ytr, sm.add_constant(d.xtr), loglike_method="nb2").fit(
+        method="newton", maxiter=1000, tol=1e-12, disp=0)
+    entry("statsmodels.discrete.NegativeBinomial(loglike_method='nb2') on diabetes, default options (#2812)",
+          "NegativeBinomialRegression", d, nb.predict(sm.add_constant(d.xte)),
+          tol_iterative(1e-5, "Newton on the joint likelihood to gradient 1e-12; AiDotNet alternates IRLS and the "
+                              "dispersion MLE to its default relative coefficient change 1e-6."))
+
+    # #2815: total least squares with all ten features (the issue's numpy snippet), parameterless OrthogonalRegression.
+    mx, sx = d.xtr.mean(axis=0), d.xtr.std(axis=0, ddof=1)
+    my, sy = d.ytr.mean(), d.ytr.std(ddof=1)
+    z = np.column_stack([(d.xtr - mx) / sx, (d.ytr - my) / sy])
+    v = scipy.linalg.svd(z, full_matrices=False)[2][-1]
+    pred = my + (d.xte - mx) @ (-v[:-1] / v[-1] * sy / sx)
+    entry("Total least squares: scipy.linalg.svd of standardized [X | y], smallest singular vector, all 10 features, "
+          "default options (#2815)", "OrthogonalRegression", d, pred, tol_closed_form(z[:, :-1], intercept=False))
+
+    # #2817: KernelRidgeRegression defaults: RBF with gamma = 1 / sum_j Var(X_j), LambdaKRR = 1, centred target.
+    gamma = 1.0 / d.xtr.var(axis=0).sum()
+    m = KernelRidge(alpha=1.0, kernel="rbf", gamma=gamma).fit(d.xtr, d.ytr - d.ytr.mean())
+    entry("sklearn.kernel_ridge.KernelRidge(alpha=1, kernel='rbf', gamma=1/sum Var(X_j)) on y - mean(y), default "
+          "options (#2817)", "KernelRidgeRegression", d, m.predict(d.xte) + d.ytr.mean(), tol_closed_form(d.xtr))
+
+    # #2820: LocallyWeightedRegression defaults: local linear LOESS, span 0.75 (q = floor(0.75 n) nearest training rows by
+    # Euclidean distance), tricube weights, no ridge -- the issue's textbook LOESS with ridge 0.
+    design = np.column_stack([np.ones(len(d.xtr)), d.xtr])
+    q = int(np.floor(0.75 * len(d.xtr)))
+    preds, worst = [], 0.0
+    for x in d.xte:
+        dist = np.sqrt(((d.xtr - x) ** 2).sum(axis=1))
+        u = dist / np.sort(dist)[q - 1]
+        w = np.where(u <= 1, (1 - u ** 3) ** 3, 0.0)
+        local = design * np.sqrt(w)[:, None]
+        b = np.linalg.lstsq(local, d.ytr * np.sqrt(w), rcond=None)[0]
+        preds.append(b[0] + x @ b[1:])
+        worst = max(worst, np.linalg.cond(local.T @ local))
+    entry("Local linear LOESS: tricube weights over the floor(0.75 n) nearest rows, numpy lstsq, all 10 features, "
+          "default options (#2820)", "LocallyWeightedRegression", d, preds,
+          {"absolute": 0.0, "relative": float(max(1e-10, 100 * worst * EPS)),
+           "reason": f"Weighted least squares per query on both sides; only rounding differs, bounded by "
+                     f"100 * cond(X'WX) * eps with the worst local cond(X'WX) = {worst:.3g}."})
+
+    # #2820: WeightedRegression defaults (unit weights) is ordinary least squares.
+    m = lm.LinearRegression().fit(d.xtr, d.ytr)
+    entry("sklearn.linear_model.LinearRegression() as WeightedRegression with default unit weights (#2820)",
+          "WeightedRegression", d, m.predict(d.xte), tol_closed_form(d.xtr))
+
+    # #2819: epsilon-SVR. libsvm (scikit-learn's SVR) at its default stopping rule (maximal KKT violation 1e-3) with
+    # second-order working-set selection; AiDotNet's solver runs the same selection and stopping rule. The bound is twice
+    # the largest relative distance between libsvm's own 1e-3 stop and its converged (tol 1e-12) solution: any solver
+    # stopped by that rule is only known to within that distance of the optimum.
+    def svr_case(reference, **params):
+        stop = SVR(kernel="rbf", **params).fit(d.xtr, d.ytr).predict(d.xte)
+        exact = SVR(kernel="rbf", tol=1e-12, shrinking=False, **params).fit(d.xtr, d.ytr).predict(d.xte)
+        rel = 2.0 * float(np.max(np.abs(stop - exact) / np.abs(exact)))
+        entry(reference, "SupportVectorRegression", d, stop, tol_iterative(
+            rel, f"SMO with libsvm's working-set selection stopped at maximal KKT violation 1e-3 on both sides; libsvm's "
+                 f"own 1e-3 stop lies {rel / 2:.3g} (relative) from its tol 1e-12 solution, doubled for the two solvers' "
+                 f"different floating-point paths (libsvm caches the kernel in float32)."))
+
+    svr_case("sklearn.svm.SVR(C=std(y), epsilon=0.05*range(y), gamma=1/sum Var(X_j)) (#2819 issue settings)",
+             C=float(d.ytr.std()), epsilon=float(0.05 * (d.ytr.max() - d.ytr.min())),
+             gamma=float(1.0 / d.xtr.var(axis=0).sum()))
+    svr_case("sklearn.svm.SVR() defaults: C=1, epsilon=0.1, gamma='scale' (#2819)")
+
+
 def main():
     versions = check_versions()
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -1010,6 +1086,7 @@ def main():
     build_statistical(datasets)
     build_mixed_and_learned(datasets)
     build_tree_ensembles(datasets)
+    build_issue_cases(datasets)
     out = {
         "generator": "scripts/reference-fixtures/regression.py",
         "versions": {"python": platform.python_version(), **versions},

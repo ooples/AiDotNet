@@ -13,8 +13,15 @@ public class NegativeBinomialRegressionTests : RegressionModelTestBase
 
     protected override string? Reference => "statsmodels.discrete.NegativeBinomial(loglike_method='nb2') (joint MLE of coefficients and alpha)";
 
+    /// <summary>Issue #2812's own case: diabetes, all ten features, the parameterless constructor.</summary>
+    private const string IssueCase = "statsmodels.discrete.NegativeBinomial(loglike_method='nb2') on diabetes, default options (#2812)";
+
+    protected override IEnumerable<string> FurtherReferences => new[] { IssueCase };
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
-        => new NegativeBinomialRegression<double>(new NegativeBinomialRegressionOptions<double> { MaxIterations = 1000, Tolerance = 1e-12 });
+        => reference.Reference == IssueCase
+            ? new NegativeBinomialRegression<double>()
+            : new NegativeBinomialRegression<double>(new NegativeBinomialRegressionOptions<double> { MaxIterations = 1000, Tolerance = 1e-12 });
     /// <summary>
     /// A log-link GLM is multiplicative, not additive, so the base class's translation-equivariance and
     /// identity-link quality invariants do not apply. The replacement is the reference check,

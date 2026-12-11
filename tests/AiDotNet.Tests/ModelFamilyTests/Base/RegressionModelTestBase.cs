@@ -318,7 +318,15 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     /// Further fixture references this test class checks in its own tests (e.g. one per output or per class
     /// probability), so the coverage gate can see that they are checked.
     /// </summary>
-    protected virtual IEnumerable<string> AdditionalReferences => Array.Empty<string>();
+    protected virtual IEnumerable<string> AdditionalReferences => FurtherReferences;
+
+    /// <summary>
+    /// Further deterministic fixture references checked exactly like <see cref="Reference"/> by
+    /// <see cref="FurtherReferences_ReproduceHeldOutPredictions"/>, each model built by
+    /// <see cref="CreateReferenceModel(RegressionReference, int)"/> -- e.g. the exact case an issue reported, at the
+    /// model's default options.
+    /// </summary>
+    protected virtual IEnumerable<string> FurtherReferences => Array.Empty<string>();
 
     // =====================================================
     // REFERENCE ORACLE (issue #2809)
@@ -359,6 +367,27 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
             Assert.Equal(reference.Model, StripArity(model.GetType().Name));
             model.Train(data.TrainX, data.TrainY);
             return model.Predict(data.TestX);
+        }
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task FurtherReferences_ReproduceHeldOutPredictions()
+    {
+        await Task.Yield();
+        if (typeof(T) != typeof(double))
+        {
+            return;
+        }
+
+        foreach (var name in FurtherReferences)
+        {
+            var reference = RegressionReferenceFixtures.Get(name);
+            Assert.False(reference.IsSeedSpread, $"{name}: further references must be deterministic.");
+            var data = reference.LoadData();
+            var model = (IFullModel<double, Matrix<double>, Vector<double>>)(object)CreateReferenceModel(reference, data.TrainX.Columns);
+            Assert.Equal(reference.Model, StripArity(model.GetType().Name));
+            model.Train(data.TrainX, data.TrainY);
+            reference.AssertMatches(model.Predict(data.TestX), data.TestY);
         }
     }
 

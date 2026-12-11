@@ -13,6 +13,13 @@ public class WeightedRegressionTests : RegressionModelTestBase
 
     protected override string? Reference => "sklearn.linear_model.LinearRegression().fit(sample_weight=1+(i%3))";
 
+    /// <summary>Issue #2820's own case: the defaults (unit weights), which is ordinary least squares.</summary>
+    private const string IssueCase = "sklearn.linear_model.LinearRegression() as WeightedRegression with default unit weights (#2820)";
+
+    protected override IEnumerable<string> FurtherReferences => new[] { IssueCase };
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
-        => new WeightedRegression<double>(new WeightedRegressionOptions<double> { Order = 1, Weights = new Vector<double>(reference.SampleWeights!) });
+        => reference.Reference == IssueCase
+            ? new WeightedRegression<double>()
+            : new WeightedRegression<double>(new WeightedRegressionOptions<double> { Order = 1, Weights = new Vector<double>(reference.SampleWeights!) });
 }
