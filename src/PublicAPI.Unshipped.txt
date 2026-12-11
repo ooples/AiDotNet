@@ -11998,6 +11998,7 @@ AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.TimeMasks.get -> 
 AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.TimeMasks.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.TimeMaskRatio.get -> double
 AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.TimeMaskRatio.set -> void
+AiDotNet.AnomalyDetection.TimeSeries.SeasonalHybridESDDetector<T>.AnomalyCount.get -> int
 override AiDotNet.SpeechRecognition.ConformerFamily.ConvTransformer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.SpeechRecognition.ConformerFamily.EBranchformer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -27843,4 +27844,3 @@ AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.Privile
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedFeatureCount.set -> void
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedTeacher.get -> AiDotNet.Interfaces.IPrivilegedTeacherModel<T>?
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedTeacher.set -> void
-AiDotNet.AnomalyDetection.TimeSeries.SeasonalHybridESDDetector<T>.AnomalyCount.get -> int
