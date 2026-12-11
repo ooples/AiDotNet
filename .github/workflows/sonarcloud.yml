@@ -4235,6 +4235,24 @@ jobs:
     env:
       AIDOTNET_DIRECTGPU_BACKENDS: cuda
     steps:
+      # A job killed at its time limit leaves its test host running on this self-hosted runner, holding the
+      # test DLLs open, and the next checkout fails on "failed to remove ... Invalid argument". Stop only
+      # processes whose command line points into this runner's own workspace (other runners on the machine
+      # have their own), then let the checkout clean the tree.
+      - name: Stop test hosts left in this workspace by a killed job
+        shell: pwsh
+        run: |
+          $workspace = [IO.Path]::GetFullPath('${{ github.workspace }}').TrimEnd('\')
+          $self = $PID
+          $stale = @(Get-CimInstance Win32_Process | Where-Object {
+              $_.ProcessId -ne $self -and $_.CommandLine -and
+              $_.CommandLine.IndexOf($workspace, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+          foreach ($p in $stale) {
+            Write-Host "Stopping $($p.Name) ($($p.ProcessId)): $($p.CommandLine)"
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+          }
+          foreach ($p in $stale) { Wait-Process -Id $p.ProcessId -Timeout 30 -ErrorAction SilentlyContinue }
+          Write-Host "Stopped $($stale.Count) process(es) left in $workspace."
       - name: Checkout tested tree
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
