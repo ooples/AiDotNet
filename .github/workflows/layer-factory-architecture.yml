@@ -13,7 +13,7 @@ permissions:
 jobs:
   audit:
     if: ${{ github.event.pull_request.draft != true }}
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7

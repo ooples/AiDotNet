@@ -116,7 +116,7 @@ jobs:
   # expensive validation job below falls back to running normally.
   validation-source:
     name: Resolve certified PR validation
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     # Artifact inspection may take time; pending evidence itself now defers without polling.
     timeout-minutes: 50
     permissions:
@@ -273,7 +273,7 @@ jobs:
   # (ready_for_review) starts the full run. Superseded draft builds cancel each other.
   draft-build:
     name: Draft build check
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
     timeout-minutes: 45
     permissions:
@@ -322,7 +322,7 @@ jobs:
 
   build:
     name: Build
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     needs: [validation-source, select-shards]
     outputs:
       artifact_id: ${{ steps.upload-build-artifact.outputs.artifact-id }}
@@ -598,7 +598,7 @@ jobs:
   # ci-gate.
   build-compat:
     name: Build (compat frameworks + pack)
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -717,7 +717,7 @@ jobs:
   # expensive matrix while preserving the useful red build check in the PR UI.
   cancel-after-build-failure:
     name: "Build failed: the rest of this run is cancelled, not failing"
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 2
     needs: build
     if: ${{ always() && needs.build.result == 'failure' }}
@@ -748,7 +748,7 @@ jobs:
 
   cancel-after-compat-build-failure:
     name: "Build (compat frameworks + pack) failed: the rest of this run is cancelled, not failing"
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 2
     needs: build-compat
     # Not on a coverage-everywhere run. There the shard matrix runs past a failed `build-compat` (its
@@ -794,7 +794,7 @@ jobs:
   # ---------------------------------------------------------------------------------------------
   select-shards:
     name: Select shards
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     needs: validation-source
     if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     # The whole test matrix waits on this job through `needs`, and it makes uncapped network calls
@@ -1725,7 +1725,7 @@ jobs:
 
     # select-shards routes some shards to online self-hosted runners (secrets.SELF_HOSTED_RUNNERS);
     # the rest stay on the hosted pool.
-    runs-on: ${{ matrix.shard.runner || fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ matrix.shard.runner || fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     # Both builds: a red compat build skips every shard instead of leaving the run to be cancelled by
     # a watcher job that itself queues for a runner (#2598: shards ran for 10+ minutes after
     # build-compat failed while that watcher waited). The nightly coverage-everywhere run still
@@ -2635,7 +2635,7 @@ jobs:
   # paper-fidelity-nightly.yml runs every night. tools/PaperFidelity/PaperFidelity.ps1 has the rule.
   runner-failover-plan:
     name: Plan terminal runner infrastructure recovery
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     needs:
     - build
     - build-compat
@@ -2723,7 +2723,7 @@ jobs:
     steps: *shard-attempt-steps
   reconcile-shard-attempts:
     name: Verify every logical shard result and provenance
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     needs:
     - build
     - build-compat
@@ -2791,7 +2791,7 @@ jobs:
 
   paper-fidelity-plan:
     name: Paper fidelity - plan
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     needs: [build, build-compat, validation-source, select-shards]
     # Full mode downloads the build artifact (up to 25 minutes) and discovers the classes.
     timeout-minutes: 40
@@ -2894,7 +2894,7 @@ jobs:
 
   paper-fidelity:
     name: Paper fidelity - slice ${{ matrix.slice }}
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     needs: [paper-fidelity-plan, build, validation-source, select-shards]
     # A full-sweep fallback runs what one nightly slice runs; the budget matches that lane.
     timeout-minutes: 350
@@ -2994,7 +2994,7 @@ jobs:
   # master run predates compact ledgers, the resolver downloads its legacy TRX artifacts once.
   test-regression-analysis:
     name: Test regression analysis
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 30
     if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && needs.build.result == 'success' && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     needs:
@@ -3456,7 +3456,7 @@ jobs:
 
   sonarcloud:
     name: SonarCloud Analysis
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     # Sonar compiler instrumentation makes this repository-wide build materially slower than the
     # ordinary artifact build. Runs 34168592804 and 34183645757 both reached the old 45-minute
     # ceiling while Build (Release) was still active, then spent GitHub's shutdown grace period
@@ -3815,7 +3815,7 @@ jobs:
   size-check:
     if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     name: Artifact Size Check
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     needs: [build, build-compat, validation-source, select-shards]
     timeout-minutes: 10
 
@@ -3901,7 +3901,7 @@ jobs:
   # produced the new compact artifact format.
   ci-test-analysis:
     name: Test analysis (aggregate)
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     # Includes failed primary TRX and the separate 20-slice paper diagnostic inventory.
     timeout-minutes: 30
     if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && needs.build.result == 'success' && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
@@ -4382,7 +4382,7 @@ jobs:
 
   validation-gate:
     name: Validation Gate
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 5
     if: "${{ always() && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     needs:
@@ -4431,7 +4431,7 @@ jobs:
 
   certify-expensive-validation:
     name: Publish expensive validation proof
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 5
     if: "${{ always() && needs.reconcile-shard-attempts.result == 'success' && !cancelled() && needs.validation-gate.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
     needs: [validation-gate, validation-source, select-shards, reconcile-shard-attempts]
@@ -4473,7 +4473,7 @@ jobs:
   # trees are identical; direct or otherwise unverifiable pushes execute ci-test-analysis instead.
   promote-ci-test-analysis:
     name: Publish certified test baseline
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 10
     if: "${{ always() && !cancelled() && github.event_name == 'push' && needs.validation-source.outputs.reuse == 'true' && fromJSON(needs.validation-source.outputs.reused_requires_validation) }}"
     needs:
@@ -4549,7 +4549,7 @@ jobs:
   # is decided explicitly below and printed, so a red gate names the job that caused it.
   ci-gate:
     name: CI Gate
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 5
     if: "${{ always() && !cancelled() && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     needs:
@@ -4592,7 +4592,7 @@ jobs:
   # Master exact-tree reuse requires this artifact and fails closed when it is absent or malformed.
   certify-validation:
     name: Publish complete validation proof
-    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNS_ON || '["self-hosted","Linux","aidotnet-cpu"]') || '"ubuntu-latest"') }}
     timeout-minutes: 5
     needs: [ci-gate, select-shards, reconcile-shard-attempts]
     if: "${{ always() && needs.reconcile-shard-attempts.result == 'success' && !cancelled() && needs.ci-gate.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
