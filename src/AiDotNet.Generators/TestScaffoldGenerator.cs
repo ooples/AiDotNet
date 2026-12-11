@@ -10752,6 +10752,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "VocabSize = 15, MaxTextLength = 8, DecoderDim = 16, AttentionDim = 16, AttentionConvChannels = 2, " +
                     "AttentionConvFilters = 3, Seed = 5 })";
             }
+            else if (model.ClassName == "FDYSED" && model.TypeParameterCount == 1)
+            {
+                // The generic 64 x 32 spectrogram fixture with 32 mel bins, the width the architecture sizes the
+                // per-frame layers for, so a recording's spectrogram fits the network the fixture input does. The
+                // other options keep the paper's values (128 bins in production).
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
+                    "new AiDotNet.Audio.Classification.FDYSEDOptions { NumMels = 32 })";
+            }
             else if (model.ClassName == "AudioSep" && model.TypeParameterCount == 1)
             {
                 // 56 s of training probes, again with repetition already at the audio branch's
@@ -10761,8 +10772,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
+                    // 32 mel bins, the width the architecture sizes the per-frame layers for, so a recording's
+                    // spectrogram fits the network the fixture input does.
                     "new AiDotNet.Audio.Classification.AudioSepOptions { SampleRate = 16000, " +
-                    "FftSize = 128, HopLength = 64, NumMels = 64, FMin = 0, FMax = 8000, " +
+                    "FftSize = 128, HopLength = 64, NumMels = 32, FMin = 0, FMax = 8000, " +
                     "CLAPEmbeddingDim = 32, SeparationDim = 32, NumSeparationLayers = 1, " +
                     "NumHeads = 2 })";
             }

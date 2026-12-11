@@ -41,5 +41,9 @@ public class BayesianNeuralNetworkOptions : ModelHyperparameterOptions
     public void Validate()
     {
         Require(NumSamples, nameof(NumSamples));
+        if (EncoderLayerCount is < 0)
+            throw new ArgumentException(
+                $"{nameof(BayesianNeuralNetworkOptions)}.{nameof(EncoderLayerCount)} is {EncoderLayerCount}, but it must not be negative.",
+                OptionsParameterName);
     }
 }

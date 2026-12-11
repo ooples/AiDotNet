@@ -443,10 +443,7 @@ internal static class OptionSensitivityFixtureSetup
             }
             return OptionSensitivityHarness.Fingerprint(values);
         }
-        // FDY-SED's and AudioSep's generated fixtures size their layers for 32 mel bins while their options keep the
-        // paper's 128 and 64, so a recording's spectrogram does not fit them; they stay on the fixture input.
         if (network is AiDotNet.Interfaces.IAudioEventDetector<T> detector
-            && network is not (AiDotNet.Audio.Classification.FDYSED<T> or AiDotNet.Audio.Classification.AudioSep<T>)
             && option is "SampleRate" or "FftSize" or "HopLength" or "NumMels" or "FMin" or "FMax"
                 or "WindowSize" or "DetectionWindowSize" or "WindowOverlap" or "Threshold")
         {
