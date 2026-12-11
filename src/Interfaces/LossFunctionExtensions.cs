@@ -114,6 +114,65 @@ public static class LossFunctionExtensions
     }
 
     /// <summary>
+    /// Each sample's own loss gradient for a batch of single-output samples: element i is what
+    /// <see cref="ComputeGradient{T}(ILossFunction{T}, Vector{T}, Vector{T})"/> returns for sample i alone.
+    /// </summary>
+    /// <remarks>
+    /// For a loss marked <see cref="AiDotNet.LossFunctions.ElementwiseMeanLossAttribute"/> (a mean of per-element terms)
+    /// one tape over the batch gives the mean's gradient, (1/n) l'(p_i, t_i); dividing by the same 1/n the mean's
+    /// backward multiplied by recovers l'(p_i, t_i). Every other loss is differentiated one sample at a time, because
+    /// its batch gradient need not decompose. One tape per batch instead of per sample is what keeps hand-rolled
+    /// per-sample backward chains (multilayer perceptron, neural network regression) from allocating a tape for every
+    /// training sample.
+    /// </remarks>
+    internal static Vector<T> ComputePerSampleGradients<T>(
+        this ILossFunction<T> lossFunction,
+        Vector<T> predicted,
+        Vector<T> actual)
+    {
+        if (lossFunction == null)
+        {
+            throw new ArgumentNullException(nameof(lossFunction));
+        }
+        if (predicted == null)
+        {
+            throw new ArgumentNullException(nameof(predicted));
+        }
+        if (actual == null)
+        {
+            throw new ArgumentNullException(nameof(actual));
+        }
+        if (predicted.Length != actual.Length)
+        {
+            throw new ArgumentException(
+                $"One target per prediction is required: got {predicted.Length} predictions and {actual.Length} targets.",
+                nameof(actual));
+        }
+
+        int n = predicted.Length;
+        if (n > 1 && lossFunction.GetType().IsDefined(typeof(AiDotNet.LossFunctions.ElementwiseMeanLossAttribute), inherit: false))
+        {
+            var meanGradient = ComputeGradient(lossFunction, predicted, actual);
+            var numOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            return AiDotNet.Tensors.Engines.AiDotNetEngine.Current.Divide(meanGradient, numOps.FromDouble(1.0 / n));
+        }
+
+        return PerSampleGradients(lossFunction, predicted, actual);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("A loss with no per-element decomposition is differentiated one sample at a time; each iteration is a whole tape pass.")]
+    private static Vector<T> PerSampleGradients<T>(ILossFunction<T> lossFunction, Vector<T> predicted, Vector<T> actual)
+    {
+        var result = new Vector<T>(predicted.Length);
+        for (int i = 0; i < predicted.Length; i++)
+        {
+            result[i] = ComputeGradient(lossFunction, predicted.GetSubVector(i, 1), actual.GetSubVector(i, 1))[0];
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Computes the loss value and its gradient with respect to <paramref name="predicted"/> from a
     /// <b>single</b> tape recording.
     /// </summary>

@@ -312,16 +312,24 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
                 var biasGradients = new List<Vector<T>>();
                 var sampleLosses = new List<T>(batchX.Rows);
 
+                // Forward pass for every sample first, so the batch's loss gradients come from one tape
+                // (ComputePerSampleGradients) rather than one tape per sample; the backward is unchanged.
+                var batchActivations = new List<List<Vector<T>>>(batchX.Rows);
                 for (int sample = 0; sample < batchX.Rows; sample++)
                 {
-                    var activations = ForwardPass(batchX.GetRow(sample));
+                    batchActivations.Add(ForwardPass(batchX.GetRow(sample)));
+                }
 
+                var outputErrors = OutputErrors(batchActivations, batchY);
+                for (int sample = 0; sample < batchX.Rows; sample++)
+                {
+                    var activations = batchActivations[sample];
                     var target = batchY.GetSubVector(sample, 1);
 
                     var prediction = activations[activations.Count - 1];
                     sampleLosses.Add(_options.LossFunction.CalculateLoss(prediction, target));
 
-                    var deltas = BackwardPass(activations, target);
+                    var deltas = BackwardPass(activations, outputErrors[sample]);
                     AccumulateGradients(activations, deltas, weightGradients, biasGradients);
                 }
 
@@ -461,7 +469,7 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     /// Performs a backward pass through the neural network to compute the gradients.
     /// </summary>
     /// <param name="activations">The list of activation vectors from the forward pass.</param>
-    /// <param name="target">The target output vector.</param>
+    /// <param name="error">d loss / d output for this sample (see OutputErrors).</param>
     /// <returns>A list of delta vectors for each layer (excluding the input layer).</returns>
     /// <remarks>
     /// <para>
@@ -485,13 +493,12 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     /// (weights and biases) to make better predictions in the future.
     /// </para>
     /// </remarks>
-    private List<Vector<T>> BackwardPass(List<Vector<T>> activations, Vector<T> target)
+    private List<Vector<T>> BackwardPass(List<Vector<T>> activations, Vector<T> error)
     {
         var deltas = new List<Vector<T>>();
 
-        // Output layer error
+        // Output layer error: error is d loss / d output for this sample (OutputErrors)
         int lastIndex = activations.Count - 1;
-        Vector<T> error = _options.LossFunction.ComputeGradient(activations[lastIndex], target);
         Vector<T> delta = error.PointwiseMultiply(ApplyActivationDerivative(activations[lastIndex], true));
         deltas.Add(delta);
 
@@ -503,6 +510,41 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         }
 
         return deltas;
+    }
+
+    /// <summary>
+    /// Each sample's d loss / d output for a minibatch: one tape for the whole batch when the network has a single
+    /// output (ComputePerSampleGradients returns exactly the per-sample gradients), otherwise one call per sample.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Gathers one single-output prediction per sample of a minibatch into a vector for one batched loss-gradient call.")]
+    private List<Vector<T>> OutputErrors(List<List<Vector<T>>> batchActivations, Vector<T> targets)
+    {
+        int count = batchActivations.Count;
+        var errors = new List<Vector<T>>(count);
+        if (batchActivations.All(a => a[a.Count - 1].Length == 1))
+        {
+            var predictions = new Vector<T>(count);
+            for (int sample = 0; sample < count; sample++)
+            {
+                predictions[sample] = batchActivations[sample][batchActivations[sample].Count - 1][0];
+            }
+
+            var gradients = _options.LossFunction.ComputePerSampleGradients(predictions, targets.GetSubVector(0, count));
+            for (int sample = 0; sample < count; sample++)
+            {
+                errors.Add(gradients.GetSubVector(sample, 1));
+            }
+
+            return errors;
+        }
+
+        for (int sample = 0; sample < count; sample++)
+        {
+            errors.Add(_options.LossFunction.ComputeGradient(
+                batchActivations[sample][batchActivations[sample].Count - 1], targets.GetSubVector(sample, 1)));
+        }
+
+        return errors;
     }
 
     /// <summary>

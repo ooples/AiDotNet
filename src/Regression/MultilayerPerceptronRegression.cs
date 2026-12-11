@@ -489,7 +489,10 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
 
         var sampleLosses = new List<T>(batchSize);
 
-        // Process each sample in the batch
+        // Forward pass for every sample first, so the loss gradients of the whole batch can come from one tape
+        // (ComputePerSampleGradients) rather than one tape per sample; the backward below is unchanged.
+        var batchActivations = new List<List<Vector<T>>>(batchSize);
+        var batchZs = new List<List<Vector<T>>>(batchSize);
         for (int sample = 0; sample < batchSize; sample++)
         {
             var activations = new List<Vector<T>>(numLayers + 1);
@@ -504,13 +507,25 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
                 activations.Add(ApplyActivation(z, i == numLayers - 1));
             }
 
+            batchActivations.Add(activations);
+            batchZs.Add(zs);
+        }
+
+        var outputErrors = OutputErrors(batchActivations, y);
+
+        // Process each sample in the batch
+        for (int sample = 0; sample < batchSize; sample++)
+        {
+            var activations = batchActivations[sample];
+            var zs = batchZs[sample];
+
             // Compute loss for this sample (output is single value for regression)
             Vector<T> targetVec = y.GetSubVector(sample, 1);
             Vector<T> sampleError = Engine.Subtract(activations[activations.Count - 1].GetSubVector(0, 1), targetVec);
             sampleLosses.Add(Engine.DotProduct(sampleError, sampleError));
 
             // Backward pass
-            Vector<T> delta = ComputeOutputLayerDelta(activations[activations.Count - 1], targetVec, zs[zs.Count - 1]);
+            Vector<T> delta = BackpropagateThroughActivation(outputErrors[sample], zs[zs.Count - 1], true);
 
             for (int i = numLayers - 1; i >= 0; i--)
             {
@@ -790,44 +805,45 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     }
 
     /// <summary>
-    /// Computes the error delta for the output layer during backpropagation.
+    /// The output-layer error d loss / d prediction of every sample in a minibatch, before the output activation's
+    /// derivative is applied. Each entry equals the loss gradient of that sample alone (the default MSE gives
+    /// predictions - targets times 2).
     /// </summary>
-    /// <param name="predictions">The predicted values from the neural network.</param>
-    /// <param name="targets">The actual target values.</param>
-    /// <param name="outputLayerZ">The pre-activation values of the output layer.</param>
-    /// <returns>The error delta for the output layer.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the error delta for the output layer, which is the product of the prediction error and the
-    /// derivative of the activation function. This delta is used to start the backpropagation process, propagating the error
-    /// backwards through the network to compute the gradients.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method calculates the starting point for the learning process.
-    /// 
-    /// The output layer delta:
-    /// - Measures the error at the output layer (predictions - targets)
-    /// - Adjusts this error by how responsive the output neurons are to changes
-    /// - Provides the starting point for backpropagation to adjust all weights
-    /// 
-    /// It's like determining how much correction is needed at the final stage of a process,
-    /// before working backward to adjust earlier stages.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ComputeOutputLayerDelta(Vector<T> predictions, Vector<T> targets, Vector<T> outputLayerZ)
+    [AiDotNet.Attributes.ScalarKernel("Gathers one single-output prediction per sample of a minibatch into a vector for one batched loss-gradient call.")]
+    private List<Vector<T>> OutputErrors(List<List<Vector<T>>> batchActivations, Vector<T> targets)
     {
-        Vector<T> error;
-
-        if (_options.LossFunction != null)
+        int count = batchActivations.Count;
+        var errors = new List<Vector<T>>(count);
+        bool singleOutput = batchActivations.All(a => a[a.Count - 1].Length == 1);
+        if (_options.LossFunction != null && singleOutput)
         {
-            error = _options.LossFunction.ComputeGradient(predictions, targets);
-        }
-        else
-        {
-            // Default to MSE derivative if no loss function is specified
-            error = predictions.Subtract(targets);
+            // Each sample's d loss / d prediction, exactly what the per-sample call returned (one tape per batch for
+            // losses that are a mean of per-element terms).
+            var predictions = new Vector<T>(count);
+            for (int sample = 0; sample < count; sample++)
+            {
+                predictions[sample] = batchActivations[sample][batchActivations[sample].Count - 1][0];
+            }
+
+            var gradients = _options.LossFunction.ComputePerSampleGradients(predictions, targets.GetSubVector(0, count));
+            for (int sample = 0; sample < count; sample++)
+            {
+                errors.Add(gradients.GetSubVector(sample, 1));
+            }
+
+            return errors;
         }
 
-        return BackpropagateThroughActivation(error, outputLayerZ, true);
+        for (int sample = 0; sample < count; sample++)
+        {
+            var output = batchActivations[sample][batchActivations[sample].Count - 1];
+            var target = targets.GetSubVector(sample, 1);
+            errors.Add(_options.LossFunction != null
+                ? _options.LossFunction.ComputeGradient(output, target)
+                : output.Subtract(target));
+        }
+
+        return errors;
     }
 
     /// <summary>

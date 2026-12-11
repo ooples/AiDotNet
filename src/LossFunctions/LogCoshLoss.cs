@@ -31,6 +31,7 @@ namespace AiDotNet.LossFunctions;
 [LossCategory(LossCategory.Regression)]
 [LossTask(LossTask.Regression)]
 [LossProperty(IsNonNegative = true, ZeroForIdentical = true, IsSymmetric = true, IsRobustToOutliers = true, ExpectedOutput = OutputType.Continuous)]
+[ElementwiseMeanLoss]
 public class LogCoshLoss<T> : LossFunctionBase<T>
 {
     /// <summary>
