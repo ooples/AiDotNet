@@ -484,6 +484,9 @@ Bumped 0.135.0 to 0.136.0 for AiDotNet.Tensors #1146: 0.135.0's stride-1 conv in
          through AiDotNet.Tensors, AiDotNet.Evolution, Microsoft.Extensions.AI.Abstractions and Parquet.Net on the targets
          that do not ship it in the shared framework. -->
     <PackageVersion Include="System.Text.Json" Version="10.0.16" />
+    <!-- Microsoft.Bcl.Cryptography 10.0.0 to 10.0.15 carry the same advisory; AiDotNet.Serving resolves it
+         transitively at 10.0.2, so it references the patched 10.0.16 directly. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageVersion Include="Xunit.SkippableFact" Version="1.5.85" />
     <PackageVersion Include="YamlDotNet" Version="18.1.1" />
     <!-- Infrastructure -->
