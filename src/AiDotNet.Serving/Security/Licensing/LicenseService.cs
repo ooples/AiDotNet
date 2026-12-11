@@ -267,19 +267,34 @@ public sealed class LicenseService : ILicenseService
 
     public async Task<List<LicenseInfo>> ListAsync(CancellationToken cancellationToken = default)
     {
-        // Single query with group join to avoid N+1 activation count queries
-        var query = from k in _db.LicenseKeys.AsNoTracking()
-                    join a in _db.LicenseActivations.AsNoTracking().Where(a => a.IsActive)
-                        on k.Id equals a.LicenseKeyId into activations
-                    orderby k.CreatedAt descending
-                    select new { Key = k, SeatsUsed = activations.Count() };
+        var keys = await _db.LicenseKeys
+            .AsNoTracking()
+            .OrderByDescending(k => k.CreatedAt)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
 
-        var rows = await query.ToListAsync(cancellationToken).ConfigureAwait(false);
+        // Seats used = leased seats, the count admission enforces (see ActivationLease). One query for every key's
+        // active activations; the lease comparison runs in memory because SQLite cannot compare DateTimeOffset columns.
+        var active = await _db.LicenseActivations
+            .AsNoTracking()
+            .Where(a => a.IsActive)
+            .Select(a => new { a.LicenseKeyId, a.LastSeenAt })
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
 
-        var result = new List<LicenseInfo>(rows.Count);
-        foreach (var row in rows)
+        var leaseStart = _clock.GetUtcNow() - ActivationLease;
+        var leased = new Dictionary<Guid, int>();
+        foreach (var a in active)
         {
-            result.Add(MapToInfo(row.Key, row.SeatsUsed));
+            if (a.LastSeenAt < leaseStart) continue;
+            leased.TryGetValue(a.LicenseKeyId, out int n);
+            leased[a.LicenseKeyId] = n + 1;
+        }
+
+        var result = new List<LicenseInfo>(keys.Count);
+        foreach (var key in keys)
+        {
+            result.Add(MapToInfo(key, leased.TryGetValue(key.Id, out int n) ? n : 0));
         }
 
         return result;
@@ -304,7 +319,8 @@ public sealed class LicenseService : ILicenseService
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        int seatsUsed = activations.Count(a => a.IsActive);
+        var leaseStart = _clock.GetUtcNow() - ActivationLease;
+        int seatsUsed = activations.Count(a => a.IsActive && a.LastSeenAt >= leaseStart);
         var info = MapToInfo(entity, seatsUsed);
         info.Activations = activations.Select(a => new LicenseActivationInfo
         {
@@ -313,7 +329,8 @@ public sealed class LicenseService : ILicenseService
             Environment = a.Environment,
             FirstSeenAt = a.FirstSeenAt,
             LastSeenAt = a.LastSeenAt,
-            IsActive = a.IsActive
+            IsActive = a.IsActive,
+            IsLeased = a.IsActive && a.LastSeenAt >= leaseStart
         }).ToList();
 
         return info;
