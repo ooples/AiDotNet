@@ -24165,7 +24165,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // guard is suppressed (equivalent pattern to SaveModel/LoadModel).
             using (ModelPersistenceGuard.InternalOperation())
             {
-                copy.Deserialize(serialized);
+                serialized.Position = 0;
+                if (copy is IStreamingModelSerializer streamingCopy)
+                {
+                    streamingCopy.Deserialize(serialized);
+                }
+                else
+                {
+                    copy.Deserialize(StreamingModelPersistence.ToByteArray(copy, destination => serialized.CopyTo(destination)));
+                }
             }
         }
         return copy;

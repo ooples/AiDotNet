@@ -83,7 +83,7 @@ public class StreamingModelSerializationTests
     [Fact]
     public void SerializeToStream_AllocatesFarLessThanItWrites()
     {
-        var predictor = CreatePredictor(seed: 3, baseChannels: 32);
+        var predictor = CreatePredictor(seed: 3, baseChannels: 64);
         // Materialize lazily-created weights first so the measurement sees only the save itself.
         predictor.Serialize(Stream.Null);
 
@@ -97,6 +97,31 @@ public class StreamingModelSerializationTests
             $"Streaming {sink.BytesWritten:N0} bytes allocated {allocated:N0} bytes.");
     }
 #endif
+
+    /// <summary>
+    /// Pre-existing bug: the generated declared state of every noise predictor also declared its layer fields
+    /// (UNet's input/output convolutions and time-embedding MLP) as parameter sources, although the predictor's
+    /// own payload already carries every layer it reaches. Each save wrote those weights twice and built a flat
+    /// copy of each to do it, which is what made a streamed save allocate most of what it wrote.
+    /// </summary>
+    [Fact]
+    public void Predictor_DeclaredState_DoesNotRepeatLayerWeights()
+    {
+        var predictor = CreatePredictor(seed: 3, baseChannels: 64);
+        using var state = new MemoryStream();
+        predictor.SaveState(state);
+        using var full = new MemoryStream();
+        predictor.Serialize(full);
+
+        long trailer = full.Length - state.Length;
+        Assert.True(trailer < 16 * 1024, $"The declared-state trailer is {trailer:N0} bytes on a {state.Length:N0}-byte payload.");
+
+        // And the layers still restore from the payload alone.
+        var target = CreatePredictor(seed: 9, baseChannels: 64);
+        full.Position = 0;
+        target.Deserialize(full);
+        Assert.Equal(predictor.GetParameters().ToArray(), target.GetParameters().ToArray());
+    }
 
     [Fact]
     public void Diffusion_StreamAndArrayForms_AreIdenticalAndRoundTrip()
@@ -118,6 +143,37 @@ public class StreamingModelSerializationTests
         var fromArray = CreateDiffusion(seed: 4);
         fromArray.Deserialize(array);
         Assert.Equal(expected, fromArray.GetParameters().ToArray());
+    }
+
+    /// <summary>
+    /// Pre-existing bug: a diffusion payload written before the per-tensor block (a flat vector after the scheduler
+    /// config) could never be read back. The reader consumed the vector length to check for the per-tensor marker,
+    /// then handed the vector to a reader that reads the length again, so it took the first weight as the length.
+    /// </summary>
+    [Fact]
+    public void Diffusion_LegacyFlatPayload_LoadsBack()
+    {
+        var source = CreateDiffusion(seed: 1);
+        var expected = source.GetParameters();
+        var config = source.Scheduler.Config;
+        using var legacy = new MemoryStream();
+        using (var writer = new BinaryWriter(legacy, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(1);
+            writer.Write(config.TrainTimesteps);
+            writer.Write(config.BetaStart);
+            writer.Write(config.BetaEnd);
+            writer.Write((int)config.BetaSchedule);
+            writer.Write((int)config.PredictionType);
+            writer.Write(config.ClipSample);
+            SerializationHelper<double>.SerializeVector(writer, expected);
+        }
+
+        var target = CreateDiffusion(seed: 2);
+        legacy.Position = 0;
+        target.LoadState(legacy);
+
+        Assert.Equal(expected.ToArray(), target.GetParameters().ToArray());
     }
 
     [Fact]
