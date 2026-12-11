@@ -15,7 +15,7 @@ public class DeepSurvTests : RegressionModelTestBase
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new DeepSurv<double>();
 
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task EarlyStopping_RestoresCompleteBatchNormCheckpoint()
     {
         var rng = ModelTestHelpers.CreateSeededRandom();
@@ -44,7 +44,7 @@ public class DeepSurvTests : RegressionModelTestBase
         }
     }
 
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task BreslowBaselineHazard_ExtremeRiskSpread_RemainsFinite()
     {
         var rng = ModelTestHelpers.CreateSeededRandom();
@@ -148,7 +148,7 @@ public class DeepSurvTests : RegressionModelTestBase
         return comparable == 0 ? 0.5 : (double)concordant / comparable;
     }
 
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task RiskOrdering_HigherHazardFeatures_PredictShorterSurvival()
     {
         await Task.Yield();
@@ -188,7 +188,7 @@ public class DeepSurvTests : RegressionModelTestBase
             $"(oracle {oracleC:F4}). The network recovered too little of the available risk ordering.");
     }
 
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task CensoredSubjects_AreUsedForTheRiskSet_NotDiscarded()
     {
         await Task.Yield();
@@ -204,7 +204,7 @@ public class DeepSurvTests : RegressionModelTestBase
         Assert.True(c > 0.60, $"Concordance under 35% censoring was {c:F4}, no better than chance.");
     }
 
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task MonotoneTimeTransform_LeavesRiskOrderingUnchanged()
     {
         await Task.Yield();
@@ -240,7 +240,7 @@ public class DeepSurvTests : RegressionModelTestBase
             "the partial likelihood depends on time order alone, so it should be nearly unchanged.");
     }
 
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task Serialization_RoundTrip_PreservesPredictions()
     {
         await Task.Yield();
@@ -263,7 +263,7 @@ public class DeepSurvTests : RegressionModelTestBase
         }
     }
 
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task AllCensored_Throws_RatherThanFittingNothing()
     {
         await Task.Yield();
