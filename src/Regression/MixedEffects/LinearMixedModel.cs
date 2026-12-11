@@ -522,14 +522,8 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
     /// </summary>
     private static Vector<T> SolveOLS(Matrix<T> x, Vector<T> y)
     {
-        // X'X
-        var xtx = x.Transpose().Multiply(x);
-
-        // X'y
-        var xty = x.Transpose().Multiply(y);
-
-        // Solve (X'X)^-1 X'y
-        return xtx.Inverse().Multiply(xty);
+        // Minimum-norm least squares (SVD), so collinear columns do not make the start fail
+        return new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(x).Solve(y);
     }
 
     /// <summary>

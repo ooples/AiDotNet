@@ -200,9 +200,7 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
 
         // Start from least squares, its residual variance split evenly between the residual and the random effects
         // (EM never leaves a zero variance, so the start must be positive).
-        var designTranspose = Engine.MatrixTranspose(design);
-        var ols = Engine.MatrixVectorMultiply(InvertMatrix(Engine.MatrixMultiply(designTranspose, design)),
-            Engine.MatrixVectorMultiply(designTranspose, y));
+        var ols = new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(design).Solve(y);
         var olsResidual = Engine.Subtract(y, Engine.MatrixVectorMultiply(design, ols));
         T half = NumOps.Divide(Engine.DotProduct(olsResidual, olsResidual), NumOps.FromDouble(2.0 * Math.Max(1, x.Rows - design.Columns)));
         if (!NumOps.GreaterThan(half, NumOps.Zero))
@@ -575,34 +573,6 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
         return Enumerable.Range(0, groupIndices.Length)
             .Where(i => groupIndices[i] == group)
             .ToArray();
-    }
-
-    /// <summary>
-    /// Simple matrix inversion using Gaussian elimination.
-    /// </summary>
-    private Matrix<T> InvertMatrix(Matrix<T> A)
-    {
-        int n = A.Rows;
-        T epsilon = NumOps.FromDouble(1e-10);
-        if (n == 0)
-        {
-            return new Matrix<T>(0, 0);
-        }
-
-        // Gauss-Jordan on [A | I] with partial pivoting
-        var augmented = Engine.TensorConcatenate(
-            new[]
-            {
-                Tensor<T>.FromMatrix(A),
-                Tensor<T>.FromMatrix(Matrix<T>.CreateDiagonal(Engine.Fill(n, NumOps.One)))
-            }, 1).ToMatrix();
-
-        for (int col = 0; col < n; col++)
-        {
-            augmented = RegressionEngineOps.GaussJordanStep(augmented, col, n, epsilon);
-        }
-
-        return augmented.GetSubMatrix(0, n, n, n);
     }
 
     /// <inheritdoc/>

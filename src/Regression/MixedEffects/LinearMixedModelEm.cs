@@ -153,6 +153,27 @@ internal static class LinearMixedModelEm<T>
         int totalCount = groups.Sum(g => g.Count);
         int effectGroups = Math.Max(1, groups.Count(g => g.HasRandomEffects));
 
+        if (q == 0)
+        {
+            // No random effects: V = sigma2 I, so beta is least squares whatever sigma2 is, and sigma2 has its closed
+            // form RSS / N (ML) or RSS / (N - rank X) (REML). No iteration is needed, and none is attempted, because an
+            // exact fit (RSS = 0) has sigma2 = 0 on the boundary where V is singular.
+            var ols = Evaluate(groups, p, q, reml, NumOps.One, d);
+            T rss = NumOps.Zero;
+            foreach (var group in groups)
+            {
+                rss = NumOps.Add(rss, NumOps.Add(NumOps.Subtract(group.YtY,
+                    NumOps.Multiply(NumOps.FromDouble(2.0), ols.Beta.DotProduct(group.XtY))), ols.Beta.DotProduct(group.XtX.Multiply(ols.Beta))));
+            }
+
+            int rank = new SvdDecomposition<T>(ols.BetaCovariance).Rank;
+            T residualVariance = estimateSigma2
+                ? NumOps.Divide(MathHelper.Max(rss, NumOps.Zero), NumOps.FromDouble(Math.Max(1, reml ? totalCount - rank : totalCount)))
+                : sigma2;
+            return new MixedModelFit<T>(ols.Beta, ols.BetaCovariance.Multiply(residualVariance), d, residualVariance, ols.Blups,
+                ols.LogLikelihood, 0, true);
+        }
+
         double previous = double.NegativeInfinity;
         Step step = Evaluate(groups, p, q, reml, sigma2, d);
         int iteration = 0;
@@ -223,7 +244,10 @@ internal static class LinearMixedModelEm<T>
             logDetV += (group.Count - q) * Math.Log(NumOps.ToDouble(sigma2)) + (q == 0 ? 0.0 : LogDeterminant(inner));
         }
 
-        var a = xvx.Inverse();
+        // Pseudo-inverse: with collinear fixed-effect columns X'V^-1X is singular, and the minimum-norm GLS solution is
+        // the one least squares gives (the predictions are unique even when the coefficients are not).
+        var xvxSvd = new SvdDecomposition<T>(xvx);
+        var a = xvxSvd.Invert();
         var beta = a.Multiply(xvy);
         T sigma4 = NumOps.Multiply(sigma2, sigma2);
 
@@ -296,7 +320,10 @@ internal static class LinearMixedModelEm<T>
         double logLikelihood = -0.5 * (totalCount * Math.Log(2.0 * Math.PI) + logDetV + quadratic);
         if (reml)
         {
-            logLikelihood += 0.5 * p * Math.Log(2.0 * Math.PI) - 0.5 * LogDeterminant(xvx);
+            // log of the pseudo-determinant: the product of the singular values above the rank cutoff
+            int rank = xvxSvd.Rank;
+            logLikelihood += 0.5 * rank * Math.Log(2.0 * Math.PI)
+                - 0.5 * (rank == 0 ? 0.0 : NumOps.ToDouble(AiDotNetEngine.Current.Sum(AiDotNetEngine.Current.Log(xvxSvd.S.GetSubVector(0, rank)))));
         }
 
         return new Step

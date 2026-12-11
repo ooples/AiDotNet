@@ -715,15 +715,10 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     /// <summary>
     /// Solves ordinary least squares.
     /// </summary>
-    private Vector<T> SolveOLS(Matrix<T> x, Vector<T> y)
+    private static Vector<T> SolveOLS(Matrix<T> x, Vector<T> y)
     {
-        var xtx = x.Transpose().Multiply(x);
-        var xty = x.Transpose().Multiply(y);
-
-        // Small ridge on the diagonal for stability
-        xtx = Engine.MatrixAdd(xtx, Matrix<T>.CreateDiagonal(Engine.Fill(xtx.Rows, NumOps.FromDouble(1e-10))));
-
-        return xtx.Inverse().Multiply(xty);
+        // Minimum-norm least squares (SVD), so collinear columns do not make the start fail
+        return new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(x).Solve(y);
     }
 
     /// <summary>
