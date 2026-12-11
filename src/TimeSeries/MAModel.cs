@@ -394,11 +394,11 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
                 
                 // Model parameters
                 { "MACoefficientsCount", _maCoefficients.Length },
-                { "Mean", Convert.ToDouble(_mean) },
-                { "NoiseVariance", Convert.ToDouble(_noiseVariance) },
+                { "Mean", NumOps.ToDouble(_mean) },
+                { "NoiseVariance", NumOps.ToDouble(_noiseVariance) },
                 
                 // Add specific coefficient values for inspection
-                { "MACoefficients", _maCoefficients.Select(c => Convert.ToDouble(c)).ToArray() }
+                { "MACoefficients", ArimaEstimation.ToDoubles(_maCoefficients) }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
