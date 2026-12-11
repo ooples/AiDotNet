@@ -14,7 +14,7 @@ public class GeneticAlgorithmRegressionTests : RegressionModelTestBase
 
     /// <summary>
     /// The shared identity-link invariants (R-squared, residual mean, translation and scaling equivariance, the toy
-    /// linear task) assume a fit run to its optimum. The genetic algorithm's default budget (100 generations, stopping
+    /// linear task) assume a fit run to its optimum. The genetic algorithm's default budget (50 generations, stopping
     /// after 20 without improvement) leaves it short of the optimum on those targets; they used to pass only because the
     /// evolved solution was thrown away and replaced by a least-squares refit. Convergence to the optimum is checked
     /// instead by <see cref="NoiseFreeLinearTarget_ConvergesToClosedForm"/>, with a budget that reaches it.
