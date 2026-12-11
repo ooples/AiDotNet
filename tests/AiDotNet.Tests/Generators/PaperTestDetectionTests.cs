@@ -21,6 +21,10 @@ public class PaperTestDetectionTests
     [InlineData("public abstract class FooPaperTests { [Fact] public void Check() { } }", false)]
     [InlineData("internal class FooPaperTests { [Fact] public void Check() { } }", false)]
     [InlineData("public class FooPaperTests { public void Check() { } }", false)]
+    // A subclass of an xUnit attribute (e.g. ScaledFact, which scales Timeout to machine load) is still that attribute.
+    [InlineData("public sealed class ScaledFactAttribute : FactAttribute { } public class FooPaperTests { [ScaledFact] public void Check() { } }", true)]
+    [InlineData("public sealed class ScaledTheoryAttribute : TheoryAttribute { } public class FooPaperTests { [ScaledTheory, InlineData(1)] public void Check(int value) { } }", true)]
+    [InlineData("public sealed class ScaledTheoryAttribute : TheoryAttribute { } public class FooPaperTests { [ScaledTheory] public void Check(int value) { } }", false)]
     public void Only_a_class_xUnit_runs_a_test_from_counts(string declaration, bool runnable)
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

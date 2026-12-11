@@ -28,7 +28,7 @@ internal static class PaperTestDetection
             var attributes = method.GetAttributes();
             foreach (var attribute in attributes.Where(IsTestAttribute))
             {
-                bool theory = attribute.AttributeClass?.Name is "TheoryAttribute" or "SkippableTheoryAttribute";
+                bool theory = IsTheoryAttribute(attribute);
                 bool staticallySkipped = attribute.NamedArguments.Any(argument =>
                     argument.Key == "Skip" && argument.Value.Value is string reason && reason.Length > 0);
                 if (staticallySkipped) continue;
@@ -41,9 +41,21 @@ internal static class PaperTestDetection
         return false;
     }
 
-    private static bool IsTestAttribute(AttributeData attribute)
-        => attribute.AttributeClass?.Name is "FactAttribute" or "SkippableFactAttribute"
-            or "TheoryAttribute" or "SkippableTheoryAttribute";
+    // Walks the base types so a subclass such as ScaledFactAttribute (load-scaled timeouts) counts as the xUnit
+    // attribute it derives from. TheoryAttribute derives from FactAttribute, so every test attribute ends there.
+    private static bool IsTestAttribute(AttributeData attribute) => DerivesFrom(attribute, "FactAttribute");
+
+    private static bool IsTheoryAttribute(AttributeData attribute) => DerivesFrom(attribute, "TheoryAttribute");
+
+    private static bool DerivesFrom(AttributeData attribute, string name)
+    {
+        for (var type = attribute.AttributeClass; type is not null; type = type.BaseType)
+        {
+            if (type.Name == name) return true;
+        }
+
+        return false;
+    }
 
     // InlineData, MemberData, ClassData and any custom source: every xUnit data attribute derives from DataAttribute.
     private static bool IsDataSource(AttributeData attribute)

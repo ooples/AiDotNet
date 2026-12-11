@@ -231,6 +231,33 @@ public class LicenseServiceIntegrationTests : IDisposable
     }
 
     [Fact(Timeout = 120000)]
+    public async Task Admin_views_count_only_leased_seats_like_admission()
+    {
+        var clock = new ManualClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        var svc = new LicenseService(_db, NullLogger<LicenseService>.Instance, clock);
+        var created = await svc.CreateAsync(new LicenseCreateRequest { CustomerName = "Views", MaxSeats = 2 });
+        string key = created.LicenseKey;
+
+        Assert.Equal(LicenseKeyStatus.Active, (await Validate(svc, key, "A")).Status);
+        Assert.Equal(LicenseKeyStatus.Active, (await Validate(svc, key, "B")).Status);
+        Assert.Equal(2, Assert.Single(await svc.ListAsync()).SeatsUsed);
+
+        // A and B both go quiet past the lease: neither holds a seat any more, though both records stay active.
+        clock.Advance(LicenseService.ActivationLease + TimeSpan.FromMinutes(1));
+        Assert.Equal(LicenseKeyStatus.Active, (await Validate(svc, key, "C")).Status);
+
+        var listed = Assert.Single(await svc.ListAsync());
+        Assert.Equal(1, listed.SeatsUsed);
+
+        var detail = await svc.GetAsync(listed.Id);
+        Assert.NotNull(detail);
+        Assert.Equal(1, detail.SeatsUsed);
+        Assert.Equal(3, detail.Activations.Count);
+        Assert.All(detail.Activations, a => Assert.True(a.IsActive));
+        Assert.Equal(new[] { "C" }, detail.Activations.Where(a => a.IsLeased).Select(a => a.MachineId).ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task SeatLease_Every_validation_renews_the_lease()
     {
         var clock = new ManualClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
