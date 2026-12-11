@@ -53,7 +53,9 @@ public class MultilayerPerceptronRepeatedFitTests
                 new MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>>
                 {
                     LayerSizes = new List<int> { x.Columns, 10, 1 },
-                    MaxEpochs = 40,
+                    // Batched fits are about 8x faster; more epochs keep each timed fit near 0.2 s, long enough that a
+                    // scheduler hiccup cannot make it look several times slower.
+                    MaxEpochs = perSample ? 40 : 300,
                     BatchSize = 32,
                     LearningRate = 0.001,
                     Seed = seed,
@@ -79,7 +81,7 @@ public class MultilayerPerceptronRepeatedFitTests
             var fitted = new List<WeakReference>(timedFits);
             for (int fit = 0; fit < timedFits; fit++)
             {
-                (times[fit], var model) = TimedFit(NewModel(10 + fit), x, y);
+                (times[fit], var model) = TimedFit(NewModel, 10 + fit, x, y);
                 fitted.Add(model);
             }
 
@@ -88,10 +90,8 @@ public class MultilayerPerceptronRepeatedFitTests
                 $"{path}: late fits slowed down: fastest of the last 5 took {late:F0} ms, fastest of the first 5 {early:F0} ms " +
                 $"(all: {string.Join(", ", times.Select(t => t.ToString("F0")))}).");
 
-            // (b) A fitted model is collectable once dropped and a later fit has run: nothing accumulates models. The most
-            // recent one may stay reachable from this thread's reused tape state until the next fit replaces it (one
-            // model, bounded), so it is excluded; a per-fit leak would keep all of them.
-            fitted.RemoveAt(fitted.Count - 1);
+            // (b) Every fitted model is collectable as soon as it is dropped: nothing static or thread-static keeps a model
+            // (or its weights, data, optimizer).
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
@@ -115,11 +115,13 @@ public class MultilayerPerceptronRepeatedFitTests
         }
     }
 
-    // Not inlined, so no stack slot of the caller still holds the model when its collectability is checked.
+    // Builds the model itself and is not inlined, so no stack slot of the caller (an argument temporary included) still
+    // holds the model when its collectability is checked.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static (double Milliseconds, WeakReference Model) TimedFit(
-        MultilayerPerceptronRegression<double> model, Matrix<double> x, Vector<double> y)
+        Func<int, MultilayerPerceptronRegression<double>> newModel, int seed, Matrix<double> x, Vector<double> y)
     {
+        var model = newModel(seed);
         var watch = System.Diagnostics.Stopwatch.StartNew();
         model.Train(x, y);
         watch.Stop();
