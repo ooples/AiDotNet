@@ -565,7 +565,10 @@ public class TreeBasedRegressionIntegrationTests
         var options = new AdaBoostR2RegressionOptions
         {
             NumberOfEstimators = 10,
-            MaxDepth = 3
+            MaxDepth = 3,
+            // AdaBoost.R2 grows each regressor on a weighted bootstrap sample; on five rows an unseeded draw can
+            // leave a row out of most samples, so the check is made reproducible with a fixed seed.
+            Seed = 42
         };
         var adaboost = new AdaBoostR2Regression<double>(options);
         var x = CreateMatrix(new double[,]
