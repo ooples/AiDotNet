@@ -71,7 +71,7 @@ public class MobileNetV2NetworkTests : NeuralNetworkModelTestBase<float>
         return target;
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task Training_ShouldReduceLoss()
     {
         await Task.Yield();
@@ -93,7 +93,7 @@ public class MobileNetV2NetworkTests : NeuralNetworkModelTestBase<float>
             "Gradient computation or parameter update may be broken.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task MoreData_ShouldNotDegrade()
     {
         await Task.Yield();

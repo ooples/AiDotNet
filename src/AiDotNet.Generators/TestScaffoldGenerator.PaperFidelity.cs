@@ -135,7 +135,8 @@ public partial class TestScaffoldGenerator
         if (dot >= 0) name = name.Substring(dot + 1);
         if (name.EndsWith("Attribute", System.StringComparison.Ordinal))
             name = name.Substring(0, name.Length - "Attribute".Length);
-        return name is "Fact" or "Theory" or "SkippableFact" or "SkippableTheory";
+        return name is "Fact" or "Theory" or "SkippableFact" or "SkippableTheory"
+            or "ScaledFact" or "ScaledSkippableFact" or "ScaledSkippableTheory";
     }
 
     /// <summary>The expected paper-test class name, qualified to disambiguate model namesakes.</summary>
@@ -284,7 +285,7 @@ public partial class TestScaffoldGenerator
         sb.AppendLine("    /// Paper fidelity: perturbing each options property must change observable behaviour.");
         sb.AppendLine("    /// Skipped cases are ADNOPT001-baselined (never read) or carry an [OptionBehaviourExempt] reason.");
         sb.AppendLine("    /// </summary>");
-        sb.AppendLine("    [Xunit.SkippableTheory(Timeout = 300000)]");
+        sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledSkippableTheory(BaseTimeoutMilliseconds = 300000)]");
         sb.AppendLine($"    [Xunit.Trait(\"Category\", \"{PaperFidelityCategory}\")]");
         foreach (var optionCase in model.OptionSensitivityCases)
         {

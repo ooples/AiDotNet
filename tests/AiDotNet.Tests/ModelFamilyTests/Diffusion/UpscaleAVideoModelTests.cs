@@ -73,7 +73,7 @@ public class UpscaleAVideoModelTests : DiffusionModelTestBase<float>
         Assert.Equal(model.Scheduler.Timesteps, clone.Scheduler.Timesteps);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Clone_AfterPrediction_PreservesComponentParameterValues()
     {
         await Task.Yield();
@@ -108,7 +108,7 @@ public class UpscaleAVideoModelTests : DiffusionModelTestBase<float>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task Training_ShouldReducePredictionError()
     {
         await Task.Yield();

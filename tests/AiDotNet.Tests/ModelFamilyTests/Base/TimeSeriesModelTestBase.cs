@@ -106,7 +106,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
     // The model should predict higher values for later time points.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task TrendRecovery_LaterTimeShouldHaveHigherPrediction()
     {
         await Task.Yield();
@@ -191,7 +191,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
     /// </summary>
     protected virtual double MaxHistoryForecastTheilU => 1.0;
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Forecast_FromTheTrainingSeries_ContinuesIt()
     {
         await Task.Yield();
@@ -243,7 +243,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
     // Shifting all y-values by constant C should shift predictions by C.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task TranslationEquivariance_ShiftingTargets_ShiftsPredictions()
     {
         await Task.Yield();
@@ -287,7 +287,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
     // On data with clear trend + seasonality, model should outperform mean.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task R2_ShouldBePositive_OnTrendData()
     {
         await Task.Yield();
@@ -346,7 +346,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
     // MATHEMATICAL INVARIANT: Training Error ≤ Test Error
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task TrainingError_ShouldNotExceedTestError()
     {
         await Task.Yield();
@@ -382,7 +382,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
     // MATHEMATICAL INVARIANT: Residual Mean ≈ 0
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ResidualMean_ShouldBeNearZero()
     {
         await Task.Yield();
@@ -414,7 +414,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
     // MATHEMATICAL INVARIANT: Scaling Equivariance
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ScalingEquivariance_ScalingTargets_ScalesPredictions()
     {
         await Task.Yield();
@@ -462,7 +462,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
     // produce worse R² — more data should help, not hurt.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task MoreData_ShouldNotDegrade_R2()
     {
         await Task.Yield();
@@ -505,7 +505,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
     // BASIC CONTRACTS: Finite Predictions, Determinism, Output Shape, Clone, Metadata
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predictions_ShouldBeFinite()
     {
         await Task.Yield();
@@ -525,7 +525,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predict_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -544,7 +544,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
             Assert.Equal(pred1[i], pred2[i]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task OutputDimension_ShouldMatchInputRows()
     {
         await Task.Yield();
@@ -558,7 +558,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
         Assert.Equal(TestLength, model.Predict(ToT(testX)).Length);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Clone_ShouldProduceIdenticalPredictions()
     {
         await Task.Yield();
@@ -578,7 +578,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
             Assert.Equal(pred1[i], pred2[i]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Metadata_ShouldExistAfterTraining()
     {
         await Task.Yield();
@@ -591,7 +591,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
         Assert.NotNull(model.GetModelMetadata());
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Parameters_ShouldBeNonEmpty_AfterTraining()
     {
         await Task.Yield();
@@ -623,7 +623,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
     // INTEGRATION: Builder Pipeline
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Builder_ShouldProduceResult()
     {
         await Task.Yield();
@@ -642,7 +642,7 @@ public abstract class TimeSeriesModelTestBase<T> : System.IDisposable
         Assert.NotNull(result);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Builder_R2ShouldBePositive()
     {
         await Task.Yield();
