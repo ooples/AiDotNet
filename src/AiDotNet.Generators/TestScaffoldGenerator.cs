@@ -8259,6 +8259,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions { NumClasses = 4 })";
             }
+            else if (model.ClassName == "CRNNEventDetector" && model.TypeParameterCount == 1)
+            {
+                // Cakir et al.'s CRNN (convolutional blocks with frequency-only pooling, bidirectional GRUs, a frame-wise
+                // sigmoid classifier) at 4 and 8 channels and one 8-unit recurrent layer over 32 frames of 16 mel bins,
+                // four labels, and two-second detection windows. Production defaults are 64/128/256 channels, two
+                // 128-unit layers, 64 bins, the 527 AudioSet labels and ten-second windows.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
+                    "inputHeight: 32, inputWidth: 16, outputSize: 4), " +
+                    "new AiDotNet.Audio.Classification.CRNNEventDetectorOptions { NumMels = 16, CNNChannels = new[] { 4, 8 }, " +
+                    "RNNHiddenSize = 8, NumRNNLayers = 1, DetectionWindowSize = 2.0, " +
+                    "CustomLabels = new[] { \"Speech\", \"Music\", \"Dog\", \"Siren\" }, Seed = 5 })";
+            }
             else if (model.ClassName == "AudioEventDetector" && model.TypeParameterCount == 1)
             {
                 // Hershey et al.'s audio ResNet (stride-1 7x7 stem, padded 3x3 max pooling, bottleneck stages, global
@@ -17326,6 +17340,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 30 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 10 };");
                 sb.AppendLine("    protected override int VariableLengthAxis => 0;");
+            }
+            else if (model.ClassName == "CRNNEventDetector")
+            {
+                // A batch of one 32-frame, 16-bin log-mel spectrogram in, a presence probability per frame and label out.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 32, 16 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32, 4 };");
+                // Recordings vary in length, so the frames vary; the mel bins are fixed by NumMels.
+                sb.AppendLine("    protected override int VariableLengthAxis => 1;");
             }
             else if (model.ClassName == "AudioEventDetector")
             {

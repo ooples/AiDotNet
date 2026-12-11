@@ -44,6 +44,27 @@ internal static class AudioEventDetectionOps
     }
 
     /// <summary>
+    /// A log mel spectrogram as [frames, bins], whatever leading axes it carries.
+    /// </summary>
+    internal static Tensor<T> Frames<T>(IEngine engine, Tensor<T> melSpec)
+    {
+        int bins = melSpec.Shape[melSpec.Shape.Length - 1];
+        return engine.Reshape(melSpec, new[] { melSpec.Length / bins, bins });
+    }
+
+    /// <summary>
+    /// A window's <paramref name="count"/> scores from frame-level presence probabilities [..., frames, classes]:
+    /// the largest probability of each class over the window's frames, zero for classes past the output.
+    /// </summary>
+    internal static T[] WindowScores<T>(IEngine engine, Tensor<T> frameProbabilities, int count)
+    {
+        using var noGrad = new NoGradScope<T>();
+        int classes = frameProbabilities.Shape[frameProbabilities.Shape.Length - 1];
+        var perFrame = engine.Reshape(frameProbabilities, new[] { frameProbabilities.Length / classes, classes });
+        return HeadScores(engine, engine.ReduceMax(perFrame, new[] { 0 }, keepDims: false), count);
+    }
+
+    /// <summary>
     /// Returns <paramref name="count"/> scores: the first <c>min(output.Length, count)</c> elements of
     /// <paramref name="output"/> (row-major), zero after (a fresh array).
     /// </summary>

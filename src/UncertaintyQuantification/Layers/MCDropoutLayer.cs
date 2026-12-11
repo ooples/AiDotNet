@@ -38,6 +38,9 @@ public partial class MCDropoutLayer<T> : LayerBase<T>, IShapeContract
     private readonly T _scale;
     private readonly int? _initialSeed;
     private readonly ThreadLocal<Random> _rng;
+
+    // The number of training masks drawn since the last reset.
+    private ulong _trainingDraws;
     [Scratch]
     private readonly ThreadLocal<Tensor<T>?> _lastInput = new(() => null);
     private readonly ThreadLocal<Vector<T>?> _dropoutMask = new(() => null);
@@ -111,8 +114,22 @@ public partial class MCDropoutLayer<T> : LayerBase<T>, IShapeContract
         // from the layer's generator so a seeded layer stays reproducible, and applied with an engine
         // multiply so training gradients flow through the layer (the old element loop built a fresh
         // tensor and cut the tape).
-        var rng = _rng.Value ?? throw new InvalidOperationException("Value has not been initialized.");
-        var mask = Engine.TensorDropoutMask<T>(input._shape, NumOps.FromDouble(_dropoutRate), _scale, rng.Next());
+        //
+        // A training step draws its mask from the layer's seed and a step counter, as DropoutLayer does, so two
+        // trainings at one seed draw the same masks on any thread. A Monte Carlo sample draws from the generator,
+        // which ResetRng sets per sample when the caller wants a reproducible set of samples.
+        int maskSeed;
+        if (IsTrainingMode && TrainingDrawSeed(unchecked(_trainingDraws++)) is int stepSeed)
+        {
+            maskSeed = stepSeed;
+        }
+        else
+        {
+            var rng = _rng.Value ?? throw new InvalidOperationException("Value has not been initialized.");
+            maskSeed = rng.Next();
+        }
+
+        var mask = Engine.TensorDropoutMask<T>(input._shape, NumOps.FromDouble(_dropoutRate), _scale, maskSeed);
 
         _dropoutMask.Value = mask.ToVector();
         return Engine.TensorMultiply(input, mask);
@@ -125,5 +142,17 @@ public partial class MCDropoutLayer<T> : LayerBase<T>, IShapeContract
     {
         _lastInput.Value = null;
         _dropoutMask.Value = null;
+        _trainingDraws = 0;
+    }
+
+    /// <summary>
+    /// The seed of training draw <paramref name="counter"/>: the layer's seed (else the seed it was built with) mixed
+    /// with the counter, or null for an unseeded layer.
+    /// </summary>
+    private int? TrainingDrawSeed(ulong counter)
+    {
+        if (StochasticDrawSeed(counter) is int seed) return seed;
+        if (_initialSeed is not int initial) return null;
+        return unchecked((int)(((uint)initial * 2654435761u) ^ (uint)counter));
     }
 }

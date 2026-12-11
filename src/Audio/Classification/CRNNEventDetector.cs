@@ -71,6 +71,10 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
     private MelSpectrogram<T>? _melSpectrogram;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
+    // True when the architecture supplied the layers; they then run in sequence on the input.
+    private bool _customLayers;
+    // Set once the lazy layers have been sized by a pass through the real graph.
+    private bool _shapesWarmed;
     private bool _disposed;
 
     /// <summary>AudioSet-527 standard event labels.</summary>
@@ -85,6 +89,7 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
         : base(architecture)
     {
         _options = options ?? new CRNNEventDetectorOptions();
+        ValidateOptions(_options);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -123,6 +128,7 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
         : base(architecture, lossFunction ?? new BinaryCrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new CRNNEventDetectorOptions();
+        ValidateOptions(_options);
         Options = _options;
         _useNativeMode = true;
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -275,11 +281,13 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
+        _customLayers = Architecture.Layers is not null && Architecture.Layers.Count > 0;
+        if (_customLayers) Layers.AddRange(Architecture.Layers!);
         else Layers.AddRange(LayerHelper<T>.CreateDefaultCRNNEventDetectorLayers(
             cnnChannels: _options.CNNChannels, rnnHiddenSize: _options.RNNHiddenSize,
             numRNNLayers: _options.NumRNNLayers, numClasses: ClassLabels.Count,
-            numMels: _options.NumMels, dropoutRate: _options.DropoutRate));
+            dropoutRate: _options.DropoutRate, cnnKernelSize: _options.CNNKernelSize,
+            poolSize: _options.PoolSize, bidirectional: _options.Bidirectional));
     }
 
     /// <inheritdoc />
@@ -290,8 +298,131 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
         // Frame-level logits, then a per-class sigmoid (Cakir et al. 2017): sound event detection is multi-label,
         // so inference returns each event's presence probability, which Detect compares with Options.Threshold.
         // Training runs on the raw logits with BCE-with-logits, as AudioEventDetector and FDYSED do.
-        var current = input; foreach (var layer in Layers) current = layer.Forward(current);
-        return Engine.Sigmoid(current);
+        return Engine.Sigmoid(Logits(input));
+    }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Logits(input);
+
+    /// <summary>
+    /// Smooths the frame-level targets by <see cref="CRNNEventDetectorOptions.LabelSmoothing"/>: each binary label y
+    /// becomes y (1 - e) + e / 2, so a sigmoid output is never pushed to exactly 0 or 1.
+    /// </summary>
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+    {
+        double smoothing = _options.LabelSmoothing;
+        if (target is null || smoothing <= 0.0) return (input, target);
+        return (input, Engine.TensorAddScalar(Engine.TensorMultiplyScalar(target, NumOps.FromDouble(1.0 - smoothing)),
+            NumOps.FromDouble(smoothing / 2.0)));
+    }
+
+    /// <summary>
+    /// The frame-level logits of a log mel spectrogram: [frames, mels] gives [frames, classes] and
+    /// [batch, frames, mels] gives [batch, frames, classes].
+    /// </summary>
+    /// <remarks>
+    /// Cakir et al. (2017, section 3): convolutional blocks whose max pooling acts on the frequency axis only, so
+    /// every frame survives; the feature maps of each frame are stacked into one vector; recurrent layers run over
+    /// the frames (a forward GRU, plus a GRU over the reversed frames when bidirectional, concatenated); a
+    /// frame-wise classifier gives one logit per class.
+    /// </remarks>
+    private Tensor<T> Logits(Tensor<T> input)
+    {
+        if (_customLayers)
+        {
+            var chained = input;
+            foreach (var layer in Layers) chained = layer.Forward(chained);
+            return chained;
+        }
+
+        int rank = input.Shape.Length;
+        if (rank is < 2 or > 4)
+            throw new ArgumentException($"CRNNEventDetector expects a [frames, mels] or [batch, frames, mels] log mel spectrogram; got rank {rank}.", nameof(input));
+        var x = rank switch
+        {
+            2 => Engine.Reshape(input, new[] { 1, 1, input.Shape[0], input.Shape[1] }),
+            3 => Engine.Reshape(input, new[] { input.Shape[0], 1, input.Shape[1], input.Shape[2] }),
+            _ => input,
+        };
+        if (x.Shape[3] != _options.NumMels)
+            throw new ArgumentException(
+                $"CRNNEventDetector was configured for {_options.NumMels} mel bins (NumMels) but received {x.Shape[3]}.", nameof(input));
+
+        int cursor = 0;
+        bool dropout = _options.DropoutRate > 0;
+        for (int block = 0; block < _options.CNNChannels.Length; block++)
+        {
+            x = Layers[cursor++].Forward(x);   // convolution
+            x = Layers[cursor++].Forward(x);   // batch normalization
+            x = Layers[cursor++].Forward(x);   // ReLU
+            x = PoolFrequency(x, _options.PoolSize);
+            if (dropout) x = Layers[cursor++].Forward(x);
+        }
+
+        int batch = x.Shape[0], channels = x.Shape[1], frames = x.Shape[2], bins = x.Shape[3];
+        x = Engine.Reshape(Engine.TensorPermute(x, new[] { 0, 2, 1, 3 }), new[] { batch, frames, channels * bins });
+
+        for (int layer = 0; layer < _options.NumRNNLayers; layer++)
+        {
+            var forward = Layers[cursor++].Forward(x);
+            if (_options.Bidirectional)
+            {
+                var backward = Engine.TensorFlip(Layers[cursor++].Forward(Engine.TensorFlip(x, new[] { 1 })), new[] { 1 });
+                forward = Engine.TensorConcatenate(new[] { forward, backward }, 2);
+            }
+
+            x = dropout ? Layers[cursor++].Forward(forward) : forward;
+        }
+
+        var logits = Layers[cursor].Forward(x);
+        return rank == 2 ? Engine.Reshape(logits, new[] { logits.Shape[1], logits.Shape[2] }) : logits;
+    }
+
+    /// <summary>
+    /// Sizes every lazy layer with one pass of a single silent frame through the real graph. The base walk feeds the
+    /// architecture's shape through <see cref="NeuralNetworkBase{T}.Layers"/> in sequence, which is wrong here: the
+    /// frequency pooling, the frame stacking and the backward GRU's concatenation sit between the layers, so the walk
+    /// would size the classifier for one direction's width.
+    /// </summary>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_shapesWarmed || _options is null || !_useNativeMode) return;
+        _shapesWarmed = true; // first, so the training-mode switch below cannot re-enter
+        if (_customLayers)
+        {
+            base.ResolveLazyLayerShapes();
+            return;
+        }
+
+        bool wasTraining = IsTrainingMode;
+        if (wasTraining) SetTrainingMode(false);
+        try
+        {
+            using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            Logits(new Tensor<T>(new[] { 1, 1, _options.NumMels }));
+        }
+        finally
+        {
+            if (wasTraining) SetTrainingMode(true);
+        }
+    }
+
+    /// <summary>
+    /// Max pooling over the frequency axis of [batch, channels, frames, bins] by <paramref name="poolSize"/>, frames
+    /// untouched; trailing bins that do not fill a window are dropped (floor mode).
+    /// </summary>
+    private Tensor<T> PoolFrequency(Tensor<T> x, int poolSize)
+    {
+        if (poolSize == 1) return x;
+        int batch = x.Shape[0], channels = x.Shape[1], frames = x.Shape[2], bins = x.Shape[3];
+        int pooled = bins / poolSize;
+        if (pooled == 0)
+            throw new InvalidOperationException(
+                $"Frequency pooling by {poolSize} leaves no bins of {bins}; use more mel bins, a smaller PoolSize or fewer blocks.");
+        if (pooled * poolSize != bins)
+            x = Engine.TensorSlice(x, new[] { 0, 0, 0, 0 }, new[] { batch, channels, frames, pooled * poolSize });
+        var windows = Engine.Reshape(x, new[] { batch, channels, frames, pooled, poolSize });
+        return Engine.ReduceMax(windows, new[] { 4 }, keepDims: false);
     }
 
     /// <inheritdoc />
@@ -334,16 +465,21 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
 
     #region Private Helpers
 
+    /// <summary>
+    /// The window's score per class: the largest frame-level probability of the class in the window.
+    /// </summary>
     private T[] ClassifyWindow(Tensor<T> melSpec)
     {
-        Tensor<T> output;
+        var frames = AudioEventDetectionOps.Frames(Engine, melSpec);
+        Tensor<T> probabilities;
         if (IsOnnxMode && OnnxEncoder is not null)
         {
-            output = OnnxEncoder.Run(Engine.Reshape(melSpec, [1, 1, melSpec.Shape[0], melSpec.Shape[1]]));
+            probabilities = Engine.Sigmoid(OnnxEncoder.Run(Engine.Reshape(frames, [1, 1, frames.Shape[0], frames.Shape[1]])));
         }
         else if (_useNativeMode)
         {
-            output = Predict(AudioEventDetectionOps.Flatten(Engine, melSpec));
+            // PredictCore already applies the per-class sigmoid.
+            probabilities = Predict(frames);
         }
         else
         {
@@ -351,7 +487,52 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
                 "No model available for classification. Provide an ONNX model path or use native training mode.");
         }
 
-        return AudioEventDetectionOps.SigmoidScores(Engine, output, ClassLabels.Count);
+        return AudioEventDetectionOps.WindowScores(Engine, probabilities, ClassLabels.Count);
+    }
+
+    /// <summary>
+    /// Throws when an option cannot produce a working detector.
+    /// </summary>
+    private static void ValidateOptions(CRNNEventDetectorOptions options)
+    {
+        static void Positive(int value, string name)
+        {
+            if (value <= 0) throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
+        }
+        static void UnitInterval(double value, string name, bool includeOne)
+        {
+            if (double.IsNaN(value) || value < 0.0 || (includeOne ? value > 1.0 : value >= 1.0))
+                throw new ArgumentOutOfRangeException(name, value, $"{name} must lie in [0, 1{(includeOne ? "]" : ")")}.");
+        }
+
+        Positive(options.SampleRate, nameof(options.SampleRate));
+        Positive(options.FftSize, nameof(options.FftSize));
+        Positive(options.HopLength, nameof(options.HopLength));
+        Positive(options.NumMels, nameof(options.NumMels));
+        if (options.FMin < 0 || options.FMin >= options.FMax || options.FMax > options.SampleRate / 2)
+            throw new ArgumentOutOfRangeException(nameof(options.FMax), options.FMax,
+                $"The mel band must satisfy 0 <= FMin ({options.FMin}) < FMax ({options.FMax}) <= SampleRate / 2 ({options.SampleRate / 2}).");
+        if (options.CNNChannels is null || options.CNNChannels.Length == 0 || options.CNNChannels.Any(c => c <= 0))
+            throw new ArgumentException("CNNChannels must hold at least one positive channel count.", nameof(options.CNNChannels));
+        if (options.CNNKernelSize <= 0 || options.CNNKernelSize % 2 == 0)
+            throw new ArgumentOutOfRangeException(nameof(options.CNNKernelSize), options.CNNKernelSize,
+                "CNNKernelSize must be a positive odd number, so \"same\" padding keeps every frame.");
+        Positive(options.PoolSize, nameof(options.PoolSize));
+        if (options.NumMels / Math.Pow(options.PoolSize, options.CNNChannels.Length) < 1.0)
+            throw new ArgumentOutOfRangeException(nameof(options.PoolSize), options.PoolSize,
+                $"Pooling {options.NumMels} mel bins by {options.PoolSize} in each of {options.CNNChannels.Length} blocks leaves no bins.");
+        Positive(options.RNNHiddenSize, nameof(options.RNNHiddenSize));
+        Positive(options.NumRNNLayers, nameof(options.NumRNNLayers));
+        UnitInterval(options.Threshold, nameof(options.Threshold), includeOne: true);
+        if (double.IsNaN(options.DetectionWindowSize) || options.DetectionWindowSize <= 0.0
+            || options.DetectionWindowSize * options.SampleRate < 1.0)
+            throw new ArgumentOutOfRangeException(nameof(options.DetectionWindowSize), options.DetectionWindowSize,
+                "DetectionWindowSize must span at least one sample.");
+        UnitInterval(options.WindowOverlap, nameof(options.WindowOverlap), includeOne: false);
+        UnitInterval(options.DropoutRate, nameof(options.DropoutRate), includeOne: false);
+        UnitInterval(options.LabelSmoothing, nameof(options.LabelSmoothing), includeOne: false);
+        if (double.IsNaN(options.LearningRate) || options.LearningRate <= 0.0)
+            throw new ArgumentOutOfRangeException(nameof(options.LearningRate), options.LearningRate, "LearningRate must be positive.");
     }
 
     private List<Tensor<T>> SplitIntoWindows(Tensor<T> audio)

@@ -3,7 +3,9 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Results;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.UncertaintyQuantification.Interfaces;
 using AiDotNet.UncertaintyQuantification.Layers;
 
@@ -48,31 +50,100 @@ namespace AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks;
     [ResearchPaper("Dropout as a Bayesian Approximation: Representing Model Uncertainty in Deep Learning", "https://arxiv.org/abs/1506.02142")]
 public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator<T>
 {
-    private readonly int _numSamples;
-
     /// <summary>The options this network was built with; a clone rebuilds from them.</summary>
-    private readonly MCDropoutNeuralNetworkOptions _options;
+    private readonly MCDropoutNeuralNetworkOptions? _options;
+
+    /// <summary>
+    /// The seed the Monte Carlo samples restart from on every prediction, so a seeded network predicts the same mean
+    /// and spread for the same input; null when the network was built without a seed (fresh samples every call).
+    /// </summary>
+    private int? _samplingSeed;
 
     /// <summary>
     /// Initializes a new instance of the MCDropoutNeuralNetwork class.
     /// </summary>
-    /// <param name="architecture">The network architecture (should include MC dropout layers).</param>
+    /// <param name="architecture">The network architecture. Without custom layers the network is the default
+    /// multilayer perceptron for it; with custom layers those layers are used.</param>
+    /// <param name="options">The sample count, dropout rate, gradient clipping threshold, seed and the number of
+    /// leading layers left deterministic.</param>
     /// <remarks>
-    /// <b>For Beginners:</b> Make sure your architecture includes MCDropoutLayer instances.
-    /// The more samples you use, the better the uncertainty estimate, but prediction becomes slower.
-    /// 50 samples is a good default that balances accuracy and speed.
+    /// <para>
+    /// Gal and Ghahramani (2016) apply dropout before every weight layer and keep it on at test time. Unless the
+    /// layers already hold <see cref="MCDropoutLayer{T}"/> instances, the network inserts one at
+    /// <see cref="MCDropoutNeuralNetworkOptions.DropoutRate"/> after every activation that a weight layer follows.
+    /// When <see cref="NeuralNetworkOptions.EncoderLayerCount"/> is set, the first that many layers form a
+    /// deterministic encoder and only the layers after it are sampled (the partial Bayesian network of Kendall et al.
+    /// 2017, Bayesian SegNet).
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> The more samples you use, the better the uncertainty estimate, but prediction becomes
+    /// slower. 50 samples is a good default that balances accuracy and speed.
+    /// </para>
     /// </remarks>
     public MCDropoutNeuralNetwork(NeuralNetworkArchitecture<T> architecture,
         MCDropoutNeuralNetworkOptions? options = null)
         : base(architecture)
     {
         options ??= new MCDropoutNeuralNetworkOptions();
-        if (options.NumSamples < 1)
-            throw new ArgumentException("Number of samples must be at least 1", nameof(options.NumSamples));
+        options.Validate();
 
         _options = options;
         Options = _options;
-        _numSamples = options.NumSamples;
+        // The base constructor ran InitializeLayers before these options existed; build the layers now, so the
+        // dropout rate, the encoder split and the seed reach them.
+        InitializeLayers();
+    }
+
+    /// <summary>
+    /// The gradient clipping threshold of <see cref="ModelHyperparameterOptions.MaxGradNorm"/>.
+    /// </summary>
+    public override double MaxGradNormValue => _options?.MaxGradNorm ?? base.MaxGradNormValue;
+
+    /// <inheritdoc />
+    protected override void InitializeLayers()
+    {
+        // Called first by the base constructor, before this network's options exist: the layers are built once they do.
+        if (_options is null) return;
+
+        // Monte Carlo dropout is a way of training and predicting with a network, not a network of its own (Gal and
+        // Ghahramani 2016, section 3): the layers are NeuralNetwork's (the architecture's own, else the default
+        // multilayer perceptron), with dropout layers inserted below.
+        Layers.Clear();
+        base.InitializeLayers();
+        var layers = Layers.ToList();
+        Layers.Clear();
+
+        int encoderEnd = _options.EncoderLayerCount ?? 0;
+        if (encoderEnd > layers.Count)
+            throw new ArgumentOutOfRangeException(nameof(Options),
+                $"EncoderLayerCount is {encoderEnd}, but the network has only {layers.Count} layers.");
+
+        if (!layers.OfType<MCDropoutLayer<T>>().Any())
+        {
+            for (int i = layers.Count - 1; i >= encoderEnd; i--)
+            {
+                bool weightLayerFollows = false;
+                for (int j = i + 1; j < layers.Count && !weightLayerFollows; j++)
+                    weightLayerFollows = layers[j] is not ActivationLayer<T> && layers[j].SupportsTraining;
+                if (layers[i] is ActivationLayer<T> && weightLayerFollows)
+                    layers.Insert(i + 1, new MCDropoutLayer<T>(_options.DropoutRate, mcMode: false,
+                        randomSeed: LayerInitializationSeedScope.NextSeedOrNull()));
+            }
+        }
+
+        _samplingSeed = _options.Seed ?? LayerInitializationSeedScope.NextSeedOrNull();
+        Layers.AddRange(layers);
+    }
+
+    /// <summary>
+    /// The predictive mean of <see cref="MCDropoutNeuralNetworkOptions.NumSamples"/> passes with dropout on, the
+    /// Monte Carlo estimate of Gal and Ghahramani (2016, eq. 8); a network with no dropout layers predicts once.
+    /// </summary>
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+    {
+        if (!Layers.OfType<MCDropoutLayer<T>>().Any())
+            return base.PredictCore(input);
+        return ComputeMean(SamplePredictions(input));
     }
 
     /// <summary>
@@ -101,23 +172,35 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     /// </summary>
     private List<Tensor<T>> SamplePredictions(Tensor<T> input)
     {
-        var predictions = new List<Tensor<T>>();
-
-        // Enable Monte Carlo mode for all MC dropout layers
+        int samples = _options?.NumSamples ?? 1;
+        var predictions = new List<Tensor<T>>(samples);
+        var dropoutLayers = Layers.OfType<MCDropoutLayer<T>>().ToList();
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(false);
         EnableMCMode(true);
 
         try
         {
-            // Sample multiple predictions with different dropout patterns
-            for (int i = 0; i < _numSamples; i++)
+            for (int i = 0; i < samples; i++)
             {
-                predictions.Add(Predict(input));
+                // A seeded network restarts its samples from the seed, so equal inputs give equal estimates.
+                if (_samplingSeed is int seed)
+                {
+                    for (int l = 0; l < dropoutLayers.Count; l++)
+                        dropoutLayers[l].ResetRng(unchecked(seed + (i + 1) * 10007 + (l + 1) * 1009));
+                }
+
+                // The layers run directly: a compiled replay of one pass would repeat its dropout masks.
+                var current = input;
+                foreach (var layer in Layers)
+                    current = layer.Forward(current);
+                predictions.Add(current);
             }
         }
         finally
         {
-            // Restore normal mode
             EnableMCMode(false);
+            SetTrainingMode(wasTraining);
         }
 
         return predictions;

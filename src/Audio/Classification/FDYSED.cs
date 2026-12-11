@@ -332,14 +332,19 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
 
     private T[] ClassifyWindow(Tensor<T> melSpec)
     {
-        Tensor<T> output;
+        // The layers act on each frame's mel bins, so the window goes in as [frames, bins] and comes out as
+        // frame-level probabilities; a class's window score is its largest frame probability. (Flattening the
+        // window into one vector fed frames x bins values to layers sized for bins.)
+        var frames = AudioEventDetectionOps.Frames(Engine, melSpec);
+        Tensor<T> probabilities;
         if (IsOnnxMode && OnnxEncoder is not null)
         {
-            output = OnnxEncoder.Run(Engine.Reshape(melSpec, [1, 1, melSpec.Shape[0], melSpec.Shape[1]]));
+            probabilities = Engine.Sigmoid(OnnxEncoder.Run(Engine.Reshape(frames, [1, 1, frames.Shape[0], frames.Shape[1]])));
         }
         else if (_useNativeMode)
         {
-            output = Predict(AudioEventDetectionOps.Flatten(Engine, melSpec));
+            // PredictCore already applies the per-class sigmoid.
+            probabilities = Predict(frames);
         }
         else
         {
@@ -347,7 +352,7 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
                 "No model available for classification. Provide an ONNX model path or use native training mode.");
         }
 
-        return AudioEventDetectionOps.SigmoidScores(Engine, output, ClassLabels.Count);
+        return AudioEventDetectionOps.WindowScores(Engine, probabilities, ClassLabels.Count);
     }
 
     private List<Tensor<T>> SplitIntoWindows(Tensor<T> audio)
