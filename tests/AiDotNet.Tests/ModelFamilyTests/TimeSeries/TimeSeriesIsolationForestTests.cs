@@ -65,31 +65,8 @@ public class TimeSeriesIsolationForestTests : TimeSeriesModelTestBase
         }
 
         double[] perSeed = SeedDistribution.Measure(MeanAbsoluteDeviation);
-        AssertMedianWithinReferencePercentiles(
+        SeedDistribution.AssertMedianWithinReferenceInterval(
             $"{reference.Reference}: mean |score - expected score|", perSeed, referencePerSeed);
         return new Dictionary<string, double[]> { ["forecast"] = Array.Empty<double>() };
-    }
-
-    // The coordinator's rule for randomized references: the median of AiDotNet's per-seed values must lie within the
-    // 5th..95th percentile of the reference's per-seed values, each percentile linearly interpolated as numpy's
-    // default does (position p * (n - 1) in the sorted values). The shared SeedDistribution helper still holds the
-    // older min..max form, so the check is written here with the agreed semantics.
-    private static void AssertMedianWithinReferencePercentiles(
-        string subject, IReadOnlyList<double> aiDotNetPerSeed, IReadOnlyList<double> referencePerSeed)
-    {
-        double median = SeedDistribution.Median(aiDotNetPerSeed);
-        double low = Percentile(referencePerSeed, 0.05), high = Percentile(referencePerSeed, 0.95);
-        Assert.True(median >= low && median <= high,
-            $"{subject}: the AiDotNet median over seeds is {median:G6}, outside the reference's 5th..95th percentile " +
-            $"{low:G6}..{high:G6}. AiDotNet per seed: {string.Join(", ", aiDotNetPerSeed.Select(v => v.ToString("G6")))}.");
-    }
-
-    private static double Percentile(IReadOnlyList<double> values, double fraction)
-    {
-        var sorted = values.OrderBy(v => v).ToArray();
-        double position = fraction * (sorted.Length - 1);
-        int below = (int)Math.Floor(position);
-        int above = Math.Min(below + 1, sorted.Length - 1);
-        return sorted[below] + (position - below) * (sorted[above] - sorted[below]);
     }
 }
