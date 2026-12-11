@@ -13,9 +13,9 @@ name: Control runner watchdog
 #   3. else '"ubuntu-latest"', so while every self-hosted runner is offline or busy the jobs run hosted instead of
 #      waiting for a runner indefinitely (GitHub picks a job's runner when it queues the job).
 #
-# Only the watchdog's own values are ever replaced or deleted - '"ubuntu-latest"' and the self-hosted/linux/x64
-# label array it writes for tier 2. Any other CI_CONTROL_RUNS_ON set by hand is a deliberate override and is left
-# alone.
+# Only the watchdog's own values are ever replaced or deleted - exactly '"ubuntu-latest"' and the tier-2 array for
+# the configured label (Test-ControlRunsOnOwned). Any other CI_CONTROL_RUNS_ON set by hand, including a self-hosted
+# array naming another pool, is a deliberate override and is left alone.
 #
 # Listing self-hosted runners and writing repo variables need more than GITHUB_TOKEN can be granted, so this uses
 # SELF_HOSTED_RUNNER_TOKEN (the token the self-hosted routing probes already use). It needs "Administration: read"
@@ -91,8 +91,10 @@ jobs:
           }
           $present = $listed.Count -gt 0
           $current = if ($present) { ($listed -join "`n").Substring('present:'.Length) } else { '' }
-          # The watchdog's own values; anything else is a hand override.
-          $owned = $present -and ($current -ceq $fallback -or $current -cmatch '^\["self-hosted","linux","x64","[A-Za-z0-9._-]+"\]$')
+          $pending = Get-SelfHostedPendingJobCounts -Repository $env:REPO -Token $env:GH_TOKEN -Labels @('aidotnet-control') -BudgetSeconds 120
+          $route = Get-ControlRunsOn -Config $env:SELF_HOSTED_RUNNERS -Runners $runners -ControlPending ([int] $pending['aidotnet-control'])
+          # Only the exact values the watchdog writes are its own; anything else is a hand override.
+          $owned = $present -and (Test-ControlRunsOnOwned -Current $current -Route $route)
 
           # The workflows read the variable with fromJSON at queue time: a value that is not JSON (an override typed
           # without its inner quotes) fails every one of them.
@@ -118,8 +120,6 @@ jobs:
             }
           }
 
-          $pending = Get-SelfHostedPendingJobCounts -Repository $env:REPO -Token $env:GH_TOKEN -Labels @('aidotnet-control') -BudgetSeconds 120
-          $route = Get-ControlRunsOn -Config $env:SELF_HOSTED_RUNNERS -Runners $runners -ControlPending ([int] $pending['aidotnet-control'])
           $shown = if ($null -eq $route.Value) { '<unset: the aidotnet-control default>' } else { $route.Value }
           Write-Host "Control jobs: $($route.Tier) -> $shown. $($route.Reason) CI_CONTROL_RUNS_ON now: $(if ($present) { $current } else { '<unset>' })."
           "Control jobs: **$($route.Tier)** ($shown). $($route.Reason)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

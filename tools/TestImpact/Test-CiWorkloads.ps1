@@ -241,6 +241,22 @@ Assert-True ($json -clike '*"runner":`["self-hosted","aidotnet-cpu","super-serve
 Assert-True (@((Set-CiShardRunners -Shards $shards -Count 0 -HeavyCount 3 -HeavyLabel 'super-server') | Where-Object { $_.PSObject.Properties['runner'] }).Count -eq 0) `
     'Routing with a zero count still routed shards.'
 Assert-True (@(Set-CiShardRunners -Shards @() -Count 3).Count -eq 0) 'Routing an empty selection produced shards.'
+# Heavy by name: a shard on the canonical policy list with neither heavy nor timeout (Generated Layers A) is heavy.
+$canonical = @(Get-CanonicalHeavyShardNames)
+Assert-True ($canonical -ccontains 'ModelFamily - Generated Layers A' -and $canonical.Count -ge 20) `
+    "The canonical heavy list was not read from Get-ShardCoveragePolicy.ps1 ($($canonical.Count) names)."
+$byNameShard = [pscustomobject]@{ name = 'ModelFamily - Generated Layers A' }
+$nameMix = @($byNameShard) + $plain
+Assert-True ((Get-Routes (Set-CiShardRunners -Shards $nameMix -Count 99 -HeavyNames $canonical)) -clike 'ModelFamily - Generated Layers A=hosted|Plain 1=aidotnet-cpu|*') `
+    'A heavy-by-name shard went to an ordinary runner with no heavy capacity.'
+Assert-True ((Get-Routes (Set-CiShardRunners -Shards $nameMix -Count 99 -HeavyCount 1 -HeavyLabel 'super-server' -HeavyNames $canonical)) -clike
+    'ModelFamily - Generated Layers A=self-hosted,aidotnet-cpu,super-server|Plain 1=aidotnet-cpu|*') 'A heavy-by-name shard did not go to the super-server.'
+$missingPolicy = Join-Path ([IO.Path]::GetTempPath()) "no-policy-$([Guid]::NewGuid().ToString('N')).ps1"
+Set-Content -LiteralPath $missingPolicy -Value "`$other = @(`n  'x'`n)"
+$threw = $false
+try { $null = Get-CanonicalHeavyShardNames -PolicyPath $missingPolicy } catch { $threw = $true }
+Remove-Item -LiteralPath $missingPolicy
+Assert-True $threw 'A policy file without the heavy list did not stop routing.'
 # Failover stays intact: a heavy job on the super-server label array is a self-hosted failover job whose
 # alternate attempt runs on ubuntu-latest.
 . "$PSScriptRoot/RunnerFailover.ps1"
@@ -354,6 +370,14 @@ Assert-True ($route.Tier -ceq 'hosted' -and $route.Value -ceq '"ubuntu-latest"')
 $route = Get-ControlRunsOn -Runners $null
 Assert-True ($route.Tier -ceq 'hosted') 'An unreadable runner list did not fall back to ubuntu-latest.'
 Assert-True ((Get-ControlRunsOn -Config 'not json' -Runners @($cpuIdle)).Tier -ceq 'cpu') 'Malformed configuration broke control routing.'
+# Ownership: only the exact values the watchdog writes; another self-hosted pool set by hand is an override.
+$cfgRoute = Get-ControlRunsOn -Config '{"label":"cpu-a","shardsPerRunner":4}' -Runners @($ctl)
+Assert-True (Test-ControlRunsOnOwned -Current '"ubuntu-latest"' -Route $cfgRoute) 'The hosted fallback was not owned.'
+Assert-True (Test-ControlRunsOnOwned -Current '["self-hosted","linux","x64","cpu-a"]' -Route $cfgRoute) 'The tier-2 array was not owned.'
+foreach ($override in @('["self-hosted","linux","x64","custom-pool"]', '["self-hosted","linux","x64","aidotnet-cpu"]',
+        '["self-hosted","linux","x64","aidotnet-control"]', '"ubuntu-24.04"', '["self-hosted","Linux","X64","cpu-a"]')) {
+    Assert-True (-not (Test-ControlRunsOnOwned -Current $override -Route $cfgRoute)) "Hand override $override was treated as the watchdog's own."
+}
 foreach ($r in @((Get-ControlRunsOn -Runners @($cpuIdle)), (Get-ControlRunsOn -Runners @($cpuBusy)))) {
     if ($null -ne $r.Value) { $null = $r.Value | ConvertFrom-Json }
 }

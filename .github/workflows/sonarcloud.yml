@@ -1025,7 +1025,10 @@ jobs:
         # job before any matrix output is written; a step timeout converts it into outcome=failure,
         # which the gate below turns into a full-matrix run. Ten minutes: the self-tests take 2.5-4 minutes, and
         # retried artifact downloads (curl 403/416/503) took a 5-minute budget past its end (run 45403161723).
-        timeout-minutes: 10
+        # Twenty on a self-hosted runner (this job follows CI_CONTROL_RUNS_ON): aidotnet-control-1 ran the same
+        # self-tests 2.2x slower than a hosted runner and hit ten (run 48870000670: 9.5 minutes to the point a hosted
+        # runner reaches in 4.3), and the job's own 30-minute cap still bounds the whole.
+        timeout-minutes: ${{ runner.environment == 'self-hosted' && 20 || 10 }}
         shell: pwsh
         run: |
           ./tools/TestImpact/Select-Shards.ps1 -SelfTest
@@ -1478,7 +1481,7 @@ jobs:
           "self_hosted_heavy_shards=$($plan.HeavyCount)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "self_hosted_heavy_label=$($plan.HeavyLabel)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           $tests = @(Set-CiShardRunners -Shards @($workloads.Tests) -Count $plan.Count -Label $plan.Label `
-              -HeavyCount $plan.HeavyCount -HeavyLabel $plan.HeavyLabel)
+              -HeavyCount $plan.HeavyCount -HeavyLabel $plan.HeavyLabel -HeavyNames (Get-CanonicalHeavyShardNames))
           $json = ConvertTo-Json -InputObject $tests -Depth 5 -Compress
           "matrix=$json" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "ledger_matrix=$(ConvertTo-Json -InputObject @($ledgerShards) -Depth 5 -Compress)" |

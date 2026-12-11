@@ -192,6 +192,9 @@ function Get-DeferredNightlyShards {
 # 31 GiB but share it - cpu-2 started a shard with 15 GiB already used and 4.4 GiB free - so a heavy shard there
 # would have less headroom than on the hosted pool. They are routed first because they gain the most and hold
 # the run longest; ordinary shards take what is left of $Count, since heavy ones queue on the same runners.
+# "Heavy" is what Invoke-Shard.ps1 runs as heavy: `heavy: true` in the manifest OR a name on the canonical list in
+# .github/scripts/Get-ShardCoveragePolicy.ps1 ($HeavyNames; Get-CanonicalHeavyShardNames reads it). Most heavy
+# shards are heavy by name only (ModelFamily - Generated Layers A sets neither heavy nor timeout).
 # Returns copies (wrap the call in @()): the input objects are shared with the ledger matrix and must not change.
 function Set-CiShardRunners {
     param(
@@ -199,9 +202,12 @@ function Set-CiShardRunners {
         [int] $Count,
         [string] $Label = 'aidotnet-cpu',
         [int] $HeavyCount = 0,
-        [string] $HeavyLabel = '')
+        [string] $HeavyLabel = '',
+        [AllowEmptyCollection()] [string[]] $HeavyNames = @())
     if ($Count -le 0 -or [string]::IsNullOrWhiteSpace($Label)) { return $Shards }
-    $isHeavy = { param($s) ($s.PSObject.Properties['heavy'] -and $s.heavy) -or ($s.PSObject.Properties['timeout'] -and $s.timeout) }
+    $byName = [Collections.Generic.HashSet[string]]::new([string[]] @($HeavyNames | Where-Object { $_ }), [StringComparer]::Ordinal)
+    $isHeavy = { param($s) $byName.Contains([string] $s.name) -or
+        ($s.PSObject.Properties['heavy'] -and $s.heavy) -or ($s.PSObject.Properties['timeout'] -and $s.timeout) }
     $heavyLimit = if ([string]::IsNullOrWhiteSpace($HeavyLabel)) { 0 } else { [Math]::Min([Math]::Max(0, $HeavyCount), $Count) }
     $heavy = @($Shards | Where-Object { & $isHeavy $_ } | Select-Object -First $heavyLimit)
     $ordinary = @($Shards | Where-Object { -not (& $isHeavy $_) } | Select-Object -First ($Count - $heavy.Count))
@@ -217,6 +223,23 @@ function Set-CiShardRunners {
         $copy
     }
     return $routed
+}
+
+# The canonical heavy-by-name list: the $heavyShards array of .github/scripts/Get-ShardCoveragePolicy.ps1, read
+# the way Get-NoCoverageShardLists (RollingShardMap.ps1) reads it, so there is no second list to drift. Throws when
+# the list cannot be read: routing a heavy shard to an ordinary runner is the failure this exists to prevent.
+function Get-CanonicalHeavyShardNames {
+    param([string] $PolicyPath = (Join-Path $PSScriptRoot '../../.github/scripts/Get-ShardCoveragePolicy.ps1'))
+    $lines = @(Get-Content -LiteralPath $PolicyPath -ErrorAction Stop)
+    $start = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].Trim() -ceq '$heavyShards = @(') { $start = $i; break } }
+    if ($start -lt 0) { throw "$PolicyPath no longer defines `$heavyShards = @(" }
+    $names = [Collections.Generic.List[string]]::new()
+    for ($i = $start + 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Trim().StartsWith(')')) { if ($names.Count -eq 0) { break }; return @($names) }
+        foreach ($match in [regex]::Matches($lines[$i], "'([^']+)'")) { [void] $names.Add($match.Groups[1].Value) }
+    }
+    throw "the `$heavyShards list of $PolicyPath could not be read"
 }
 
 # Plans self-hosted routing from the SELF_HOSTED_RUNNERS secret, e.g. {"label":"aidotnet-cpu","shardsPerRunner":6},
@@ -290,8 +313,6 @@ function Get-SelfHostedShardPlan {
 #            or the runner list cannot be read.
 function Get-ControlRunsOn {
     param([string] $Config, [AllowNull()] [object[]] $Runners, [int] $ControlPending = 0)
-    $hosted = { param([string] $Why) [pscustomobject]@{ Tier = 'hosted'; Value = '"ubuntu-latest"'; Reason = $Why } }
-    if ($null -eq $Runners) { return & $hosted 'the runner list could not be read.' }
     $label = 'aidotnet-cpu'
     $perControl = 4
     if (-not [string]::IsNullOrWhiteSpace($Config)) {
@@ -304,11 +325,16 @@ function Get-ControlRunsOn {
         }
         catch { Write-Host 'SELF_HOSTED_RUNNERS is not valid JSON; control routing uses its defaults.' }
     }
+    # CpuValue: the tier-2 value for the configured label, whichever tier is chosen, so the watchdog can tell its own
+    # values from a hand override (Test-ControlRunsOnOwned).
+    $cpuValue = ConvertTo-Json -InputObject @('self-hosted', 'linux', 'x64', $label) -Compress
+    $hosted = { param([string] $Why) [pscustomobject]@{ Tier = 'hosted'; Value = '"ubuntu-latest"'; CpuValue = $cpuValue; Reason = $Why } }
+    if ($null -eq $Runners) { return & $hosted 'the runner list could not be read.' }
     $labelsOf = { param($r) @($r.labels | ForEach-Object { [string] $_.name }) }
     $control = @($Runners | Where-Object { $_.status -eq 'online' -and (& $labelsOf $_) -contains 'aidotnet-control' }).Count
     $pending = [Math]::Max(0, $ControlPending)
     if ($control -gt 0 -and $pending -lt $control * $perControl) {
-        return [pscustomobject]@{ Tier = 'control'; Value = $null
+        return [pscustomobject]@{ Tier = 'control'; Value = $null; CpuValue = $cpuValue
             Reason = "$control online aidotnet-control runner(s), $pending job(s) waiting, under $perControl each." }
     }
     $idle = @($Runners | Where-Object {
@@ -317,10 +343,18 @@ function Get-ControlRunsOn {
     }).Count
     $controlWhy = if ($control -gt 0) { "the $control aidotnet-control runner(s) have $pending job(s) waiting" } else { 'no aidotnet-control runner is online' }
     if ($idle -gt 0) {
-        return [pscustomobject]@{ Tier = 'cpu'; Value = (ConvertTo-Json -InputObject @('self-hosted', 'linux', 'x64', $label) -Compress)
+        return [pscustomobject]@{ Tier = 'cpu'; Value = $cpuValue; CpuValue = $cpuValue
             Reason = "$controlWhy; $idle idle '$label' runner(s)." }
     }
     return & $hosted "$controlWhy and no '$label' runner is idle."
+}
+
+# True when CI_CONTROL_RUNS_ON holds a value the watchdog itself writes - exactly '"ubuntu-latest"' or the tier-2
+# array for the configured label ($Route.CpuValue) - and so may replace or delete. Any other value, including a
+# self-hosted array naming another pool, is a hand override and is left alone.
+function Test-ControlRunsOnOwned {
+    param([string] $Current, [Parameter(Mandatory)] $Route)
+    return ($Current -ceq '"ubuntu-latest"') -or ($Current -ceq [string] $Route.CpuValue)
 }
 
 # Counts jobs of unfinished runs that are queued for, or running on, the label. Returns 0 when the count
