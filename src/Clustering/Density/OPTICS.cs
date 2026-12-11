@@ -75,6 +75,12 @@ public partial class OPTICS<T> : ClusteringBase<T>
     private int[] _ordering = Array.Empty<int>();
     private int[] _predecessor = Array.Empty<int>();
 
+    // The clustered training points (standardized), their core distances and clusters: a new point joins the cluster
+    // of the nearest of them whose core distance reaches it (issue #2825)
+    private Matrix<T>? _clusteredRows;
+    private Vector<T>? _clusteredCoreDistances;
+    private int[]? _clusteredLabels;
+
     /// <summary>
     /// Noise label for points not in any cluster.
     /// </summary>
@@ -126,6 +132,8 @@ public partial class OPTICS<T> : ClusteringBase<T>
         {
             throw new ArgumentException($"Need at least {_options.MinSamples} samples.");
         }
+
+        RetainLabelledTrainingRows(x);
 
         // Normalize features for scale-invariant density ordering
         x = ClusteringTensorOps.StandardizeColumns(x, out var featureMeans, out var featureStds);
@@ -199,6 +207,11 @@ public partial class OPTICS<T> : ClusteringBase<T>
 
         // Extract clusters
         ExtractClusters(n);
+        var fitted = ClusteringTensorOps.ToIntArray(Labels ?? new Vector<T>(n));
+        var clustered = Enumerable.Range(0, n).Where(i => fitted[i] >= 0 && isCore[i]).ToArray();
+        _clusteredRows = ClusteringTensorOps.SelectRows(x, clustered);
+        _clusteredCoreDistances = ClusteringTensorOps.SelectElements(_coreDistances, clustered);
+        _clusteredLabels = clustered.Select(i => fitted[i]).ToArray();
 
         // Compute cluster centers
         ComputeClusterCenters(x);
@@ -628,27 +641,44 @@ public partial class OPTICS<T> : ClusteringBase<T>
     {
         ValidateIsTrained();
 
-        // Normalize input using saved parameters from training
-        if (_featureMeans is not null && _featureStds is not null)
+        // A training row keeps its fitted label; any other row joins the cluster of the nearest clustered point whose
+        // core distance reaches it, or is noise
+        return PredictKeepingTrainingLabels(x, AssignByCoreReach);
+    }
+
+    /// <summary>
+    /// OPTICS's rule for a new point: it is directly density-reachable from a clustered point p when it lies within
+    /// p's core distance (p's MinSamples-neighbourhood), and joins the cluster of the nearest such p; with none it is
+    /// noise. Distances are measured in the standardized space the ordering was computed in.
+    /// </summary>
+    private int[] AssignByCoreReach(Matrix<T> x)
+    {
+        var assigned = Enumerable.Repeat(NoiseLabel, x.Rows).ToArray();
+        if (_clusteredRows is null || _clusteredCoreDistances is null || _clusteredLabels is null
+            || _clusteredRows.Rows == 0 || x.Rows == 0)
         {
-            x = ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds);
+            return assigned;
         }
 
-        // Use normalized centers when input was normalized
-        var centersForPrediction = _normalizedClusterCenters ?? ClusterCenters;
-        if (centersForPrediction is null || NumClusters <= 0 || x.Rows == 0)
-        {
-            var noise = new Vector<T>(x.Rows);
-            return x.Rows == 0
-                ? noise
-                : Engine.TensorFullLike(noise.AsTensor(), NumOps.FromDouble(NoiseLabel)).ToVector();
-        }
-
+        var rows = _featureMeans is not null && _featureStds is not null
+            ? ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds)
+            : x;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var centers = centersForPrediction.Rows == NumClusters
-            ? centersForPrediction
-            : centersForPrediction.GetSubMatrix(0, 0, NumClusters, centersForPrediction.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
+        var distances = Tensor<T>.FromMatrix(metric.ComputePairwise(rows, _clusteredRows));
+
+        // Distances beyond a point's core distance are pushed out of reach before taking the nearest
+        var core = Engine.TensorBroadcastTo(
+            Tensor<T>.FromVector(_clusteredCoreDistances, new[] { 1, _clusteredRows.Rows }), new[] { x.Rows, _clusteredRows.Rows });
+        var outOfReach = Engine.TensorGreaterThan(distances, core);
+        var reachable = Engine.TensorWhere(outOfReach, Engine.TensorFullLike(distances, NumOps.MaxValue), distances).ToMatrix();
+        var nearest = ClusteringTensorOps.ArgMinRows(reachable);
+        var reached = ClusteringTensorOps.LessThanFlags(ClusteringTensorOps.MinRows(reachable), NumOps.MaxValue);
+        for (int i = 0; i < assigned.Length; i++)
+        {
+            if (reached[i]) assigned[i] = _clusteredLabels[nearest[i]];
+        }
+
+        return assigned;
     }
 
     /// <inheritdoc />

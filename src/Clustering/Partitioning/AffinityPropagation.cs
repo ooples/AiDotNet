@@ -65,6 +65,12 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     private int[]? _exemplarIndices;
     private Matrix<T>? _similarityMatrix;
 
+    // The standardization the similarities were computed under and the exemplars in that space: a new point joins
+    // its most similar exemplar (issue #2825)
+    private Vector<T>? _featureMeans;
+    private Vector<T>? _featureStds;
+    private Matrix<T>? _standardizedExemplars;
+
     /// <summary>
     /// Initializes a new AffinityPropagation instance.
     /// </summary>
@@ -106,10 +112,18 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
             throw new ArgumentException("Need at least 2 samples.");
         }
 
+        RetainLabelledTrainingRows(x);
+
         // Skip normalization for precomputed similarity matrices — the input IS the similarity matrix
-        Matrix<T> xForSimilarity = _options.AffinityType == AffinityPropagationAffinityType.Precomputed
-            ? x
-            : StandardizeColumns(x);
+        _featureMeans = null;
+        _featureStds = null;
+        Matrix<T> xForSimilarity = x;
+        if (_options.AffinityType != AffinityPropagationAffinityType.Precomputed)
+        {
+            xForSimilarity = ClusteringTensorOps.StandardizeColumns(x, out var means, out var stds);
+            _featureMeans = means;
+            _featureStds = stds;
+        }
 
         // Compute similarity matrix
         var similarity = ComputeSimilarityMatrix(xForSimilarity, n);
@@ -188,33 +202,12 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
 
         Labels = ClusteringTensorOps.FromIntArray<T>(clusterIds);
 
-        // Set cluster centers as exemplar points
+        // Set cluster centers as exemplar points. The exemplars are the clusters: affinity propagation chooses their
+        // number through the preference (Frey and Dueck 2007), so no merge follows (issue #2823).
         ClusterCenters = ClusteringTensorOps.SelectRows(x, _exemplarIndices);
-
-        // Merge degenerate clusters (handles single natural cluster with many exemplars)
-        int premergeK = NumClusters;
-        MergeDegenerateClusters(x);
-
-        // Rebuild _exemplarIndices after merge to match post-merge cluster IDs
-        if (NumClusters < premergeK && Labels is not null && ClusterCenters is not null)
-        {
-            _exemplarIndices = NearestMembersToCenters(x, Labels, ClusterCenters, NumClusters);
-        }
+        _standardizedExemplars = ClusteringTensorOps.SelectRows(xForSimilarity, _exemplarIndices);
 
         IsTrained = true;
-    }
-
-    /// <summary>Centers and scales every column to unit (population) standard deviation; near-constant columns keep scale 1.</summary>
-    private static Matrix<T> StandardizeColumns(Matrix<T> x) => ClusteringTensorOps.StandardizeColumns(x, out _, out _);
-
-    /// <summary>For each cluster, the first training sample of that cluster closest to its center (0 when the cluster is empty).</summary>
-    private int[] NearestMembersToCenters(Matrix<T> x, Vector<T> labels, Matrix<T> centers, int k)
-    {
-        var activeCenters = centers.Rows == k ? centers : centers.GetSubMatrix(0, 0, k, centers.Columns);
-        var distances = Tensor<T>.FromMatrix(ClusteringTensorOps.SquaredDistances(x, activeCenters));
-        var members = ClusteringTensorOps.OneHotMask(labels, k);
-        var candidates = Engine.TensorWhere(members, distances, Engine.TensorFullLike(distances, NumOps.MaxValue));
-        return Engine.TensorArgMin(candidates, 0).ToArray();
     }
 
     private Tensor<T> ComputeSimilarityMatrix(Matrix<T> x, int n)
@@ -311,20 +304,35 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     {
         ValidateIsTrained();
 
-        // Return stored labels for in-sample prediction (preserves merge results)
-        if (Labels is not null && ReferenceEquals(x, TrainingDataRef))
-            return new Vector<T>(Labels);
-
-        if (ClusterCenters is null || NumClusters == 0)
+        if (_exemplarIndices is null || _exemplarIndices.Length == 0)
         {
             return new Vector<T>(x.Rows);
         }
 
+        // Training rows keep their labels; any other row joins its most similar exemplar
+        return PredictKeepingTrainingLabels(x, AssignToNearestExemplar);
+    }
+
+    /// <summary>
+    /// A new point joins the exemplar it is most similar to (scikit-learn's AffinityPropagation.predict): the nearest
+    /// exemplar in the standardized space the similarities were computed in, or, for a precomputed affinity, the
+    /// exemplar column of largest similarity.
+    /// </summary>
+    private int[] AssignToNearestExemplar(Matrix<T> x)
+    {
+        var exemplars = _exemplarIndices ?? Array.Empty<int>();
+        if (_options.AffinityType == AffinityPropagationAffinityType.Precomputed)
+        {
+            return Engine.TensorArgMax(ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(x), exemplars), 1).ToArray();
+        }
+
+        var rows = _featureMeans is not null && _featureStds is not null
+            ? ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds)
+            : x;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var centers = ClusterCenters.Rows == NumClusters
-            ? ClusterCenters
-            : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
+        var standardizedExemplars = _standardizedExemplars
+            ?? throw new InvalidOperationException("The model has no exemplars; train it first.");
+        return ClusteringTensorOps.NearestCenters(metric, rows, standardizedExemplars);
     }
 
     /// <inheritdoc />

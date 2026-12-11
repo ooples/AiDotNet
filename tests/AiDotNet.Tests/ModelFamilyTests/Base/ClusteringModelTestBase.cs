@@ -283,8 +283,8 @@ public abstract class ClusteringModelTestBase : System.IDisposable
         using var _arena = TensorArena.Create();
         var rng1 = ModelTestHelpers.CreateSeededRandom(42);
         var rng2 = ModelTestHelpers.CreateSeededRandom(42);
-        var model1 = CreateModel();
-        var model2 = CreateModel();
+        var model1 = CreateIrrelevantFeatureModel();
+        var model2 = CreateIrrelevantFeatureModel();
 
         var (trainX_real, trainY) = GenerateData(TrainSamples, NumClusters, Features, rng1);
 
@@ -623,6 +623,14 @@ public abstract class ClusteringModelTestBase : System.IDisposable
     /// Default: returns the standard model (correct for auto-k algorithms like DBSCAN, MeanShift).
     /// </summary>
     protected virtual IFullModel<double, Matrix<double>, Vector<double>> CreateSingleClusterModel()
+        => CreateModel();
+
+    /// <summary>
+    /// Creates the model the irrelevant-feature check fits. Default: the standard model. A model that chooses its
+    /// number of clusters from a data-dependent default (affinity propagation's median preference) may set that
+    /// choice explicitly, so the check compares the same number of clusters with and without the noise feature.
+    /// </summary>
+    protected virtual IFullModel<double, Matrix<double>, Vector<double>> CreateIrrelevantFeatureModel()
         => CreateModel();
 
     [ScaledFact(60000)]

@@ -74,6 +74,11 @@ public partial class DBSCAN<T> : ClusteringBase<T>
     public override ModelOptions GetOptions() => _options;
     private bool[]? _corePointMask;
 
+    // The core points (in the space Epsilon is measured in) and their clusters: a new point joins the cluster of the
+    // nearest core point within Epsilon, otherwise it is noise (issue #2822)
+    private Matrix<T>? _corePoints;
+    private int[]? _coreLabels;
+
     // Feature normalization state for scale-invariant distance computation
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T>? _featureMeans;
@@ -141,6 +146,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
+        RetainLabelledTrainingRows(x);
 
         // Epsilon is a distance between the caller's rows (DBSCAN as Ester et al. 1996 and scikit-learn define it).
         // Only AutoEpsilon, which picks the radius itself, works on standardized features, so its radius does not
@@ -211,6 +217,9 @@ public partial class DBSCAN<T> : ClusteringBase<T>
 
         // Convert to Vector<T>
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
+        var coreIndices = Enumerable.Range(0, n).Where(i => _corePointMask[i]).ToArray();
+        _corePoints = ClusteringTensorOps.SelectRows(x, coreIndices);
+        _coreLabels = coreIndices.Select(i => labels[i]).ToArray();
 
         NumClusters = currentCluster;
 
@@ -387,42 +396,43 @@ public partial class DBSCAN<T> : ClusteringBase<T>
         ValidateIsTrained();
         ValidatePredictInput(x);
 
-        // Normalize input using the same parameters from training
-        if (_featureMeans is not null && _featureStds is not null)
+        if (_featureMeans is not null && x.Columns != _featureMeans.Length)
         {
-            if (x.Columns != _featureMeans.Length)
-                throw new ArgumentException(
-                    $"Input columns ({x.Columns}) must match training data columns ({_featureMeans.Length}).");
-
-            x = ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds);
+            throw new ArgumentException(
+                $"Input columns ({x.Columns}) must match training data columns ({_featureMeans.Length}).");
         }
 
-        // Use normalized centers when input was normalized, to ensure
-        // distances are computed in the same space
-        var centersForPrediction = _normalizedClusterCenters ?? ClusterCenters;
-        int k = centersForPrediction is null ? 0 : Math.Min(NumClusters, centersForPrediction.Rows);
-        if (centersForPrediction is null || k <= 0 || x.Rows == 0)
+        // A training row keeps its fitted label (a border point reached by two clusters belongs to the one that
+        // expanded first); any other row joins the cluster of the nearest core point within Epsilon, or is noise
+        return PredictKeepingTrainingLabels(x, AssignByCorePoints);
+    }
+
+    /// <summary>
+    /// DBSCAN's rule for a new point (Ester et al. 1996): it is directly density-reachable from a core point within
+    /// Epsilon and joins that core point's cluster (the nearest such core point); with none it is noise.
+    /// </summary>
+    private int[] AssignByCorePoints(Matrix<T> x)
+    {
+        var assigned = Enumerable.Repeat(NoiseLabel, x.Rows).ToArray();
+        if (_corePoints is null || _coreLabels is null || _corePoints.Rows == 0 || x.Rows == 0)
         {
-            // No clusters: everything is noise
-            var noise = new Vector<T>(x.Rows);
-            return x.Rows == 0
-                ? noise
-                : Engine.TensorFullLike(noise.AsTensor(), NumOps.FromDouble(NoiseLabel)).ToVector();
+            return assigned;
         }
 
-        // For new data, assign to nearest cluster or noise
+        // Rows are compared in the space Epsilon was applied in: standardized only under AutoEpsilon
+        var rows = _featureMeans is not null && _featureStds is not null
+            ? ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds)
+            : x;
         var distanceMetric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var centers = centersForPrediction.Rows == k
-            ? centersForPrediction
-            : centersForPrediction.GetSubMatrix(0, 0, k, centersForPrediction.Columns);
-        var distances = distanceMetric.ComputePairwise(x, centers);
-        var nearest = ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.ArgMinRows(distances)).AsTensor();
+        var distances = distanceMetric.ComputePairwise(rows, _corePoints);
+        var nearest = ClusteringTensorOps.ArgMinRows(distances);
+        var reached = ClusteringTensorOps.LessOrEqualFlags(ClusteringTensorOps.MinRows(distances), _fittedEpsilon);
+        for (int i = 0; i < assigned.Length; i++)
+        {
+            if (reached[i]) assigned[i] = _coreLabels[nearest[i]];
+        }
 
-        // Prediction runs in normalized feature space, so compare against
-        // the fitted normalized epsilon rather than the caller's raw-scale value.
-        var tooFar = Engine.TensorGreaterThan(
-            ClusteringTensorOps.MinRows(distances).AsTensor(), NumOps.Multiply(_fittedEpsilon, NumOps.FromDouble(2)));
-        return Engine.TensorWhere(tooFar, Engine.TensorFullLike(nearest, NumOps.FromDouble(NoiseLabel)), nearest).ToVector();
+        return assigned;
     }
 
     /// <inheritdoc />

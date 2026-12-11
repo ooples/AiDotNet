@@ -104,6 +104,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
+        RetainLabelledTrainingRows(x);
 
         var rand = _options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
@@ -503,12 +504,13 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
             return new Vector<T>(x.Rows);
         }
 
-        // Nearest center by squared Euclidean distance (first on ties)
+        // Training rows keep the consensus labels (the co-association votes, not a nearest-center rule, put them
+        // there); any other row joins the nearest center by squared Euclidean distance (first on ties)
         var centers = ClusterCenters.Rows == NumClusters
             ? ClusterCenters
             : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(
-            ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(x, centers)));
+        return PredictKeepingTrainingLabels(x,
+            rows => ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(rows, centers)));
     }
 
     /// <inheritdoc />

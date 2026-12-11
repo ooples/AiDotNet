@@ -74,6 +74,16 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     private T[]? _probabilities;
     private List<CondensedTreeNode>? _condensedTree;
 
+    // What hdbscan's approximate_predict needs (issue #2825): the training rows, their core distances, the condensed
+    // tree (each point's parent cluster and the lambda it left at, each cluster's parent and birth lambda) and the
+    // label of every cluster node lying inside a selected cluster
+    private Matrix<T>? _trainingRows;
+    private double[]? _trainingCoreDistances;
+    private Dictionary<int, (int Parent, double Lambda)>? _pointExits;
+    private Dictionary<int, (int Parent, double Lambda)>? _clusterBirths;
+    private Dictionary<int, int>? _clusterNodeLabels;
+    private int _treeRoot;
+
     /// <summary>
     /// Initializes a new HDBSCAN instance.
     /// </summary>
@@ -116,6 +126,7 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
 
         int minSamples = _options.MinSamples ?? _options.MinClusterSize;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        RetainLabelledTrainingRows(x);
 
         // Step 1: Compute distance matrix
         var distMatrix = ComputeDistanceMatrix(x, n, metric);
@@ -145,6 +156,7 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         _condensedTree = tree.Select((node, i) => new CondensedTreeNode(node.Parent, node.Child, treeLambdas[i], node.Size)).ToList();
 
         var clusterLabels = ExtractClusters(tree, n);
+        RetainPredictionData(x, coreDistances, tree, clusterLabels, n);
 
         // Compute probabilities and outlier scores
         ComputeProbabilitiesAndOutlierScores(clusterLabels, _condensedTree, n);
@@ -595,25 +607,130 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         _outlierScores = Engine.ScalarMinusTensor(NumOps.One, inCluster).ToArray();
     }
 
+    /// <summary>
+    /// Keeps what <see cref="ApproximatePredict"/> reads: the training rows and core distances, where each point left
+    /// the condensed tree, where each cluster was born, and which cluster nodes lie inside a selected cluster (a node
+    /// all of whose points carry one label; hdbscan's PredictionData.cluster_map).
+    /// </summary>
+    private void RetainPredictionData(Matrix<T> x, Vector<T> coreDistances, List<TreeEntry> tree, int[] labels, int n)
+    {
+        _trainingRows = x.Clone();
+        _trainingCoreDistances = new Tensor<T>(coreDistances.ToArray(), new[] { n }).Cast<double>().ToArray();
+        _pointExits = new Dictionary<int, (int, double)>();
+        _clusterBirths = new Dictionary<int, (int, double)>();
+        _clusterNodeLabels = new Dictionary<int, int>();
+        _treeRoot = tree.Count == 0 ? n : tree.Min(node => node.Parent);
+        var children = new Dictionary<int, List<int>>();
+        foreach (var node in tree)
+        {
+            if (node.Child < n) _pointExits[node.Child] = (node.Parent, node.Lambda);
+            else _clusterBirths[node.Child] = (node.Parent, node.Lambda);
+            if (!children.TryGetValue(node.Parent, out var list)) children[node.Parent] = list = new List<int>();
+            list.Add(node.Child);
+        }
+
+        // The one label every point under a node carries, or -2 when they differ or include noise (post-order)
+        var uniform = new Dictionary<int, int>();
+        var stack = new Stack<(int Node, bool Expanded)>();
+        if (tree.Count > 0) stack.Push((_treeRoot, false));
+        while (stack.Count > 0)
+        {
+            var (node, expanded) = stack.Pop();
+            if (node < n)
+            {
+                uniform[node] = labels[node] >= 0 ? labels[node] : -2;
+                continue;
+            }
+
+            if (!expanded)
+            {
+                stack.Push((node, true));
+                foreach (int child in children[node]) stack.Push((child, false));
+                continue;
+            }
+
+            int label = uniform[children[node][0]];
+            foreach (int child in children[node])
+            {
+                if (uniform[child] != label) label = -2;
+            }
+
+            uniform[node] = label;
+            if (label >= 0) _clusterNodeLabels[node] = label;
+        }
+    }
+
+    /// <summary>
+    /// hdbscan's approximate_predict (McInnes, Healy and Astels 2017): among the 2 * MinSamples nearest training points,
+    /// the one nearest in mutual reachability (the new point's core distance being its distance to the
+    /// (MinSamples + 1)-th of them) gives the lambda at which the point joins the tree; it falls under that neighbour's
+    /// parent cluster, moved up while the cluster was born at or above that lambda, and takes the label of the
+    /// selected cluster it lands in, otherwise noise (-1).
+    /// </summary>
+    private int[] ApproximatePredict(Matrix<T> x)
+    {
+        var assigned = Enumerable.Repeat(-1, x.Rows).ToArray();
+        if (_trainingRows is null || _trainingCoreDistances is null || _pointExits is null || _clusterBirths is null
+            || _clusterNodeLabels is null || _clusterNodeLabels.Count == 0 || x.Rows == 0)
+        {
+            return assigned;
+        }
+
+        int n = _trainingRows.Rows;
+        int minSamples = _options.MinSamples ?? _options.MinClusterSize;
+        int k = Math.Min(2 * minSamples, n);
+        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        var distances = Tensor<T>.FromMatrix(metric.ComputePairwise(x, _trainingRows));
+        if (_options.Alpha != 1.0)
+        {
+            distances = Engine.TensorDivideScalar(distances, NumOps.FromDouble(_options.Alpha));
+        }
+
+        var all = distances.Cast<double>().ToArray();
+        for (int i = 0; i < x.Rows; i++)
+        {
+            var row = new double[n];
+            Array.Copy(all, i * n, row, 0, n);
+            var nearest = Enumerable.Range(0, n).OrderBy(j => row[j]).ThenBy(j => j).Take(k).ToArray();
+
+            double pointCore = row[nearest[Math.Min(minSamples, k - 1)]];
+            int neighbor = -1;
+            double best = double.PositiveInfinity;
+            foreach (int j in nearest)
+            {
+                double reach = Math.Max(Math.Max(_trainingCoreDistances[j], pointCore), row[j]);
+                if (reach < best)
+                {
+                    best = reach;
+                    neighbor = j;
+                }
+            }
+
+            if (neighbor < 0 || !_pointExits.TryGetValue(neighbor, out var exit)) continue;
+            double lambda = best > 0 ? 1.0 / best : double.MaxValue;
+            int cluster = exit.Parent;
+            if (exit.Lambda > lambda)
+            {
+                while (cluster > _treeRoot && _clusterBirths.TryGetValue(cluster, out var birth) && birth.Lambda >= lambda)
+                {
+                    cluster = birth.Parent;
+                }
+            }
+
+            if (_clusterNodeLabels.TryGetValue(cluster, out int label)) assigned[i] = label;
+        }
+
+        return assigned;
+    }
+
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
 
-        if (ClusterCenters is null || NumClusters <= 0 || x.Rows == 0)
-        {
-            // No clusters: every point is unassigned
-            var unassigned = new Vector<T>(x.Rows);
-            return x.Rows == 0
-                ? unassigned
-                : Engine.TensorFullLike(unassigned.AsTensor(), NumOps.FromDouble(-1)).ToVector();
-        }
-
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var centers = ClusterCenters.Rows == NumClusters
-            ? ClusterCenters
-            : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
+        // Training rows keep their fitted labels (noise included); any other row is labelled as hdbscan's
+        // approximate_predict labels it
+        return PredictKeepingTrainingLabels(x, ApproximatePredict);
     }
 
     /// <inheritdoc />
