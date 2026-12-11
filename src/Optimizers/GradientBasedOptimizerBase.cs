@@ -511,6 +511,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     // Pre-clip global squared norm of the most recent tape Step's gradients, or null when that step computed none.
     private double? _lastStepGradientNormSq;
 
+    // Pending GPU-side global gradient norm handle from the most recent tape clip (read lazily on demand).
+    private AiDotNet.Tensors.Engines.Gpu.DeviceGradientNorm? _lastDeviceGradientNorm;
+
     /// <summary>
     /// The global L2 norm of the most recent tape <see cref="Step(TapeStepContext{T})"/>'s gradients, before any
     /// clipping, or null when that step did not compute one.
@@ -521,7 +524,65 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <see cref="ComputeGradientNormEveryStep"/> is set. A non-finite norm is reported as is.
     /// </remarks>
     internal double? LastStepGradientNorm =>
-        _lastStepGradientNormSq is double sq ? Math.Sqrt(sq) : null;
+        TryGetLastGradientNorm(allowDeviceRead: true);
+
+    internal double? TryGetLastGradientNorm(bool allowDeviceRead)
+    {
+        if (_lastStepGradientNormSq is double sq)
+            return Math.Sqrt(sq);
+        if (allowDeviceRead && _lastDeviceGradientNorm is { } dn)
+            return dn.TotalNorm;
+        return null;
+    }
+
+    private void SetLastDeviceGradientNorm(AiDotNet.Tensors.Engines.Gpu.DeviceGradientNorm? handle)
+    {
+        if (!ReferenceEquals(_lastDeviceGradientNorm, handle))
+        {
+            _lastDeviceGradientNorm?.Dispose();
+            _lastDeviceGradientNorm = handle;
+        }
+    }
+
+    private protected bool TryCheckClippedDeviceNormFinite(out bool isFinite)
+    {
+        if (_lastDeviceGradientNorm is { } dn)
+        {
+            double norm = dn.TotalNorm;
+            isFinite = !double.IsNaN(norm) && !double.IsInfinity(norm);
+            _lastStepGradientNormSq = norm * norm;
+            SetLastDeviceGradientNorm(null);
+            return true;
+        }
+        isFinite = true;
+        return false;
+    }
+
+    private protected void ApplyTapeGlobalNormGradientClippingDeferred(
+        TapeStepContext<T> context, double maxNorm)
+    {
+        TapeClipNormThreadCache.LastPostClipNormSq = null;
+        if (maxNorm <= 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm)) return;
+        var grads = ClippableGradients(context);
+
+        if (typeof(T) == typeof(float)
+            && AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine
+            && AnyGradientHasPendingGpuData(grads))
+        {
+            var deviceGrads = grads.ConvertAll(g => (Tensor<float>)(object)g);
+            var deviceNorm = AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm);
+            if (deviceNorm is not null)
+            {
+                // Keep the device norm handle lazy: zero host readback and zero cuStreamSynchronize
+                // unless a caller explicitly requests the norm or checks finiteness.
+                SetLastDeviceGradientNorm(deviceNorm);
+                return;
+            }
+        }
+
+        SetLastDeviceGradientNorm(null);
+        ApplyTapeGlobalNormGradientClipping(context, maxNorm);
+    }
 
     /// <summary>
     /// When true, a tape step whose clipping options would not reduce the global gradient norm reduces it anyway so
@@ -1029,7 +1090,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             TapeClipNormThreadCache.LastPostClipNormSq = null;
             try
             {
-                ApplyTapeGlobalNormGradientClipping(context, GradientOptions.MaxGradientNorm);
+                ApplyTapeGlobalNormGradientClippingDeferred(context, GradientOptions.MaxGradientNorm);
                 _clippedAheadPreClipNormSq = TapeClipNormThreadCache.LastPreClipNormSq;
                 if (canReuseNormInStep)
                 {
@@ -1058,7 +1119,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         switch (GradientOptions.GradientClippingMethod)
         {
             case GradientClippingMethod.ByNorm:
-                ApplyTapeGlobalNormGradientClipping(context, GradientOptions.MaxGradientNorm);
+                ApplyTapeGlobalNormGradientClippingDeferred(context, GradientOptions.MaxGradientNorm);
                 break;
             case GradientClippingMethod.ByValue:
                 ApplyTapeValueGradientClipping(context, GradientOptions.MaxGradientValue);
@@ -5689,19 +5750,28 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             var deviceGrads = grads.ConvertAll(g => (Tensor<float>)(object)g);
             using var deviceNorm = AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm);
-            if (deviceNorm is not null && deviceNorm.IsFinite)
+            if (deviceNorm is not null)
             {
-                double devSq = deviceNorm.TotalNormSquared;
-                TapeClipNormThreadCache.LastPreClipNormSq = devSq;
-                double devNorm = Math.Sqrt(devSq);
-                if (devNorm > maxNorm && devNorm > 0.0)
+                if (deviceNorm.IsFinite)
                 {
-                    double devScale = maxNorm / (devNorm + 1e-6);
-                    TapeClipNormThreadCache.LastPostClipNormSq = devSq * devScale * devScale;
+                    double devSq = deviceNorm.TotalNormSquared;
+                    TapeClipNormThreadCache.LastPreClipNormSq = devSq;
+                    double devNorm = Math.Sqrt(devSq);
+                    if (devNorm > maxNorm && devNorm > 0.0)
+                    {
+                        double devScale = maxNorm / (devNorm + 1e-6);
+                        TapeClipNormThreadCache.LastPostClipNormSq = devSq * devScale * devScale;
+                    }
+                    else
+                    {
+                        TapeClipNormThreadCache.LastPostClipNormSq = devSq;
+                    }
                 }
                 else
                 {
-                    TapeClipNormThreadCache.LastPostClipNormSq = devSq;
+                    // TryClipGradNorm already left gradients unscaled on device; do not download all gradients to CPU.
+                    TapeClipNormThreadCache.LastPreClipNormSq = double.PositiveInfinity;
+                    TapeClipNormThreadCache.LastPostClipNormSq = double.PositiveInfinity;
                 }
                 return;
             }

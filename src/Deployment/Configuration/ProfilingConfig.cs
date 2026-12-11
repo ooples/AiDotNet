@@ -139,4 +139,20 @@ public class ProfilingConfig
     /// </para>
     /// </remarks>
     public Dictionary<string, string> CustomTags { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets whether to collect reverse-attribution loss and perplexity diagnostics
+    /// (layer logit-lens, ablation deltas, and token-frequency / position stratification) (default: false).
+    /// </summary>
+    public bool EnableLossAttribution { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether to collect per-layer weight Shannon entropy and redundancy diagnostics (default: false).
+    /// </summary>
+    public bool EnableWeightEntropyCalorimeter { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the number of uniform histogram bins used for weight entropy estimation (default: 256).
+    /// </summary>
+    public int WeightEntropyBins { get; set; } = 256;
 }
