@@ -39,6 +39,10 @@ public class Program
         // Configure options
         builder.Services.Configure<ServingOptions>(
             builder.Configuration.GetSection("ServingOptions"));
+        // A value the request batcher would reject stops the host at startup, naming the setting; the batcher itself is
+        // only built on the first inference request.
+        builder.Services.AddSingleton<Microsoft.Extensions.Options.IValidateOptions<ServingOptions>, ServingOptionsValidator>();
+        builder.Services.AddOptions<ServingOptions>().ValidateOnStart();
         builder.Services.Configure<TierEnforcementOptions>(
             builder.Configuration.GetSection("TierEnforcementOptions"));
         builder.Services.Configure<ServingPersistenceOptions>(
