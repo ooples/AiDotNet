@@ -205,9 +205,15 @@ public class MultilayerPerceptronRepeatedFitTests
             (Vector<double> Parameters, long Bytes) Fit(ILossFunction<double> loss)
             {
                 var model = Create(loss);
+#if NETCOREAPP3_0_OR_GREATER
                 long before = GC.GetTotalAllocatedBytes(precise: true);
                 model.Train(x, y);
                 long allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+#else
+                // net471 has no precise process allocation counter; the parameter comparison still runs there.
+                model.Train(x, y);
+                long allocated = 0;
+#endif
                 return (model.GetParameters(), allocated);
             }
 
@@ -226,9 +232,11 @@ public class MultilayerPerceptronRepeatedFitTests
 
             Assert.True(maxRelative <= 1e-12,
                 $"{name}: parameters differ by up to {maxRelative:G3} (relative) between batched and per-sample training.");
+#if NETCOREAPP3_0_OR_GREATER
             Assert.True(batched.Bytes < 0.4 * perSample.Bytes,
                 $"{name}: a fit allocated {batched.Bytes / 1048576.0:F0} MB batched vs {perSample.Bytes / 1048576.0:F0} MB " +
                 "per sample; expected under 40% (measured about 25%).");
+#endif
         }
     }
 
