@@ -324,8 +324,30 @@ def make_fixture(spec: Spec, data, versions):
                       f"Over seeds s = {REFERENCE_SEEDS[0]}..{REFERENCE_SEEDS[-1]}, a reference run differs from the anchor on "
                       f"{min(per_seed)}..{max(per_seed)} rows; the 5th..95th percentile is {low:g}..{high:g}.",
         }
+        per_seed_p = ([float(np.abs(np.asarray(r.proba) - np.asarray(anchor.proba)).max(axis=1).mean()) for r in runs]
+                      if anchor.proba is not None else [])
+        if max(per_seed) == 0 and max(per_seed_p, default=0.0) == 0.0:
+            # The seed changes nothing on this data: every run equals the anchor bit for bit, so the reference has
+            # no seed freedom here and is checked as an exact answer (a 0..0 percentile range would reject even
+            # floating-point rounding of the same algorithm).
+            fixture["labels"] = {
+                "mode": "exact", "expected": np.asarray(anchor.labels).tolist(), "max_disagreements": 0,
+                "reason": f"The reference's {spec.seed_param} changes nothing on this data: runs with seeds "
+                          f"{ANCHOR_SEED}..{REFERENCE_SEEDS[-1]} are identical, so its answer is unique and every "
+                          "held-out label must match.",
+            }
+            if anchor.proba is not None:
+                fixture["probabilities"] = {
+                    "expected": np.asarray(anchor.proba).tolist(), "statistic": "max_abs", "tolerance": ROUNDING_FLOOR,
+                    "reason": f"Floating-point rounding only: the reference's runs over seeds {ANCHOR_SEED}.."
+                              f"{REFERENCE_SEEDS[-1]} are identical; {ROUNDING_FLOOR:g} is far above double rounding "
+                              "of the same computation and far below any algorithmic difference.",
+                }
+            else:
+                fixture["probabilities_omitted_reason"] = (spec.no_probabilities
+                                                           or "The reference exposes no predict_proba.")
+            return fixture
         if anchor.proba is not None:
-            per_seed_p = [float(np.abs(np.asarray(r.proba) - np.asarray(anchor.proba)).max(axis=1).mean()) for r in runs]
             plow, phigh = np.percentile(per_seed_p, [5, 95])
             fixture["probabilities"] = {
                 "expected": np.asarray(anchor.proba).tolist(),
