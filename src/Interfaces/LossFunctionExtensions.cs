@@ -149,7 +149,14 @@ public static class LossFunctionExtensions
             throw new ArgumentNullException(nameof(actual));
         }
 
-        using var tape = new GradientTape<T>();
+        // A self-contained tape: it must not open (and, on Dispose, return to the shared pool) a tensor arena of its own,
+        // nor Reset an arena the caller has active. A top-level tape does both by default, which made every call --
+        // hand-rolled backward chains call this once per sample -- create and dispose an arena: about 15 KB of pooled
+        // buffers per call, kept alive by the cross-arena pool long enough to be promoted, so the old generation filled
+        // with them and every young-generation collection slowed down (a multilayer perceptron's fit grew from 0.4 s
+        // to 1.4 s over 20 fits in one process, with 60% of the time in GC). It would also have reset a caller's arena
+        // under tensors the caller still holds.
+        using var tape = new GradientTape<T>(new GradientTapeOptions { SuppressArenaScope = true });
 
         var lossTensor = lossFunction.ComputeTapeLoss(predicted, actual);
         if (lossTensor is null || lossTensor.Length == 0)
