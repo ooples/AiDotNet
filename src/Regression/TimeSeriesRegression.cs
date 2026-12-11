@@ -936,10 +936,8 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         using (MemoryStream ms = new MemoryStream(modelData))
         using (BinaryReader reader = new BinaryReader(ms))
         {
-            // Deserialize base class data
             int baseDataLength = reader.ReadInt32();
             byte[] baseData = reader.ReadBytes(baseDataLength);
-            base.Deserialize(baseData);
 
             // Deserialize TimeSeriesRegression specific data
             _options.LagOrder = reader.ReadInt32();
@@ -948,10 +946,16 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             _options.AutocorrelationCorrection = reader.ReadBoolean();
             _options.ModelType = (TimeSeriesModelType)reader.ReadInt32();
 
+            // Build the inner model of the SAVED type before the base payload is restored: the base payload's declared
+            // state restores this child in place, so the child must already be the type that wrote it. Restoring an
+            // AutoRegressive payload into the ARIMA model a default-constructed instance holds is refused by ARIMA's
+            // state-format check (and would otherwise read another model's bytes).
+            _timeSeriesModel = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(_options.ModelType, _options);
+            base.Deserialize(baseData);
+
             // Deserialize the time series model
             int modelDataLength = reader.ReadInt32();
             byte[] timeSeriesModelData = reader.ReadBytes(modelDataLength);
-            _timeSeriesModel = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(_options.ModelType, _options);
             _timeSeriesModel.Deserialize(timeSeriesModelData);
 
             // OLS state
