@@ -44,7 +44,8 @@ public class RequestBatcher : IRequestBatcher, IDisposable
     // Enhanced components
     private readonly IBatchingStrategy _batchingStrategy;
     private readonly IPaddingStrategy _paddingStrategy;
-    private readonly PerformanceMetrics _performanceMetrics;
+    // Null when ServingOptions.EnablePerformanceMetrics is false: nothing is recorded or kept.
+    private readonly PerformanceMetrics? _performanceMetrics;
 
     // Statistics tracking
     private long _totalRequests = 0;
@@ -97,7 +98,7 @@ public class RequestBatcher : IRequestBatcher, IDisposable
         // Initialize performance metrics
         _performanceMetrics = _options.EnablePerformanceMetrics
             ? new PerformanceMetrics(_options.MaxLatencySamples)
-            : new PerformanceMetrics(0);
+            : null;
 
         // Start the batch processing background task
         _processingTask = Task.Run(() => ProcessingLoopAsync(_cts.Token));
@@ -479,7 +480,7 @@ public class RequestBatcher : IRequestBatcher, IDisposable
             Interlocked.Increment(ref _totalBatches);
             Interlocked.Add(ref _totalBatchSize, batchSize);
 
-            if (_options.EnablePerformanceMetrics)
+            if (_performanceMetrics is not null)
             {
                 _performanceMetrics.RecordBatch(batchSize, latencyMs);
 
@@ -591,7 +592,7 @@ public class RequestBatcher : IRequestBatcher, IDisposable
     /// </summary>
     public Dictionary<string, object> GetPerformanceMetrics()
     {
-        if (!_options.EnablePerformanceMetrics)
+        if (_performanceMetrics is null)
         {
             return new Dictionary<string, object>
             {

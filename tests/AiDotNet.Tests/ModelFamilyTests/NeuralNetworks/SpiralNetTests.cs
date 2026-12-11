@@ -76,7 +76,7 @@ public class SpiralNetTests : NeuralNetworkModelTestBase<float>
     /// materialize the weights before the count is read, matching the
     /// pattern used in <c>Training_ShouldChangeParameters</c>.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task Parameters_ShouldBeNonEmpty()
     {
         await Task.Yield();

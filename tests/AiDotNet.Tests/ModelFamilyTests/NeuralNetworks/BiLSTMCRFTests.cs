@@ -144,7 +144,7 @@ public class BiLSTMCRFTests : SequenceLabelingNERTestBase
     /// the model learns instead of diverging. A divergent run shows up here as NaN/Inf loss
     /// or a final loss that has grown rather than shrunk.
     /// </summary>
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task Training_DoesNotDiverge_AndDrivesCrfNllDown()
     {
         await Task.Yield();
@@ -193,7 +193,7 @@ public class BiLSTMCRFTests : SequenceLabelingNERTestBase
     /// Parameters must stay finite after a full training run. Divergence in the original
     /// 0.213.3 report manifested as the weights blowing up; this guards that directly.
     /// </summary>
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task Parameters_StayFinite_AfterTraining()
     {
         await Task.Yield();

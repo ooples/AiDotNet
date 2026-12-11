@@ -40,7 +40,7 @@ public class ConditionalGANTests : GANModelTestBase<float>
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new ConditionalGAN<float>();
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task CustomFullWidthGeneratorArchitecture_AcceptsNoiseOnlyPredictInput()
     {
         await Task.Yield();

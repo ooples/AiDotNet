@@ -67,7 +67,7 @@ public class TinyBERTNERTests : TransformerNERTestBase<float>
     /// too because TinyBERTNERTests is a manual scaffold that bypasses
     /// the generator's per-family overrides.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task DifferentInputs_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -104,7 +104,7 @@ public class TinyBERTNERTests : TransformerNERTestBase<float>
     /// family (mirrors the three sibling overrides above); varied random inputs
     /// exercise the per-position attention routing the assertion intends.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task ContextualSensitivity_DifferentContext_DifferentLabels()
     {
         await Task.Yield();
@@ -132,7 +132,7 @@ public class TinyBERTNERTests : TransformerNERTestBase<float>
     /// NER base test uses the same constant-tensor pattern that produces
     /// uniform attention output regardless of input value.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task DifferentInputs_DifferentLabels()
     {
         await Task.Yield();
@@ -160,7 +160,7 @@ public class TinyBERTNERTests : TransformerNERTestBase<float>
     /// a real degenerate-solution bug. Use varied random inputs to exercise
     /// the per-position attention routing that the assertion intends to test.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task DifferentInputs_AfterTraining_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -208,7 +208,7 @@ public class TinyBERTNERTests : TransformerNERTestBase<float>
     /// LayerNorm-artifact overrides above and the auto-scaffold's TransformerNER-family
     /// treatment).
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task ScaledInput_ShouldChangeOutput()
     {
         await Task.Yield();
