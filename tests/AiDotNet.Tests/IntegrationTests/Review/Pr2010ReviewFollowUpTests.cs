@@ -258,17 +258,13 @@ public class Pr2010ReviewFollowUpTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task TimeSeriesDeserialize_AcceptsPayloadBeforeRecursiveStateTrailer()
+    public async Task TimeSeriesDeserialize_RejectsPayloadMissingCurrentState()
     {
         await Task.Yield();
 
-        // Without the autocorrelation correction: with it the inner model is fitted to quasi-differenced rows, and a
-        // payload cut before the correction state would hand it untransformed rows (with the trend restarting at 1,
-        // before the quasi-differenced time index begins), a combination no saved model ever had.
         var options = new TimeSeriesRegressionOptions<double>
         {
             LagOrder = 2,
-            AutocorrelationCorrection = false,
             ModelType = TimeSeriesModelType.AutoRegressive,
         };
         var model = new TimeSeriesRegression<double>(options);
@@ -278,30 +274,22 @@ public class Pr2010ReviewFollowUpTests
 
         byte[] current = model.Serialize();
 
-        // The payload ends with three append-only trailers: the recursive state, the autocorrelation-correction
-        // state added after it, then the regression state. The legacy payload this test is about predates all three.
+        // Serialized formats are pre-v1: only the current layout loads. After the inner model come the recursive
+        // state, the autocorrelation-correction state and the regression state; a payload cut before any of them is
+        // refused with a clear error instead of loading into a model that would forecast differently.
         int regressionBytes = model.SerializedRegressionStateLength;
         int correctionBytes = model.SerializedCorrectionStateLength + regressionBytes;
-        int appendedBytes = sizeof(int) + options.LagOrder * sizeof(double) + sizeof(int);
-        byte[] legacy = current.Take(current.Length - correctionBytes - appendedBytes).ToArray();
+        int recursiveBytes = sizeof(int) + options.LagOrder * sizeof(double) + sizeof(int) + correctionBytes;
+        foreach (int cut in new[] { recursiveBytes, correctionBytes, regressionBytes, 1 })
+        {
+            byte[] truncated = current.Take(current.Length - cut).ToArray();
+            Assert.Throws<InvalidDataException>(() => new TimeSeriesRegression<double>().Deserialize(truncated));
+        }
+
+        // The complete payload loads and forecasts as the model it came from.
         var restored = new TimeSeriesRegression<double>();
-
-        restored.Deserialize(legacy);
-        Vector<double> prediction = restored.Predict(Column(new[] { 12.0 }));
-
-        Assert.True(!double.IsNaN(prediction[0]) && !double.IsInfinity(prediction[0]));
-
-        // A payload with the recursive state but written before the correction state also loads.
-        var beforeCorrection = new TimeSeriesRegression<double>();
-        beforeCorrection.Deserialize(current.Take(current.Length - correctionBytes).ToArray());
-        Vector<double> earlier = beforeCorrection.Predict(Column(new[] { 12.0 }));
-        Assert.True(!double.IsNaN(earlier[0]) && !double.IsInfinity(earlier[0]));
-
-        // A payload with the correction state but written before the regression state also loads.
-        var beforeRegression = new TimeSeriesRegression<double>();
-        beforeRegression.Deserialize(current.Take(current.Length - regressionBytes).ToArray());
-        Vector<double> unregressed = beforeRegression.Predict(Column(new[] { 12.0 }));
-        Assert.True(!double.IsNaN(unregressed[0]) && !double.IsInfinity(unregressed[0]));
+        restored.Deserialize(current);
+        Assert.Equal(model.Predict(Column(new[] { 12.0 }))[0], restored.Predict(Column(new[] { 12.0 }))[0], 10);
     }
 
     [Fact(Timeout = 120000)]
