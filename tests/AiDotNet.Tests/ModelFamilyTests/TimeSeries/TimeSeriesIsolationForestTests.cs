@@ -55,9 +55,9 @@ public class TimeSeriesIsolationForestTests : TimeSeriesModelTestBase
                 Seed = seed,
             });
 
-            // The model reads its series from the first column of the training matrix.
+            // The model reads its series from y; x is the time index, as in the family harness.
             var x = new Matrix<double>(series.Length, 1);
-            for (int i = 0; i < series.Length; i++) x[i, 0] = series[i];
+            for (int i = 0; i < series.Length; i++) x[i, 0] = i;
             forest.Train(x, new Vector<double>(series));
             double[] scores = forest.DetectAnomalies(new Vector<double>(series)).ToArray();
             Assert.Equal(expected.Length, scores.Length - start);

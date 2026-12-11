@@ -102,8 +102,10 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
     /// </summary>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        // Extract time series from input
-        var timeSeries = x.Rows > 0 ? x.GetColumn(0) : y;
+        // The series is y, as for every time-series model: x holds the time index (or other features), and
+        // modelling its first column made the forest learn the time index. x's first column is used only when no
+        // y is given.
+        var timeSeries = y.Length > 0 ? y : x.GetColumn(0);
 
         // Guard against too-short time series
         int minRequiredLength = Math.Max(_options.LagFeatures, _options.RollingWindowSize) + 1;
