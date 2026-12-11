@@ -13,4 +13,11 @@ public class LSTMVAETests : TimeSeriesModelTestBase
     // LSTMVAE is an anomaly detector — returns reconstruction errors, not forecasts
     protected override bool IsForecastingModel => false;
     protected override bool CanCaptureTrend => false;
+
+    public override ReferenceExemption? ReferenceExemption => new(
+        "No library in the reference venv (statsmodels/scipy/sklearn/numpy) implements the LSTM-VAE anomaly detector; "
+        + "the exact-answer tests set known encoder/decoder weights and check the deterministic mean-latent "
+        + "reconstruction-error score (PredictSingle, ComputeAnomalyScores) against a hand computation, also after a "
+        + "GetParameters/SetParameters copy.",
+        typeof(AiDotNet.Tests.UnitTests.TimeSeries.LSTMVAEExactAnswerTests));
 }

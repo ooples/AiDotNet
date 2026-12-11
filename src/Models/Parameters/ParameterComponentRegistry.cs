@@ -648,7 +648,13 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
     {
 
         var captured = CaptureLayout();
-        int variableIndex = FindVariableEntryIndex(captured.Entries);
+        // A vector exactly as long as the current layout resizes nothing, so no variable-length component has
+        // to be singled out. Several empty fitted vectors (a Prophet model with neither holidays nor regressors)
+        // are each resizable, and asking which one takes the remainder made every such restore throw even
+        // though there was no remainder.
+        bool exactLength = captured.Snapshot.ParameterCount.HasValue
+            && parameters.Length == captured.Snapshot.ParameterCount.Value;
+        int variableIndex = exactLength ? -1 : FindVariableEntryIndex(captured.Entries);
         if (variableIndex >= 0 &&
             (!captured.Snapshot.ParameterCount.HasValue ||
              parameters.Length != captured.Snapshot.ParameterCount.Value))

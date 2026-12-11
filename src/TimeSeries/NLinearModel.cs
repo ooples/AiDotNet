@@ -98,6 +98,12 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
 
     // NLinear in the model's normalized space: subtract-last on the normalized window, linear map, add last
     // back. Returns the window minus its last value ([batch, L]) and the y-normalized prediction ([batch, 1]).
+    // The last value is added back in the TARGET's normalized space: the window is normalized with the window
+    // scaler and the prediction with the target scaler, so the window's last value is first taken back to raw
+    // units and normalized as a target. Adding the window-normalized value as it was made the forecast
+    // x_L * yStd / xStd + (yMean - xMean * yStd / xStd) + linear(x - x_L) rather than NLinear's
+    // x_L + linear(x - x_L): the lag weights no longer summed to one, and the fit drifted from the NLinear
+    // least-squares solution by the gap between the two scalers.
     private (Tensor<double> Centered, Tensor<double> Prediction) ForecastNormalized(
         Tensor<double> windowNorm, Vector<double> weights, double bias)
     {
@@ -105,7 +111,9 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         var last = Engine.TensorSlice(windowNorm, new[] { 0, _l - 1 }, new[] { batch, 1 });
         var centered = Engine.TensorSubtract(windowNorm, Engine.TensorBroadcastTo(last, new[] { batch, _l }));
         var pred = Engine.TensorMatMul(centered, Tensor<double>.FromVector(weights, new[] { _l, 1 }));
-        return (centered, Engine.TensorAddScalar(Engine.TensorAdd(pred, last), bias));
+        var lastAsTarget = Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(last, _xStd / _yStd), (_xMean - _yMean) / _yStd);
+        return (centered, Engine.TensorAddScalar(Engine.TensorAdd(pred, lastAsTarget), bias));
     }
 
 

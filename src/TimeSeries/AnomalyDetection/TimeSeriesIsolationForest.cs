@@ -128,7 +128,11 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
                 "Feature matrix has zero rows. Time series may be too short for the configured options.");
         }
 
-        _effectiveSampleSize = _options.SampleSize ?? Math.Min(256, n);
+        // The subsample cannot hold more rows than there are (Liu et al. 2008; sklearn clamps max_samples to
+        // n_samples). c(psi) normalises the path lengths of trees grown on that subsample, so it must be the size
+        // actually drawn: with the default SampleSize of 256 and a shorter series, the trees held every row but the
+        // scores were normalised by c(256), pushing every score towards 1 (all points looked anomalous).
+        _effectiveSampleSize = Math.Max(1, Math.Min(_options.SampleSize ?? 256, n));
         _effectiveMaxDepth = _options.MaxDepth ?? (int)Math.Ceiling(Math.Log(_effectiveSampleSize) / Math.Log(2));
 
         // Build forest

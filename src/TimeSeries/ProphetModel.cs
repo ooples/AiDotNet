@@ -95,9 +95,13 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// equivalent to the continuous hinge form <c>g(t) = m + k·t + Σ_j delta_j·max(0, t - s_j)</c>.
     /// </para>
     /// </remarks>
+    // Fitted state the parameter vector carries: without the mark the growth rate and offset were missing from
+    // GetParameters, so SetParameters could not set the trend and a copy restored from the vector lost it.
+    [AiDotNet.Attributes.FittedParameter]
     private T _k;
 
     /// <summary>The trend offset (intercept) <c>m</c> in <c>g(t) = m + k·t + Σ_j delta_j·max(0, t - s_j)</c>.</summary>
+    [AiDotNet.Attributes.FittedParameter]
     private T _m;
 
     /// <summary>
@@ -677,10 +681,12 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         // Run optimization
         var result = optimizer.Optimize(inputData);
 
+        // The best solution's vector is in the parameter manifest's layout (GetParameters), which SetParameters
+        // distributes; ApplyParameters reads GetCurrentState's layout, a different order and length.
         var optimizedParameters = (result.BestSolution as IParameterizable<T, Matrix<T>, Vector<T>>)?.GetParameters();
         if (optimizedParameters != null && optimizedParameters.Length > 0)
         {
-            ApplyParameters(optimizedParameters);
+            SetParameters(optimizedParameters);
         }
     }
 
@@ -1181,7 +1187,12 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     protected override void OnParametersRestored()
     {
         base.OnParametersRestored();
-        ApplyParameters(ModelParameters);
+
+        // The registry has already written every component (m, k, the changepoint deltas and times, the
+        // seasonal, holiday and regressor coefficients) from the manifest-ordered vector. Re-reading that vector
+        // as GetCurrentState's [m, k, delta, ...] layout threw on its different length, so SetParameters failed
+        // on every trained model. The model always registers components (m, k and the fitted vectors), so
+        // SetParameters always distributes through the registry and nothing is left to apply here.
     }
 
 
