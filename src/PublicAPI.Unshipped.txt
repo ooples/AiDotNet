@@ -27864,3 +27864,4 @@ AiDotNet.Classification.SemiSupervised.LabelPropagation<T>.PredictLogProbabiliti
 AiDotNet.Classification.SemiSupervised.LabelSpreading<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 override AiDotNet.TimeSeries.MAModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.TimeSeries.GARCHModel<T>.ForecastVariance(int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.SpectralAnalysisModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

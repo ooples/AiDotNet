@@ -68,6 +68,13 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     private Vector<T> _periodogram;
 
     /// <summary>
+    /// The harmonic the predictions follow, fitted by least squares at the dominant frequency:
+    /// [mean, cosine coefficient, sine coefficient, frequency in cycles per observation].
+    /// </summary>
+    [AiDotNet.Attributes.FittedParameter]
+    private Vector<T> _harmonic = new Vector<T>(0);
+
+    /// <summary>
     /// Initializes a new instance of the SpectralAnalysisModel class with optional configuration options.
     /// </summary>
     /// <param name="options">The configuration options for spectral analysis. If null, default options are used.</param>
@@ -96,7 +103,13 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         // Generate sinusoidal predictions using the dominant frequency component
         // for each input row (time index). This provides a time-domain reconstruction
         // from the spectral analysis.
-        return TimeSeriesEngineOps<T>.PredictRows(input, PredictSingle);
+        if (_harmonic == null || _harmonic.Length != 4)
+        {
+            throw new InvalidOperationException("Model must be trained before making predictions");
+        }
+
+        // Each row's time, counted from the first training observation (its time index when training had one).
+        return ArimaEstimation.ToVector<T>(TimePositions(input).Select(t => HarmonicAt(t)).ToArray());
     }
 
     /// <summary>
@@ -296,6 +309,8 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         _periodogram = ArimaEstimation.ToVector<T>(power);
         _frequencies = ArimaEstimation.ToVector<T>(Enumerable.Range(0, bins).Select(k => k * fs / nfft).ToArray());
 
+        _harmonic = ArimaEstimation.ToVector<T>(FitHarmonic(values, power, nfft));
+
         // Populate ModelParameters from periodogram for GetParameters()
         ModelParameters = _periodogram.Clone();
     }
@@ -319,100 +334,108 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        // Check if model has been trained
-        if (_periodogram == null || _periodogram.Length <= 1 || _frequencies == null || _frequencies.Length <= 1)
+        if (_harmonic == null || _harmonic.Length != 4)
         {
             throw new InvalidOperationException("Model must be trained before making predictions");
         }
 
-        // Validate input
         if (input == null || input.Length < 1)
         {
             throw new ArgumentException("Input vector must contain at least one element (time index)", nameof(input));
         }
 
-        // Find the dominant frequency (excluding DC component at index 0)
-        int dominantIndex = 1;
-        T maxPower = _periodogram[1];
+        return NumOps.FromDouble(HarmonicAt(NumOps.ToDouble(input[0])));
+    }
 
-        for (int i = 2; i < _periodogram.Length; i++)
+    /// <summary>
+    /// Forecasts the <paramref name="steps"/> observations that follow <paramref name="history"/>, taken to start
+    /// where the training series started: the fitted harmonic at times history.Length, history.Length + 1, ...
+    /// </summary>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        if (_harmonic == null || _harmonic.Length != 4)
         {
-            if (NumOps.GreaterThan(_periodogram[i], maxPower))
-            {
-                maxPower = _periodogram[i];
-                dominantIndex = i;
-            }
+            throw new InvalidOperationException("The model must be trained before forecasting.");
         }
 
-        // Get the dominant frequency
-        T dominantFreq = _frequencies[dominantIndex];
+        if (history == null) throw new ArgumentNullException(nameof(history));
+        if (steps <= 0) throw new ArgumentOutOfRangeException(nameof(steps), "Steps must be positive.");
+        return ArimaEstimation.ToVector<T>(Enumerable.Range(history.Length, steps).Select(t => HarmonicAt(t)).ToArray());
+    }
 
-        // Generate a sinusoidal value at the specified time index using the dominant frequency
-        T timeIndex = input[0];
-        T amplitude = NumOps.Sqrt(maxPower);
+    // mean + a cos(2 pi f t) + b sin(2 pi f t).
+    private double HarmonicAt(double time)
+    {
+        double[] h = ArimaEstimation.ToDoubles(_harmonic);
+        double angle = 2.0 * Math.PI * h[3] * time;
+        return h[0] + h[1] * Math.Cos(angle) + h[2] * Math.Sin(angle);
+    }
 
-        // Calculate sin(2p * frequency * timeIndex)
-        T angle = NumOps.Multiply(
-            NumOps.Multiply(NumOps.FromDouble(2 * Math.PI), dominantFreq),
-            timeIndex
-        );
-
-        // Convert angle to a value between 0 and 2p
-        while (NumOps.GreaterThan(angle, NumOps.FromDouble(2 * Math.PI)))
+    /// <summary>
+    /// The harmonic regression at the periodogram's peak: the frequency is refined (golden-section search within one
+    /// FFT bin either side of the peak bin) to the one whose least-squares fit of [1, cos, sin] leaves the smallest
+    /// residual sum of squares, and the mean and the cosine and sine coefficients are that fit's. A pure sinusoid
+    /// is reproduced exactly (amplitude, phase and level), which sqrt of the periodogram peak, with no phase and no
+    /// mean, did not.
+    /// </summary>
+    private static double[] FitHarmonic(double[] values, double[] power, int nfft)
+    {
+        int n = values.Length;
+        int peak = 1;
+        for (int k = 2; k < power.Length; k++)
         {
-            angle = NumOps.Subtract(angle, NumOps.FromDouble(2 * Math.PI));
+            if (power[k] > power[peak]) peak = k;
         }
 
-        while (NumOps.LessThan(angle, NumOps.Zero))
+        if (power.Length <= 1 || n < 3)
         {
-            angle = NumOps.Add(angle, NumOps.FromDouble(2 * Math.PI));
+            return new[] { n > 0 ? values.Average() : 0.0, 0.0, 0.0, 0.0 };
         }
 
-        // Calculate sine using an approximation
-        T sinValue;
-        if (NumOps.LessThan(angle, NumOps.FromDouble(Math.PI)))
+        double low = Math.Max((peak - 1.0) / nfft, 1e-12), high = Math.Min((peak + 1.0) / nfft, 0.5);
+        double phi = (Math.Sqrt(5.0) - 1.0) / 2.0;
+        double c = high - phi * (high - low), d = low + phi * (high - low);
+        double fc = Residual(values, c, out _), fd = Residual(values, d, out _);
+        for (int iteration = 0; iteration < 200 && high - low > 1e-15; iteration++)
         {
-            // Use sin(x) ≈ x - x²/6 for small x
-            if (NumOps.LessThan(angle, NumOps.FromDouble(Math.PI / 2)))
+            if (fc < fd)
             {
-                T xSquared = NumOps.Multiply(angle, angle);
-                T xCubed = NumOps.Multiply(xSquared, angle);
-                sinValue = NumOps.Subtract(angle, NumOps.Divide(xCubed, NumOps.FromDouble(6)));
-            }
-            // For x near p/2, use sin(x) ≈ 1 - (x - p/2)²/2
-            else
-            {
-                T diff = NumOps.Subtract(angle, NumOps.FromDouble(Math.PI / 2));
-                T diffSquared = NumOps.Multiply(diff, diff);
-                sinValue = NumOps.Subtract(NumOps.One, NumOps.Divide(diffSquared, NumOps.FromDouble(2)));
-            }
-        }
-        else
-        {
-            // For p to 2p, use sin(x) = -sin(x - p)
-            T reducedAngle = NumOps.Subtract(angle, NumOps.FromDouble(Math.PI));
-
-            // Calculate sin for reduced angle between 0 and p
-            T reducedSin;
-            if (NumOps.LessThan(reducedAngle, NumOps.FromDouble(Math.PI / 2)))
-            {
-                T xSquared = NumOps.Multiply(reducedAngle, reducedAngle);
-                T xCubed = NumOps.Multiply(xSquared, reducedAngle);
-                reducedSin = NumOps.Subtract(reducedAngle, NumOps.Divide(xCubed, NumOps.FromDouble(6)));
+                high = d; d = c; fd = fc; c = high - phi * (high - low); fc = Residual(values, c, out _);
             }
             else
             {
-                T diff = NumOps.Subtract(reducedAngle, NumOps.FromDouble(Math.PI / 2));
-                T diffSquared = NumOps.Multiply(diff, diff);
-                reducedSin = NumOps.Subtract(NumOps.One, NumOps.Divide(diffSquared, NumOps.FromDouble(2)));
+                low = c; c = d; fc = fd; d = low + phi * (high - low); fd = Residual(values, d, out _);
             }
-
-            // Negate for the full range
-            sinValue = NumOps.Negate(reducedSin);
         }
 
-        // Scale by amplitude
-        return NumOps.Multiply(amplitude, sinValue);
+        double frequency = (low + high) / 2.0;
+        Residual(values, frequency, out double[] beta);
+        return new[] { beta[0], beta[1], beta[2], frequency };
+    }
+
+    // The residual sum of squares of the least-squares fit of values on [1, cos(2 pi f t), sin(2 pi f t)].
+    private static double Residual(double[] values, double frequency, out double[] beta)
+    {
+        int n = values.Length;
+        var columns = new double[3][];
+        for (int c = 0; c < 3; c++) columns[c] = new double[n];
+        for (int t = 0; t < n; t++)
+        {
+            double angle = 2.0 * Math.PI * frequency * t;
+            columns[0][t] = 1.0;
+            columns[1][t] = Math.Cos(angle);
+            columns[2][t] = Math.Sin(angle);
+        }
+
+        beta = ArimaEstimation.LeastSquares(columns, values);
+        double sum = 0.0;
+        for (int t = 0; t < n; t++)
+        {
+            double residual = values[t] - beta[0] - beta[1] * columns[1][t] - beta[2] * columns[2][t];
+            sum += residual * residual;
+        }
+
+        return sum;
     }
 
     /// <summary>
