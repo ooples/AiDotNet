@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using AiDotNet.Interfaces;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -9,4 +10,18 @@ public class NeuralNetworkRegressionTests : RegressionModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new NeuralNetworkRegression<double>();
+
+    protected override string? Reference =>
+        "sklearn.neural_network.MLPRegressor((10,), relu, adam lr=0.001, batch 32, 1000 epochs, shuffle=True) on raw X, standardized y";
+
+    /// <summary>One hidden layer of 10 ReLU units, Adam at 0.001, batches of 32, 1000 epochs (the reference's schedule).</summary>
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new NeuralNetworkRegression<double>(new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
+        {
+            LayerSizes = new List<int> { featureCount, 10, 1 },
+            Epochs = 1000,
+            BatchSize = 32,
+            LearningRate = 0.001,
+            Seed = 0
+        });
 }

@@ -102,4 +102,25 @@ public class GeneralizedLinearMixedModelTests : RegressionModelTestBase
             }
         }
     }
+
+    protected override string? Reference =>
+        "statsmodels.MixedLM(groups=firm, reml=False) fixed part + BLUP [GLMM Gaussian/identity, PQL]";
+
+    /// <summary>
+    /// Gaussian family, identity link, PQL: one maximum-likelihood linear mixed fit with a random intercept per firm.
+    /// </summary>
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+    {
+        var model = new GeneralizedLinearMixedModel<double>(new GLMMOptions<double>
+        {
+            Family = GLMMFamily.Gaussian,
+            LinkFunction = GLMMLinkFunction.Identity,
+            EstimationMethod = GLMMEstimationMethod.PQL,
+            MaxIterations = 100000,
+            Tolerance = 1e-12,
+            NegBinomialTheta = 1.0
+        });
+        model.AddRandomIntercept("firm", groupColumnIndex: 0);
+        return model;
+    }
 }
