@@ -29,8 +29,8 @@
     <PackageReference Include="Microsoft.AspNetCore.DataProtection.EntityFrameworkCore" />
     <PackageReference Include="Stripe.net" />
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" />
-    <!-- Lift the transitive copies from the JWT and SQL Server stacks above their advisories (Directory.Packages.props). -->
-    <PackageReference Include="Microsoft.Bcl.Cryptography" />
+    <!-- Lift the transitive System.Security.Cryptography.Pkcs from the JWT and SQL Server stacks above its advisories
+         (Directory.Packages.props). -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
   </ItemGroup>
 
