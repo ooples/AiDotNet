@@ -4,6 +4,7 @@ using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using System.Threading.Tasks;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.Tests.ModelFamilyTests.Base.Reference;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Base;
 
@@ -866,33 +867,23 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
             return;
         }
 
-        // A randomized reference: AiDotNet runs over the same number of seeds the reference was run over, and its
-        // median mismatch must fall within the reference's own seed-to-seed range (one reference seed against the
-        // vote, or mean, of the other nine), the per-seed values the fixture stores.
-        var runs = Enumerable.Range(0, fixture.ReferenceSeedCount).Select(seed => RunReference(fixture, seed)).ToArray();
-        double medianDisagreement = Median(runs.Select(r => (double)r.Disagreeing.Length));
-        var referenceLabelRange = fixture.ReferenceSeedDisagreements;
-        Assert.True(medianDisagreement <= referenceLabelRange.Max(),
-            $"Median over {runs.Length} AiDotNet seeds of held-out labels differing from {fixture.Reference}: " +
-            $"{medianDisagreement} (per seed: [{string.Join(", ", runs.Select(r => r.Disagreeing.Length))}]); the reference's " +
-            $"own seeds differ by [{string.Join(", ", referenceLabelRange)}] ({fixture.LabelReason}). Median-seed run: " +
-            runs.OrderBy(r => r.Disagreeing.Length).ElementAt(runs.Length / 2).LabelMessage);
+        // A randomized reference: AiDotNet runs seeds 0..9, each measured against the fixture's anchor (the
+        // reference's seed-0 output); the median must lie within the 5th..95th percentile of the reference's own
+        // seeds 1..50 measured against the same anchor.
+        var runs = Enumerable.Range(0, SeedDistribution.SeedCount).Select(seed => RunReference(fixture, seed)).ToArray();
+        var medianRun = runs.OrderBy(r => r.Disagreeing.Length).ElementAt(runs.Length / 2);
+        SeedDistribution.AssertMedianWithinReferenceRange(
+            $"{GetType().Name}: held-out labels differing from the anchor of {fixture.Reference}",
+            runs.Select(r => (double)r.Disagreeing.Length).ToArray(),
+            fixture.ReferenceSeedDisagreements.Select(v => (double)v).ToArray(),
+            $"({fixture.LabelReason}) Median-seed run: {medianRun.LabelMessage}");
 
         if (runs[0].Statistic is null) return;
-        double medianStatistic = Median(runs.Select(r => r.Statistic!.Value));
-        var referenceProbabilityRange = fixture.ReferenceSeedProbabilityStatistics;
-        Assert.True(medianStatistic <= fixture.ProbabilityTolerance,
-            $"Median over {runs.Length} AiDotNet seeds of probability {fixture.ProbabilityStatistic} against {fixture.Reference}: " +
-            $"{ClassificationReferenceFixture.Format(medianStatistic)} (per seed: [{string.Join(", ", runs.Select(r => ClassificationReferenceFixture.Format(r.Statistic!.Value)))}]); " +
-            $"the reference's own seeds: [{string.Join(", ", referenceProbabilityRange.Select(ClassificationReferenceFixture.Format))}], bound " +
-            $"{ClassificationReferenceFixture.Format(fixture.ProbabilityTolerance)} ({fixture.ProbabilityReason}).");
-    }
-
-    private static double Median(IEnumerable<double> values)
-    {
-        var sorted = values.OrderBy(v => v).ToArray();
-        int middle = sorted.Length / 2;
-        return sorted.Length % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2.0;
+        SeedDistribution.AssertMedianWithinReferenceRange(
+            $"{GetType().Name}: probability {fixture.ProbabilityStatistic} against the anchor of {fixture.Reference}",
+            runs.Select(r => r.Statistic!.Value).ToArray(),
+            fixture.ReferenceSeedProbabilityStatistics,
+            $"({fixture.ProbabilityReason})");
     }
 
     private sealed class ReferenceRun
@@ -929,7 +920,8 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
         run.LabelMessage =
             $"{run.Disagreeing.Length} of {expected.Length} held-out labels differ from {fixture.Reference} " +
             $"(held-out accuracy {accuracy:F3}, reference {referenceAccuracy:F3}) " +
-            $"({fixture.LabelMode}; allowed {fixture.MaxLabelDisagreements}: {fixture.LabelReason}). Rows: " +
+            (fixture.LabelMode == "seed_spread" ? "" : $"({fixture.LabelMode}; allowed {fixture.MaxLabelDisagreements}: {fixture.LabelReason}) ") +
+            "Rows: " +
             string.Join(", ", run.Disagreeing.Select(i => $"#{i} expected {expected[i]} got {ClassificationReferenceFixture.Format(predicted[i])}"));
 
         if (!fixture.HasProbabilities)
@@ -970,7 +962,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
         run.Statistic = statistic;
         run.ProbabilityMessage =
             $"Probability {fixture.ProbabilityStatistic} = {ClassificationReferenceFixture.Format(statistic)} against {fixture.Reference} " +
-            $"exceeds {ClassificationReferenceFixture.Format(fixture.ProbabilityTolerance)} ({fixture.ProbabilityReason}). " +
+            (fixture.LabelMode == "seed_spread" ? "" : $"exceeds {ClassificationReferenceFixture.Format(fixture.ProbabilityTolerance)} ({fixture.ProbabilityReason}). ") +
             $"Worst row #{worstRow}: expected [{string.Join(", ", reference[worstRow].Select(ClassificationReferenceFixture.Format))}], got [" +
             string.Join(", ", Enumerable.Range(0, probabilities.Columns).Select(c => ClassificationReferenceFixture.Format(NumOps.ToDouble(probabilities[worstRow, c])))) + "].";
         return run;

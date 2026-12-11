@@ -44,7 +44,10 @@ PINNED = {
     "interpret-core": "0.7.8",
 }
 
-SEEDS = list(range(10))
+# Randomized references: seed 0 is the anchor every run is measured against; seeds 1..50 sample the reference's
+# own spread around it. The AiDotNet test runs seeds 0..9.
+ANCHOR_SEED = 0
+REFERENCE_SEEDS = list(range(1, 51))
 
 # Floating-point floor for probabilities of a reference with no solver or seed freedom: AiDotNet evaluates the
 # same closed form in another operation order, so the two differ by accumulated rounding only. 1e-9 is about
@@ -191,7 +194,7 @@ class Spec:
     reference: str
     dataset: str = "wine_std"
     adapter: str = "sklearn"
-    # Randomized reference: run over SEEDS with this parameter set to each seed.
+    # Randomized reference: run over ANCHOR_SEED and REFERENCE_SEEDS with this parameter set to each seed.
     seed_param: str | None = None
     # Deterministic reference: other solvers or settings that reach the same estimator; their spread is the bound.
     alternatives: list[str] = field(default_factory=list)
@@ -302,45 +305,36 @@ def make_fixture(spec: Spec, data, versions):
     k = data["classes"]
 
     if spec.seed_param:
-        runs = [fit_predict(spec, spec.reference, data, seed) for seed in SEEDS]
-        labels = np.array([r.labels for r in runs])
-        consensus = vote(labels, k)
-        # Leave-one-out: how far one fresh reference run lands from the vote of the other nine.
-        loo = []
-        for s in range(len(SEEDS)):
-            others = np.delete(labels, s, axis=0)
-            loo.append(disagreements(labels[s], vote(others, k)))
+        # The anchor is the reference's seed-0 run; seeds 1..50 (the anchor excluded) sample how far a fresh
+        # reference run lands from it. AiDotNet's seeds 0..9 are measured against the same anchor, and their median
+        # must lie within the 5th..95th percentile of this sample.
+        anchor = fit_predict(spec, spec.reference, data, ANCHOR_SEED)
+        runs = [fit_predict(spec, spec.reference, data, seed) for seed in REFERENCE_SEEDS]
+        per_seed = [disagreements(anchor.labels, r.labels) for r in runs]
+        low, high = np.percentile(per_seed, [5, 95])
+        source = ("cross-validation partition StratifiedKFold(5, shuffle=True, random_state=s)"
+                  if spec.seed_param == "cv" else f"{spec.seed_param}=s")
         fixture["labels"] = {
             "mode": "seed_spread",
-            "expected": consensus.tolist(),
-            "max_disagreements": int(max(loo)),
-            "reason": f"Per-row vote of the reference over {len(SEEDS)} seeds ("
-                      + ("cross-validation partitions StratifiedKFold(5, shuffle=True, random_state=0..9)"
-                         if spec.seed_param == "cv" else f"{spec.seed_param}=0..9") + "). A single "
-                      f"reference run differs from the vote of the other nine on at most {max(loo)} rows "
-                      f"(per seed: {loo}).",
-            "per_seed": labels.tolist(),
-            "per_seed_disagreements": [int(v) for v in loo],
+            "expected": np.asarray(anchor.labels).tolist(),
+            "anchor_seed": ANCHOR_SEED,
+            "reference_seeds": list(REFERENCE_SEEDS),
+            "per_seed_disagreements": [int(v) for v in per_seed],
+            "reason": f"Anchor: the reference's labels with {source.replace('=s', f'={ANCHOR_SEED}')}. "
+                      f"Over seeds s = {REFERENCE_SEEDS[0]}..{REFERENCE_SEEDS[-1]}, a reference run differs from the anchor on "
+                      f"{min(per_seed)}..{max(per_seed)} rows; the 5th..95th percentile is {low:g}..{high:g}.",
         }
-        if runs[0].proba is not None:
-            probas = np.array([r.proba for r in runs])
-            mean = probas.mean(axis=0)
-            loo_p = []
-            for s in range(len(SEEDS)):
-                others = np.delete(probas, s, axis=0).mean(axis=0)
-                loo_p.append(float(np.abs(probas[s] - others).max(axis=1).mean()))
-            tol = max(loo_p + [ROUNDING_FLOOR])
-            floor = (f" The seeds agree to within rounding, so the floating-point floor {ROUNDING_FLOOR:g} applies."
-                     if max(loo_p) < ROUNDING_FLOOR else "")
+        if anchor.proba is not None:
+            per_seed_p = [float(np.abs(np.asarray(r.proba) - np.asarray(anchor.proba)).max(axis=1).mean()) for r in runs]
+            plow, phigh = np.percentile(per_seed_p, [5, 95])
             fixture["probabilities"] = {
-                "expected": mean.tolist(),
+                "expected": np.asarray(anchor.proba).tolist(),
                 "statistic": "mean_row_max_abs",
-                "tolerance": tol,
-                "per_seed": loo_p,
-                "reason": f"Mean over the reference's {len(SEEDS)} seeds. Over held-out rows, the mean of each row's "
-                          f"largest class-probability difference between one reference run and the mean of the "
-                          f"other nine is at most {max(loo_p):.6g} (per seed: {[round(v, 6) for v in loo_p]})."
-                          + floor,
+                "per_seed": per_seed_p,
+                "reason": f"Anchor: the reference's seed-{ANCHOR_SEED} probabilities. Over held-out rows, the mean of each "
+                          f"row's largest class-probability difference between a reference run (seeds "
+                          f"{REFERENCE_SEEDS[0]}..{REFERENCE_SEEDS[-1]}) and the anchor; its 5th..95th percentile is "
+                          f"{plow:.6g}..{phigh:.6g}.",
             }
         else:
             fixture["probabilities_omitted_reason"] = spec.no_probabilities or "The reference exposes no predict_proba."
@@ -670,7 +664,9 @@ def main(argv):
             continue
         fixtures[s.fixture] = fixture
         lab = fixture["labels"]
-        print(f"{s.fixture:36s} {lab['mode']:13s} bound={lab['max_disagreements']:2d} "
+        spread = (f"p5..p95={np.percentile(lab['per_seed_disagreements'], 5):g}..{np.percentile(lab['per_seed_disagreements'], 95):g}"
+                  if lab["mode"] == "seed_spread" else f"bound={lab['max_disagreements']}")
+        print(f"{s.fixture:36s} {lab['mode']:13s} {spread:16s} "
               f"acc={np.mean(np.array(lab['expected']) == sets[s.dataset]['test_y']):.3f} "
               f"ptol={fixture.get('probabilities', {}).get('tolerance', float('nan')):.3g}")
     ordered = {name: fixtures[name] for name in sorted(fixtures)}
