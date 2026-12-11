@@ -6915,6 +6915,110 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
     }
 
+    /// <summary>
+    /// Applies <c>param := decay * param + scale * update</c> to a parameter in place, on the device when the
+    /// parameter and the update live there, and through engine operations otherwise.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For optimizers whose update direction comes from engine operations rather than one fused kernel (Muon's
+    /// Newton-Schulz orthogonalization, for example). The direction is then already a device result, but a parameter
+    /// is not resident in its own right, so <c>TensorSubtractInPlace(param, delta)</c> took the engine's host path:
+    /// it downloaded the delta and synchronized the stream for every matrix on every step. Writing the parameter's
+    /// device buffer the way the fused Adam step does keeps the whole update on the device.
+    /// </para>
+    /// <para>
+    /// <paramref name="decay"/> carries decoupled weight decay (<c>1 - lr * wd</c>); pass 1 for none.
+    /// </para>
+    /// </remarks>
+    /// <param name="param">The live parameter tensor.</param>
+    /// <param name="update">The update direction, the same length as <paramref name="param"/>.</param>
+    /// <param name="decay">The factor the parameter is multiplied by before the update is added.</param>
+    /// <param name="scale">The factor the update is multiplied by (negative for a descent step).</param>
+    /// <param name="liveParameter">Whether <paramref name="param"/> is a live model parameter. A scratch tensor (a
+    /// standalone vector or matrix update) takes the engine path, so it never claims a persistent device buffer.</param>
+    private protected void ApplyScaledParameterUpdateInPlace(
+        Tensor<T> param, Tensor<T> update, double decay, double scale, bool liveParameter = true)
+    {
+        if (param.Length != update.Length)
+            throw new ArgumentException(
+                $"The update has {update.Length} values but the parameter has {param.Length}.", nameof(update));
+        if (param.Length == 0) return;
+
+        if (liveParameter && TryApplyScaledParameterUpdateOnGpu(param, update, (float)decay, (float)scale)) return;
+
+        var engine = Engine;
+        if (decay != 1.0)
+            engine.TensorSubtractInPlace(param, engine.TensorMultiplyScalar(param, NumOps.FromDouble(1.0 - decay)));
+        engine.TensorSubtractInPlace(param, engine.TensorMultiplyScalar(update, NumOps.FromDouble(-scale)));
+    }
+
+    private bool TryApplyScaledParameterUpdateOnGpu(Tensor<T> param, Tensor<T> update, float decay, float scale)
+    {
+        if (typeof(T) != typeof(float)
+            || AiDotNetEngine.Current is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine
+            || gpuEngine.GetBackend() is not { } gpuBackend
+            || param is not Tensor<float> pf
+            || update is not Tensor<float> uf
+            || !uf.IsContiguous
+            || float.IsNaN(decay) || float.IsInfinity(decay) || float.IsNaN(scale) || float.IsInfinity(scale))
+        {
+            return false;
+        }
+
+        using var __gpuOp = gpuEngine.EnterGpuOp();
+        try
+        {
+            // Keyed by the parameter: a host-only update is uploaded into the per-parameter staging buffer, which
+            // the gradient no longer needs once the update direction has been computed from it.
+            var uBuf = ResolveOrUploadGpuGradientBuffer(gpuBackend, param, uf);
+
+            pf.EnsureOwnedForDeviceWrite();
+            if (AiDotNet.Tensors.Engines.DirectGpuTensorEngine.IsFlatParameterView(pf))
+            {
+                var flatViewBuf = gpuEngine.AcquireParameterBuffer(pf, out _);
+                if (flatViewBuf is not null)
+                {
+                    gpuBackend.AddScaled(flatViewBuf, uBuf, flatViewBuf, decay, scale, pf.Length);
+                    CommitGpuParameterUpdated(gpuEngine, gpuBackend, pf, flatViewBuf);
+                    return true;
+                }
+
+                if (gpuEngine.TryStageFlatParameter(pf) is { } staged)
+                {
+                    using (staged)
+                    {
+                        gpuBackend.AddScaled(staged.Staged, uBuf, staged.Staged, decay, scale, pf.Length);
+                        gpuBackend.Copy(staged.Staged, 0, staged.FlatBuffer, staged.Offset, pf.Length);
+                    }
+                    CommitGpuParameterUpdated(gpuEngine, gpuBackend, pf, staged.FlatBuffer);
+                    return true;
+                }
+
+                return false;
+            }
+
+            var pBuf = gpuEngine.AcquireParameterBuffer(pf, out _);
+            if (pBuf is null && (pf.OffloadDevicePointer != IntPtr.Zero || pf.HasPendingGpuData || pf._gpuBufferVersion == pf.GpuCacheVersion))
+            {
+                pBuf = pf.TryGetGpuBuffer();
+            }
+
+            if (pBuf is null)
+            {
+                return false;
+            }
+
+            gpuBackend.AddScaled(pBuf, uBuf, pBuf, decay, scale, pf.Length);
+            CommitGpuParameterUpdated(gpuEngine, gpuBackend, pf, pBuf);
+            return true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     private protected bool TryExecuteGpuAdamBf16Step(
         AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine,
         IDirectGpuBackend gpuBackend,

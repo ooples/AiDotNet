@@ -716,6 +716,15 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         var ops = MathHelper.GetNumericOperations<T>();
         // Reject non-finite values, fractional IDs, and IDs outside the vocabulary on every replay.
         int badIndex;
+        if (!input.HasPendingGpuData)
+        {
+            // Token IDs almost always arrive from the host (a data loader batch). Checking them where they are costs
+            // one pass over a few thousand numbers; the device check below ran about ten kernels and then read the
+            // result back, a stream synchronization on every training step that kept a compiled step from running
+            // ahead of the host.
+            badIndex = FindInvalidIndexOnHost(input, vocabularySize, ops);
+        }
+        else
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             var flat = engine.Reshape(input, new[] { input.Length });
@@ -741,6 +750,27 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
                 + "looked up in parallel and combined.",
                 nameof(input));
         }
+    }
+
+    /// <summary>
+    /// The first element of a host-current <paramref name="input"/> that is not a token ID in
+    /// [0, <paramref name="vocabularySize"/>) (non-finite, fractional by more than 1e-6, negative, or too large), or -1.
+    /// Applies the same rule as the device check, element by element.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("a validation scan of host-current token IDs that stops at the first bad one; an engine "
+        + "reduction here is the per-step device round trip this replaces")]
+    private static int FindInvalidIndexOnHost(Tensor<T> input, int vocabularySize, INumericOperations<T> ops)
+    {
+        int length = input.Length;
+        for (int i = 0; i < length; i++)
+        {
+            double value = ops.ToDouble(input.GetFlat(i));
+            if (double.IsNaN(value) || double.IsInfinity(value)) return i;
+            double truncated = Math.Truncate(value);
+            if (Math.Abs(value - truncated) > 1e-6 || truncated < 0.0 || truncated > vocabularySize - 1) return i;
+        }
+
+        return -1;
     }
 
     /// <summary>

@@ -284,7 +284,8 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         Tensor<T> momentumState,
         double lr,
         double wd,
-        bool hasWd)
+        bool hasWd,
+        bool liveParameter = true)
     {
         var engine = Engine;
         int m = param.Shape[0];
@@ -312,14 +313,8 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
         // Moonlight RMS-consistent scale: 0.2 * sqrt(max(m, n))
         double rmsScale = _options.RmsScaleFactor * Math.Sqrt(Math.Max(m, n));
-        if (hasWd)
-        {
-            var decayDelta = engine.TensorMultiplyScalar(param, NumOps.FromDouble(lr * wd));
-            engine.TensorSubtractInPlace(param, decayDelta);
-        }
-
-        var stepDelta = engine.TensorMultiplyScalar(ortho, NumOps.FromDouble(lr * rmsScale));
-        engine.TensorSubtractInPlace(param, stepDelta);
+        // W := (1 - lr * wd) W - lr * scale * O, on the device when the orthogonalized update is there.
+        ApplyScaledParameterUpdateInPlace(param, ortho, hasWd ? 1.0 - lr * wd : 1.0, -lr * rmsScale, liveParameter);
     }
 
     /// <summary>
@@ -367,7 +362,8 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         int step,
         double lr,
         double wd,
-        bool hasWd)
+        bool hasWd,
+        bool liveParameter = true)
     {
         var engine = Engine;
         double beta1 = _options.AuxiliaryBeta1;
@@ -390,12 +386,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         var denom = engine.TensorAddScalar(engine.TensorSqrt(m2Hat), NumOps.FromDouble(_options.Epsilon));
         var adamStep = engine.TensorDivide(m1Hat, denom);
 
-        if (hasWd)
-        {
-            engine.TensorSubtractInPlace(param, engine.TensorMultiplyScalar(param, NumOps.FromDouble(lr * wd)));
-        }
-
-        engine.TensorSubtractInPlace(param, engine.TensorMultiplyScalar(adamStep, NumOps.FromDouble(lr)));
+        ApplyScaledParameterUpdateInPlace(param, adamStep, hasWd ? 1.0 - lr * wd : 1.0, -lr, liveParameter);
     }
 
     /// <inheritdoc />
@@ -425,7 +416,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
             double lr = GetCurrentLearningRate();
             double wd = _options.WeightDecay;
-            ApplyMuonMatrixUpdateInPlace(paramTensor, gradTensor, _matrixMomentum, lr, wd, wd > 0.0);
+            ApplyMuonMatrixUpdateInPlace(paramTensor, gradTensor, _matrixMomentum, lr, wd, wd > 0.0, liveParameter: false);
             return paramTensor.ToMatrix();
         }
 
@@ -458,7 +449,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
         var pTensor = parameters.Clone().AsTensor();
         var gTensor = gradient.AsTensor();
-        ApplyAuxiliaryAdamWUpdateInPlace(pTensor, gTensor, _flatM1.AsTensor(), _flatM2.AsTensor(), _flatStep, lr, wd, wd > 0.0);
+        ApplyAuxiliaryAdamWUpdateInPlace(pTensor, gTensor, _flatM1.AsTensor(), _flatM2.AsTensor(), _flatStep, lr, wd, wd > 0.0, liveParameter: false);
 
         var updatedVec = pTensor.AsVector();
         _lastFlatAppliedDelta = (Vector<T>)Engine.Subtract(parameters, updatedVec);
