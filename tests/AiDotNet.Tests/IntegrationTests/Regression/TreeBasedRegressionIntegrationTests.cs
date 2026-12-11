@@ -243,7 +243,7 @@ public class TreeBasedRegressionIntegrationTests
         // the midpoint rounds onto the lower one.
         private static double Midpoint(double lower, double upper)
         {
-            double mid = 0.5 * (lower + upper);
+            double mid = (lower / 2) + (upper / 2);
             return mid > lower ? mid : upper;
         }
         private double _value;
