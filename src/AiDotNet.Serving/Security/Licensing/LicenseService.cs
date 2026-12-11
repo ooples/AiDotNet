@@ -267,11 +267,13 @@ public sealed class LicenseService : ILicenseService
 
     public async Task<List<LicenseInfo>> ListAsync(CancellationToken cancellationToken = default)
     {
-        var keys = await _db.LicenseKeys
+        // Ordered in memory: SQLite (the default provider) cannot order by DateTimeOffset columns in SQL.
+        var keys = (await _db.LicenseKeys
             .AsNoTracking()
-            .OrderByDescending(k => k.CreatedAt)
             .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .ConfigureAwait(false))
+            .OrderByDescending(k => k.CreatedAt)
+            .ToList();
 
         // Seats used = leased seats, the count admission enforces (see ActivationLease). One query for every key's
         // active activations; the lease comparison runs in memory because SQLite cannot compare DateTimeOffset columns.
@@ -312,12 +314,14 @@ public sealed class LicenseService : ILicenseService
             return null;
         }
 
-        var activations = await _db.LicenseActivations
+        // Ordered in memory: SQLite (the default provider) cannot order by DateTimeOffset columns in SQL.
+        var activations = (await _db.LicenseActivations
             .AsNoTracking()
             .Where(a => a.LicenseKeyId == entity.Id)
-            .OrderByDescending(a => a.LastSeenAt)
             .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .ConfigureAwait(false))
+            .OrderByDescending(a => a.LastSeenAt)
+            .ToList();
 
         var leaseStart = _clock.GetUtcNow() - ActivationLease;
         int seatsUsed = activations.Count(a => a.IsActive && a.LastSeenAt >= leaseStart);
