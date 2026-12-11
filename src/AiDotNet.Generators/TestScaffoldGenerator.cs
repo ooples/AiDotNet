@@ -470,7 +470,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     {
         foreach (var (name, trains) in probes)
         {
-            sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine($"    public override async System.Threading.Tasks.Task {name}()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -499,7 +499,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     {
         foreach (var (name, trains, inputs) in probes)
         {
-            sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine($"    public override async System.Threading.Tasks.Task {name}()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -2922,7 +2922,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine();
         sb.AppendLine("public sealed class DiffusionComponentSeedInvariantTests");
         sb.AppendLine("{");
-        sb.AppendLine("    [Fact(Timeout = 120000)]");
+        sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
         sb.AppendLine("    public async System.Threading.Tasks.Task NoisePredictorSeed_IsIndependentOfSharedRandomConsumption()");
         sb.AppendLine("    {");
         sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -2943,7 +2943,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine("        }");
         sb.AppendLine("    }");
         sb.AppendLine();
-        sb.AppendLine("    [Fact(Timeout = 120000)]");
+        sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
         sb.AppendLine("    public async System.Threading.Tasks.Task VaeSeed_IsIndependentOfSharedRandomConsumptionBeforeLazyInitialization()");
         sb.AppendLine("    {");
         sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -2966,7 +2966,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine("        }");
         sb.AppendLine("    }");
         sb.AppendLine();
-        sb.AppendLine("    [Fact(Timeout = 120000)]");
+        sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
         sb.AppendLine("    public async System.Threading.Tasks.Task CompositeClone_PreservesExistingCopyOnWriteParameterPeers()");
         sb.AppendLine("    {");
         sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -2990,7 +2990,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine("        Assert.NotEqual(sourceToMutate[0], cloneToMutate[0]);");
         sb.AppendLine("    }");
         sb.AppendLine();
-        sb.AppendLine("    [Fact(Timeout = 120000)]");
+        sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
         sb.AppendLine("    public async System.Threading.Tasks.Task StyDiffClone_FirstForwardPreservesSharedWeightsAndOutput()");
         sb.AppendLine("    {");
         sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -3011,7 +3011,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine("        AssertOutputsClose(sourceOutput, cloneOutput);");
         sb.AppendLine("    }");
         sb.AppendLine();
-        sb.AppendLine("    [Fact(Timeout = 120000)]");
+        sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
         sb.AppendLine("    public async System.Threading.Tasks.Task UntouchedMultiLevelPredictorClone_DoesNotMaterializeSourceAndPreservesManifest()");
         sb.AppendLine("    {");
         sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -15671,7 +15671,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // fusion — a token-ID sequence AND a document image together — through EncodeMultimodal,
                 // which the reference model requires and our modality-robust forward also supports.
                 sb.AppendLine();
-                sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+                sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
                 sb.AppendLine("    public async System.Threading.Tasks.Task MultiModal_FullFusion_ShouldProduceFiniteOutput()");
                 sb.AppendLine("    {");
                 sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -16313,7 +16313,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // (ArgumentOutOfRange in the embedding lookup). Perturb with a legal in-vocab token
                 // SHIFT instead (same invariant: a different token sequence must change the output),
                 // mirroring the text-to-mel TTS branch below.
-                sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+                sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
                 sb.AppendLine("    public override async System.Threading.Tasks.Task ScaledInput_ShouldChangeOutput()");
                 sb.AppendLine("    {");
                 sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -16371,7 +16371,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("        return tensor;");
                 sb.AppendLine("    }");
                 sb.AppendLine();
-                sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+                sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
                 sb.AppendLine("    public override async System.Threading.Tasks.Task ScaledInput_ShouldChangeOutput()");
                 sb.AppendLine("    {");
                 sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -17738,7 +17738,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("        return target;");
             sb.AppendLine("    }");
             sb.AppendLine();
-            sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine("    public override async System.Threading.Tasks.Task ScaledInput_ShouldChangeOutput()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -17764,7 +17764,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("            \"Embedding lookup, Mamba block, attention block, or LM head may be disconnected.\");");
             sb.AppendLine("    }");
             sb.AppendLine();
-            sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine("    public override async System.Threading.Tasks.Task DifferentInputs_AfterTraining_ShouldProduceDifferentOutputs()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -17890,7 +17890,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    }");
                 sb.AppendLine();
 
-                sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+                sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
                 sb.AppendLine("    public override async System.Threading.Tasks.Task ScaledInput_ShouldChangeOutput()");
                 sb.AppendLine("    {");
                 sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -18113,7 +18113,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // Input values and constant probes now come from the model's generated contract.
                 // Token ranges and legal discrete mutations therefore follow the constructed
                 // embedding automatically instead of being duplicated in this scaffold.
-                sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+                sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
                 sb.AppendLine("    public override async System.Threading.Tasks.Task DifferentInputs_AfterTraining_ShouldProduceDifferentOutputs()");
                 sb.AppendLine("    {");
                 sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -18182,7 +18182,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // not a real model bug — feeding varied random inputs exercises
             // the per-position routing that distinguishes BERT-class encoders.
             sb.AppendLine();
-            sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine("    public override async System.Threading.Tasks.Task DifferentInputs_ShouldProduceDifferentOutputs()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -18211,7 +18211,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // contract that produces uniform attention output regardless of
             // input value.
             sb.AppendLine();
-            sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine("    public override async System.Threading.Tasks.Task DifferentInputs_DifferentLabels()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -18246,7 +18246,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // relative feature pattern and therefore survives LayerNorm — so it
             // still fails loudly if the forward genuinely ignores input values.
             sb.AppendLine();
-            sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine("    public override async System.Threading.Tasks.Task ScaledInput_ShouldChangeOutput()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -18316,7 +18316,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                   + "s <= e candidates, Adam 1e-3 and FFNN dropout 0.2 all match; targets confirmed correct; "
                   + "gradients flow; prediction saturates to class 0 with no separation at 400 iterations or "
                   + "FFNN width 150. Use SpanBasedNERBase.TrainWithSpanTargets for span corpora.\")]"
-                : "    [Xunit.Fact(Timeout = 120000)]");
+                : "    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine("    public override async System.Threading.Tasks.Task DifferentInputs_AfterTraining_ShouldProduceDifferentOutputs()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -18431,7 +18431,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // OOMs the shard), trigger a SINGLE warm-up forward here so the weights
             // materialize once, then assert the count is non-zero.
             sb.AppendLine();
-            sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine("    public override async System.Threading.Tasks.Task Parameters_ShouldBeNonEmpty()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -18538,7 +18538,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // input-PATTERN sensitivity instead (two distinct random inputs must produce different
             // outputs), mirroring the TransformerNER / TinyBERT treatment. Not an assertion weakening.
             sb.AppendLine();
-            sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine("    public override async System.Threading.Tasks.Task ScaledInput_ShouldChangeOutput()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -19244,7 +19244,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int MoreDataLongIterations => 10;");
             }
             sb.AppendLine();
-            sb.AppendLine("    [Xunit.Fact(Timeout = 120000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine("    public override async System.Threading.Tasks.Task ScaledInput_ShouldChangeOutput()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
@@ -19472,14 +19472,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // Emit only for the actual typed capability. Unsupported detector families do not
             // inherit a returning/no-op test that would falsely count semantic training as covered.
             sb.AppendLine();
-            sb.AppendLine("    [Xunit.Fact(Timeout = 180000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(180000)]");
             sb.AppendLine("    public async System.Threading.Tasks.Task TrainDetections_ShouldUseSemanticTargetsAndUpdateBothHeads()");
             sb.AppendLine("    {");
             sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
             sb.AppendLine("        VerifySemanticDetectionTraining();");
             sb.AppendLine("    }");
             sb.AppendLine();
-            sb.AppendLine("    [Xunit.Fact(Timeout = 300000)]");
+            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(300000)]");
             sb.AppendLine("    public System.Threading.Tasks.Task TrainDetections_OverfitsOneImage_ToFullMeanAveragePrecision()");
             sb.AppendLine("        => VerifyOverfitsOneImageToFullMeanAveragePrecision();");
         }
