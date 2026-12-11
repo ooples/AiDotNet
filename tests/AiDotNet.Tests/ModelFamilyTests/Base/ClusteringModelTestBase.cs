@@ -3,6 +3,7 @@ using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using System.Threading.Tasks;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.Tests.ModelFamilyTests.Base.Reference;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Base;
 
@@ -69,16 +70,17 @@ public abstract class ClusteringModelTestBase : System.IDisposable
 
     /// <summary>
     /// The model configured as the reference call is: every option the reference sets, set explicitly, and the
-    /// case's own inputs (seeded rows, constraints) applied.
+    /// case's own inputs (seeded rows, constraints) applied. <paramref name="seed"/> is the model's random seed; a
+    /// randomized case is fitted with seeds 0..9.
     /// </summary>
     protected virtual IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference) => CreateModel();
+        ClusteringReferenceCase reference, int seed) => CreateModel();
 
     // =====================================================
     // REFERENCE ORACLE (issue #2809): the partition a reference library computes on real data (UCI Seeds), row by
-    // row under the best renaming of cluster ids. A deterministic reference must be matched exactly, noise included;
-    // a randomized one (random starts, random eigen-solver vectors) within the rows its own ten seeded runs differ
-    // by. Unlike ARI > 0 on separated blobs, a model running a different algorithm cannot pass this.
+    // row under the best renaming of cluster ids. A deterministic reference must be matched exactly, noise included.
+    // For a randomized one (random starts, random eigen-solver vectors) the model is fitted with seeds 0..9 and the
+    // median of its mismatched rows must lie within the reference's own per-seed range (SeedDistribution). Unlike ARI > 0 on separated blobs, a model running a different algorithm cannot pass this.
     // =====================================================
 
     [Fact(Timeout = 300000)]
@@ -93,32 +95,58 @@ public abstract class ClusteringModelTestBase : System.IDisposable
         }
 
         var reference = ClusteringReference.Load(ReferenceCase);
-        AssertMatchesReference(Reference, reference, CreateReferenceModel(reference));
+        AssertMatchesReference(Reference, reference, seed => CreateReferenceModel(reference, seed));
     }
 
-    /// <summary>Fits <paramref name="model"/> on the case's rows and compares its training labels with the reference.</summary>
+    /// <summary>
+    /// Compares the model's training labels with the reference. A deterministic case fits the seed-0 model once and
+    /// allows at most the case's MaxMismatchedRows (0, or the stated tie allowance). A randomized case fits seeds
+    /// 0..9 and requires the median mismatch to lie within the reference's per-seed mismatches.
+    /// </summary>
     /// <param name="declaration">The reference call the test declares; must equal the one the fixture recorded.</param>
+    /// <param name="reference">The fixture case.</param>
+    /// <param name="create">The configured model for a seed.</param>
     protected static void AssertMatchesReference(
-        string declaration, ClusteringReferenceCase reference, IFullModel<double, Matrix<double>, Vector<double>> model)
+        string declaration, ClusteringReferenceCase reference,
+        Func<int, IFullModel<double, Matrix<double>, Vector<double>>> create)
     {
         Assert.Equal(reference.Reference, declaration);
+        if (!reference.IsRandomized)
+        {
+            var labels = FitLabels(reference, create(0));
+            int mismatched = ClusteringReference.MismatchedRows(reference.Labels, labels);
+            Assert.True(mismatched <= reference.MaxMismatchedRows,
+                $"{reference.Key}: {mismatched} of {labels.Length} rows differ from {reference.Reference} " +
+                $"(allowed {reference.MaxMismatchedRows}). {Describe(reference, labels)}");
+            return;
+        }
+
+        int[]? first = null;
+        var perSeed = SeedDistribution.Measure(seed =>
+        {
+            var labels = FitLabels(reference, create(seed));
+            first ??= labels;
+            return ClusteringReference.MismatchedRows(reference.Labels, labels);
+        });
+        SeedDistribution.AssertMedianWithinReferenceRange(
+            $"{reference.Key}, rows differing from {reference.Reference}",
+            perSeed, reference.Spread.Select(v => (double)v).ToArray(),
+            "Seed 0: " + Describe(reference, first ?? Array.Empty<int>()));
+    }
+
+    private static int[] FitLabels(ClusteringReferenceCase reference, IFullModel<double, Matrix<double>, Vector<double>> model)
+    {
         using var _arena = TensorArena.Create();
         using var _ = model;
         model.Train(reference.Data, new Vector<double>(reference.Data.Rows));
         var fitted = (model as AiDotNet.Clustering.Interfaces.IClustering<double>)?.Labels ?? model.Predict(reference.Data);
-        var labels = Enumerable.Range(0, fitted.Length).Select(i => (int)Math.Round(fitted[i])).ToArray();
-
-        int mismatched = ClusteringReference.MismatchedRows(reference.Labels, labels);
-        int clusters = labels.Where(l => l >= 0).Distinct().Count();
-        int referenceClusters = reference.Labels.Where(l => l >= 0).Distinct().Count();
-        Assert.True(mismatched <= reference.MaxMismatchedRows,
-            $"{reference.Key}: {mismatched} of {labels.Length} rows differ from {reference.Reference} " +
-            $"({clusters} clusters and {labels.Count(l => l < 0)} noise rows; the reference has {referenceClusters} " +
-            $"and {reference.Labels.Count(l => l < 0)}). The reference's own runs differ by at most " +
-            $"{reference.MaxMismatchedRows} rows (spread {string.Join(",", reference.Spread)}). Labels: " +
-            string.Join(",", labels));
+        return Enumerable.Range(0, fitted.Length).Select(i => (int)Math.Round(fitted[i])).ToArray();
     }
 
+    private static string Describe(ClusteringReferenceCase reference, int[] labels)
+        => $"{labels.Where(l => l >= 0).Distinct().Count()} clusters and {labels.Count(l => l < 0)} noise rows; the " +
+           $"reference has {reference.Labels.Where(l => l >= 0).Distinct().Count()} and " +
+           $"{reference.Labels.Count(l => l < 0)}. Labels: {string.Join(",", labels)}";
 
     /// <summary>
     /// Override for models that generate data differently.

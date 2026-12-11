@@ -24,10 +24,10 @@ public class COPKMeansTests : ClusteringModelTestBase
     protected override string Reference => "active_semi_clustering COPKMeans(n_clusters=3) with 15 must-link and 15 cannot-link pairs";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new COPKMeans<double>(new COPKMeansOptions<double>
         {
-            NumClusters = 3, MaxIterations = 300, Seed = 0,
+            NumClusters = 3, MaxIterations = 300, Seed = seed,
             MustLink = Pairs(reference, "mustLink"), CannotLink = Pairs(reference, "cannotLink")
         });
 

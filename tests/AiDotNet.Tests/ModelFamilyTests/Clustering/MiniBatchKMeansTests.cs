@@ -17,10 +17,10 @@ public class MiniBatchKMeansTests : ClusteringModelTestBase
     protected override string Reference => "sklearn.cluster.MiniBatchKMeans(n_clusters=3, batch_size=1024, n_init=3)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new MiniBatchKMeans<double>(new MiniBatchKMeansOptions<double>
         {
             NumClusters = 3, BatchSize = 1024, NumInitializations = 3, MaxIterations = 100, MaxNoImprovement = 10,
-            ReassignmentRatio = 0.01, Tolerance = 0, Seed = 0
+            ReassignmentRatio = 0.01, Tolerance = 0, Seed = seed
         });
 }

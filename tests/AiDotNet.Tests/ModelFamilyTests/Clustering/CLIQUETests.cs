@@ -31,6 +31,6 @@ public class CLIQUETests : ClusteringModelTestBase
     protected override string Reference => "pyclustering.cluster.clique.clique(data, amount_intervals=10, density_threshold=3)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new CLIQUE<double>(new CLIQUEOptions<double> { NumIntervals = 10, MinPoints = 4 });
 }

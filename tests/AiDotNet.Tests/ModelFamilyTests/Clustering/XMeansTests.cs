@@ -20,9 +20,9 @@ public class XMeansTests : ClusteringModelTestBase
     protected override string Reference => "pyclustering.cluster.xmeans.xmeans(data, kmeans++ 2 centers, kmax=20, criterion=BIC)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new XMeans<double>(new XMeansOptions<double>
         {
-            MinClusters = 2, MaxClusters = 20, Criterion = InformationCriterion.BIC, Seed = 0
+            MinClusters = 2, MaxClusters = 20, Criterion = InformationCriterion.BIC, Seed = seed
         });
 }

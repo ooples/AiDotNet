@@ -24,6 +24,6 @@ public class DBSCANTests : ClusteringModelTestBase
     protected override string Reference => "sklearn.cluster.DBSCAN(eps=0.8, min_samples=5)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new DBSCAN<double>(new DBSCANOptions<double> { Epsilon = 0.8, MinPoints = 5 });
 }

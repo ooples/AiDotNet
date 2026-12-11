@@ -22,7 +22,7 @@ public class OPTICSTests : ClusteringModelTestBase
     protected override string Reference => "sklearn.cluster.OPTICS(min_samples=10, xi=0.01, min_cluster_size=21)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new OPTICS<double>(new OPTICSOptions<double>
         {
             MinSamples = 10, ExtractionMethod = OPTICSExtractionMethod.Xi, Xi = 0.01,

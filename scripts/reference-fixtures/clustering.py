@@ -1,8 +1,8 @@
 """Reference partitions for every AiDotNet clustering model (issue #2809).
 
 Writes tests/AiDotNet.Tests/ModelFamilyTests/Clustering/ReferenceData/clustering_reference.json:
-per-row labels from a reference library on the UCI Seeds data, plus, for randomized algorithms,
-the reference's own spread (how many rows its own runs disagree by across ten seeds).
+per-row labels from a reference library on the UCI Seeds data, plus, for randomized algorithms, the
+per-seed mismatches (the rows each of seeds 0-9 differs from the seed-0 labels by).
 
 Run with the pinned interpreter (see README.md next to this file):
     python -I scripts/reference-fixtures/clustering.py
@@ -20,7 +20,7 @@ import types
 import warnings
 
 import numpy as np
-from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.cluster.hierarchy import cut_tree, fcluster, linkage
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import squareform
 from sklearn import cluster as skc
@@ -327,6 +327,50 @@ def main():
     randomized("ConsensusClustering", "seeds_standardized",
                "co-association of 50 sklearn KMeans(k in [2, sqrt(n)), n_init=1) runs"
                " + scipy.cluster.hierarchy.linkage(1 - C, 'average') cut at 3", run_consensus)
+
+    # The other Method / FinalAlgorithm values of ConsensusClustering, each against its own reference
+    def co_association(rand, members=50):
+        together = np.zeros((n, n))
+        for _ in range(members):
+            k = int(rand.integers(2, max(3, int(np.sqrt(n)))))
+            labels = skc.KMeans(k, n_init=1, max_iter=100, random_state=int(rand.integers(1 << 30))).fit(z).labels_
+            together += labels[:, None] == labels[None, :]
+        return together / members
+
+    def run_evidence_accumulation(seed):
+        distance = 1 - co_association(np.random.default_rng(seed))
+        np.fill_diagonal(distance, 0)
+        return cut_tree(linkage(squareform(distance, checks=False), "single"), n_clusters=3).ravel()
+
+    randomized("ConsensusClustering.evidence_accumulation", "seeds_standardized",
+               "Fred and Jain EAC: co-association of 50 sklearn KMeans(k in [2, sqrt(n)), n_init=1) runs"
+               " + scipy.cluster.hierarchy.linkage(1 - C, 'single') cut at 3", run_evidence_accumulation)
+
+    def run_spectral_consensus(seed):
+        rand = np.random.default_rng(seed)
+        together = co_association(rand)
+        return skc.SpectralClustering(3, affinity="precomputed",
+                                      random_state=int(rand.integers(1 << 30))).fit(together).labels_
+
+    randomized("ConsensusClustering.spectral", "seeds_standardized",
+               "co-association of 50 sklearn KMeans(k in [2, sqrt(n)), n_init=1) runs"
+               " + sklearn.cluster.SpectralClustering(3, affinity='precomputed') on C", run_spectral_consensus)
+
+    def run_voting(seed, members=50, k=3):
+        rand = np.random.default_rng(seed)
+        votes = np.zeros((n, k))
+        for b in range(members):
+            labels = skc.KMeans(k, n_init=1, max_iter=100, random_state=int(rand.integers(1 << 30))).fit(z).labels_
+            if b > 0:
+                overlap = np.array([[votes[labels == a, c].sum() for c in range(k)] for a in range(k)])
+                rows, cols = linear_sum_assignment(-overlap)
+                labels = cols[np.argsort(rows)][labels]
+            votes[np.arange(n), labels] += 1
+        return votes.argmax(axis=1)
+
+    randomized("ConsensusClustering.voting", "seeds_standardized",
+               "voting: 50 sklearn KMeans(3, n_init=1) runs, each relabelled by Hungarian matching to the running"
+               " vote counts (Dudoit and Fridlyand 2003), label = majority vote", run_voting)
 
     for key, case in CASES.items():
         noise = sum(1 for v in case["labels"] if v < 0)

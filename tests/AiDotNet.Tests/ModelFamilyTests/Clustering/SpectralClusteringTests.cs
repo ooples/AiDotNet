@@ -53,9 +53,9 @@ public class SpectralClusteringTests : ClusteringModelTestBase
     protected override string Reference => "sklearn.cluster.SpectralClustering(n_clusters=3, affinity='rbf', gamma=0.2)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new SpectralClustering<double>(new SpectralOptions<double>
         {
-            NumClusters = 3, Affinity = AffinityType.RBF, Gamma = 0.2, AssignLabels = SpectralAssignment.KMeans, Seed = 0
+            NumClusters = 3, Affinity = AffinityType.RBF, Gamma = 0.2, AssignLabels = SpectralAssignment.KMeans, Seed = seed
         });
 }

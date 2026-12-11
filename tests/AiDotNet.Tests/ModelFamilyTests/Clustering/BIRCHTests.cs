@@ -25,6 +25,6 @@ public class BIRCHTests : ClusteringModelTestBase
     protected override string Reference => "sklearn.cluster.Birch(threshold=0.5, branching_factor=50, n_clusters=3)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new BIRCH<double>(new BIRCHOptions<double> { Threshold = 0.5, BranchingFactor = 50, NumClusters = 3 });
 }

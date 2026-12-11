@@ -22,10 +22,10 @@ public class GaussianMixtureModelTests : ClusteringModelTestBase
         " tol=1e-4)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new GaussianMixtureModel<double>(new GMMOptions<double>
         {
             NumComponents = 3, CovarianceType = CovarianceType.Full, RegularizationCovariance = 1e-6,
-            InitMethod = GMMInitMethod.KMeans, MaxIterations = 300, Tolerance = 1e-4, NumInitializations = 1, Seed = 0
+            InitMethod = GMMInitMethod.KMeans, MaxIterations = 300, Tolerance = 1e-4, NumInitializations = 1, Seed = seed
         });
 }

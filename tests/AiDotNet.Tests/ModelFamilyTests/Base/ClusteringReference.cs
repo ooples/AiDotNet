@@ -27,8 +27,14 @@ public sealed class ClusteringReferenceCase
     /// <summary>The reference call the labels come from, as the per-model test class declares it.</summary>
     public string Reference { get; }
 
-    /// <summary>"deterministic" (labels must match exactly) or "randomized" (labels within the reference's spread).</summary>
+    /// <summary>
+    /// "deterministic" (labels must match exactly), "deterministic up to distance ties" (at most
+    /// <see cref="MaxMismatchedRows"/>) or "randomized" (checked with <see cref="Reference.SeedDistribution"/>).
+    /// </summary>
     public string Kind { get; }
+
+    /// <summary>True for a randomized reference, checked by the distribution of mismatches over seeds 0..9.</summary>
+    public bool IsRandomized => Kind == "randomized";
 
     /// <summary>Reference label of every row; -1 is noise.</summary>
     public int[] Labels { get; }
@@ -39,7 +45,10 @@ public sealed class ClusteringReferenceCase
     /// </summary>
     public int MaxMismatchedRows { get; }
 
-    /// <summary>Rows each reference run differs from <see cref="Labels"/> by.</summary>
+    /// <summary>
+    /// Per-seed values: the rows the reference run with each seed (0..9 for a randomized case) differs from
+    /// <see cref="Labels"/> by, the seed-0 labels.
+    /// </summary>
     public int[] Spread { get; }
 
     /// <summary>The rows the reference clustered.</summary>

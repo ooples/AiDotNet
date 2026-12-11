@@ -31,11 +31,11 @@ public class SelfOrganizingMapTests : ClusteringModelTestBase
         " + sklearn.cluster.KMeans(3) on the codebook";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new SelfOrganizingMap<double>(new SOMOptions<double>
         {
             GridWidth = 3, GridHeight = 3, InitialLearningRate = 0.5, InitialNeighborhoodRadius = 1.5,
             NeighborhoodType = NeighborhoodFunction.Gaussian, Topology = SOMTopology.Rectangular, MaxIterations = 5000,
-            Seed = 0
+            Seed = seed
         });
 }

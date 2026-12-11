@@ -193,6 +193,6 @@ public class KMeansTests : ClusteringModelTestBase
     protected override string Reference => "sklearn.cluster.KMeans(n_clusters=3, n_init=10)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
-        => new KMeans<double>(new KMeansOptions<double> { NumClusters = 3, NumInitializations = 10, Seed = 0 });
+        ClusteringReferenceCase reference, int seed)
+        => new KMeans<double>(new KMeansOptions<double> { NumClusters = 3, NumInitializations = 10, Seed = seed });
 }

@@ -31,9 +31,9 @@ public class OnlineKMeansTests : ClusteringModelTestBase
     protected override string Reference => "river.cluster.KMeans(n_clusters=3, halflife=0.05)  # k-means++ start, 20 passes in row order";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new OnlineKMeans<double>(new OnlineKMeansOptions<double>
         {
-            NumClusters = 3, LearningRate = 0.05, DecayLearningRate = false, MaxIterations = 20, Seed = 0
+            NumClusters = 3, LearningRate = 0.05, DecayLearningRate = false, MaxIterations = 20, Seed = seed
         });
 }

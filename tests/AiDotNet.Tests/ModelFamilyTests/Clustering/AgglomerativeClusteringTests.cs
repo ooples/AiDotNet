@@ -24,7 +24,7 @@ public class AgglomerativeClusteringTests : ClusteringModelTestBase
     protected override string Reference => "sklearn.cluster.AgglomerativeClustering(n_clusters=3, linkage='ward')";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new AgglomerativeClustering<double>(new HierarchicalOptions<double> { NumClusters = 3, Linkage = LinkageMethod.Ward });
 
     /// <summary>The other linkages against scikit-learn on the same data; each is deterministic.</summary>
@@ -37,6 +37,6 @@ public class AgglomerativeClusteringTests : ClusteringModelTestBase
         await Task.Yield();
         var reference = ClusteringReference.Load("AgglomerativeClustering." + name);
         AssertMatchesReference($"sklearn.cluster.AgglomerativeClustering(n_clusters=3, linkage='{name}')", reference,
-            new AgglomerativeClustering<double>(new HierarchicalOptions<double> { NumClusters = 3, Linkage = linkage }));
+            _ => new AgglomerativeClustering<double>(new HierarchicalOptions<double> { NumClusters = 3, Linkage = linkage }));
     }
 }

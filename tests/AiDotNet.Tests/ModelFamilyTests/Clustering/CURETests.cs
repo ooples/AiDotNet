@@ -17,6 +17,6 @@ public class CURETests : ClusteringModelTestBase
     protected override string Reference => "pyclustering.cluster.cure.cure(data, 3, number_represent_points=5, compression=0.3)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new CURE<double>(new CUREOptions<double> { NumClusters = 3, NumRepresentatives = 5, ShrinkFactor = 0.3 });
 }

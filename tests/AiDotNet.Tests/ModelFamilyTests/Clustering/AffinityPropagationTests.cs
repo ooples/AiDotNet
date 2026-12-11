@@ -32,7 +32,7 @@ public class AffinityPropagationTests : ClusteringModelTestBase
     protected override string Reference => "sklearn.cluster.AffinityPropagation(damping=0.5, max_iter=200, convergence_iter=15)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new AffinityPropagation<double>(new AffinityPropagationOptions<double>
         {
             Damping = 0.5, MaxIterations = 200, ConvergenceIterations = 15

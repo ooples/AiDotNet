@@ -27,7 +27,7 @@ public class SeededKMeansTests : ClusteringModelTestBase
         " seeded";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
-        ClusteringReferenceCase reference)
+        ClusteringReferenceCase reference, int seed)
         => new SeededKMeans<double>(new SeededKMeansOptions<double>
         {
             NumClusters = 3, MaxIterations = 300, ConstrainSeeds = false,
