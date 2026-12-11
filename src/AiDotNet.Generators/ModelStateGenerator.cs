@@ -999,7 +999,7 @@ public class ModelStateGenerator : IIncrementalGenerator
             // ExtremelyRandomizedTrees all failed their round trip on exactly that.
             _ when memberType is INamedTypeSymbol { Name: "List", TypeArguments.Length: 1 } list
                    && IsSerializableModel(list.TypeArguments[0]) =>
-                $"state.DeclareChildList<{list.TypeArguments[0].ToDisplayString().TrimEnd('?')}>(\"{id}\", {getter});",
+                $"state.DeclareChildList<{list.TypeArguments[0].ToDisplayString().TrimEnd('?')}>(\"{id}\", {getter}, {setter});",
 
             // A list of LAYERS the model owns directly. Networks never reach this arm -- their layers
             // belong to the network base -- but a model on another base that keeps a conv stack or an

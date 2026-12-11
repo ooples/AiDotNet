@@ -16,7 +16,7 @@ public class DomainAdapterTests
 
         // Assert
         Assert.Equal("Maximum Mean Discrepancy (MMD)", adapter.AdaptationMethod);
-        Assert.False(adapter.RequiresTraining);
+        Assert.True(adapter.RequiresTraining);
     }
 
     [Fact(Timeout = 60000)]

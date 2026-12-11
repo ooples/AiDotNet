@@ -27600,3 +27600,116 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequa
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequantizeInterval.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.get -> double
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.set -> void
+AiDotNet.Models.ModelStateRegistry<T>.DeclareChildList<TChild>(string! name, System.Func<System.Collections.Generic.List<TChild!>?>! get, System.Action<System.Collections.Generic.List<TChild!>?>! set) -> void
+AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>
+AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>.BandwidthLog2Range.get -> double
+AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>.BandwidthLog2Range.set -> void
+AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>.BandwidthLog2Step.get -> double
+AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>.BandwidthLog2Step.set -> void
+AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>.DeepAdaptationNetworkOptions() -> void
+AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>.KernelWeightRegularization.get -> double
+AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>.KernelWeightRegularization.set -> void
+AiDotNet.Models.Options.DeepCoralClassifierOptions<T>
+AiDotNet.Models.Options.DeepCoralClassifierOptions<T>.DeepCoralClassifierOptions() -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.AdaptationWeight.get -> double
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.AdaptationWeight.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.BatchSize.get -> int
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.BatchSize.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.DomainAdaptationClassifierOptions() -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.Epochs.get -> int
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.Epochs.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.HiddenUnits.get -> int
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.HiddenUnits.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.LearningRate.get -> double
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.LearningRate.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.Momentum.get -> double
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.Momentum.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.WeightDecay.get -> double
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.WeightDecay.set -> void
+AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>
+AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>.DomainAdversarialNeuralNetworkOptions() -> void
+AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>.LambdaScheduleGamma.get -> double
+AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>.LambdaScheduleGamma.set -> void
+AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>.LearningRateDecayAlpha.get -> double
+AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>.LearningRateDecayAlpha.set -> void
+AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>.LearningRateDecayBeta.get -> double
+AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>.LearningRateDecayBeta.set -> void
+AiDotNet.TransferLearning.DomainAdaptation.CORALDomainAdapter<T>.CORALDomainAdapter(double regularization = 1) -> void
+AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>
+AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.DeepAdaptationNetwork(AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>? options = null) -> void
+AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.GetKernelWeights(int layer) -> AiDotNet.Tensors.LinearAlgebra.Vector<double>!
+AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier<T>
+AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier<T>.ComputeCoralLoss(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! sourceInputs, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! targetInputs) -> T
+AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier<T>.DeepCoralClassifier(AiDotNet.Models.Options.DeepCoralClassifierOptions<T>? options = null) -> void
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.AdaptationOptions.get -> AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>!
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.ClearTargetDomainData() -> void
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.ComputeLogits(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.DomainAdaptationClassifierBase(AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>! options) -> void
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.ExtractFeatures(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! inputs) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.IsDomainAdapted.get -> bool
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.SetTargetDomainData(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! targetInputs) -> void
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.TrainWithTargetDomain(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! sourceInputs, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sourceLabels, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! targetInputs) -> void
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.DomainAdversarialNeuralNetwork(AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>? options = null) -> void
+AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.PredictDomainProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! inputs) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>
+AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>.DomainAlignmentGradients(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? sourceHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? sourceOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? targetHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? targetOutput) -> void
+AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>.SourceHidden.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>.SourceOutput.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>.TargetHidden.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>.TargetOutput.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.TransferLearning.DomainAdaptation.IDomainAdaptiveClassifier<T>
+AiDotNet.TransferLearning.DomainAdaptation.IDomainAdaptiveClassifier<T>.AdaptationMethod.get -> string!
+AiDotNet.TransferLearning.DomainAdaptation.IDomainAdaptiveClassifier<T>.ClearTargetDomainData() -> void
+AiDotNet.TransferLearning.DomainAdaptation.IDomainAdaptiveClassifier<T>.ExtractFeatures(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! inputs) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.TransferLearning.DomainAdaptation.IDomainAdaptiveClassifier<T>.IsDomainAdapted.get -> bool
+AiDotNet.TransferLearning.DomainAdaptation.IDomainAdaptiveClassifier<T>.SetTargetDomainData(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! targetInputs) -> void
+AiDotNet.TransferLearning.DomainAdaptation.IDomainAdaptiveClassifier<T>.TrainWithTargetDomain(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! sourceInputs, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sourceLabels, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! targetInputs) -> void
+AiDotNet.TransferLearning.DomainAdaptation.MMDDomainAdapter<T>.IsTrained.get -> bool
+AiDotNet.TransferLearning.DomainAdaptation.MMDDomainAdapter<T>.MMDDomainAdapter(double sigma = 0, int numComponents = 0, double mu = 1) -> void
+abstract AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.ActivateHidden(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! preActivation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+abstract AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.ActivateHiddenDerivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! preActivation, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! activation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+abstract AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.AdaptationMethod.get -> string!
+abstract AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.ComputeAlignmentGradients(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetOutput, double progress, double learningRate) -> AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>!
+override AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.PrepareFittedShapesForRestore() -> void
+override AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.PrepareFittedShapesForRestore() -> void
+override AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.PrepareFittedShapesForRestore() -> void
+override AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.PrepareFittedShapesForRestore() -> void
+override AiDotNet.AnomalyDetection.NeuralNetwork.DevNetDetector<T>.PrepareFittedShapesForRestore() -> void
+override AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.PrepareFittedShapesForRestore() -> void
+override AiDotNet.AnomalyDetection.NeuralNetwork.VAEDetector<T>.PrepareFittedShapesForRestore() -> void
+override AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.ActivateHidden(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! preActivation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.ActivateHiddenDerivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! preActivation, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! activation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.AdaptationMethod.get -> string!
+override AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.ComputeAlignmentGradients(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetOutput, double progress, double learningRate) -> AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>!
+override AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.InitializeAlignment(int hiddenUnits, int outputUnits, System.Random! random) -> void
+override AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.OnAdaptationEpochCompleted(int epoch) -> void
+override AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier<T>.ActivateHidden(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! preActivation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier<T>.ActivateHiddenDerivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! preActivation, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! activation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier<T>.AdaptationMethod.get -> string!
+override AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier<T>.ComputeAlignmentGradients(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetOutput, double progress, double learningRate) -> AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>!
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.Clone() -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.DeepCopy() -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.ActivateHidden(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! preActivation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.ActivateHiddenDerivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! preActivation, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! activation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.AdaptationMethod.get -> string!
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.ComputeAlignmentGradients(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetOutput, double progress, double learningRate) -> AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>!
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.InitializeAlignment(int hiddenUnits, int outputUnits, System.Random! random) -> void
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.LearningRateAt(double progress) -> double
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+static AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.GlorotUniform(int fanIn, int fanOut, System.Random! random) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.PrepareFittedShapesForRestore() -> void
+virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.InitializeAlignment(int hiddenUnits, int outputUnits, System.Random! random) -> void
+virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.LearningRateAt(double progress) -> double
+virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.OnAdaptationEpochCompleted(int epoch) -> void
+*REMOVED*AiDotNet.TransferLearning.DomainAdaptation.CORALDomainAdapter<T>.CORALDomainAdapter() -> void
+*REMOVED*AiDotNet.TransferLearning.DomainAdaptation.MMDDomainAdapter<T>.MMDDomainAdapter(double sigma = 1) -> void
+*REMOVED*override AiDotNet.MetaLearning.Algorithms.SEALAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void

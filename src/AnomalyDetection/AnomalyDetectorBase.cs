@@ -51,6 +51,35 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             ParameterAvailability.Fit);
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Adds a restore step that runs after the fitted dimensions in the saved state have been restored and before
+    /// the parameter vector is distributed, so a detector whose weights are sized by <c>Fit</c> can be loaded into a
+    /// freshly constructed instance. See <see cref="PrepareFittedShapesForRestore"/>.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareAfterRestore("AnomalyDetectorBase.$fittedShapes", PrepareFittedShapesForRestore);
+    }
+
+    /// <summary>
+    /// Allocates the parameter storage that <c>Fit</c> sizes from the data, when it does not exist yet.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Runs during deserialization, after the saved fitted dimensions (such as the input width) have been restored and
+    /// before the saved parameter values are poured in. A neural detector allocates its weight matrices here with the
+    /// restored shapes; their initial values are then overwritten by the saved parameters. The default does nothing,
+    /// which is right for detectors whose state is entirely declared.
+    /// </para>
+    /// <para><b>For Beginners:</b> Loading a saved detector into a brand-new object needs empty "slots" of the right
+    /// size to copy the saved numbers into. This method creates those slots.</para>
+    /// </remarks>
+    protected virtual void PrepareFittedShapesForRestore()
+    {
+    }
+
     /// <summary>
     /// Provides hardware-accelerated tensor/vector operations (SIMD, GPU when available).
     /// </summary>

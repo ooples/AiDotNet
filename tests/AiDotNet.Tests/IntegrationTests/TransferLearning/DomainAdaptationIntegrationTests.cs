@@ -310,44 +310,66 @@ public class DomainAdaptationIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task MMDDomainAdapter_AdaptSource_ShiftsMeanTowardTarget()
+    public async Task MMDDomainAdapter_TransferComponents_ReduceDomainGapRelativeToSpread()
     {
-        // Arrange
-        var adapter = new MMDDomainAdapter<double>(sigma: 1.0);
-        var sourceData = new Matrix<double>(new double[,]
+        // Two clouds with the same shape, the target shifted by (3, 3). TCA embeds both domains so that their
+        // kernel mean embeddings coincide while the data variance is kept, so in the transfer-component space the
+        // gap between the domain means, measured against the overall spread, is smaller than in the input space.
+        var random = new Random(5);
+        var sourceData = new Matrix<double>(30, 2);
+        var targetData = new Matrix<double>(30, 2);
+        for (int i = 0; i < 30; i++)
         {
-            { 0.0, 0.0 },
-            { 1.0, 1.0 },
-            { 2.0, 2.0 }
-        });
-        var targetData = new Matrix<double>(new double[,]
+            double a = random.NextDouble(), b = random.NextDouble();
+            sourceData[i, 0] = a;
+            sourceData[i, 1] = b + 0.5 * a;
+            a = random.NextDouble();
+            b = random.NextDouble();
+            targetData[i, 0] = a + 3.0;
+            targetData[i, 1] = b + 0.5 * a + 3.0;
+        }
+
+        // TCA's objective trades the domain gap tr(W^T K L K W) -- exactly the squared distance between the domain
+        // means in the embedding -- against the preserved scatter tr(W^T K H K W), weighted by mu. A small mu enforces
+        // the MMD term; a huge mu reduces TCA to kernel PCA, which ignores the domains. The former must leave a much
+        // smaller domain gap relative to the spread.
+        double Ratio(double mu)
         {
-            { 10.0, 10.0 },
-            { 11.0, 11.0 },
-            { 12.0, 12.0 }
-        });
+            var adapter = new MMDDomainAdapter<double>(numComponents: 2, mu: mu);
+            adapter.Train(sourceData, targetData);
+            return MeanGapOverSpread(adapter.AdaptSource(sourceData, targetData), adapter.AdaptTarget(targetData, sourceData));
+        }
 
-        // Act
-        var adapted = adapter.AdaptSource(sourceData, targetData);
+        double transfer = Ratio(0.01);
+        double kernelPca = Ratio(1e6);
+        Assert.True(transfer < 0.5 * kernelPca,
+            $"Gap/spread with the MMD term ({transfer}) should be well below kernel PCA's ({kernelPca}).");
+    }
 
-        // Assert - Adapted mean should be closer to target mean
-        var sourceMean = ComputeMean(sourceData);
-        var targetMean = ComputeMean(targetData);
-        var adaptedMean = ComputeMean(adapted);
-
-        // The adapted mean should be shifted toward target
-        Assert.True(adaptedMean[0] > sourceMean[0],
-            $"Adapted mean ({adaptedMean[0]}) should be greater than source mean ({sourceMean[0]})");
+    private static double MeanGapOverSpread(Matrix<double> a, Matrix<double> b)
+    {
+        var meanA = ComputeMean(a);
+        var meanB = ComputeMean(b);
+        double gap = 0, spread = 0;
+        for (int j = 0; j < a.Columns; j++) gap += (meanA[j] - meanB[j]) * (meanA[j] - meanB[j]);
+        for (int j = 0; j < a.Columns; j++)
+        {
+            double mean = 0.5 * (meanA[j] + meanB[j]);
+            for (int i = 0; i < a.Rows; i++) spread += (a[i, j] - mean) * (a[i, j] - mean);
+            for (int i = 0; i < b.Rows; i++) spread += (b[i, j] - mean) * (b[i, j] - mean);
+        }
+        spread /= a.Rows + b.Rows;
+        return Math.Sqrt(gap / spread);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task MMDDomainAdapter_RequiresTraining_ReturnsFalse()
+    public async Task MMDDomainAdapter_RequiresTraining_ReturnsTrue()
     {
         // Arrange
         var adapter = new MMDDomainAdapter<double>();
 
-        // Assert - MMD is non-parametric
-        Assert.False(adapter.RequiresTraining);
+        // Assert - TCA learns its transfer components from source and target data
+        Assert.True(adapter.RequiresTraining);
     }
 
     [Fact(Timeout = 120000)]

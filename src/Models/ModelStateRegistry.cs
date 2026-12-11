@@ -2013,6 +2013,27 @@ public sealed class ModelStateRegistry<T>
     /// </remarks>
     public void DeclareChildList<TChild>(string name, Func<List<TChild>?> get)
         where TChild : class, IModelSerializer
+        => DeclareChildListCore(name, get, null);
+
+    /// <summary>Declares an assignable list of nested models that a fresh instance may not have built yet.</summary>
+    /// <typeparam name="TChild">The child type.</typeparam>
+    /// <param name="name">A stable name, unique within the model.</param>
+    /// <param name="get">Reads the children, in a stable order.</param>
+    /// <param name="set">Installs a new list when the field is still null at restore time.</param>
+    /// <remarks>
+    /// An ensemble that builds its members in <c>Fit</c> holds a null list until it is fitted, so restoring in place
+    /// into a freshly constructed instance had no list to grow and dropped every member; the parameter vector that
+    /// follows then disagreed with the empty component collection. The payload is identical to the in-place overload.
+    /// </remarks>
+    public void DeclareChildList<TChild>(string name, Func<List<TChild>?> get, Action<List<TChild>?> set)
+        where TChild : class, IModelSerializer
+    {
+        if (set is null) throw new ArgumentNullException(nameof(set));
+        DeclareChildListCore(name, get, set);
+    }
+
+    private void DeclareChildListCore<TChild>(string name, Func<List<TChild>?> get, Action<List<TChild>?>? set)
+        where TChild : class, IModelSerializer
         => Add(name,
             w =>
             {
@@ -2037,6 +2058,11 @@ public sealed class ModelStateRegistry<T>
                 int count = carriesTypes ? r.ReadInt32() : header;
                 if (count < 0) return;
                 var children = get();
+                if (children is null && set is not null)
+                {
+                    children = new List<TChild>(count);
+                    set(children);
+                }
                 for (int i = 0; i < count; i++)
                 {
                     string typeName = carriesTypes ? r.ReadString() : string.Empty;

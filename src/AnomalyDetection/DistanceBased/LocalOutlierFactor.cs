@@ -47,7 +47,8 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("LOF: Identifying Density-Based Local Outliers", "https://doi.org/10.1145/335191.335388", Year = 2000, Authors = "Markus M. Breunig, Hans-Peter Kriegel, Raymond T. Ng, Joerg Sander")]
 public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
 {
-    private readonly int _numNeighbors;
+    // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
+    private int _numNeighbors;
     [Buffer]
     private Matrix<T>? _trainingData;
     [Buffer]
