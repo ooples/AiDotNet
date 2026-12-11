@@ -27831,3 +27831,16 @@ override AiDotNet.TimeSeries.ARIMAModel<T>.SerializeCore(System.IO.BinaryWriter!
 override AiDotNet.TimeSeries.ARIMAModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.TimeSeries.SARIMAModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.SARIMAModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingDiscount.get -> double
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingDiscount.set -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingPotential.get -> AiDotNet.Interfaces.IStatePotential<T>?
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingPotential.set -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingTeacher.get -> AiDotNet.Interfaces.ITeacherModel<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingTeacher.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedDistillation.get -> AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions?
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedDistillation.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedFeatureCount.get -> int
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedFeatureCount.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedTeacher.get -> AiDotNet.Interfaces.IPrivilegedTeacherModel<T>?
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedTeacher.set -> void
+AiDotNet.AnomalyDetection.TimeSeries.SeasonalHybridESDDetector<T>.AnomalyCount.get -> int
