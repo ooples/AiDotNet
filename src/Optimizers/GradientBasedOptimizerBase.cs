@@ -518,6 +518,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     // when the caller regularizes after the clip, so the step must keep scanning those gradients for anomalies.
     private bool _lastDeviceGradientNormDescribesUpdate;
 
+    /// <summary>True while a device norm handle (and the device buffers it holds) is pending on this optimizer.</summary>
+    internal bool HasPendingDeviceGradientNorm => _lastDeviceGradientNorm is not null;
+
     /// <summary>
     /// The global L2 norm of the most recent tape <see cref="Step(TapeStepContext{T})"/>'s gradients, before any
     /// clipping, or null when that step did not compute one.
