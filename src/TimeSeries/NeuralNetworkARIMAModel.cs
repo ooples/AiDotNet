@@ -295,10 +295,10 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
 
     private void SyncModelParametersFromState()
     {
-        var nnParameters = _neuralNetwork.GetParameters();
-        var combined = Vector<T>.Concatenate(_arParameters, _maParameters, nnParameters);
-
-        base.ApplyParameters(combined);
+        // The parameter vector is laid out by the generated registry (the network's layers, the buffers, then the
+        // AR and MA coefficients), so the current state is gathered in that order. Concatenating AR, MA and the
+        // network by hand wrote the coefficients over the network's first weights.
+        base.ApplyParameters(GetParameters());
     }
 
     /// <summary>
@@ -813,9 +813,11 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
         int nnParamCount = checked((int)_neuralNetwork.ParameterCount);
         int expectedLength = p + q + nnParamCount;
 
+        // A vector in the registry's layout (what GetParameters returns) is scattered by the registry itself.
         if (parameters.Length != expectedLength)
         {
-            throw new ArgumentException($"Expected {expectedLength} parameters, but got {parameters.Length}.", nameof(parameters));
+            base.ApplyParameters(parameters);
+            return;
         }
 
         if (_arParameters.Length != p)
