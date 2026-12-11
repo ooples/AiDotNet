@@ -256,8 +256,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Audio.VoiceActivity.QuailVadOptions.DropoutRate",
             "AiDotNet.Audio.VoiceActivity.QuailVadOptions.Variant",
             "AiDotNet.Classification.Meta.MetaClassifierOptions<T>.NumJobs",
-            "AiDotNet.Clustering.Ensemble.ConsensusClusteringOptions<T>.FinalAlgorithm",
-            "AiDotNet.Clustering.Ensemble.ConsensusClusteringOptions<T>.Method",
             "AiDotNet.Clustering.Options.AffinityPropagationOptions<T>.Copy",
             "AiDotNet.Clustering.Options.BIRCHOptions<T>.Copy",
             "AiDotNet.Clustering.Options.CLIQUEOptions<T>.UseAprioriPruning",

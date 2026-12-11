@@ -41,12 +41,18 @@ public class ConsensusClusteringOptions<T> : ModelOptions
     /// Gets or sets the consensus method.
     /// </summary>
     /// <value>Consensus method. Default is CoAssociation.</value>
+    /// <remarks>
+    /// CoAssociation and EvidenceAccumulation build the co-association matrix of NumBaseClusterings k-means runs
+    /// with a random k in [2, sqrt(n)) and partition it with FinalAlgorithm. Voting runs k-means with k =
+    /// NumClusters (which it requires), relabels each run onto the running votes and ignores FinalAlgorithm.
+    /// </remarks>
     public ConsensusMethod Method { get; set; } = ConsensusMethod.CoAssociation;
 
     /// <summary>
-    /// Gets or sets the final clustering algorithm.
+    /// Gets or sets the final clustering algorithm applied to the co-association matrix.
     /// </summary>
     /// <value>Final algorithm. Default is Hierarchical.</value>
+    /// <remarks>Not used by ConsensusMethod.Voting.</remarks>
     public FinalClusteringAlgorithm FinalAlgorithm { get; set; } = FinalClusteringAlgorithm.Hierarchical;
 
     /// <summary>
@@ -63,17 +69,20 @@ public class ConsensusClusteringOptions<T> : ModelOptions
 public enum ConsensusMethod
 {
     /// <summary>
-    /// Co-association matrix: Cluster based on pair frequency.
+    /// Co-association matrix (the fraction of runs that put each pair together), partitioned by FinalAlgorithm;
+    /// Hierarchical uses average linkage on 1 - C.
     /// </summary>
     CoAssociation,
 
     /// <summary>
-    /// Evidence accumulation: Similar to co-association with normalization.
+    /// Evidence accumulation (Fred and Jain 2005): the co-association matrix, with single linkage on 1 - C when
+    /// FinalAlgorithm is Hierarchical (EAC-SL). With Spectral it is the same as CoAssociation.
     /// </summary>
     EvidenceAccumulation,
 
     /// <summary>
-    /// Voting: Each clustering votes for assignments.
+    /// Cumulative voting (Dudoit and Fridlyand 2003): runs with k = NumClusters are relabelled by Hungarian
+    /// matching onto the running votes; each point takes its most-voted label. Requires NumClusters.
     /// </summary>
     Voting
 }
@@ -84,12 +93,12 @@ public enum ConsensusMethod
 public enum FinalClusteringAlgorithm
 {
     /// <summary>
-    /// Use hierarchical clustering on co-association matrix.
+    /// Agglomerative clustering of 1 - C (average linkage, or single linkage for EvidenceAccumulation).
     /// </summary>
     Hierarchical,
 
     /// <summary>
-    /// Use spectral clustering on co-association matrix.
+    /// Spectral clustering with the co-association matrix as the precomputed affinity.
     /// </summary>
     Spectral
 }
