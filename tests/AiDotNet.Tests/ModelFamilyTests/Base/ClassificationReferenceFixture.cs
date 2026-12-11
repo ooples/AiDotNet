@@ -51,6 +51,19 @@ internal sealed class ClassificationReferenceFixture
     /// <summary>Why <see cref="MaxLabelDisagreements"/> has its value, as the generator measured it.</summary>
     public string LabelReason => (string)Json["labels"]!["reason"]!;
 
+    /// <summary>For a randomized reference, how many seeds it was run with.</summary>
+    public int ReferenceSeedCount => Json["labels"]!["per_seed"]!.Count();
+
+    /// <summary>
+    /// For a randomized reference, per seed: held-out rows on which that run differs from the vote of the others.
+    /// </summary>
+    public int[] ReferenceSeedDisagreements => Json["labels"]!["per_seed_disagreements"]!.Select(v => (int)v).ToArray();
+
+    /// <summary>
+    /// For a randomized reference, per seed: <see cref="ProbabilityStatistic"/> of that run against the mean of the others.
+    /// </summary>
+    public double[] ReferenceSeedProbabilityStatistics => Json["probabilities"]!["per_seed"]!.Select(v => (double)v).ToArray();
+
     /// <summary>Whether the reference's probabilities are stored.</summary>
     public bool HasProbabilities => Json["probabilities"] is JObject;
 

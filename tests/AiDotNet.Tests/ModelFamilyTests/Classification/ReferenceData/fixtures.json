@@ -654,6 +654,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
     ]
    },
    "probabilities": {
@@ -931,6 +943,18 @@
     ],
     "statistic": "mean_row_max_abs",
     "tolerance": 1e-09,
+    "per_seed": [
+     5.551115123125783e-17,
+     5.551115123125783e-17,
+     5.551115123125783e-17,
+     5.551115123125783e-17,
+     5.551115123125783e-17,
+     5.551115123125783e-17,
+     5.551115123125783e-17,
+     5.551115123125783e-17,
+     5.551115123125783e-17,
+     5.551115123125783e-17
+    ],
     "reason": "Mean over the reference's 10 seeds. Over held-out rows, the mean of each row's largest class-probability difference between one reference run and the mean of the other nine is at most 5.55112e-17 (per seed: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]). The seeds agree to within rounding, so the floating-point floor 1e-09 applies."
    }
   },
@@ -1574,6 +1598,18 @@
       0,
       1
      ]
+    ],
+    "per_seed_disagreements": [
+     2,
+     1,
+     5,
+     5,
+     4,
+     1,
+     2,
+     2,
+     1,
+     1
     ]
    },
    "probabilities_omitted_reason": "AiDotNet's AdaptiveRandomForestClassifier exposes no class probabilities; labels are compared."
@@ -2218,6 +2254,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     1,
+     0
     ]
    },
    "probabilities": {
@@ -2495,6 +2543,18 @@
     ],
     "statistic": "mean_row_max_abs",
     "tolerance": 0.015506870394197384,
+    "per_seed": [
+     0.009849164698144721,
+     0.013957899600328635,
+     0.01338065985238652,
+     0.014014389859237817,
+     0.011373620959502916,
+     0.015506870394197384,
+     0.013050758973268671,
+     0.011153400847902995,
+     0.009369987521280342,
+     0.009707708364228662
+    ],
     "reason": "Mean over the reference's 10 seeds. Over held-out rows, the mean of each row's largest class-probability difference between one reference run and the mean of the other nine is at most 0.0155069 (per seed: [0.009849, 0.013958, 0.013381, 0.014014, 0.011374, 0.015507, 0.013051, 0.011153, 0.00937, 0.009708])."
    }
   },
@@ -3138,6 +3198,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     2,
+     3,
+     0,
+     0,
+     2,
+     0,
+     2,
+     4,
+     2,
+     3
     ]
    },
    "probabilities_omitted_reason": "AiDotNet's BalancedBaggingClassifier exposes no class probabilities; labels are compared."
@@ -3782,6 +3854,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     1,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
     ]
    },
    "probabilities_omitted_reason": "AiDotNet's BalancedRandomForestClassifier exposes no class probabilities; labels are compared."
@@ -4784,6 +4868,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0
     ]
    },
    "probabilities": {
@@ -5061,6 +5157,18 @@
     ],
     "statistic": "mean_row_max_abs",
     "tolerance": 0.03613257180141644,
+    "per_seed": [
+     0.0160842392718562,
+     0.019242982698468712,
+     0.03613257180141644,
+     0.016171084772813107,
+     0.018784572236831956,
+     0.016130840079767207,
+     0.01565860880938079,
+     0.019425819548145002,
+     0.014804540069134405,
+     0.032735017457956775
+    ],
     "reason": "Mean over the reference's 10 seeds. Over held-out rows, the mean of each row's largest class-probability difference between one reference run and the mean of the other nine is at most 0.0361326 (per seed: [0.016084, 0.019243, 0.036133, 0.016171, 0.018785, 0.016131, 0.015659, 0.019426, 0.014805, 0.032735])."
    }
   },
@@ -6779,6 +6887,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
     ]
    },
    "probabilities": {
@@ -7056,6 +7176,18 @@
     ],
     "statistic": "mean_row_max_abs",
     "tolerance": 0.013594473506539658,
+    "per_seed": [
+     0.006747656405365374,
+     0.00683513583220536,
+     0.01067637329548844,
+     0.0013798200795368256,
+     0.009127913454962866,
+     0.013594473506539658,
+     0.007954953488454883,
+     0.002703474705301412,
+     0.0028727996863252203,
+     0.0024812390079539735
+    ],
     "reason": "Mean over the reference's 10 seeds. Over held-out rows, the mean of each row's largest class-probability difference between one reference run and the mean of the other nine is at most 0.0135945 (per seed: [0.006748, 0.006835, 0.010676, 0.00138, 0.009128, 0.013594, 0.007955, 0.002703, 0.002873, 0.002481])."
    }
   },
@@ -7699,6 +7831,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     2,
+     7,
+     4,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2
     ]
    },
    "probabilities": {
@@ -7976,6 +8120,18 @@
     ],
     "statistic": "mean_row_max_abs",
     "tolerance": 0.11193415637860082,
+    "per_seed": [
+     0.05679012345679014,
+     0.11193415637860082,
+     0.06666666666666667,
+     0.041975308641975316,
+     0.041975308641975316,
+     0.054320987654320994,
+     0.041975308641975316,
+     0.05679012345679014,
+     0.041975308641975316,
+     0.041975308641975316
+    ],
     "reason": "Mean over the reference's 10 seeds. Over held-out rows, the mean of each row's largest class-probability difference between one reference run and the mean of the other nine is at most 0.111934 (per seed: [0.05679, 0.111934, 0.066667, 0.041975, 0.041975, 0.054321, 0.041975, 0.05679, 0.041975, 0.041975])."
    }
   },
@@ -9907,6 +10063,18 @@
       1,
       1
      ]
+    ],
+    "per_seed_disagreements": [
+     2,
+     2,
+     1,
+     0,
+     0,
+     0,
+     2,
+     0,
+     0,
+     0
     ]
    },
    "probabilities_omitted_reason": "AiDotNet's EasyEnsembleClassifier exposes no class probabilities; labels are compared."
@@ -11839,6 +12007,18 @@
       1,
       1
      ]
+    ],
+    "per_seed_disagreements": [
+     1,
+     1,
+     0,
+     3,
+     2,
+     0,
+     2,
+     1,
+     1,
+     1
     ]
    },
    "probabilities": {
@@ -12530,6 +12710,18 @@
     ],
     "statistic": "mean_row_max_abs",
     "tolerance": 0.011117989080912006,
+    "per_seed": [
+     0.011117989080912006,
+     0.004253715176818179,
+     0.005546293557270055,
+     0.006273080711569119,
+     0.008423433353874448,
+     0.007337208705401512,
+     0.0057215239976785215,
+     0.007495096677040586,
+     0.0062941351420879735,
+     0.007318641292195337
+    ],
     "reason": "Mean over the reference's 10 seeds. Over held-out rows, the mean of each row's largest class-probability difference between one reference run and the mean of the other nine is at most 0.011118 (per seed: [0.011118, 0.004254, 0.005546, 0.006273, 0.008423, 0.007337, 0.005722, 0.007495, 0.006294, 0.007319])."
    }
   },
@@ -13173,6 +13365,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
     ]
    },
    "probabilities": {
@@ -13450,6 +13654,18 @@
     ],
     "statistic": "mean_row_max_abs",
     "tolerance": 0.03129629629629629,
+    "per_seed": [
+     0.03069958847736626,
+     0.02512345679012347,
+     0.03039094650205762,
+     0.03090534979423869,
+     0.027222222222222217,
+     0.02948559670781893,
+     0.030267489711934152,
+     0.028004115226337462,
+     0.03129629629629629,
+     0.027448559670781907
+    ],
     "reason": "Mean over the reference's 10 seeds. Over held-out rows, the mean of each row's largest class-probability difference between one reference run and the mean of the other nine is at most 0.0312963 (per seed: [0.0307, 0.025123, 0.030391, 0.030905, 0.027222, 0.029486, 0.030267, 0.028004, 0.031296, 0.027449])."
    }
   },
@@ -14451,6 +14667,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0
     ]
    },
    "probabilities": {
@@ -14728,6 +14956,18 @@
     ],
     "statistic": "mean_row_max_abs",
     "tolerance": 0.0031751093100198515,
+    "per_seed": [
+     0.0024010998727017393,
+     0.001132300799811473,
+     0.00044546139027170603,
+     0.0009463949287919626,
+     0.0009413199838835788,
+     0.0031751093100198515,
+     0.001618166385702691,
+     0.0006653440522632366,
+     0.0006252775677356366,
+     0.0015935258278390021
+    ],
     "reason": "Mean over the reference's 10 seeds. Over held-out rows, the mean of each row's largest class-probability difference between one reference run and the mean of the other nine is at most 0.00317511 (per seed: [0.002401, 0.001132, 0.000445, 0.000946, 0.000941, 0.003175, 0.001618, 0.000665, 0.000625, 0.001594])."
    }
   },
@@ -15371,6 +15611,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
     ]
    },
    "probabilities_omitted_reason": "AiDotNet's HistGradientBoostingClassifier exposes no class probabilities; labels are compared."
@@ -17532,6 +17784,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
     ]
    },
    "probabilities_omitted_reason": "The reference exposes no predict_proba."
@@ -19507,6 +19771,18 @@
       2,
       2
      ]
+    ],
+    "per_seed_disagreements": [
+     3,
+     4,
+     6,
+     3,
+     5,
+     3,
+     6,
+     4,
+     4,
+     6
     ]
    },
    "probabilities_omitted_reason": "sktime's RocketClassifier ends in RidgeClassifierCV, whose predict_proba is a one-hot vote."
@@ -21737,6 +22013,18 @@
       2,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     7,
+     6,
+     5,
+     6,
+     5,
+     7,
+     6,
+     7,
+     4,
+     6
     ]
    },
    "probabilities": {
@@ -22409,6 +22697,18 @@
     ],
     "statistic": "mean_row_max_abs",
     "tolerance": 0.037243227740260704,
+    "per_seed": [
+     0.03480651405466308,
+     0.037243227740260704,
+     0.03419972758181471,
+     0.03215276551512259,
+     0.03324664149779086,
+     0.03377870034880908,
+     0.03320823849458502,
+     0.03365408875423527,
+     0.03443760784536649,
+     0.0312389530456876
+    ],
     "reason": "Mean over the reference's 10 seeds. Over held-out rows, the mean of each row's largest class-probability difference between one reference run and the mean of the other nine is at most 0.0372432 (per seed: [0.034807, 0.037243, 0.0342, 0.032153, 0.033247, 0.033779, 0.033208, 0.033654, 0.034438, 0.031239])."
    }
   },
@@ -26198,6 +26498,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
     ]
    },
    "probabilities_omitted_reason": "The passive-aggressive reference (hinge loss) exposes no predict_proba."
@@ -26842,6 +27154,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     1,
+     0,
+     1,
+     0,
+     1,
+     1,
+     0,
+     1,
+     1
     ]
    },
    "probabilities_omitted_reason": "scikit-learn's Perceptron exposes no predict_proba."
@@ -27845,6 +28169,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
     ]
    },
    "probabilities": {
@@ -28122,6 +28458,18 @@
     ],
     "statistic": "mean_row_max_abs",
     "tolerance": 0.03092592592592593,
+    "per_seed": [
+     0.021502057613168733,
+     0.030658436213991783,
+     0.023168724279835393,
+     0.027880658436213998,
+     0.027962962962962964,
+     0.028786008230452683,
+     0.023497942386831294,
+     0.025617283950617284,
+     0.021399176954732504,
+     0.03092592592592593
+    ],
     "reason": "Mean over the reference's 10 seeds. Over held-out rows, the mean of each row's largest class-probability difference between one reference run and the mean of the other nine is at most 0.0309259 (per seed: [0.021502, 0.030658, 0.023169, 0.027881, 0.027963, 0.028786, 0.023498, 0.025617, 0.021399, 0.030926])."
    }
   },
@@ -30178,6 +30526,18 @@
       2,
       2
      ]
+    ],
+    "per_seed_disagreements": [
+     2,
+     4,
+     0,
+     2,
+     2,
+     4,
+     2,
+     1,
+     4,
+     2
     ]
    },
    "probabilities_omitted_reason": "sktime's RocketClassifier ends in RidgeClassifierCV, whose predict_proba is a one-hot vote."
@@ -30822,6 +31182,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
     ]
    },
    "probabilities_omitted_reason": "scikit-learn's SGDClassifier with hinge loss exposes no predict_proba."
@@ -31549,6 +31921,18 @@
       0,
       0
      ]
+    ],
+    "per_seed_disagreements": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
     ]
    },
    "probabilities": {
@@ -31826,6 +32210,18 @@
     ],
     "statistic": "mean_row_max_abs",
     "tolerance": 0.046913580246913576,
+    "per_seed": [
+     0.017283950617283963,
+     0.009053497942386843,
+     0.046913580246913576,
+     0.009876543209876552,
+     0.027160493827160504,
+     0.017283950617283963,
+     0.019753086419753103,
+     0.019753086419753093,
+     0.01646090534979425,
+     0.03456790123456791
+    ],
     "reason": "Mean over the reference's 10 seeds. Over held-out rows, the mean of each row's largest class-probability difference between one reference run and the mean of the other nine is at most 0.0469136 (per seed: [0.017284, 0.009053, 0.046914, 0.009877, 0.02716, 0.017284, 0.019753, 0.019753, 0.016461, 0.034568])."
    }
   },
@@ -33882,6 +34278,18 @@
       2,
       2
      ]
+    ],
+    "per_seed_disagreements": [
+     6,
+     5,
+     4,
+     4,
+     6,
+     3,
+     7,
+     8,
+     5,
+     9
     ]
    },
    "probabilities_omitted_reason": "AiDotNet's TimeSeriesForestClassifier exposes no class probabilities; labels are compared."

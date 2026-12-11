@@ -712,30 +712,45 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateReferenceModel() => CreateModel();
 
     /// <summary>
-    /// Makes a randomized model reproducible when its test left the seed unset: an unset <c>Seed</c> option becomes 0,
-    /// and a model whose generator was drawn from an unseeded source at construction gets one seeded with 0. The
-    /// expected answer of a randomized reference is its spread over seeds, so any fixed seed is a fair draw; a fixed
-    /// one keeps the check from passing or failing by chance between runs.
+    /// Seeds a model for one reference run: its <c>Seed</c> option, a seed field, and a generator drawn at
+    /// construction. With <paramref name="onlyWhenUnset"/> only an unset seed is filled in, so a model with no seed
+    /// freedom in its reference stays as its test configured it and still fits the same way on every run.
     /// </summary>
-    private static void FixUnsetSeed(object model)
+    private static void SetSeed(object model, int seed, bool onlyWhenUnset)
     {
         const System.Reflection.BindingFlags Instance =
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        bool seededByOption = false;
         for (var type = model.GetType(); type is not null; type = type.BaseType)
         {
             foreach (var property in type.GetProperties(Instance | System.Reflection.BindingFlags.DeclaredOnly))
             {
                 if (property.Name != "Options" || property.GetIndexParameters().Length != 0) continue;
                 var options = property.GetValue(model);
-                var seed = options?.GetType().GetProperty("Seed");
-                if (seed is not null && seed.CanWrite && seed.PropertyType == typeof(int?) && seed.GetValue(options) is null)
-                    seed.SetValue(options, 0);
+                var option = options?.GetType().GetProperty("Seed");
+                if (option is null || !option.CanWrite) continue;
+                if (option.PropertyType == typeof(int?) && (!onlyWhenUnset || option.GetValue(options) is null))
+                {
+                    option.SetValue(options, seed);
+                    seededByOption = true;
+                }
+                else if (option.PropertyType == typeof(int) && !onlyWhenUnset)
+                {
+                    option.SetValue(options, seed);
+                    seededByOption = true;
+                }
             }
 
             foreach (var field in type.GetFields(Instance | System.Reflection.BindingFlags.DeclaredOnly))
             {
                 if (field.FieldType == typeof(Random) && field.Name is "_random" or "_rng")
-                    field.SetValue(model, RandomHelper.CreateSeededRandom(0));
+                {
+                    if (!onlyWhenUnset || !seededByOption) field.SetValue(model, RandomHelper.CreateSeededRandom(seed));
+                }
+                else if (!onlyWhenUnset && field.Name is "_seed" && (field.FieldType == typeof(int?) || field.FieldType == typeof(int)))
+                {
+                    field.SetValue(model, seed);
+                }
             }
         }
     }
@@ -841,9 +856,61 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
         var fixture = ClassificationReferenceFixture.Load(ReferenceFixtureName);
         Assert.Equal(fixture.Reference, Reference);
 
+        if (fixture.LabelMode != "seed_spread")
+        {
+            // A reference with no seed freedom: one run, every bound checked directly.
+            var run = RunReference(fixture, seed: null);
+            Assert.True(run.Disagreeing.Length <= fixture.MaxLabelDisagreements, run.LabelMessage);
+            if (run.Statistic is double statistic)
+                Assert.True(statistic <= fixture.ProbabilityTolerance, run.ProbabilityMessage);
+            return;
+        }
+
+        // A randomized reference: AiDotNet runs over the same number of seeds the reference was run over, and its
+        // median mismatch must fall within the reference's own seed-to-seed range (one reference seed against the
+        // vote, or mean, of the other nine), the per-seed values the fixture stores.
+        var runs = Enumerable.Range(0, fixture.ReferenceSeedCount).Select(seed => RunReference(fixture, seed)).ToArray();
+        double medianDisagreement = Median(runs.Select(r => (double)r.Disagreeing.Length));
+        var referenceLabelRange = fixture.ReferenceSeedDisagreements;
+        Assert.True(medianDisagreement <= referenceLabelRange.Max(),
+            $"Median over {runs.Length} AiDotNet seeds of held-out labels differing from {fixture.Reference}: " +
+            $"{medianDisagreement} (per seed: [{string.Join(", ", runs.Select(r => r.Disagreeing.Length))}]); the reference's " +
+            $"own seeds differ by [{string.Join(", ", referenceLabelRange)}] ({fixture.LabelReason}). Median-seed run: " +
+            runs.OrderBy(r => r.Disagreeing.Length).ElementAt(runs.Length / 2).LabelMessage);
+
+        if (runs[0].Statistic is null) return;
+        double medianStatistic = Median(runs.Select(r => r.Statistic!.Value));
+        var referenceProbabilityRange = fixture.ReferenceSeedProbabilityStatistics;
+        Assert.True(medianStatistic <= fixture.ProbabilityTolerance,
+            $"Median over {runs.Length} AiDotNet seeds of probability {fixture.ProbabilityStatistic} against {fixture.Reference}: " +
+            $"{ClassificationReferenceFixture.Format(medianStatistic)} (per seed: [{string.Join(", ", runs.Select(r => ClassificationReferenceFixture.Format(r.Statistic!.Value)))}]); " +
+            $"the reference's own seeds: [{string.Join(", ", referenceProbabilityRange.Select(ClassificationReferenceFixture.Format))}], bound " +
+            $"{ClassificationReferenceFixture.Format(fixture.ProbabilityTolerance)} ({fixture.ProbabilityReason}).");
+    }
+
+    private static double Median(IEnumerable<double> values)
+    {
+        var sorted = values.OrderBy(v => v).ToArray();
+        int middle = sorted.Length / 2;
+        return sorted.Length % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2.0;
+    }
+
+    private sealed class ReferenceRun
+    {
+        public int[] Disagreeing { get; set; } = Array.Empty<int>();
+        public string LabelMessage { get; set; } = "";
+        public double? Statistic { get; set; }
+        public string ProbabilityMessage { get; set; } = "";
+    }
+
+    /// <summary>One fit of the reference-configured model on the reference split, compared with the fixture.</summary>
+    /// <param name="seed">The seed to fit with, or null to keep the test's configuration (an unset seed becomes 0).</param>
+    private ReferenceRun RunReference(ClassificationReferenceFixture fixture, int? seed)
+    {
         var data = fixture.Dataset;
         using var model = CreateReferenceModel();
-        FixUnsetSeed(model);
+        if (seed is int s) SetSeed(model, s, onlyWhenUnset: false);
+        else SetSeed(model, 0, onlyWhenUnset: true);
         Assert.Equal(fixture.AiDotNetType, model.GetType().IsGenericType
             ? model.GetType().GetGenericTypeDefinition().FullName
             : model.GetType().FullName);
@@ -853,22 +920,23 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
         int[] expected = fixture.ExpectedLabels;
         Assert.Equal(expected.Length, predicted.Length);
 
-        var disagreeing = Enumerable.Range(0, expected.Length)
+        var run = new ReferenceRun();
+        run.Disagreeing = Enumerable.Range(0, expected.Length)
             .Where(i => (int)Math.Round(predicted[i]) != expected[i])
             .ToArray();
         double accuracy = Enumerable.Range(0, expected.Length).Count(i => (int)Math.Round(predicted[i]) == (int)data.TestY[i]) / (double)expected.Length;
         double referenceAccuracy = Enumerable.Range(0, expected.Length).Count(i => expected[i] == (int)data.TestY[i]) / (double)expected.Length;
-        Assert.True(disagreeing.Length <= fixture.MaxLabelDisagreements,
-            $"{disagreeing.Length} of {expected.Length} held-out labels differ from {fixture.Reference} " +
+        run.LabelMessage =
+            $"{run.Disagreeing.Length} of {expected.Length} held-out labels differ from {fixture.Reference} " +
             $"(held-out accuracy {accuracy:F3}, reference {referenceAccuracy:F3}) " +
             $"({fixture.LabelMode}; allowed {fixture.MaxLabelDisagreements}: {fixture.LabelReason}). Rows: " +
-            string.Join(", ", disagreeing.Select(i => $"#{i} expected {expected[i]} got {ClassificationReferenceFixture.Format(predicted[i])}")));
+            string.Join(", ", run.Disagreeing.Select(i => $"#{i} expected {expected[i]} got {ClassificationReferenceFixture.Format(predicted[i])}"));
 
         if (!fixture.HasProbabilities)
         {
             Assert.False(string.IsNullOrWhiteSpace(fixture.ProbabilitiesOmittedReason),
                 "A fixture without reference probabilities must say why they are not compared.");
-            return;
+            return run;
         }
 
         var probabilities = InAscendingLabelOrder(model, PredictReferenceProbabilities(model, ToT(data.TestX)));
@@ -899,11 +967,13 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
             "mean_row_max_abs" => rowMaxSum / reference.Length,
             _ => throw new InvalidOperationException($"Unknown probability statistic {fixture.ProbabilityStatistic}."),
         };
-        Assert.True(statistic <= fixture.ProbabilityTolerance,
+        run.Statistic = statistic;
+        run.ProbabilityMessage =
             $"Probability {fixture.ProbabilityStatistic} = {ClassificationReferenceFixture.Format(statistic)} against {fixture.Reference} " +
             $"exceeds {ClassificationReferenceFixture.Format(fixture.ProbabilityTolerance)} ({fixture.ProbabilityReason}). " +
             $"Worst row #{worstRow}: expected [{string.Join(", ", reference[worstRow].Select(ClassificationReferenceFixture.Format))}], got [" +
-            string.Join(", ", Enumerable.Range(0, probabilities.Columns).Select(c => ClassificationReferenceFixture.Format(NumOps.ToDouble(probabilities[worstRow, c])))) + "].");
+            string.Join(", ", Enumerable.Range(0, probabilities.Columns).Select(c => ClassificationReferenceFixture.Format(NumOps.ToDouble(probabilities[worstRow, c])))) + "].";
+        return run;
     }
 
     /// <summary>Accuracy a classifier must reach on the separable-blobs toy task.</summary>

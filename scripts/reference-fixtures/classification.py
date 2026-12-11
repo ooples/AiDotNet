@@ -320,6 +320,7 @@ def make_fixture(spec: Spec, data, versions):
                       f"reference run differs from the vote of the other nine on at most {max(loo)} rows "
                       f"(per seed: {loo}).",
             "per_seed": labels.tolist(),
+            "per_seed_disagreements": [int(v) for v in loo],
         }
         if runs[0].proba is not None:
             probas = np.array([r.proba for r in runs])
@@ -335,6 +336,7 @@ def make_fixture(spec: Spec, data, versions):
                 "expected": mean.tolist(),
                 "statistic": "mean_row_max_abs",
                 "tolerance": tol,
+                "per_seed": loo_p,
                 "reason": f"Mean over the reference's {len(SEEDS)} seeds. Over held-out rows, the mean of each row's "
                           f"largest class-probability difference between one reference run and the mean of the "
                           f"other nine is at most {max(loo_p):.6g} (per seed: {[round(v, 6) for v in loo_p]})."
