@@ -27851,3 +27851,5 @@ AiDotNet.Models.Options.DARTClassifierOptions<T>.SkipDropRate.get -> double
 AiDotNet.Models.Options.DARTClassifierOptions<T>.SkipDropRate.set -> void
 AiDotNet.Models.Options.DARTDropoutType.Weighted = 2 -> AiDotNet.Models.Options.DARTDropoutType
 *REMOVED*override AiDotNet.Classification.Boosting.DARTClassifier<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+AiDotNet.Classification.TimeSeries.RocketOptions<T>.Normalize.get -> bool
+AiDotNet.Classification.TimeSeries.RocketOptions<T>.Normalize.set -> void
