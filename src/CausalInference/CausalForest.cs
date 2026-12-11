@@ -583,11 +583,14 @@ public partial class CausalForest<T> : CausalModelBase<T>
         T parentEffect = DifferenceInMeans(y, treated);
 
         // Sort each feature's values, carrying the treatment and outcome along
+        // take_along_dim, not TensorGather: TensorGather takes the whole index tensor for every row (numpy.take), so
+        // with two or more candidate features every row was ordered by the first feature's sort, and every other
+        // feature was scored on unsorted prefixes and split at thresholds that were not between neighbours.
         var order = Engine.TensorArgsort(values, 1, false);
-        var sorted = Engine.TensorGather(values, order, 1);
-        var tSorted = Engine.TensorGather(Engine.TensorBroadcastTo(Engine.Reshape(treated, new[] { 1, m }), new[] { f, m }), order, 1);
-        var tIntSorted = Engine.TensorGather(Engine.TensorBroadcastTo(Engine.Reshape(treatedInt, new[] { 1, m }), new[] { f, m }), order, 1);
-        var ySorted = Engine.TensorGather(Engine.TensorBroadcastTo(Engine.Reshape(y, new[] { 1, m }), new[] { f, m }), order, 1);
+        var sorted = Engine.TensorTakeAlongDim(values, order, 1);
+        var tSorted = Engine.TensorTakeAlongDim(Engine.TensorBroadcastTo(Engine.Reshape(treated, new[] { 1, m }), new[] { f, m }), order, 1);
+        var tIntSorted = Engine.TensorTakeAlongDim(Engine.TensorBroadcastTo(Engine.Reshape(treatedInt, new[] { 1, m }), new[] { f, m }), order, 1);
+        var ySorted = Engine.TensorTakeAlongDim(Engine.TensorBroadcastTo(Engine.Reshape(y, new[] { 1, m }), new[] { f, m }), order, 1);
 
         // Left child after position i holds sorted rows 0..i: exact integer counts, T outcome sums
         int k = m - 1;

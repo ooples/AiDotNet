@@ -80,32 +80,63 @@ public class CausalStandardErrorReferenceTests
     }
 
     /// <summary>
-    /// #2842: the causal forest's bootstrap standard error against econml's causal forest
-    /// (scripts/reference-fixtures/causal.py documents the settings, matched one for one with AiDotNet's defaults, and
-    /// the tree-average prediction that matches AiDotNet's aggregation). The two forests grow their trees from
-    /// different generators, so the check is the approved band: the median of AiDotNet's ATE and ATT standard errors
-    /// over five seeds must lie within the 5th..95th percentile of econml's over reference seeds 1..50. Before the
-    /// fix the standard error resampled one fitted forest's CATE and left out the forest's own estimation error.
+    /// #2842: the causal forest at its defaults against two reference forests (scripts/reference-fixtures/causal.py
+    /// documents both). Its bootstrap standard errors are checked against econml's causal forest, with every setting
+    /// matched to AiDotNet's defaults and the tree-average prediction that matches AiDotNet's aggregation. Its ATE
+    /// and ATT are checked against the exact-criterion reference forest, because econml grows its trees on a
+    /// gradient approximation of the criterion that lands about 0.1 lower on this data. The forests draw from
+    /// different generators, so each check is the approved band: the median over five AiDotNet seeds must lie
+    /// within the 5th..95th percentile of the reference's 50 seeds. Before the fix the standard error resampled one
+    /// fitted forest's CATE and left out the forest's own estimation error.
     /// </summary>
     [Fact(Timeout = 3600000)]
-    public async Task CausalForest_StandardError_MatchesEconmlCausalForest()
+    public async Task CausalForest_EstimatesAndStandardErrors_MatchTheReferenceForests()
     {
         await Task.Yield();
         var (x, t, y) = Data();
-        var reference = (JObject)Fixture.Value["cases"]!["CausalForest"]!;
+        var econml = (JObject)Fixture.Value["cases"]!["CausalForest"]!;
+        var exact = (JObject)Fixture.Value["cases"]!["CausalForestExact"]!;
         const int forests = 5;
+        var ates = new double[forests];
+        var atts = new double[forests];
         var ateErrors = new double[forests];
         var attErrors = new double[forests];
         for (int seed = 0; seed < forests; seed++)
         {
             var forest = new CausalForest<double>(seed: seed);
             forest.Fit(x, t, y);
-            ateErrors[seed] = forest.EstimateATE(x, t, y).standardError;
-            attErrors[seed] = forest.EstimateATT(x, t, y).standardError;
+            (ates[seed], ateErrors[seed]) = forest.EstimateATE(x, t, y);
+            (atts[seed], attErrors[seed]) = forest.EstimateATT(x, t, y);
         }
 
-        AssertWithinReference("CausalForest ATE standard error", ateErrors, (JArray)reference["ateStandardErrors"]!);
-        AssertWithinReference("CausalForest ATT standard error", attErrors, (JArray)reference["attStandardErrors"]!);
+        AssertWithinReference("CausalForest ATE", ates, (JArray)exact["ates"]!);
+        AssertWithinReference("CausalForest ATT", atts, (JArray)exact["atts"]!);
+        AssertWithinReference("CausalForest ATE standard error", ateErrors, (JArray)econml["ateStandardErrors"]!);
+        AssertWithinReference("CausalForest ATT standard error", attErrors, (JArray)econml["attStandardErrors"]!);
+    }
+
+    /// <summary>
+    /// One tree on every row with all three features as candidates has no randomness left, so it must reproduce the
+    /// exact-criterion reference tree row for row. It caught the split search scoring every candidate feature but
+    /// the first in the first feature's sort order (TensorGather where take_along_dim was meant): the tree's effects
+    /// were off by up to 11.
+    /// </summary>
+    [Fact(Timeout = 600000)]
+    public async Task CausalForest_SingleTree_MatchesTheExactCriterion()
+    {
+        await Task.Yield();
+        var (x, t, y) = Data();
+        var expected = ((JArray)Fixture.Value["cases"]!["CausalForestExact"]!["fullTreeEffects"]!)
+            .Select(v => (double)v).ToArray();
+        var tree = new CausalForest<double>(numTrees: 1, maxFeatures: 3, honest: false, sampleFraction: 1.0, seed: 0);
+        tree.Fit(x, t, y);
+        var effects = tree.PredictTreatmentEffect(x);
+
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.True(Math.Abs(effects[i] - expected[i]) <= 1e-9,
+                $"Row {i}: effect {effects[i]:R}, reference {expected[i]:R}.");
+        }
     }
 
     /// <summary>

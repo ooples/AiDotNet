@@ -35,6 +35,17 @@ propensity model included, on every resample (econml's BootstrapInference, DoWhy
   generators. So the forests are compared as distributions: for reference seeds 1..50 the standard deviation
   (ddof = 1) of 50 refitted forests (AiDotNet's resample count), each forest seeded from the resample's own
   generator, and the ATE and ATT of forests seeded 1..50 on the full data.
+- CausalForestExact: the same forest with the criterion evaluated exactly, in numpy below (exact_tree and
+  exact_forest): honest trees on half-size subsamples drawn without replacement, split 50/50 into structure and
+  estimation rows; at each node max_features candidate features, every midpoint between distinct sorted values with
+  at least min_samples_leaf rows and a treated and a control row on each side, scored by the size-weighted squared
+  deviation of the two children's treated-minus-control differences from the node's; nodes stop at max_depth, below
+  2 min_samples_leaf rows, or with fewer than min_samples_leaf treated or control rows; the estimation rows re-estimate
+  every node and prune a split whose child lacks a treated or a control row; the effect is the mean over trees. It
+  records the ATE and ATT of forests seeded 1..50 at AiDotNet's defaults (max_features 1), and the predictions of one
+  unrandomised tree (all rows, not honest, all three features) that AiDotNet must reproduce exactly. Against it
+  AiDotNet's point estimates fall inside the band, so the gap to econml's (about 0.1) is econml's gradient
+  approximation of the criterion.
 
 Run with the pinned interpreter:  python -I scripts/reference-fixtures/causal.py [model ...]
 Naming models regenerates only those and merges them into the existing file.
@@ -163,6 +174,123 @@ def forest_case(x, t, y):
             "ateStandardErrors": ate_se, "attStandardErrors": att_se}
 
 
+MIN_LEAF, MAX_DEPTH = 5, 10
+
+
+def leaf_effect(y, t):
+    treated, control = t == 1, t == 0
+    return y[treated].mean() - y[control].mean() if treated.any() and control.any() else 0.0
+
+
+def both_groups(t, rows):
+    treated = t[rows].sum()
+    return len(rows) >= 2 and 0 < treated < len(rows)
+
+
+def best_split(x, t, y, rows, features):
+    m, k = len(rows), len(rows) - 1
+    parent, total_treated = leaf_effect(y[rows], t[rows]), t[rows].sum()
+    best_gain, best = 0.0, None
+    for feature in features:  # the first best wins: candidate order, then ascending threshold
+        order = np.argsort(x[rows, feature], kind="stable")
+        v, tt, yy = x[rows, feature][order], t[rows][order].astype(float), y[rows][order]
+        n_left = np.arange(1, m)
+        treated_left = np.cumsum(tt)[:k]
+        control_left = n_left - treated_left
+        treated_right = total_treated - treated_left
+        control_right = (m - n_left) - treated_right
+        sum_treated, sum_all = np.cumsum(tt * yy), np.cumsum(yy)
+        y_treated_left, y_control_left = sum_treated[:k], sum_all[:k] - sum_treated[:k]
+        y_treated_right = sum_treated[k] - y_treated_left
+        y_control_right = sum_all[k] - sum_treated[k] - y_control_left
+        with np.errstate(divide="ignore", invalid="ignore"):
+            left = y_treated_left / treated_left - y_control_left / control_left
+            right = y_treated_right / treated_right - y_control_right / control_right
+            gain = n_left / m * (left - parent) ** 2 + (m - n_left) / m * (right - parent) ** 2
+        valid = ((v[:k] != v[1:]) & (n_left >= MIN_LEAF) & (m - n_left >= MIN_LEAF) & (treated_left >= 1)
+                 & (control_left >= 1) & (treated_right >= 1) & (control_right >= 1))
+        gain = np.where(valid, gain, -np.inf)
+        position = int(np.argmax(gain))
+        if gain[position] > best_gain:
+            lower, upper = v[position], v[position + 1]
+            threshold = lower * 0.5 + upper * 0.5
+            best_gain, best = gain[position], (feature, threshold if threshold < upper else lower)
+    return best
+
+
+def grow(x, t, y, rows, depth, rng, max_features):
+    node = {"effect": leaf_effect(y[rows], t[rows])}
+    treated = t[rows].sum()
+    if depth >= MAX_DEPTH or len(rows) < 2 * MIN_LEAF or treated < MIN_LEAF or len(rows) - treated < MIN_LEAF:
+        return node
+    split = best_split(x, t, y, rows, rng.permutation(x.shape[1])[:max_features])
+    if split is None:
+        return node
+    feature, threshold = split
+    goes_left = x[rows, feature] <= threshold
+    node.update(feature=feature, threshold=threshold,
+                left=grow(x, t, y, rows[goes_left], depth + 1, rng, max_features),
+                right=grow(x, t, y, rows[~goes_left], depth + 1, rng, max_features))
+    return node
+
+
+def estimate_honestly(node, x, t, y, rows):
+    node["effect"] = leaf_effect(y[rows], t[rows])
+    if "feature" not in node:
+        return
+    goes_left = x[rows, node["feature"]] <= node["threshold"]
+    left, right = rows[goes_left], rows[~goes_left]
+    if not both_groups(t, left) or not both_groups(t, right):
+        for key in ("feature", "threshold", "left", "right"):
+            del node[key]
+        return
+    estimate_honestly(node["left"], x, t, y, left)
+    estimate_honestly(node["right"], x, t, y, right)
+
+
+def add_predictions(node, x, rows, sums):
+    if "feature" not in node:
+        sums[rows] += node["effect"]
+        return
+    goes_left = x[rows, node["feature"]] <= node["threshold"]
+    add_predictions(node["left"], x, rows[goes_left], sums)
+    add_predictions(node["right"], x, rows[~goes_left], sums)
+
+
+def exact_tree(x, t, y, structure, estimation, rng, max_features):
+    node = grow(x, t, y, structure, 0, rng, max_features)
+    if estimation is not None:
+        estimate_honestly(node, x, t, y, estimation)
+    return node
+
+
+def exact_forest(x, t, y, seed, trees=100, sample_fraction=0.5, max_features=1):
+    rng = np.random.default_rng(seed)
+    n = len(y)
+    size = int(n * sample_fraction)
+    sums = np.zeros(n)
+    for _ in range(trees):
+        while True:
+            sample = rng.permutation(n)[:size]
+            structure, estimation = sample[:size // 2], sample[size // 2:]
+            if both_groups(t, structure) and both_groups(t, estimation):
+                break
+        add_predictions(exact_tree(x, t, y, structure, estimation, rng, max_features), x, np.arange(n), sums)
+    return sums / trees
+
+
+def exact_forest_case(x, t, y):
+    fits = []
+    for seed in REFERENCE_SEEDS:
+        tau = exact_forest(x, t, y, seed)
+        fits.append((tau.mean(), tau[t == 1].mean()))
+    fits = np.array(fits)
+    n = len(y)
+    single = np.zeros(n)
+    add_predictions(exact_tree(x, t, y, np.arange(n), None, np.random.default_rng(0), 3), x, np.arange(n), single)
+    return {"ates": fits[:, 0].tolist(), "atts": fits[:, 1].tolist(), "fullTreeEffects": single.tolist()}
+
+
 MODELS = {"SLearner": s_learner, "TLearner": t_learner, "XLearner": x_learner,
           "InverseProbabilityWeighting": ipw, "DoublyRobustEstimator": doubly_robust,
           "PropensityScoreMatching": matching}
@@ -174,11 +302,15 @@ def main():
         sys.exit(f"unpinned versions (found, pinned): {found}, {PINNED}")
     x, t, y = data()
     n = len(y)
-    names = sys.argv[1:] or [*MODELS, "CausalForest"]
+    names = sys.argv[1:] or [*MODELS, "CausalForest", "CausalForestExact"]
     cases = {}
     if sys.argv[1:]:
         with open(OUTPUT, encoding="utf-8") as handle:
             cases = json.load(handle)["cases"]
+    if "CausalForestExact" in names:
+        cases["CausalForestExact"] = case = exact_forest_case(x, t, y)
+        print("CausalForestExact ATE p5..p95", np.percentile(case["ates"], [5, 50, 95]).round(4),
+              "ATT", np.percentile(case["atts"], [5, 50, 95]).round(4), flush=True)
     if "CausalForest" in names:
         cases["CausalForest"] = case = forest_case(x, t, y)
         print("CausalForest ATE p5..p95", np.percentile(case["ates"], [5, 50, 95]).round(4),
