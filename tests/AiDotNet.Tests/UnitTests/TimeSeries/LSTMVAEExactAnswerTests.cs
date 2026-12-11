@@ -7,28 +7,29 @@ namespace AiDotNet.Tests.UnitTests.TimeSeries;
 
 /// <summary>
 /// Exact-answer tests for <see cref="LSTMVAE{T}"/> (issue #2809). No reference library in the fixture venv
-/// implements the LSTM-VAE anomaly detector, so its anomaly score (the mean squared reconstruction error of the
-/// deterministic, mean-latent reconstruction) is checked against a hand computation:
-/// h = tanh(We·x + be), μ = Wμ·h + bμ, g = tanh(Wd·μ + bd), x̂ = Wo·g + bo, score = Σ(x − x̂)² / n.
+/// implements the LSTM-VAE (Park et al. 2018), so every quantity of a pass is checked against arithmetic done in this
+/// file: the LSTM cell (gate order i, f, g, o; c' = σ(a_f)·c + σ(a_i)·tanh(a_g), h' = σ(a_o)·tanh(c')) run over the
+/// window from a zero state, μ = Wμ·h + bμ and logσ² = Wσ·h + bσ from the last hidden state, the reparametrised
+/// sample z = μ + exp(logσ²/2)·ε at a fixed ε, the decoder LSTM fed z at every step with x̂_t = w_o·h_t + b_o, the
+/// reconstruction error Σ(x − x̂)²/n, KL = −½Σ(1 + logσ² − μ² − exp(logσ²)), the loss (error + β·KL, averaged over
+/// the batch) and the anomaly score (the error of the z = μ reconstruction).
 /// </summary>
 /// <remarks>
-/// The weights are written into the encoder/decoder tensors by field name (as LSTMVAETests does), so the test does
-/// not depend on the flat parameter order; a third check copies them to a fresh model through
-/// GetParameters/SetParameters. The log-variance head is given non-zero weights to show scoring never samples.
-/// Tolerance 1e-10: a handful of O(1) products, sums and tanh per value.
+/// The weights are written into the encoder/decoder tensors by field name, so the test does not depend on the flat
+/// parameter order; one check copies them to a fresh model through GetParameters/SetParameters. Tolerance 1e-10: each
+/// value is a few dozen O(1) products, sums, sigmoids and tanhs, so the engine and this file can differ only by
+/// summation order, far below 1e-10.
 /// </remarks>
 public class LSTMVAEExactAnswerTests
 {
-    private const int Window = 4;
-    private const int Latent = 2;
-    private const int Hidden = 3;
     private const double Tolerance = 1e-10;
 
-    private static LSTMVAE<double> CreateModel() => new(new LSTMVAEOptions<double>
+    private static LSTMVAE<double> CreateModel(int window, int latent, int hidden, double klWeight = 0.5) => new(new LSTMVAEOptions<double>
     {
-        WindowSize = Window,
-        LatentDim = Latent,
-        HiddenSize = Hidden,
+        WindowSize = window,
+        LatentDim = latent,
+        HiddenSize = hidden,
+        KLWeight = klWeight,
         Epochs = 1,
         BatchSize = 1
     });
@@ -55,110 +56,258 @@ public class LSTMVAEExactAnswerTests
         var m = new double[rows * cols];
         for (int i = 0; i < rows; i++)
             for (int j = 0; j < cols; j++)
-                m[i * cols + j] = a * (i + 1) + b * (j + 1) + c * (i + 1) * (j + 1) - 0.3;
+                m[i * cols + j] = a * (i + 1) + b * (j + 1) + c * Math.Sin(1.0 + i + 2.0 * j) - 0.1;
         return m;
     }
 
-    private static readonly double[] EncW = Pattern(Hidden, Window, 0.1, -0.15, 0.05);
-    private static readonly double[] EncB = { 0.05, -0.1, 0.2 };
-    private static readonly double[] MeanW = Pattern(Latent, Hidden, 0.4, -0.2, 0.1);
-    private static readonly double[] MeanB = { 0.1, -0.05 };
-    private static readonly double[] DecW = Pattern(Hidden, Latent, -0.3, 0.25, 0.2);
-    private static readonly double[] DecB = { 0.0, 0.15, -0.1 };
-    private static readonly double[] OutW = Pattern(Window, Hidden, 0.2, 0.1, -0.12);
-    private static readonly double[] OutB = { 0.3, -0.2, 0.1, 0.4 };
+    private sealed class Weights
+    {
+        public double[] EncWx = Array.Empty<double>(), EncWh = Array.Empty<double>(), EncB = Array.Empty<double>();
+        public double[] MeanW = Array.Empty<double>(), MeanB = Array.Empty<double>();
+        public double[] LogVarW = Array.Empty<double>(), LogVarB = Array.Empty<double>();
+        public double[] DecWx = Array.Empty<double>(), DecWh = Array.Empty<double>(), DecB = Array.Empty<double>();
+        public double[] OutW = Array.Empty<double>(), OutB = Array.Empty<double>();
+    }
 
-    private static void SetWeights(LSTMVAE<double> model, bool zeroNetwork)
+    private static Weights MakeWeights(int latent, int hidden) => new()
+    {
+        EncWx = Pattern(4 * hidden, 1, 0.07, 0.3, 0.4),
+        EncWh = Pattern(4 * hidden, hidden, -0.05, 0.08, 0.3),
+        EncB = Pattern(4 * hidden, 1, 0.02, -0.1, 0.2),
+        MeanW = Pattern(latent, hidden, 0.3, -0.25, 0.5),
+        MeanB = Pattern(latent, 1, 0.1, 0.05, 0.1),
+        LogVarW = Pattern(latent, hidden, -0.2, 0.15, 0.6),
+        LogVarB = Pattern(latent, 1, -0.3, 0.0, 0.2),
+        DecWx = Pattern(4 * hidden, latent, 0.04, -0.06, 0.35),
+        DecWh = Pattern(4 * hidden, hidden, 0.03, 0.02, -0.4),
+        DecB = Pattern(4 * hidden, 1, -0.01, 0.12, 0.15),
+        OutW = Pattern(1, hidden, 0.5, -0.3, 0.4),
+        OutB = new[] { 0.15 },
+    };
+
+    private static void SetWeights(LSTMVAE<double> model, Weights w)
     {
         object encoder = GetField(model, "_encoder");
         object decoder = GetField(model, "_decoder");
-        Fill(encoder, "_weights", zeroNetwork ? new double[Hidden * Window] : EncW);
-        Fill(encoder, "_bias", zeroNetwork ? new double[Hidden] : EncB);
-        Fill(encoder, "_meanWeights", zeroNetwork ? new double[Latent * Hidden] : MeanW);
-        Fill(encoder, "_meanBias", zeroNetwork ? new double[Latent] : MeanB);
-        // Large log-variance weights: a sampled latent would visibly move the score.
-        Fill(encoder, "_logVarWeights", Pattern(Latent, Hidden, 1.0, 1.0, 1.0));
-        Fill(encoder, "_logVarBias", new[] { 2.0, 2.0 });
-        Fill(decoder, "_weights", zeroNetwork ? new double[Hidden * Latent] : DecW);
-        Fill(decoder, "_bias", zeroNetwork ? new double[Hidden] : DecB);
-        Fill(decoder, "_outputWeights", zeroNetwork ? new double[Window * Hidden] : OutW);
-        Fill(decoder, "_outputBias", OutB);
+        Fill(encoder, "_inputWeights", w.EncWx);
+        Fill(encoder, "_hiddenWeights", w.EncWh);
+        Fill(encoder, "_bias", w.EncB);
+        Fill(encoder, "_meanWeights", w.MeanW);
+        Fill(encoder, "_meanBias", w.MeanB);
+        Fill(encoder, "_logVarWeights", w.LogVarW);
+        Fill(encoder, "_logVarBias", w.LogVarB);
+        Fill(decoder, "_inputWeights", w.DecWx);
+        Fill(decoder, "_hiddenWeights", w.DecWh);
+        Fill(decoder, "_bias", w.DecB);
+        Fill(decoder, "_outputWeights", w.OutW);
+        Fill(decoder, "_outputBias", w.OutB);
     }
 
-    private static double[] Affine(double[] w, double[] b, double[] x, bool tanh)
+    // ---------------------------------------------------------------- hand arithmetic
+
+    private static double Sigmoid(double v) => 1.0 / (1.0 + Math.Exp(-v));
+
+    // y = W·x + b for W [rows, x.Length] row-major.
+    private static double[] Affine(double[] w, double[] b, double[] x)
     {
         var y = new double[b.Length];
         for (int i = 0; i < b.Length; i++)
         {
             double s = b[i];
             for (int j = 0; j < x.Length; j++) s += w[i * x.Length + j] * x[j];
-            y[i] = tanh ? Math.Tanh(s) : s;
+            y[i] = s;
         }
         return y;
     }
 
-    private static double HandScore(double[] x)
+    private static (double[] H, double[] C) LstmStep(double[] x, double[] h, double[] c, double[] wx, double[] wh, double[] b)
     {
-        var h = Affine(EncW, EncB, x, tanh: true);
-        var mu = Affine(MeanW, MeanB, h, tanh: false);
-        var g = Affine(DecW, DecB, mu, tanh: true);
-        var xHat = Affine(OutW, OutB, g, tanh: false);
-        double sum = 0;
-        for (int i = 0; i < Window; i++) sum += (x[i] - xHat[i]) * (x[i] - xHat[i]);
-        return sum / Window;
+        int hidden = h.Length;
+        var fromX = Affine(wx, b, x);
+        var a = Affine(wh, fromX, h);
+        var hNew = new double[hidden];
+        var cNew = new double[hidden];
+        for (int k = 0; k < hidden; k++)
+        {
+            double i = Sigmoid(a[k]), f = Sigmoid(a[hidden + k]), g = Math.Tanh(a[2 * hidden + k]), o = Sigmoid(a[3 * hidden + k]);
+            cNew[k] = f * c[k] + i * g;
+            hNew[k] = o * Math.Tanh(cNew[k]);
+        }
+        return (hNew, cNew);
+    }
+
+    private sealed class HandPass
+    {
+        public double[] Hidden = Array.Empty<double>(), Mean = Array.Empty<double>(), LogVar = Array.Empty<double>();
+        public double[] Z = Array.Empty<double>(), Reconstruction = Array.Empty<double>();
+        public double Error, KL;
+    }
+
+    private static HandPass Hand(Weights w, double[] x, double[]? eps, int hidden, int window)
+    {
+        var h = new double[hidden];
+        var c = new double[hidden];
+        foreach (double value in x) (h, c) = LstmStep(new[] { value }, h, c, w.EncWx, w.EncWh, w.EncB);
+        var mu = Affine(w.MeanW, w.MeanB, h);
+        var lv = Affine(w.LogVarW, w.LogVarB, h);
+
+        var z = new double[mu.Length];
+        double kl = 0;
+        for (int j = 0; j < mu.Length; j++)
+        {
+            z[j] = eps is null ? mu[j] : mu[j] + Math.Exp(lv[j] / 2) * eps[j];
+            kl += 1 + lv[j] - mu[j] * mu[j] - Math.Exp(lv[j]);
+        }
+        kl *= -0.5;
+
+        var hd = new double[hidden];
+        var cd = new double[hidden];
+        var xHat = new double[window];
+        for (int t = 0; t < window; t++)
+        {
+            (hd, cd) = LstmStep(z, hd, cd, w.DecWx, w.DecWh, w.DecB);
+            xHat[t] = Affine(w.OutW, w.OutB, hd)[0];
+        }
+
+        double error = 0;
+        for (int t = 0; t < x.Length; t++) error += (x[t] - xHat[t]) * (x[t] - xHat[t]);
+        return new HandPass { Hidden = h, Mean = mu, LogVar = lv, Z = z, Reconstruction = xHat, Error = error / x.Length, KL = kl };
+    }
+
+    private static Tensor<double> Rows(params double[][] rows)
+    {
+        var t = new Tensor<double>(new[] { rows.Length, rows[0].Length });
+        for (int r = 0; r < rows.Length; r++)
+            for (int j = 0; j < rows[r].Length; j++) t[r, j] = rows[r][j];
+        return t;
+    }
+
+    private static void AssertRow(double[] expected, Tensor<double> actual, int row)
+    {
+        for (int j = 0; j < expected.Length; j++) Assert.Equal(expected[j], actual[row, j], Tolerance);
+    }
+
+    // ---------------------------------------------------------------- tests
+
+    [Fact]
+    public void OneCellStep_GivesTheHandComputedHiddenState_MeanAndLogVariance()
+    {
+        // WindowSize 1, one hidden unit, one latent: the encoder runs exactly one LSTM step from h0 = c0 = 0.
+        var model = CreateModel(window: 1, latent: 1, hidden: 1);
+        object encoder = GetField(model, "_encoder");
+        Fill(encoder, "_inputWeights", new[] { 0.5, -0.3, 0.8, 0.2 });   // i, f, g, o
+        Fill(encoder, "_hiddenWeights", new[] { 0.9, 0.9, 0.9, 0.9 });  // multiplies h0 = 0: no effect
+        Fill(encoder, "_bias", new[] { 0.1, 1.0, -0.2, 0.05 });
+        Fill(encoder, "_meanWeights", new[] { 1.5 });
+        Fill(encoder, "_meanBias", new[] { -0.2 });
+        Fill(encoder, "_logVarWeights", new[] { -0.8 });
+        Fill(encoder, "_logVarBias", new[] { 0.1 });
+
+        // x = 0.7: a_i = 0.5·0.7 + 0.1 = 0.45, a_f = -0.21 + 1.0 = 0.79, a_g = 0.56 - 0.2 = 0.36, a_o = 0.14 + 0.05 = 0.19.
+        double cell = 1.0 / (1.0 + Math.Exp(-0.79)) * 0.0 + 1.0 / (1.0 + Math.Exp(-0.45)) * Math.Tanh(0.36);
+        double hiddenState = 1.0 / (1.0 + Math.Exp(-0.19)) * Math.Tanh(cell);
+        double mean = 1.5 * hiddenState - 0.2;
+        double logVar = -0.8 * hiddenState + 0.1;
+
+        var pass = model.Forward(Rows(new[] { 0.7 }), null, 1);
+        Assert.Equal(hiddenState, pass.Hidden[0, 0], Tolerance);
+        Assert.Equal(mean, pass.Mean[0, 0], Tolerance);
+        Assert.Equal(logVar, pass.LogVar[0, 0], Tolerance);
+        // Scoring decodes the mean: z = μ exactly.
+        Assert.Equal(mean, pass.Latent[0, 0], Tolerance);
     }
 
     [Fact]
-    public void Score_ZeroNetwork_IsMeanSquaredDistanceToOutputBias()
+    public void Pass_AtFixedEpsilon_MatchesHandComputedEncoderSampleDecoderKLAndLoss()
     {
-        // Every weight and hidden bias zero: tanh(0) = 0, so the reconstruction is the output bias exactly.
-        var model = CreateModel();
-        SetWeights(model, zeroNetwork: true);
+        const int window = 3, latent = 2, hidden = 2;
+        const double beta = 0.5;
+        var model = CreateModel(window, latent, hidden, beta);
+        var w = MakeWeights(latent, hidden);
+        SetWeights(model, w);
 
-        var x = new[] { 1.0, -0.5, 0.25, 2.0 };
-        double expected = 0;
-        for (int i = 0; i < Window; i++) expected += (x[i] - OutB[i]) * (x[i] - OutB[i]);
-        expected /= Window; // (0.49 + 0.09 + 0.0225 + 2.56) / 4 = 0.790625
+        double[] x1 = { 0.5, -0.25, 1.0 }, x2 = { -1.2, 0.4, 0.9 };
+        double[] e1 = { 0.3, -1.1 }, e2 = { -0.7, 0.45 };
+        var h1 = Hand(w, x1, e1, hidden, window);
+        var h2 = Hand(w, x2, e2, hidden, window);
 
-        Assert.Equal(0.790625, expected, 1e-15);
-        Assert.Equal(expected, model.PredictSingle(new Vector<double>(x)), Tolerance);
+        var pass = model.Forward(Rows(x1, x2), Rows(e1, e2), window);
+
+        AssertRow(h1.Hidden, pass.Hidden, 0);
+        AssertRow(h2.Hidden, pass.Hidden, 1);
+        AssertRow(h1.Mean, pass.Mean, 0);
+        AssertRow(h2.Mean, pass.Mean, 1);
+        AssertRow(h1.LogVar, pass.LogVar, 0);
+        AssertRow(h2.LogVar, pass.LogVar, 1);
+        AssertRow(h1.Z, pass.Latent, 0);
+        AssertRow(h2.Z, pass.Latent, 1);
+        AssertRow(h1.Reconstruction, pass.Reconstruction, 0);
+        AssertRow(h2.Reconstruction, pass.Reconstruction, 1);
+        Assert.Equal(h1.Error, pass.ReconstructionError[0], Tolerance);
+        Assert.Equal(h2.Error, pass.ReconstructionError[1], Tolerance);
+        Assert.Equal(h1.KL, pass.KL[0], Tolerance);
+        Assert.Equal(h2.KL, pass.KL[1], Tolerance);
+        // The ε actually moved z: the sample is not the mean.
+        Assert.NotEqual(h1.Mean[0], h1.Z[0]);
+
+        double expectedLoss = ((h1.Error + beta * h1.KL) + (h2.Error + beta * h2.KL)) / 2;
+        Assert.Equal(expectedLoss, pass.Loss.ToArray()[0], Tolerance);
     }
 
     [Fact]
-    public void Score_KnownWeights_MatchesHandComputedMeanLatentReconstruction()
+    public void AnomalyScore_IsTheReconstructionErrorOfTheMeanLatent()
     {
-        var model = CreateModel();
-        SetWeights(model, zeroNetwork: false);
+        const int window = 3, latent = 2, hidden = 2;
+        var model = CreateModel(window, latent, hidden);
+        var w = MakeWeights(latent, hidden);
+        SetWeights(model, w);
 
-        var x1 = new[] { 1.0, -0.5, 0.25, 2.0 };
-        var x2 = new[] { -1.2, 0.4, 0.9, -0.1 };
-        double expected1 = HandScore(x1);
-        double expected2 = HandScore(x2);
+        double[] x1 = { 0.5, -0.25, 1.0 }, x2 = { -1.2, 0.4, 0.9 };
+        double expected1 = Hand(w, x1, null, hidden, window).Error;
+        double expected2 = Hand(w, x2, null, hidden, window).Error;
 
         Assert.Equal(expected1, model.PredictSingle(new Vector<double>(x1)), Tolerance);
         Assert.Equal(expected2, model.PredictSingle(new Vector<double>(x2)), Tolerance);
-        // Deterministic: scoring the same window twice gives the same value (no latent sampling).
+        // Deterministic: scoring never samples.
         Assert.Equal(model.PredictSingle(new Vector<double>(x1)), model.PredictSingle(new Vector<double>(x1)));
 
         var scores = model.ComputeAnomalyScores(new Matrix<double>(new[,]
         {
-            { x1[0], x1[1], x1[2], x1[3] },
-            { x2[0], x2[1], x2[2], x2[3] }
+            { x1[0], x1[1], x1[2] },
+            { x2[0], x2[1], x2[2] }
         }));
         Assert.Equal(expected1, scores[0], Tolerance);
         Assert.Equal(expected2, scores[1], Tolerance);
     }
 
     [Fact]
+    public void AnomalyScore_ShortWindow_IsZeroPaddedAndScoredOverItsOwnValues()
+    {
+        const int window = 3, latent = 2, hidden = 2;
+        var model = CreateModel(window, latent, hidden);
+        var w = MakeWeights(latent, hidden);
+        SetWeights(model, w);
+
+        // A two-value input is encoded as { 0.8, -0.6, 0 } and its error is the mean over the two given values.
+        var full = Hand(w, new[] { 0.8, -0.6, 0.0 }, null, hidden, window);
+        double expected = ((0.8 - full.Reconstruction[0]) * (0.8 - full.Reconstruction[0])
+            + (-0.6 - full.Reconstruction[1]) * (-0.6 - full.Reconstruction[1])) / 2;
+
+        Assert.Equal(expected, model.PredictSingle(new Vector<double>(new[] { 0.8, -0.6 })), Tolerance);
+    }
+
+    [Fact]
     public void SetParameters_CopiedKnownWeights_GiveTheSameHandComputedScore()
     {
-        var source = CreateModel();
-        SetWeights(source, zeroNetwork: false);
+        const int window = 3, latent = 2, hidden = 2;
+        var source = CreateModel(window, latent, hidden);
+        var w = MakeWeights(latent, hidden);
+        SetWeights(source, w);
 
-        var target = CreateModel();
+        var target = CreateModel(window, latent, hidden);
         target.SetParameters(source.GetParameters());
 
-        var x = new[] { 0.6, -0.9, 1.4, 0.2 };
-        Assert.Equal(HandScore(x), target.PredictSingle(new Vector<double>(x)), Tolerance);
+        var x = new[] { 0.6, -0.9, 1.4 };
+        Assert.Equal(Hand(w, x, null, hidden, window).Error, target.PredictSingle(new Vector<double>(x)), Tolerance);
     }
 }
