@@ -112,8 +112,8 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
         // Calculate (sample) covariance matrix
         var covariance = AnomalyTensorOps.Covariance(AnomalyTensorOps.SubtractRow(data, mean), NumOps.FromDouble(n - 1));
 
-        // Compute inverse of covariance matrix (with regularization for stability)
-        _covarianceInverse = ComputeInverse(covariance);
+        // Exact inverse of the covariance (no ridge; throws when it is singular)
+        _covarianceInverse = AnomalyTensorOps.InvertCovariance(covariance, nameof(ChiSquareDetector<T>)).ToMatrix();
 
         // Get Chi-Square critical value (approximation)
         _chiSquareCritical = NumOps.FromDouble(GetChiSquareCritical(p, 1 - _alpha));
@@ -169,14 +169,6 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
         var scores = ScoreAnomalies(X);
         // Points with D^2 > chi-square critical are anomalies (-1), otherwise inliers (1)
         return AnomalyTensorOps.LabelsFromThreshold(scores, _chiSquareCritical);
-    }
-
-    private Matrix<T> ComputeInverse(Tensor<T> matrix)
-    {
-        // Small ridge on the diagonal for numerical stability, then an LU (partial pivoting) inverse
-        int n = matrix.Shape[0];
-        var regularized = Engine.TensorAdd(matrix, AnomalyTensorOps.ScaledIdentity(n, NumOps.FromDouble(1e-6)));
-        return LinalgDispatch<T>.Inv(regularized).ToMatrix();
     }
 
     private double GetChiSquareCritical(int df, double p)

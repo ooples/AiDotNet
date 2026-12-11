@@ -113,16 +113,15 @@ public partial class BayesianDetector<T> : AnomalyDetectorBase<T>
         _posteriorMean = engine.TensorDivideScalar(engine.TensorAdd(
             engine.TensorMultiplyScalar(sampleMean, kappa0), engine.TensorMultiplyScalar(sampleMean, nT)), kappaN).ToVector();
 
-        // Posterior covariance (for predictive distribution), regularized on the diagonal
+        // Posterior covariance (for the predictive distribution), with no ridge
         T scale = NumOps.Divide(
             NumOps.Add(kappaN, NumOps.One),
             NumOps.Multiply(kappaN, NumOps.Subtract(nuN, NumOps.FromDouble(_nFeatures - 1))));
-        var posteriorCovariance = engine.TensorAdd(engine.TensorMultiplyScalar(sampleCov, scale),
-            AnomalyTensorOps.ScaledIdentity(_nFeatures, NumOps.FromDouble(1e-6)));
+        var posteriorCovariance = engine.TensorMultiplyScalar(sampleCov, scale);
         _posteriorCovariance = posteriorCovariance.ToMatrix();
 
-        // Compute precision (inverse covariance)
-        _posteriorPrecision = LinalgDispatch<T>.Inv(posteriorCovariance).ToMatrix();
+        // Precision: the exact inverse of the covariance (throws when it is singular)
+        _posteriorPrecision = AnomalyTensorOps.InvertCovariance(posteriorCovariance, nameof(BayesianDetector<T>)).ToMatrix();
 
         // Compute log normalization for MVN
         T logDet = LogDeterminant(posteriorCovariance);
