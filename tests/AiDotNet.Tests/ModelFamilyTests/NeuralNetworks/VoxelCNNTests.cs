@@ -30,7 +30,7 @@ public class VoxelCNNTests : NeuralNetworkModelTestBase<float>
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new VoxelCNN<float>();
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task FusedTraining_ShouldUpdateParametersWithoutNaN()
     {
         await Task.Yield();
