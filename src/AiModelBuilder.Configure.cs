@@ -1396,6 +1396,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             _memorySettingsBeforeBuilder = null;
+
+            // Smart default: enable O(sqrt(L)) activation gradient checkpointing automatically for deep/large
+            // networks or teacher+student knowledge distillation so default AiModelBuilder runs avoid GPU VRAM
+            // thrashing. Users can explicitly opt out via ConfigureGradientCheckpointing(new() { Enabled = false }).
+            bool shouldAutoCheckpoint = !checkpointingTarget.IsGradientCheckpointingEnabled
+                && (checkpointingTarget.Layers.Count >= 8
+                    || _knowledgeDistillationOptions is not null
+                    || _configuredDistillationStrategy is not null
+                    || checkpointingTarget.ParameterCount >= 10_000_000L);
+            if (shouldAutoCheckpoint)
+            {
+                _memorySettingsBeforeBuilder = (checkpointingTarget, checkpointingTarget.CaptureMemorySettings());
+                if (checkpointingTarget.Layers.Count > 0)
+                {
+                    int effective = Math.Max(1, (int)Math.Sqrt(checkpointingTarget.Layers.Count));
+                    checkpointingTarget.SetGradientCheckpointingSegmentSize(effective, autoWhenZero: false);
+                }
+                else
+                {
+                    checkpointingTarget.SetGradientCheckpointingSegmentSize(0, autoWhenZero: true);
+                }
+            }
+
             return;
         }
 

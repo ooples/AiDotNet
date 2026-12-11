@@ -27604,3 +27604,114 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrust
 AiDotNet.NeuralNetworks.Tabular.ContrastivePretraining<T>.ContrastivePretraining(int embeddingDim, int numFeatures, int projectionDim, double corruptionRate, double temperature) -> void
 AiDotNet.NeuralNetworks.Tabular.ContrastivePretraining<T>.ContrastivePretraining(int embeddingDim, int numFeatures, int projectionDim = 128, double corruptionRate = 0.3, double temperature = 0.1, int? seed = null) -> void
 AiDotNet.NeuralNetworks.Tabular.InContextLearning<T>.InContextLearning(int? seed) -> void
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableLossAttribution.get -> bool
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableLossAttribution.set -> void
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableWeightEntropyCalorimeter.get -> bool
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableWeightEntropyCalorimeter.set -> void
+AiDotNet.Deployment.Configuration.ProfilingConfig.WeightEntropyBins.get -> int
+AiDotNet.Deployment.Configuration.ProfilingConfig.WeightEntropyBins.set -> void
+AiDotNet.Diagnostics.LayerContributionEntry
+AiDotNet.Diagnostics.LayerContributionEntry.ActivationRms.get -> double
+AiDotNet.Diagnostics.LayerContributionEntry.ActivationRms.init -> void
+AiDotNet.Diagnostics.LayerContributionEntry.DeltaNllFromPrevious.get -> double
+AiDotNet.Diagnostics.LayerContributionEntry.DeltaNllFromPrevious.init -> void
+AiDotNet.Diagnostics.LayerContributionEntry.LayerContributionEntry() -> void
+AiDotNet.Diagnostics.LayerContributionEntry.LayerIndex.get -> int
+AiDotNet.Diagnostics.LayerContributionEntry.LayerIndex.init -> void
+AiDotNet.Diagnostics.LayerContributionEntry.LayerName.get -> string!
+AiDotNet.Diagnostics.LayerContributionEntry.LayerName.init -> void
+AiDotNet.Diagnostics.LayerContributionEntry.LogitLensNll.get -> double
+AiDotNet.Diagnostics.LayerContributionEntry.LogitLensNll.init -> void
+AiDotNet.Diagnostics.LayerContributionEntry.LogitLensPerplexity.get -> double
+AiDotNet.Diagnostics.LayerContributionEntry.ZeroAblationDeltaNll.get -> double
+AiDotNet.Diagnostics.LayerContributionEntry.ZeroAblationDeltaNll.init -> void
+AiDotNet.Diagnostics.LossAttributionReport
+AiDotNet.Diagnostics.LossAttributionReport.ContextPositionBuckets.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.TokenStratificationEntry!>!
+AiDotNet.Diagnostics.LossAttributionReport.ContextPositionBuckets.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.EvaluatedTokens.get -> long
+AiDotNet.Diagnostics.LossAttributionReport.EvaluatedTokens.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.FormatSummary() -> string!
+AiDotNet.Diagnostics.LossAttributionReport.GeneralizationGapNats.get -> double?
+AiDotNet.Diagnostics.LossAttributionReport.KlDivergenceNats.get -> double?
+AiDotNet.Diagnostics.LossAttributionReport.LayerContributions.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.LayerContributionEntry!>!
+AiDotNet.Diagnostics.LossAttributionReport.LayerContributions.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.LossAttributionReport() -> void
+AiDotNet.Diagnostics.LossAttributionReport.MantissaPrecisions.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.MantissaPrecisionSummary!>!
+AiDotNet.Diagnostics.LossAttributionReport.MantissaPrecisions.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.ModelName.get -> string!
+AiDotNet.Diagnostics.LossAttributionReport.ModelName.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.ReferenceNll.get -> double?
+AiDotNet.Diagnostics.LossAttributionReport.ReferenceNll.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.TeacherCrossEntropyNats.get -> double?
+AiDotNet.Diagnostics.LossAttributionReport.TeacherCrossEntropyNats.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.TeacherEntropyNats.get -> double?
+AiDotNet.Diagnostics.LossAttributionReport.TeacherEntropyNats.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.TokenFrequencyBuckets.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.TokenStratificationEntry!>!
+AiDotNet.Diagnostics.LossAttributionReport.TokenFrequencyBuckets.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.TotalGapVsReferenceNats.get -> double?
+AiDotNet.Diagnostics.LossAttributionReport.TrainingNll.get -> double?
+AiDotNet.Diagnostics.LossAttributionReport.TrainingNll.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.ValidationNll.get -> double
+AiDotNet.Diagnostics.LossAttributionReport.ValidationNll.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.ValidationPerplexity.get -> double
+AiDotNet.Diagnostics.LossAttributionReport.WeightEntropies.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.WeightEntropySummary!>!
+AiDotNet.Diagnostics.LossAttributionReport.WeightEntropies.init -> void
+AiDotNet.Diagnostics.MantissaPrecisionSummary
+AiDotNet.Diagnostics.MantissaPrecisionSummary.FiniteCount.get -> long
+AiDotNet.Diagnostics.MantissaPrecisionSummary.FiniteCount.init -> void
+AiDotNet.Diagnostics.MantissaPrecisionSummary.LayerName.get -> string!
+AiDotNet.Diagnostics.MantissaPrecisionSummary.LayerName.init -> void
+AiDotNet.Diagnostics.MantissaPrecisionSummary.MantissaPrecisionSummary() -> void
+AiDotNet.Diagnostics.MantissaPrecisionSummary.MaxExponent2.get -> int
+AiDotNet.Diagnostics.MantissaPrecisionSummary.MaxExponent2.init -> void
+AiDotNet.Diagnostics.MantissaPrecisionSummary.MinExponent2.get -> int
+AiDotNet.Diagnostics.MantissaPrecisionSummary.MinExponent2.init -> void
+AiDotNet.Diagnostics.MantissaPrecisionSummary.NonFiniteCount.get -> long
+AiDotNet.Diagnostics.MantissaPrecisionSummary.NonFiniteCount.init -> void
+AiDotNet.Diagnostics.MantissaPrecisionSummary.ParameterCount.get -> long
+AiDotNet.Diagnostics.MantissaPrecisionSummary.ParameterCount.init -> void
+AiDotNet.Diagnostics.MantissaPrecisionSummary.SubnormalFraction.get -> double
+AiDotNet.Diagnostics.MantissaPrecisionSummary.SubnormalFraction.init -> void
+AiDotNet.Diagnostics.MantissaPrecisionSummary.TargetMantissaBits.get -> int
+AiDotNet.Diagnostics.MantissaPrecisionSummary.TargetMantissaBits.init -> void
+AiDotNet.Diagnostics.MantissaPrecisionSummary.UlpUnderflowFlushRate.get -> double
+AiDotNet.Diagnostics.MantissaPrecisionSummary.UlpUnderflowFlushRate.init -> void
+AiDotNet.Diagnostics.MantissaPrecisionSummary.ZeroFraction.get -> double
+AiDotNet.Diagnostics.MantissaPrecisionSummary.ZeroFraction.init -> void
+AiDotNet.Diagnostics.ProfileReport.LossAttribution.get -> AiDotNet.Diagnostics.LossAttributionReport?
+AiDotNet.Diagnostics.ProfilerSession.SetLossAttribution(AiDotNet.Diagnostics.LossAttributionReport? report) -> void
+AiDotNet.Diagnostics.TokenStratificationEntry
+AiDotNet.Diagnostics.TokenStratificationEntry.BucketLabel.get -> string!
+AiDotNet.Diagnostics.TokenStratificationEntry.BucketLabel.init -> void
+AiDotNet.Diagnostics.TokenStratificationEntry.LossShare.get -> double
+AiDotNet.Diagnostics.TokenStratificationEntry.LossShare.init -> void
+AiDotNet.Diagnostics.TokenStratificationEntry.MeanNll.get -> double
+AiDotNet.Diagnostics.TokenStratificationEntry.MeanNll.init -> void
+AiDotNet.Diagnostics.TokenStratificationEntry.Perplexity.get -> double
+AiDotNet.Diagnostics.TokenStratificationEntry.TokenCount.get -> long
+AiDotNet.Diagnostics.TokenStratificationEntry.TokenCount.init -> void
+AiDotNet.Diagnostics.TokenStratificationEntry.TokenStratificationEntry() -> void
+AiDotNet.Diagnostics.WeightEntropySummary
+AiDotNet.Diagnostics.WeightEntropySummary.CodewordFlipRate.get -> double?
+AiDotNet.Diagnostics.WeightEntropySummary.CodewordFlipRate.init -> void
+AiDotNet.Diagnostics.WeightEntropySummary.EmpiricalEntropyBits.get -> double
+AiDotNet.Diagnostics.WeightEntropySummary.EmpiricalEntropyBits.init -> void
+AiDotNet.Diagnostics.WeightEntropySummary.EntropyEfficiency.get -> double
+AiDotNet.Diagnostics.WeightEntropySummary.LayerName.get -> string!
+AiDotNet.Diagnostics.WeightEntropySummary.LayerName.init -> void
+AiDotNet.Diagnostics.WeightEntropySummary.MaxAbsWeight.get -> double
+AiDotNet.Diagnostics.WeightEntropySummary.MaxAbsWeight.init -> void
+AiDotNet.Diagnostics.WeightEntropySummary.MeanAbsRowCosine.get -> double
+AiDotNet.Diagnostics.WeightEntropySummary.MeanAbsRowCosine.init -> void
+AiDotNet.Diagnostics.WeightEntropySummary.NearZeroFraction.get -> double
+AiDotNet.Diagnostics.WeightEntropySummary.NearZeroFraction.init -> void
+AiDotNet.Diagnostics.WeightEntropySummary.NominalBitsPerWeight.get -> double
+AiDotNet.Diagnostics.WeightEntropySummary.NominalBitsPerWeight.init -> void
+AiDotNet.Diagnostics.WeightEntropySummary.ParameterCount.get -> long
+AiDotNet.Diagnostics.WeightEntropySummary.ParameterCount.init -> void
+AiDotNet.Diagnostics.WeightEntropySummary.RelativeUpdateNorm.get -> double?
+AiDotNet.Diagnostics.WeightEntropySummary.RelativeUpdateNorm.init -> void
+AiDotNet.Diagnostics.WeightEntropySummary.WeightEntropySummary() -> void
+AiDotNet.Diagnostics.WeightEntropySummary.WeightRms.get -> double
+AiDotNet.Diagnostics.WeightEntropySummary.WeightRms.init -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.LossAttributionReport.get -> AiDotNet.Diagnostics.LossAttributionReport?
