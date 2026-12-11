@@ -116,7 +116,7 @@ jobs:
   # expensive validation job below falls back to running normally.
   validation-source:
     name: Resolve certified PR validation
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     # Artifact inspection may take time; pending evidence itself now defers without polling.
     timeout-minutes: 50
     permissions:
@@ -189,6 +189,11 @@ jobs:
           # map commit and both parents in history.
           # Quoted: in an expression '&& 0 ||' treats 0 as false and would always yield 1.
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
+
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          yq: 'true'
 
       - name: Resolve certified shard map for delta reuse
         id: delta-map
@@ -268,7 +273,7 @@ jobs:
   # (ready_for_review) starts the full run. Superseded draft builds cancel each other.
   draft-build:
     name: Draft build check
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
     timeout-minutes: 45
     permissions:
@@ -281,6 +286,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
       - name: Free up disk space
+        # Hosted-image preinstalls only; a self-hosted runner has none (see test-net10-sharded).
+        if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
           sudo rm -rf /usr/share/swift /usr/local/share/boost /usr/local/share/chromium || true
@@ -315,7 +322,7 @@ jobs:
 
   build:
     name: Build
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     needs: [validation-source, select-shards]
     outputs:
       artifact_id: ${{ steps.upload-build-artifact.outputs.artifact-id }}
@@ -338,6 +345,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          gh: 'false'
+          yq: 'true'
+
       # The full-solution Release build spans three target frameworks
       # (net471/net8.0/net10.0) across ~20 projects and overflows the hosted
       # runner's ~14 GB free space â€” the runner worker dies with
@@ -345,6 +358,8 @@ jobs:
       # ~25 GB by deleting preinstalled toolchains this .NET build never uses.
       # We deliberately do NOT touch /usr/share/dotnet (the SDK the build needs).
       - name: Free up disk space
+        # Hosted-image preinstalls only; a self-hosted runner has none (see test-net10-sharded).
+        if: runner.environment == 'github-hosted'
         run: |
           echo "Disk before cleanup:"; df -h /
           sudo rm -rf /usr/local/lib/android || true
@@ -583,7 +598,7 @@ jobs:
   # ci-gate.
   build-compat:
     name: Build (compat frameworks + pack)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -595,6 +610,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
       - name: Free up disk space
+        # Hosted-image preinstalls only; a self-hosted runner has none (see test-net10-sharded).
+        if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/local/lib/android || true
           sudo rm -rf /opt/ghc /usr/local/.ghcup || true
@@ -700,13 +717,15 @@ jobs:
   # expensive matrix while preserving the useful red build check in the PR UI.
   cancel-after-build-failure:
     name: "Build failed: the rest of this run is cancelled, not failing"
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 2
     needs: build
     if: ${{ always() && needs.build.result == 'failure' }}
     permissions:
       actions: write
     steps:
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ooples/AiDotNet/.github/actions/ensure-ci-tools@b158d8d72a528f8c81f8930258e516ad8432abd7 # master
       # A cancelled job renders like a failed one in the PR checks list, so without this a reader
       # sees dozens of red checks and no cause (#2131). Say which job failed, at the top of the run.
       - name: Explain the cancellation
@@ -729,7 +748,7 @@ jobs:
 
   cancel-after-compat-build-failure:
     name: "Build (compat frameworks + pack) failed: the rest of this run is cancelled, not failing"
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 2
     needs: build-compat
     # Not on a coverage-everywhere run. There the shard matrix runs past a failed `build-compat` (its
@@ -742,6 +761,8 @@ jobs:
     permissions:
       actions: write
     steps:
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ooples/AiDotNet/.github/actions/ensure-ci-tools@b158d8d72a528f8c81f8930258e516ad8432abd7 # master
       # A cancelled job renders like a failed one in the PR checks list, so without this a reader
       # sees dozens of red checks and no cause (#2131). Say which job failed, at the top of the run.
       - name: Explain the cancellation
@@ -773,7 +794,7 @@ jobs:
   # ---------------------------------------------------------------------------------------------
   select-shards:
     name: Select shards
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     needs: validation-source
     if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     # The whole test matrix waits on this job through `needs`, and it makes uncapped network calls
@@ -833,6 +854,11 @@ jobs:
           # Full history: the selector diffs from the MAP's commit, which is not reachable from a
           # shallow clone and is not an ancestor of any PR branched before the map was built.
           fetch-depth: 0
+
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          yq: 'true'
 
       - name: Download the shard map
         id: map
@@ -1699,7 +1725,7 @@ jobs:
 
     # select-shards routes some shards to online self-hosted runners (secrets.SELF_HOSTED_RUNNERS);
     # the rest stay on the hosted pool.
-    runs-on: ${{ matrix.shard.runner || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.shard.runner || fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     # Both builds: a red compat build skips every shard instead of leaving the run to be cancelled by
     # a watcher job that itself queues for a runner (#2598: shards ran for 10+ minutes after
     # build-compat failed while that watcher waited). The nightly coverage-everywhere run still
@@ -2609,7 +2635,7 @@ jobs:
   # paper-fidelity-nightly.yml runs every night. tools/PaperFidelity/PaperFidelity.ps1 has the rule.
   runner-failover-plan:
     name: Plan terminal runner infrastructure recovery
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     needs:
     - build
     - build-compat
@@ -2697,7 +2723,7 @@ jobs:
     steps: *shard-attempt-steps
   reconcile-shard-attempts:
     name: Verify every logical shard result and provenance
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     needs:
     - build
     - build-compat
@@ -2765,7 +2791,7 @@ jobs:
 
   paper-fidelity-plan:
     name: Paper fidelity - plan
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     needs: [build, build-compat, validation-source, select-shards]
     # Full mode downloads the build artifact (up to 25 minutes) and discovers the classes.
     timeout-minutes: 40
@@ -2868,7 +2894,7 @@ jobs:
 
   paper-fidelity:
     name: Paper fidelity - slice ${{ matrix.slice }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     needs: [paper-fidelity-plan, build, validation-source, select-shards]
     # A full-sweep fallback runs what one nightly slice runs; the budget matches that lane.
     timeout-minutes: 350
@@ -2888,6 +2914,8 @@ jobs:
           persist-credentials: false
 
       - name: Free runner disk space before restoring packages
+        # Hosted-image preinstalls only; a self-hosted runner has none (see test-net10-sharded).
+        if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           sudo apt-get clean
@@ -2966,7 +2994,7 @@ jobs:
   # master run predates compact ledgers, the resolver downloads its legacy TRX artifacts once.
   test-regression-analysis:
     name: Test regression analysis
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 30
     if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && needs.build.result == 'success' && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     needs:
@@ -2987,6 +3015,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
           fetch-depth: 0
+
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ./.github/actions/ensure-ci-tools
 
       - name: Verify TRX analyzer
         shell: pwsh
@@ -3425,7 +3456,7 @@ jobs:
 
   sonarcloud:
     name: SonarCloud Analysis
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     # Sonar compiler instrumentation makes this repository-wide build materially slower than the
     # ordinary artifact build. Runs 34168592804 and 34183645757 both reached the old 45-minute
     # ceiling while Build (Release) was still active, then spent GitHub's shutdown grace period
@@ -3489,7 +3520,8 @@ jobs:
         # peaked at 17.7 GB with the compiler server at 15.2 GB resident, so the file is 32 GB for
         # headroom; the runner had 88 GB of disk free after it. The build step logs memory, swap and
         # the largest process every minute.
-        if: ${{ fromJSON(env.SONAR_ANALYZE) }}
+        # Hosted only: a self-hosted container has none of these preinstalls and cannot swapon.
+        if: ${{ runner.environment == 'github-hosted' && fromJSON(env.SONAR_ANALYZE) }}
         run: |
           df -h /
           free -m
@@ -3783,7 +3815,7 @@ jobs:
   size-check:
     if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     name: Artifact Size Check
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     needs: [build, build-compat, validation-source, select-shards]
     timeout-minutes: 10
 
@@ -3791,7 +3823,15 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          gh: 'false'
+          bc: 'true'
+
       - name: Free runner disk space
+        # Hosted-image preinstalls only; a self-hosted runner has none (see test-net10-sharded).
+        if: runner.environment == 'github-hosted'
         run: |
           df -h /
           sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/swift /usr/local/share/boost
@@ -3861,7 +3901,7 @@ jobs:
   # produced the new compact artifact format.
   ci-test-analysis:
     name: Test analysis (aggregate)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     # Includes failed primary TRX and the separate 20-slice paper diagnostic inventory.
     timeout-minutes: 30
     if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && needs.build.result == 'success' && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
@@ -3882,6 +3922,11 @@ jobs:
     steps:
       - name: Checkout diagnostic scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Ensure CI tools (self-hosted runners may lack them)
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          yq: 'true'
 
       - name: Verify aggregate analyzer
         shell: pwsh
@@ -4337,7 +4382,7 @@ jobs:
 
   validation-gate:
     name: Validation Gate
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
     if: "${{ always() && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     needs:
@@ -4386,7 +4431,7 @@ jobs:
 
   certify-expensive-validation:
     name: Publish expensive validation proof
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
     if: "${{ always() && needs.reconcile-shard-attempts.result == 'success' && !cancelled() && needs.validation-gate.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
     needs: [validation-gate, validation-source, select-shards, reconcile-shard-attempts]
@@ -4428,7 +4473,7 @@ jobs:
   # trees are identical; direct or otherwise unverifiable pushes execute ci-test-analysis instead.
   promote-ci-test-analysis:
     name: Publish certified test baseline
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 10
     if: "${{ always() && !cancelled() && github.event_name == 'push' && needs.validation-source.outputs.reuse == 'true' && fromJSON(needs.validation-source.outputs.reused_requires_validation) }}"
     needs:
@@ -4504,7 +4549,7 @@ jobs:
   # is decided explicitly below and printed, so a red gate names the job that caused it.
   ci-gate:
     name: CI Gate
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
     if: "${{ always() && !cancelled() && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     needs:
@@ -4547,7 +4592,7 @@ jobs:
   # Master exact-tree reuse requires this artifact and fails closed when it is absent or malformed.
   certify-validation:
     name: Publish complete validation proof
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
     needs: [ci-gate, select-shards, reconcile-shard-attempts]
     if: "${{ always() && needs.reconcile-shard-attempts.result == 'success' && !cancelled() && needs.ci-gate.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
