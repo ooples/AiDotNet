@@ -30,6 +30,7 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 /// </para>
 /// </remarks>
 public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModelShape,
+    AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Models.Parameters.IParameterLayoutSource,
     AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, IDisposable
@@ -2487,13 +2488,6 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         }
     }
 
-    /// <summary>Marks a payload whose weights are streamed per tensor rather than flattened.</summary>
-    /// <remarks>
-    /// Negative on purpose: a payload written before streaming existed opens with a vector LENGTH,
-    /// so the reader can tell the two apart without a version field.
-    /// </remarks>
-    private const int ChunkedParameterMarker = -424242;
-
     /// <summary>
     /// COW clone lever (#1624): shares each trainable weight tensor's STORAGE with <paramref name="source"/>
     /// via the global <see cref="AiDotNet.Helpers.CopyOnWriteCloneHelper"/> (O(1)-until-write), instead of
@@ -2528,25 +2522,59 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     #region IModelSerializer Implementation
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A predictor whose payload cannot fit in one byte array (more than ~2 GB) throws
+    /// <see cref="NotSupportedException"/>; save it with <see cref="SaveModel"/> or
+    /// <see cref="Serialize(Stream)"/>, which stream the same bytes.
+    /// </remarks>
     public virtual byte[] Serialize()
     {
         ThrowIfDisposed();
         ModelPersistenceGuard.EnforceBeforeSerialize();
-        using var stream = new MemoryStream();
-        SaveState(stream);
-        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, stream.ToArray());
+        return AiDotNet.Helpers.StreamingModelPersistence.ToByteArray(this, WriteSerializedPayload);
+    }
+
+    /// <inheritdoc />
+    public virtual void Serialize(Stream destination)
+    {
+        ThrowIfDisposed();
+        AiDotNet.Helpers.StreamingModelPersistence.RequireWritable(destination, nameof(destination));
+        ModelPersistenceGuard.EnforceBeforeSerialize();
+        WriteSerializedPayload(destination);
     }
 
     /// <inheritdoc />
     public virtual void Deserialize(byte[] data)
     {
-        // Strips and applies any declared-state trailer, so the body below reads the payload
-        // exactly as it did before this existed.
         ThrowIfDisposed();
+        if (data is null) throw new ArgumentNullException(nameof(data));
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
-        using var stream = new MemoryStream(data);
-        LoadState(stream);
+        using var stream = new MemoryStream(data, writable: false);
+        ReadSerializedPayload(stream);
+    }
+
+    /// <inheritdoc />
+    public virtual void Deserialize(Stream source)
+    {
+        ThrowIfDisposed();
+        AiDotNet.Helpers.StreamingModelPersistence.RequireReadableSeekable(source, nameof(source));
+        ModelPersistenceGuard.EnforceBeforeDeserialize();
+        ReadSerializedPayload(source);
+    }
+
+    private void WriteSerializedPayload(Stream destination)
+    {
+        SaveState(destination);
+        AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
+    }
+
+    private void ReadSerializedPayload(Stream payload)
+    {
+        // Applies the declared-state trailer, then reads the state in front of it through a window that ends
+        // where the trailer begins -- what the array form did by copying the payload without its trailer.
+        long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
+        using var window = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength);
+        LoadState(window);
     }
 
     /// <inheritdoc/>
@@ -2575,10 +2603,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         if (string.IsNullOrWhiteSpace(filePath))
             throw new ArgumentException("File path cannot be null or whitespace.", nameof(filePath));
 
-        var data = Serialize();
-        byte[] envelopedData = ModelFileHeader.WrapWithHeader(
-            data, this, GetInputShape(), GetOutputShape(), SerializationFormat.Binary);
-        File.WriteAllBytes(filePath, envelopedData);
+        ModelPersistenceGuard.EnforceBeforeSerialize();
+        AiDotNet.Helpers.StreamingModelPersistence.SaveToFile(
+            filePath, this, GetInputShape(), GetOutputShape(), dynamicShapeInfo: null, WriteSerializedPayload);
     }
 
     /// <inheritdoc />
@@ -2588,12 +2615,8 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         if (string.IsNullOrWhiteSpace(filePath))
             throw new ArgumentException("File path cannot be null or whitespace.", nameof(filePath));
 
-        var data = File.ReadAllBytes(filePath);
-
-        // Extract payload from AIMF envelope
-        data = ModelFileHeader.ExtractPayload(data);
-
-        Deserialize(data);
+        ModelPersistenceGuard.EnforceBeforeDeserialize();
+        AiDotNet.Helpers.StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false, ReadSerializedPayload);
     }
 
     #endregion
@@ -2620,9 +2643,10 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         writer.Write(BaseChannels);
         writer.Write(TimeEmbeddingDim);
 
-        // Save model parameters using SerializationHelper
-        SerializationHelper<T>.SerializeVector(writer, GetParameters());
-
+        // Per-tensor, not GetParameters(): the flat vector is a second resident copy of every weight and
+        // cannot exist past int.MaxValue scalars. The reader below has accepted this block all along.
+        AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Write(writer, GetParameterChunks());
+        writer.Flush();
         stream.Flush();
     }
 
@@ -2660,23 +2684,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         // with the vector length, so anything that is not the sentinel is handed to the flat reader
         // with that length already consumed.
         int parameterMarker = reader.ReadInt32();
-        if (parameterMarker == ChunkedParameterMarker)
+        if (parameterMarker == AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Marker)
         {
-            int chunkCount = reader.ReadInt32();
-            var restored = new List<Tensor<T>>(chunkCount);
-            for (int c = 0; c < chunkCount; c++)
-            {
-                int length = reader.ReadInt32();
-                var values = new T[length];
-                for (int i = 0; i < length; i++)
-                {
-                    values[i] = NumOps.FromDouble(reader.ReadDouble());
-                }
-
-                restored.Add(new Tensor<T>(new[] { length }, new Vector<T>(values)));
-            }
-
-            SetParameterChunks(restored);
+            SetParameterChunks(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadAfterMarker(reader));
         }
         else
         {

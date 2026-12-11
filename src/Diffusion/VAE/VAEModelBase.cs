@@ -27,6 +27,7 @@ namespace AiDotNet.Diffusion.VAE;
 /// </para>
 /// </remarks>
 public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
+    AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
@@ -657,25 +658,62 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     #region IModelSerializer Implementation
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A VAE whose payload cannot fit in one byte array (more than ~2 GB) throws
+    /// <see cref="NotSupportedException"/>; save it with <see cref="SaveModel"/> or
+    /// <see cref="Serialize(Stream)"/>, which stream the same bytes.
+    /// </remarks>
     public virtual byte[] Serialize()
     {
         ThrowIfDisposed();
         ModelPersistenceGuard.EnforceBeforeSerialize();
-        using var stream = new MemoryStream();
-        SaveState(stream);
-        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, stream.ToArray());
+        // Describe-only, so measuring the size never allocates the weights being measured.
+        if (ParameterLayout.ParameterCount is long scalars)
+            AiDotNet.Helpers.StreamingModelPersistence.ThrowIfTooLargeForArray(this, scalars * sizeof(double));
+        return AiDotNet.Helpers.StreamingModelPersistence.ToByteArray(this, WriteSerializedPayload);
+    }
+
+    /// <inheritdoc />
+    public virtual void Serialize(Stream destination)
+    {
+        ThrowIfDisposed();
+        AiDotNet.Helpers.StreamingModelPersistence.RequireWritable(destination, nameof(destination));
+        ModelPersistenceGuard.EnforceBeforeSerialize();
+        WriteSerializedPayload(destination);
+    }
+
+    /// <inheritdoc />
+    public virtual void Deserialize(Stream source)
+    {
+        ThrowIfDisposed();
+        AiDotNet.Helpers.StreamingModelPersistence.RequireReadableSeekable(source, nameof(source));
+        ModelPersistenceGuard.EnforceBeforeDeserialize();
+        ReadSerializedPayload(source);
+    }
+
+    private void WriteSerializedPayload(Stream destination)
+    {
+        SaveState(destination);
+        AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
+    }
+
+    private void ReadSerializedPayload(Stream payload)
+    {
+        // Applies the declared-state trailer, then reads the state in front of it through a window that ends
+        // where the trailer begins -- what the array form did by copying the payload without its trailer.
+        long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
+        using var window = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength);
+        LoadState(window);
     }
 
     /// <inheritdoc />
     public virtual void Deserialize(byte[] data)
     {
-        // Strips and applies any declared-state trailer, so the body below reads the payload
-        // exactly as it did before this existed.
         ThrowIfDisposed();
+        if (data is null) throw new ArgumentNullException(nameof(data));
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
-        using var stream = new MemoryStream(data);
-        LoadState(stream);
+        using var stream = new MemoryStream(data, writable: false);
+        ReadSerializedPayload(stream);
     }
 
     /// <inheritdoc/>
@@ -713,18 +751,9 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
             throw new ArgumentException("File path cannot be null or empty.", nameof(filePath));
         }
 
-        var fullPath = Path.GetFullPath(filePath);
-        var directory = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var data = Serialize();
-        byte[] envelopedData = ModelFileHeader.WrapWithHeader(
-            data, this, GetInputShape(), GetOutputShape(), SerializationFormat.Binary,
-            GetDynamicShapeInfo());
-        File.WriteAllBytes(fullPath, envelopedData);
+        ModelPersistenceGuard.EnforceBeforeSerialize();
+        AiDotNet.Helpers.StreamingModelPersistence.SaveToFile(
+            filePath, this, GetInputShape(), GetOutputShape(), GetDynamicShapeInfo(), WriteSerializedPayload);
     }
 
     /// <inheritdoc />
@@ -736,15 +765,9 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
             throw new ArgumentException("File path cannot be null or empty.", nameof(filePath));
         }
 
-        var data = File.ReadAllBytes(filePath);
-
-        // Extract payload from AIMF envelope if present; use raw bytes for legacy files
-        if (ModelFileHeader.HasHeader(data))
-        {
-            data = ModelFileHeader.ExtractPayload(data);
-        }
-
-        Deserialize(data);
+        // A legacy file without an AIMF header is all payload.
+        ModelPersistenceGuard.EnforceBeforeDeserialize();
+        AiDotNet.Helpers.StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: true, ReadSerializedPayload);
     }
 
     #endregion
@@ -785,9 +808,10 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
         writer.Write(DownsampleFactor);
         writer.Write(LatentScaleFactor);
 
-        // Save model parameters using SerializationHelper
-        SerializationHelper<T>.SerializeVector(writer, GetParameters());
-
+        // Per-tensor, not GetParameters(): the flat vector is a second resident copy of every weight and
+        // cannot exist past int.MaxValue scalars.
+        AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Write(writer, GetParameterChunks());
+        writer.Flush();
         stream.Flush();
     }
 
@@ -827,8 +851,14 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
                 $"vs current ({InputChannels}, {LatentChannels}, {DownsampleFactor}).");
         }
 
-        // Load model parameters
-        SetParameters(SerializationHelper<T>.DeserializeVector(reader));
+        // A payload written before the per-tensor block opens with the flat vector LENGTH, never negative.
+        int parameterMarker = reader.ReadInt32();
+        if (parameterMarker == AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Marker)
+            SetParameterChunks(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadAfterMarker(reader));
+        else if (parameterMarker < 0)
+            throw new InvalidOperationException($"Unsupported parameter payload marker: {parameterMarker}.");
+        else
+            SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
     }
 
     #endregion

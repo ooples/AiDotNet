@@ -1,0 +1,275 @@
+using System;
+using System.IO;
+using AiDotNet.Diffusion.FastGeneration;
+using AiDotNet.Diffusion.NoisePredictors;
+using AiDotNet.Diffusion.StyleTransfer;
+using AiDotNet.Diffusion.VAE;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.Serialization;
+
+/// <summary>
+/// Model payloads past the 2 GB a single byte array holds must still save and load: the file and stream
+/// paths stream the payload, and only the byte[] API refuses, up front and by name.
+/// </summary>
+public class StreamingModelSerializationTests
+{
+    private static StyDiffModel<double> CreateDiffusion(int seed) => new(
+        predictor: new UNetNoisePredictor<double>(
+            inputChannels: 4, outputChannels: 4, baseChannels: 8,
+            channelMultipliers: new[] { 1 }, numResBlocks: 1, attentionResolutions: Array.Empty<int>(),
+            contextDim: 8, numHeads: 2, inputHeight: 4, seed: seed),
+        vae: new StandardVAE<double>(
+            inputChannels: 3, latentChannels: 4, baseChannels: 8,
+            channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: seed),
+        seed: seed);
+
+    private static UNetNoisePredictor<double> CreatePredictor(int seed, int baseChannels = 8) => new(
+        inputChannels: 4, outputChannels: 4, baseChannels: baseChannels,
+        channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: Array.Empty<int>(),
+        contextDim: 0, numHeads: 2, inputHeight: 8, seed: seed);
+
+    private static StandardVAE<double> CreateVae(int seed) => new(
+        inputChannels: 3, latentChannels: 4, baseChannels: 8,
+        channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: seed);
+
+    private static FeedForwardNeuralNetwork<double> CreateNetwork() => new(new NeuralNetworkArchitecture<double>(
+        inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 6, outputSize: 3));
+
+    /// <summary>
+    /// The reported failure: a default SDXL-Lightning stack (~445M parameters, ~3.5 GB as written) threw
+    /// "Array dimensions exceeded supported range" from deep inside a MemoryStream. The array API now refuses it
+    /// before writing a byte and names the streaming alternative.
+    /// </summary>
+    [Fact]
+    public void Serialize_DefaultSdxlLightning_RefusesTheByteArrayUpFrontAndNamesTheStreamingApi()
+    {
+        var model = new SDXLLightningModel<double>();
+
+        var ex = Assert.Throws<NotSupportedException>(() => model.Serialize());
+
+        Assert.Contains(nameof(IModelSerializer.SaveModel), ex.Message);
+        Assert.Contains("Serialize(Stream)", ex.Message);
+    }
+
+    /// <summary>
+    /// The bound the byte[] route relies on: the buffer refuses the first write past its limit rather than
+    /// buffering gigabytes and failing later.
+    /// </summary>
+    [Fact]
+    public void ChunkedBuffer_RefusesTheFirstWritePastItsLimit()
+    {
+        using var buffer = new ChunkedMemoryStream(16, length => new NotSupportedException($"limit {length}"));
+        buffer.Write(new byte[16], 0, 16);
+
+        var ex = Assert.Throws<NotSupportedException>(() => buffer.WriteByte(1));
+
+        Assert.Equal("limit 17", ex.Message);
+        Assert.Equal(16, buffer.Length);
+    }
+
+#if NET
+    // GC.GetAllocatedBytesForCurrentThread does not exist on .NET Framework.
+    /// <summary>
+    /// Streaming a save holds no copy of the weights: the bytes allocated while writing are a small fraction
+    /// of the bytes written. The previous route allocated the whole payload (and, for predictors and VAEs, a
+    /// flat copy of every weight) before writing anything.
+    /// </summary>
+    [Fact]
+    public void SerializeToStream_AllocatesFarLessThanItWrites()
+    {
+        var predictor = CreatePredictor(seed: 3, baseChannels: 32);
+        // Materialize lazily-created weights first so the measurement sees only the save itself.
+        predictor.Serialize(Stream.Null);
+
+        using var sink = new CountingStream();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        predictor.Serialize(sink);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(sink.BytesWritten > 8_000_000, $"Payload too small to measure: {sink.BytesWritten:N0} bytes.");
+        Assert.True(allocated < sink.BytesWritten / 8,
+            $"Streaming {sink.BytesWritten:N0} bytes allocated {allocated:N0} bytes.");
+    }
+#endif
+
+    [Fact]
+    public void Diffusion_StreamAndArrayForms_AreIdenticalAndRoundTrip()
+    {
+        var source = CreateDiffusion(seed: 1);
+        var expected = source.GetParameters().ToArray();
+
+        byte[] array = source.Serialize();
+        using var stream = new MemoryStream();
+        source.Serialize(stream);
+        Assert.Equal(array, stream.ToArray());
+
+        var target = CreateDiffusion(seed: 2);
+        Assert.NotEqual(expected, target.GetParameters().ToArray());
+        stream.Position = 0;
+        target.Deserialize(stream);
+        Assert.Equal(expected, target.GetParameters().ToArray());
+
+        var fromArray = CreateDiffusion(seed: 4);
+        fromArray.Deserialize(array);
+        Assert.Equal(expected, fromArray.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void Diffusion_SaveModelAndLoadModel_RoundTripThroughAFile()
+        => AssertFileRoundTrip(CreateDiffusion(seed: 1), CreateDiffusion(seed: 2),
+            m => m.GetParameters().ToArray());
+
+    [Fact]
+    public void Predictor_SaveModelAndLoadModel_RoundTripThroughAFile()
+        => AssertFileRoundTrip(CreatePredictor(seed: 1), CreatePredictor(seed: 2),
+            m => m.GetParameters().ToArray());
+
+    [Fact]
+    public void Vae_SaveModelAndLoadModel_RoundTripThroughAFile()
+        => AssertFileRoundTrip(CreateVae(seed: 1), CreateVae(seed: 2),
+            m => m.GetParameters().ToArray());
+
+    [Fact]
+    public void Network_SaveModelAndLoadModel_RoundTripThroughAFile()
+    {
+        var source = CreateNetwork();
+        var target = CreateNetwork();
+        var perturbed = target.GetParameters().ToArray();
+        for (int i = 0; i < perturbed.Length; i++) perturbed[i] += 0.25;
+        target.SetParameters(new Vector<double>(perturbed));
+
+        AssertFileRoundTrip(source, target, m => m.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void Network_StreamAndArrayForms_AreIdentical_AndLoadStateReadsANonSeekableStream()
+    {
+        var source = CreateNetwork();
+        var expected = source.GetParameters().ToArray();
+        byte[] array = source.Serialize();
+        using var stream = new MemoryStream();
+        source.Serialize(stream);
+        Assert.Equal(array, stream.ToArray());
+
+        var target = CreateNetwork();
+        var perturbed = target.GetParameters().ToArray();
+        for (int i = 0; i < perturbed.Length; i++) perturbed[i] += 0.25;
+        target.SetParameters(new Vector<double>(perturbed));
+
+        using var forwardOnly = new ForwardOnlyStream(array);
+        target.LoadState(forwardOnly);
+        Assert.Equal(expected, target.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void ModelLoader_StreamsAnUnencryptedFileIntoAStreamingModel()
+    {
+        ModelTypeRegistry.Register(typeof(StreamingStub).Name, typeof(StreamingStub));
+        var payload = new byte[] { 9, 8, 7, 6, 5, 4 };
+        var source = new StreamingStub { Payload = payload };
+        string path = Path.Combine(Path.GetTempPath(), $"aimf_stream_{Guid.NewGuid():N}.bin");
+        try
+        {
+            source.SaveModel(path);
+
+            var loaded = Assert.IsType<StreamingStub>(ModelLoader.Load<double>(path));
+
+            Assert.True(loaded.LoadedFromStream);
+            Assert.Equal(payload, loaded.Payload);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    private static void AssertFileRoundTrip<TModel>(TModel source, TModel target, Func<TModel, double[]> values)
+        where TModel : IModelSerializer
+    {
+        var expected = values(source);
+        Assert.NotEqual(expected, values(target));
+        string path = Path.Combine(Path.GetTempPath(), $"aimf_stream_{Guid.NewGuid():N}.bin");
+        try
+        {
+            source.SaveModel(path);
+            Assert.Equal(ModelFileHeader.ExtractPayload(File.ReadAllBytes(path)), source.Serialize());
+
+            target.LoadModel(path);
+            Assert.Equal(expected, values(target));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    /// <summary>A write-only sink that counts what it is given and keeps none of it.</summary>
+    private sealed class CountingStream : Stream
+    {
+        public long BytesWritten { get; private set; }
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => BytesWritten += count;
+#if NET
+        public override void Write(ReadOnlySpan<byte> buffer) => BytesWritten += buffer.Length;
+#endif
+    }
+
+    /// <summary>A readable stream that cannot seek, like a network stream.</summary>
+    private sealed class ForwardOnlyStream : Stream
+    {
+        private readonly MemoryStream _inner;
+        public ForwardOnlyStream(byte[] data) => _inner = new MemoryStream(data, writable: false);
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    /// <summary>A streaming model that records which load path it was restored through.</summary>
+    public sealed class StreamingStub : IStreamingModelSerializer
+    {
+        public byte[] Payload { get; set; } = Array.Empty<byte>();
+
+        public bool LoadedFromStream { get; private set; }
+
+        public byte[] Serialize() => (byte[])Payload.Clone();
+
+        public void Deserialize(byte[] data) => Payload = (byte[])data.Clone();
+
+        public void Serialize(Stream destination) => destination.Write(Payload, 0, Payload.Length);
+
+        public void Deserialize(Stream source)
+        {
+            using var copy = new MemoryStream();
+            source.CopyTo(copy);
+            Payload = copy.ToArray();
+            LoadedFromStream = true;
+        }
+
+        public void SaveModel(string filePath)
+            => StreamingModelPersistence.SaveToFile(filePath, this, new[] { Payload.Length }, new[] { 1 }, null, Serialize);
+
+        public void LoadModel(string filePath)
+            => StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false, Deserialize);
+    }
+}

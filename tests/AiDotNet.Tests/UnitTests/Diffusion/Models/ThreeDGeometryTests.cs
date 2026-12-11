@@ -559,14 +559,12 @@ public class ThreeDGeometryTests
     {
         // A hash of the prompt is not a text embedding; without a conditioner generation must fail rather than
         // distil towards an arbitrary target.
-        var prior = new AiDotNet.Diffusion.DDPMModel<double>(
-            unet: new UNetNoisePredictor<double>(
-                inputChannels: 4, outputChannels: 4,
-                baseChannels: 32, channelMultipliers: [1, 2],
-                numResBlocks: 1, attentionResolutions: [1],
-                contextDim: 0, numHeads: 2, inputHeight: 8, seed: 3),
-            seed: 3);
-        var model = new DreamFusionModel<double>(diffusionPrior: prior, seed: 3);
+        var prior = new UNetNoisePredictor<double>(
+            inputChannels: 4, outputChannels: 4,
+            baseChannels: 32, channelMultipliers: [1, 2],
+            numResBlocks: 1, attentionResolutions: [1],
+            contextDim: 0, numHeads: 2, inputHeight: 8, seed: 3);
+        var model = new DreamFusionModel<double>(unet: prior, seed: 3);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => model.GenerateAsync("a chair", numIterations: 1));
     }

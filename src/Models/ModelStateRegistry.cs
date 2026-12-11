@@ -99,6 +99,91 @@ public static class ModelStateEnvelope
     /// it. <paramref name="hasFallibleCommit"/> reports whether that action can still throw (see
     /// <see cref="ModelStateRegistry{T}.StageAll"/>).
     /// </summary>
+    /// <summary>
+    /// Streaming form of <see cref="AppendOwned{T}(ModelStateRegistry{T}, byte[])"/>: writes the declared-state
+    /// block and trailer at the destination's current position, directly after a payload that was streamed there.
+    /// </summary>
+    /// <remarks>
+    /// The byte layout is identical to the array form, so a payload written either way reads back either way.
+    /// </remarks>
+    internal static void AppendOwned<T>(ModelStateRegistry<T> state, Stream destination)
+    {
+        if (destination is null) throw new ArgumentNullException(nameof(destination));
+        if (state is null || state.Count == 0) return;
+
+        using var block = new AiDotNet.Helpers.ChunkedMemoryStream(int.MaxValue, length => new NotSupportedException(
+            $"The declared-state block would be {length:N0} bytes; its trailer records the length as a 32-bit value."));
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
+        using (var writer = new BinaryWriter(block, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            state.WriteAll(writer);
+            writer.Flush();
+        }
+
+        block.Position = 0;
+        block.CopyTo(destination);
+        using var trailer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
+        trailer.Write((int)block.Length);
+        trailer.Write(Magic);
+        trailer.Flush();
+    }
+
+    /// <summary>
+    /// Streaming form of the extract methods: applies the declared-state block found at the end of
+    /// <paramref name="payload"/> and returns the length of the model payload in front of it.
+    /// </summary>
+    /// <param name="state">The declared state to restore, or an empty registry to only locate the payload end.</param>
+    /// <param name="payload">A seekable stream holding exactly one serialized payload, positioned anywhere.</param>
+    /// <param name="restoreAfterParameters">
+    /// Null restores every entry; true or false restores only the entries that apply after or before parameters.
+    /// </param>
+    /// <returns>The inner payload length. The stream is left at position 0.</returns>
+    internal static long ReadOwned<T>(ModelStateRegistry<T> state, Stream payload, bool? restoreAfterParameters)
+    {
+        if (payload is null) throw new ArgumentNullException(nameof(payload));
+        if (!payload.CanSeek)
+            throw new ArgumentException("Reading a declared-state trailer needs a seekable stream.", nameof(payload));
+
+        long length = payload.Length;
+        long innerLength = length;
+        if (length >= TrailerLength)
+        {
+            payload.Position = length - TrailerLength;
+            var trailer = new byte[TrailerLength];
+            ReadExactly(payload, trailer);
+            int blockLength = BitConverter.ToInt32(trailer, 0);
+            int magic = BitConverter.ToInt32(trailer, sizeof(int));
+            long candidateInner = length - TrailerLength - blockLength;
+            if (magic == Magic && blockLength >= 0 && candidateInner >= 0)
+            {
+                innerLength = candidateInner;
+                if (state is not null && state.Count > 0)
+                {
+                    using var block = new AiDotNet.Helpers.PayloadWindowStream(payload, innerLength, blockLength);
+                    using var reader = new BinaryReader(block, System.Text.Encoding.UTF8, leaveOpen: true);
+                    using var memberScope = AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation();
+                    if (!restoreAfterParameters.HasValue) state.ReadAll(reader);
+                    else if (restoreAfterParameters.Value) state.ReadAfterParameters(reader);
+                    else state.ReadBeforeParameters(reader);
+                }
+            }
+        }
+
+        payload.Position = 0;
+        return innerLength;
+    }
+
+    private static void ReadExactly(Stream source, byte[] buffer)
+    {
+        int read = 0;
+        while (read < buffer.Length)
+        {
+            int n = source.Read(buffer, read, buffer.Length - read);
+            if (n == 0) throw new EndOfStreamException("The serialized payload ended inside its declared-state trailer.");
+            read += n;
+        }
+    }
+
     internal static Action Stage<T>(
         ModelStateRegistry<T> state, byte[] payload, out byte[] inner, out bool hasFallibleCommit)
     {
