@@ -434,6 +434,29 @@ public class NeuralNetworkSweepAdversarialTests
     }
 
     [Fact]
+    public void TabR_SameSeed_InitializesIdentically_WhateverSeedScopeAnEarlierModelLeftOnTheThread()
+    {
+        // TabRBase is not a NeuralNetworkBase, so nothing re-armed the thread's layer-seed scope for it: its layers
+        // drew their seeds from whatever sequence the last model built on the xUnit worker thread left armed, and
+        // Options.Seed reached only the numeric and label embeddings. Seed = 1 then gave run-order-dependent weights,
+        // sometimes a head ReLU dead on every row (every prediction 0, so the leave-one-out and self-included losses
+        // of the test below compared equal on CI).
+        var alone = new TabRRegression<double>(2, 1, SmallTabROptions(neighbors: 2)).GetParameters().ToArray();
+        var captured = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CaptureScope();
+        try
+        {
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(987654);
+            var afterAnotherModel =
+                new TabRRegression<double>(2, 1, SmallTabROptions(neighbors: 2)).GetParameters().ToArray();
+            Assert.Equal(alone, afterAnotherModel);
+        }
+        finally
+        {
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(captured);
+        }
+    }
+
+    [Fact]
     public void TabR_TrainStepWithoutSampleIndices_ExcludesEachRowsOwnEntry()
     {
         // Paper section 3.1 / tabr.py: a training object is never its own candidate. Without the exclusion every row

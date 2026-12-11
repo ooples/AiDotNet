@@ -298,6 +298,13 @@ public abstract partial class TabRBase<T> : IParameterSource<T>
         // The activation must be element-wise: the factory rejects Softmax and any undefined value here, at construction
         _ = CreateActivation();
 
+        // Arm the per-layer initialization seed scope from Options.Seed before any layer is built (the root-model
+        // contract NeuralNetworkBase and the detector and diffusion bases follow). TabRBase is not a NeuralNetworkBase,
+        // so without this its layers drew their seeds from whatever sequence the last model constructed on this thread
+        // left armed: equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else
+        // leaves the scope unarmed and initialization unseeded.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.Seed);
+
         _normalizationLayers = new List<ILayer<T>>();
 
         // num_embeddings: d_in = n_num_features * d_embedding under an embedding, else n_num_features
