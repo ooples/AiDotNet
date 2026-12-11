@@ -205,31 +205,62 @@ finally {
     $env:GITHUB_OUTPUT = $previousOutput
     if (Test-Path -LiteralPath $outputPath) { Remove-Item -LiteralPath $outputPath }
 }
-# Set-CiShardRunners: a few ordinary shards go to the self-hosted label; heavy, custom-timeout and
-# the hosted majority stay put, and the caller's objects are not modified.
+# Set-CiShardRunners: the self-hosted capacity is filled first and only the overflow stays hosted; heavy and
+# custom-timeout shards go to the heavy label array or stay hosted, never to an ordinary runner; the caller's
+# objects are not modified.
 $plain = 1..6 | ForEach-Object { [pscustomobject]@{ name = "Plain $_" } }
 $heavy = [pscustomobject]@{ name = 'Heavy'; heavy = $true }
 $slow = [pscustomobject]@{ name = 'Slow'; timeout = 90 }
 $shards = @($heavy, $slow) + $plain
+function Get-Routes($Routed) { (@($Routed | ForEach-Object {
+    $r = if ($_.PSObject.Properties['runner']) { (@($_.runner) -join ',') } else { 'hosted' }; "$($_.name)=$r" }) -join '|') }
 $routed = @(Set-CiShardRunners -Shards $shards -Count 3)
 Assert-True ($routed.Count -eq 8) 'Routing changed the number of shards.'
-Assert-True ((@($routed | Where-Object { $_.PSObject.Properties['runner'] } | ForEach-Object name) -join '|') -ceq
-    'Plain 1|Plain 2|Plain 3') 'Routing picked the wrong shards.'
+Assert-True ((Get-Routes $routed) -ceq 'Heavy=hosted|Slow=hosted|Plain 1=aidotnet-cpu|Plain 2=aidotnet-cpu|Plain 3=aidotnet-cpu|Plain 4=hosted|Plain 5=hosted|Plain 6=hosted') `
+    'Overflow past the capacity did not stay hosted, or heavy shards went to an ordinary runner.'
 Assert-True (@($shards | Where-Object { $_.PSObject.Properties['runner'] }).Count -eq 0) 'Routing modified the input shards.'
-Assert-True (@((Set-CiShardRunners -Shards $shards -Count 99) | Where-Object { $_.PSObject.Properties['runner'] }).Count -eq 4) `
-    'Routing sent more than half the matrix to the self-hosted runner.'
-Assert-True (@((Set-CiShardRunners -Shards $shards -Count 0) | Where-Object { $_.PSObject.Properties['runner'] }).Count -eq 0) `
+# Capacity fill: no half-of-matrix cap any more; every ordinary shard goes self-hosted when there is room.
+Assert-True ((Get-Routes (Set-CiShardRunners -Shards $shards -Count 99)) -ceq
+    'Heavy=hosted|Slow=hosted|Plain 1=aidotnet-cpu|Plain 2=aidotnet-cpu|Plain 3=aidotnet-cpu|Plain 4=aidotnet-cpu|Plain 5=aidotnet-cpu|Plain 6=aidotnet-cpu') `
+    'Ample capacity did not take every ordinary shard (the half-of-matrix cap is back?), or took a heavy one without a heavy label.'
+# Heavy to super-server: heavy and custom-timeout shards first, on the label array, then ordinary ones in the rest.
+$both = Get-Routes (Set-CiShardRunners -Shards $shards -Count 5 -HeavyCount 2 -HeavyLabel 'super-server')
+Assert-True ($both -ceq 'Heavy=self-hosted,aidotnet-cpu,super-server|Slow=self-hosted,aidotnet-cpu,super-server|Plain 1=aidotnet-cpu|Plain 2=aidotnet-cpu|Plain 3=aidotnet-cpu|Plain 4=hosted|Plain 5=hosted|Plain 6=hosted') `
+    "Heavy shards did not go to the super-server label array, or ordinary shards did not take what was left ($both)."
+$oneHeavy = Get-Routes (Set-CiShardRunners -Shards $shards -Count 99 -HeavyCount 1 -HeavyLabel 'super-server')
+Assert-True ($oneHeavy -ceq 'Heavy=self-hosted,aidotnet-cpu,super-server|Slow=hosted|Plain 1=aidotnet-cpu|Plain 2=aidotnet-cpu|Plain 3=aidotnet-cpu|Plain 4=aidotnet-cpu|Plain 5=aidotnet-cpu|Plain 6=aidotnet-cpu') `
+    "Heavy shards past the super-server capacity did not stay hosted ($oneHeavy)."
+# No super-server online (HeavyCount 0): heavy and custom-timeout shards stay hosted.
+Assert-True ((Get-Routes (Set-CiShardRunners -Shards $shards -Count 99 -HeavyCount 0 -HeavyLabel 'super-server')) -clike 'Heavy=hosted|Slow=hosted|*') `
+    'Heavy shards left the hosted pool with no super-server capacity.'
+# The heavy count is bounded by the shared capacity.
+Assert-True ((Get-Routes (Set-CiShardRunners -Shards $shards -Count 1 -HeavyCount 5 -HeavyLabel 'super-server')) -clike 'Heavy=self-hosted,aidotnet-cpu,super-server|Slow=hosted|Plain 1=hosted|*') `
+    'Heavy routing went past the shared capacity.'
+$json = ConvertTo-Json -InputObject @(Set-CiShardRunners -Shards @($heavy) -Count 1 -HeavyCount 1 -HeavyLabel 'super-server') -Compress
+Assert-True ($json -clike '*"runner":`["self-hosted","aidotnet-cpu","super-server"`]*') "The heavy runner is not a JSON label array runs-on accepts ($json)."
+Assert-True (@((Set-CiShardRunners -Shards $shards -Count 0 -HeavyCount 3 -HeavyLabel 'super-server') | Where-Object { $_.PSObject.Properties['runner'] }).Count -eq 0) `
     'Routing with a zero count still routed shards.'
 Assert-True (@(Set-CiShardRunners -Shards @() -Count 3).Count -eq 0) 'Routing an empty selection produced shards.'
+# Failover stays intact: a heavy job on the super-server label array is a self-hosted failover job whose
+# alternate attempt runs on ubuntu-latest.
+. "$PSScriptRoot/RunnerFailover.ps1"
+$heavyJob = [pscustomobject]@{ id = 7; labels = @('self-hosted', 'aidotnet-cpu', 'super-server'); runner_id = 3 }
+$superServer = [pscustomobject]@{ id = 3; labels = @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu', 'super-server') | ForEach-Object { [pscustomobject]@{ name = $_ } } }
+Assert-True (Test-IsSelfHostedFailoverJob $heavyJob) 'A heavy job on the super-server label array is not recognised as a self-hosted failover job.'
+$alternate = New-FailoverAlternateShard -Shard ([pscustomobject]@{ name = 'Heavy'; heavy = $true; runner = @('self-hosted', 'aidotnet-cpu', 'super-server') }) `
+    -Job $heavyJob -Runners @($superServer) -TrustedSameRepository $true
+Assert-True ($alternate.runner -ceq 'ubuntu-latest') 'A lost super-server heavy shard does not fail over to ubuntu-latest.'
 # Get-SelfHostedShardPlan: only online runners carrying the label take shards; anything unusable routes none.
-function New-Runner([string] $Status, [string[]] $Labels) {
-    [pscustomobject]@{ status = $Status; labels = @($Labels | ForEach-Object { [pscustomobject]@{ name = $_ } }) }
+function New-Runner([string] $Status, [string[]] $Labels, [bool] $Busy = $false) {
+    [pscustomobject]@{ status = $Status; busy = $Busy; labels = @($Labels | ForEach-Object { [pscustomobject]@{ name = $_ } }) }
 }
 $fleet = @((New-Runner 'online' @('self-hosted', 'cpu-a')), (New-Runner 'online' @('self-hosted', 'cpu-a')),
     (New-Runner 'offline' @('self-hosted', 'cpu-a')), (New-Runner 'online' @('self-hosted', 'gpu')))
 $plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":5}' -Runners $fleet
 Assert-True ($plan.Count -eq 10 -and $plan.Label -ceq 'cpu-a' -and -not $plan.Warning) `
     'Two online runners at five shards each should take ten.'
+Assert-True ($plan.HeavyLabel -ceq 'super-server' -and $plan.HeavyCount -eq 0) `
+    'Without an online super-server the plan routed heavy shards, or the heavy label did not default to super-server.'
 Assert-True ((Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":5}' -Runners $fleet -Pending 4).Count -eq 6) `
     'Jobs already queued for the label did not reduce the routed count.'
 Assert-True ((Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":5}' -Runners $fleet -Pending 25).Count -eq 0) `
@@ -265,5 +296,66 @@ foreach ($bad in @('not json', '{"shardsPerRunner":5}', '{"label":"a,b","shardsP
 $noList = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":5}' -Runners $null
 Assert-True ($noList.Count -eq 0 -and $noList.Warning) 'An unreadable runner list routed shards or said nothing.'
 Assert-True ($null -eq (Get-SelfHostedRunners -Repository 'o/r' -Token '')) 'A missing token produced a runner list.'
+# Heavy capacity: online runners carrying the shard label AND the heavy label; an offline super-server and a
+# super-server without the shard label (outside the failover pool) count for nothing.
+$mixed = @((New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'cpu-a')), (New-Runner 'offline' @('self-hosted', 'cpu-a')),
+    (New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'cpu-a', 'super-server')),
+    (New-Runner 'offline' @('self-hosted', 'cpu-a', 'super-server')), (New-Runner 'online' @('self-hosted', 'super-server')))
+$plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4}' -Runners $mixed
+Assert-True ($plan.Count -eq 8 -and $plan.HeavyCount -eq 4 -and $plan.HeavyLabel -ceq 'super-server') `
+    "Two online cpu-a runners, one a super-server, should take 8 shards, 4 heavy (got $($plan.Count), $($plan.HeavyCount))."
+$plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4,"heavyShardsPerRunner":2}' -Runners $mixed -Pending 3 -HeavyPending 1
+Assert-True ($plan.Count -eq 5 -and $plan.HeavyCount -eq 1) "Pending backlog did not reduce both counts (got $($plan.Count), $($plan.HeavyCount))."
+$plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4}' -Runners $mixed -Pending 7
+Assert-True ($plan.Count -eq 1 -and $plan.HeavyCount -eq 1) 'The heavy count went past the shared capacity.'
+$plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4,"heavyLabel":""}' -Runners $mixed
+Assert-True ($plan.Count -eq 8 -and $plan.HeavyCount -eq 0 -and $plan.HeavyLabel -ceq '' -and -not $plan.Warning) 'heavyLabel "" did not turn heavy routing off.'
+$plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4,"heavyLabel":"big"}' -Runners $mixed
+Assert-True ($plan.HeavyCount -eq 0 -and $plan.HeavyLabel -ceq 'big') 'A heavy label no online runner carries routed heavy shards.'
+foreach ($bad in @('{"label":"cpu-a","shardsPerRunner":4,"heavyLabel":"a b"}', '{"label":"cpu-a","shardsPerRunner":4,"heavyShardsPerRunner":0}')) {
+    $plan = Get-SelfHostedShardPlan -Config $bad -Runners $mixed
+    Assert-True ($plan.Count -eq 0 -and $plan.Warning) "Malformed optional heavy field $bad routed shards or said nothing."
+}
+# Offline fleet: nothing routes, every shard stays hosted.
+$offline = @((New-Runner 'offline' @('self-hosted', 'cpu-a')), (New-Runner 'offline' @('self-hosted', 'cpu-a', 'super-server')))
+$plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4}' -Runners $offline
+Assert-True ($plan.Count -eq 0 -and $plan.HeavyCount -eq 0 -and -not $plan.Warning) 'An offline fleet was given shards.'
+Assert-True (@((Set-CiShardRunners -Shards $shards -Count $plan.Count -Label $plan.Label -HeavyCount $plan.HeavyCount -HeavyLabel $plan.HeavyLabel) |
+    Where-Object { $_.PSObject.Properties['runner'] }).Count -eq 0) 'With every runner offline a shard left the hosted pool.'
+# One scan counts several labels: run 101's in-progress job carries both labels.
+$fakeMulti = { param([string] $Uri)
+    if ($Uri -match 'runs\?status=queued&per_page=100&page=1$') { return @{ workflow_runs = @(@{ id = 101 }) } }
+    if ($Uri -match 'runs\?status=') { return @{ workflow_runs = @() } }
+    return @{ jobs = @(@{ status = 'in_progress'; labels = @('self-hosted', 'cpu-a', 'super-server') }, @{ status = 'queued'; labels = @('cpu-a') },
+        @{ status = 'completed'; labels = @('cpu-a', 'super-server') }) } }
+$counts = Get-SelfHostedPendingJobCounts -Repository 'o/r' -Token 't' -Labels @('cpu-a', 'super-server', '') -Get $fakeMulti
+Assert-True ($counts['cpu-a'] -eq 2 -and $counts['super-server'] -eq 1 -and $counts.Count -eq 2) 'Pending counts per label are wrong.'
+$counts = Get-SelfHostedPendingJobCounts -Repository 'o/r' -Token 't' -Labels @('cpu-a', 'super-server') -Get $fakeMulti -BudgetSeconds 0
+Assert-True ($counts['cpu-a'] -eq 0 -and $counts['super-server'] -eq 0) 'An exhausted multi-label scan did not fall back to zeros.'
+# Get-ControlRunsOn: aidotnet-control first, then an idle runner of the shard label, then ubuntu-latest.
+$ctl = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-control')
+$ctlOff = New-Runner 'offline' @('self-hosted', 'Linux', 'X64', 'aidotnet-control')
+$cpuIdle = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu')
+$cpuBusy = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu') $true
+$gpuIdle = New-Runner 'online' @('self-hosted', 'Windows', 'X64', 'gpu')
+$route = Get-ControlRunsOn -Runners @($ctl, $cpuIdle)
+Assert-True ($route.Tier -ceq 'control' -and $null -eq $route.Value) 'An online control runner did not take the control jobs.'
+$route = Get-ControlRunsOn -Runners @($ctl, $cpuIdle) -ControlPending 4
+Assert-True ($route.Tier -ceq 'cpu' -and $route.Value -ceq '["self-hosted","linux","x64","aidotnet-cpu"]') `
+    "A backlogged control runner did not hand the control jobs to an idle cpu runner ($($route.Value))."
+$route = Get-ControlRunsOn -Config '{"label":"cpu-a","shardsPerRunner":4,"controlJobsPerRunner":10}' -Runners @($ctl) -ControlPending 9
+Assert-True ($route.Tier -ceq 'control') 'controlJobsPerRunner did not raise the control backlog allowance.'
+$route = Get-ControlRunsOn -Config '{"label":"cpu-a","shardsPerRunner":4}' -Runners @($ctlOff, (New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'cpu-a')))
+Assert-True ($route.Tier -ceq 'cpu' -and $route.Value -ceq '["self-hosted","linux","x64","cpu-a"]') 'The cpu tier ignored the configured shard label.'
+$route = Get-ControlRunsOn -Runners @($ctlOff, $cpuBusy, $gpuIdle)
+Assert-True ($route.Tier -ceq 'hosted' -and $route.Value -ceq '"ubuntu-latest"') 'Busy cpu runners or a GPU runner took the control jobs.'
+$route = Get-ControlRunsOn -Runners @($ctlOff, (New-Runner 'offline' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu')))
+Assert-True ($route.Tier -ceq 'hosted' -and $route.Value -ceq '"ubuntu-latest"') 'With every self-hosted runner offline the control jobs did not fall back to ubuntu-latest.'
+$route = Get-ControlRunsOn -Runners $null
+Assert-True ($route.Tier -ceq 'hosted') 'An unreadable runner list did not fall back to ubuntu-latest.'
+Assert-True ((Get-ControlRunsOn -Config 'not json' -Runners @($cpuIdle)).Tier -ceq 'cpu') 'Malformed configuration broke control routing.'
+foreach ($r in @((Get-ControlRunsOn -Runners @($cpuIdle)), (Get-ControlRunsOn -Runners @($cpuBusy)))) {
+    if ($null -ne $r.Value) { $null = $r.Value | ConvertFrom-Json }
+}
 Write-Host 'Workload partitions passed, including five executions of the shipping workflow emitter, six malformed kinds and six nightly-deferral cases, shard runner routing and self-hosted planning.'
 exit 0

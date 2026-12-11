@@ -175,30 +175,46 @@ function Get-DeferredNightlyShards {
     } | ForEach-Object { [string] $_.name })
 }
 
-# Routes up to $Count test shards to the self-hosted runner label (the matrix job reads `runner`).
-# Hosted runners are a shared pool of about twenty; the self-hosted box takes jobs one at a time,
-# so it gets ordinary shards only (no heavy or custom-timeout ones) and never more than half the
-# matrix, which keeps the hosted pool on the critical path when the box is slow or busy.
+# Fills the self-hosted capacity Get-SelfHostedShardPlan found and leaves only the overflow on the hosted pool
+# (the matrix job reads `runner`). The hosted pool is about twenty jobs shared with every other repository of the
+# account, and AiDotNet.Tensors' hosted jobs alone saturate it, so a shard queued there can wait hours while an
+# idle self-hosted runner would start it at once. $Count is already net of the backlog other runs have queued for
+# the label, so filling all of it cannot make a self-hosted runner the slowest path of the run.
+#
+# Heavy and custom-timeout shards go to the $HeavyLabel runners (super-server), up to $HeavyCount, and to the
+# hosted pool past that, never to an ordinary aidotnet-cpu runner. Their job runs on the label array
+# self-hosted + $Label + $HeavyLabel: $Label keeps them inside the pool RunnerFailover.ps1 recognises, so a lost
+# super-server is re-run on ubuntu-latest like any other self-hosted shard. Why super-server only: heavy shards are
+# the ones sized against the hosted 16 GB box (serialized collections, a heap cap at 70% of memory) and still
+# among its OOM and lost-runner kills, and custom-timeout shards are the ones that legitimately run past 60
+# minutes. A super-server is a dedicated 32-core, 32 GB host (shard logs of 2026-12-11: 31 GiB, nproc 32, 1 TB
+# free, nothing else resident at job start), twice the hosted memory. The aidotnet-cpu-N boxes report the same
+# 31 GiB but share it - cpu-2 started a shard with 15 GiB already used and 4.4 GiB free - so a heavy shard there
+# would have less headroom than on the hosted pool. They are routed first because they gain the most and hold
+# the run longest; ordinary shards take what is left of $Count, since heavy ones queue on the same runners.
 # Returns copies (wrap the call in @()): the input objects are shared with the ledger matrix and must not change.
 function Set-CiShardRunners {
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Shards,
         [int] $Count,
-        [string] $Label = 'aidotnet-cpu')
-    $limit = [Math]::Min($Count, [Math]::Floor($Shards.Count / 2))
-    if ($limit -le 0) { return $Shards }
-    $ordinary = @($Shards | Where-Object {
-        -not (($_.PSObject.Properties['heavy'] -and $_.heavy) -or ($_.PSObject.Properties['timeout'] -and $_.timeout))
-    } | Select-Object -First $limit)
-    $picked = [Collections.Generic.HashSet[string]]::new([string[]] @($ordinary | ForEach-Object { [string] $_.name }),
-        [StringComparer]::Ordinal)
+        [string] $Label = 'aidotnet-cpu',
+        [int] $HeavyCount = 0,
+        [string] $HeavyLabel = '')
+    if ($Count -le 0 -or [string]::IsNullOrWhiteSpace($Label)) { return $Shards }
+    $isHeavy = { param($s) ($s.PSObject.Properties['heavy'] -and $s.heavy) -or ($s.PSObject.Properties['timeout'] -and $s.timeout) }
+    $heavyLimit = if ([string]::IsNullOrWhiteSpace($HeavyLabel)) { 0 } else { [Math]::Min([Math]::Max(0, $HeavyCount), $Count) }
+    $heavy = @($Shards | Where-Object { & $isHeavy $_ } | Select-Object -First $heavyLimit)
+    $ordinary = @($Shards | Where-Object { -not (& $isHeavy $_) } | Select-Object -First ($Count - $heavy.Count))
+    $toHeavy = [Collections.Generic.HashSet[string]]::new([string[]] @($heavy | ForEach-Object { [string] $_.name }), [StringComparer]::Ordinal)
+    $toLabel = [Collections.Generic.HashSet[string]]::new([string[]] @($ordinary | ForEach-Object { [string] $_.name }), [StringComparer]::Ordinal)
     $routed = foreach ($shard in $Shards) {
-        if ($picked.Contains([string] $shard.name)) {
-            $copy = $shard.PSObject.Copy()
-            $copy | Add-Member -NotePropertyName runner -NotePropertyValue $Label -Force
-            $copy
-        }
-        else { $shard }
+        $runner = if ($toHeavy.Contains([string] $shard.name)) { , @('self-hosted', $Label, $HeavyLabel) }
+            elseif ($toLabel.Contains([string] $shard.name)) { $Label }
+            else { $null }
+        if ($null -eq $runner) { $shard; continue }
+        $copy = $shard.PSObject.Copy()
+        $copy | Add-Member -NotePropertyName runner -NotePropertyValue $runner -Force
+        $copy
     }
     return $routed
 }
@@ -210,9 +226,18 @@ function Set-CiShardRunners {
 # routing past its backlog would make it the slowest path of every run instead of relief. Anything missing or
 # malformed routes nothing, because the hosted pool is always a correct place to run a shard; Warning marks a
 # configuration that is present but unusable, so the run says why routing is off.
+#
+# Optional fields, defaults derived from the runners' own labels:
+#   heavyLabel            label of the runners that take heavy and custom-timeout shards (Set-CiShardRunners says
+#                         why). Default 'super-server'; "" turns heavy routing off. Only an online runner carrying
+#                         both the label and heavyLabel counts, which keeps every heavy job inside the failover pool.
+#   heavyShardsPerRunner  default shardsPerRunner.
+# HeavyCount is bounded by Count: heavy runners also carry the label, so a heavy shard uses the same room.
+# $HeavyPending counts jobs queued for heavyLabel, which $Pending already includes (their label array has both).
 function Get-SelfHostedShardPlan {
-    param([string] $Config, [AllowNull()] [object[]] $Runners, [int] $Pending = 0)
-    $off = { param([string] $Reason, [bool] $Warn) [pscustomobject]@{ Count = 0; Label = ''; Reason = $Reason; Warning = $Warn } }
+    param([string] $Config, [AllowNull()] [object[]] $Runners, [int] $Pending = 0, [int] $HeavyPending = 0)
+    $off = { param([string] $Reason, [bool] $Warn)
+        [pscustomobject]@{ Count = 0; Label = ''; HeavyCount = 0; HeavyLabel = ''; Reason = $Reason; Warning = $Warn } }
     if ([string]::IsNullOrWhiteSpace($Config)) { return & $off 'SELF_HOSTED_RUNNERS is not set.' $false }
     try { $parsed = $Config | ConvertFrom-Json -ErrorAction Stop }
     catch { return & $off 'SELF_HOSTED_RUNNERS is not valid JSON.' $true }
@@ -225,24 +250,97 @@ function Get-SelfHostedShardPlan {
             [int]::TryParse([string] $parsed.shardsPerRunner, [ref] $perRunner)) -or $perRunner -lt 1) {
         return & $off 'SELF_HOSTED_RUNNERS needs a "shardsPerRunner" of 1 or more.' $true
     }
+    $heavyLabel = if ($parsed.PSObject.Properties['heavyLabel']) { [string] $parsed.heavyLabel } else { 'super-server' }
+    if ($heavyLabel -cnotmatch '^([A-Za-z0-9._-]+)?$') {
+        return & $off 'SELF_HOSTED_RUNNERS "heavyLabel", when given, must be "" or letters, digits, ".", "_" or "-".' $true
+    }
+    $heavyPerRunner = $perRunner
+    if ($parsed.PSObject.Properties['heavyShardsPerRunner'] -and
+            (-not [int]::TryParse([string] $parsed.heavyShardsPerRunner, [ref] $heavyPerRunner) -or $heavyPerRunner -lt 1)) {
+        return & $off 'SELF_HOSTED_RUNNERS "heavyShardsPerRunner", when given, must be 1 or more.' $true
+    }
     if ($null -eq $Runners) {
         return & $off 'the runner list could not be read (is SELF_HOSTED_RUNNER_TOKEN set, with Administration: read?).' $true
     }
-    $online = @($Runners | Where-Object { $_.status -eq 'online' -and @($_.labels.name) -ccontains $label }).Count
-    $capacity = $online * $perRunner
+    $labelled = @($Runners | Where-Object { $_.status -eq 'online' -and @($_.labels.name) -ccontains $label })
+    $online = $labelled.Count
+    $count = [Math]::Max(0, $online * $perRunner - [Math]::Max(0, $Pending))
+    $heavyOnline = if ($heavyLabel) { @($labelled | Where-Object { @($_.labels.name) -ccontains $heavyLabel }).Count } else { 0 }
+    $heavyCount = [Math]::Min($count, [Math]::Max(0, $heavyOnline * $heavyPerRunner - [Math]::Max(0, $HeavyPending)))
+    $heavyReason = if ($heavyLabel) {
+        " Heavy and custom-timeout shards: $heavyOnline of them also labelled '$heavyLabel' x $heavyPerRunner each, less $HeavyPending waiting, so $heavyCount."
+    } else { ' Heavy routing is off (heavyLabel "").' }
     return [pscustomobject]@{
-        Count = [Math]::Max(0, $capacity - [Math]::Max(0, $Pending)); Label = $label; Warning = $false
-        Reason = "$online online runner(s) labelled '$label' x $perRunner shard(s) each, less $Pending job(s) already waiting for or running on them."
+        Count = $count; Label = $label; HeavyCount = $heavyCount; HeavyLabel = $heavyLabel; Warning = $false
+        Reason = "$online online runner(s) labelled '$label' x $perRunner shard(s) each, less $Pending job(s) already waiting for or running on them.$heavyReason"
     }
 }
 
+# Where the light control and gating jobs run, as the JSON the workflows pass to fromJSON in runs-on: a dedicated
+# aidotnet-control runner first, then an idle runner of the shard label, then the hosted pool. Value $null means
+# "the workflows' own default", which is the aidotnet-control label array. control-runner-watchdog.yml writes the
+# result to CI_CONTROL_RUNS_ON, which every such job reads when it queues.
+#   control: an online aidotnet-control runner whose backlog ($ControlPending, jobs queued for or running on the
+#            label) is under controlJobsPerRunner (optional SELF_HOSTED_RUNNERS field, default 4) per runner. These
+#            jobs take a minute or two, so four each is a wait of minutes, not the hosted pool's hours.
+#   cpu:     an online, idle (busy = false) Linux X64 runner carrying the SELF_HOSTED_RUNNERS label (default
+#            aidotnet-cpu). Idle, not merely online: a busy one is working through shards and would put a gate
+#            behind an hour of tests.
+#   hosted:  '"ubuntu-latest"', always available - the fallback when every self-hosted runner is offline or busy,
+#            or the runner list cannot be read.
+function Get-ControlRunsOn {
+    param([string] $Config, [AllowNull()] [object[]] $Runners, [int] $ControlPending = 0)
+    $hosted = { param([string] $Why) [pscustomobject]@{ Tier = 'hosted'; Value = '"ubuntu-latest"'; Reason = $Why } }
+    if ($null -eq $Runners) { return & $hosted 'the runner list could not be read.' }
+    $label = 'aidotnet-cpu'
+    $perControl = 4
+    if (-not [string]::IsNullOrWhiteSpace($Config)) {
+        try {
+            $parsed = $Config | ConvertFrom-Json -ErrorAction Stop
+            if ($parsed.PSObject.Properties['label'] -and [string] $parsed.label -cmatch '^[A-Za-z0-9._-]+$') { $label = [string] $parsed.label }
+            $n = 0
+            if ($parsed.PSObject.Properties['controlJobsPerRunner'] -and
+                [int]::TryParse([string] $parsed.controlJobsPerRunner, [ref] $n) -and $n -ge 1) { $perControl = $n }
+        }
+        catch { Write-Host 'SELF_HOSTED_RUNNERS is not valid JSON; control routing uses its defaults.' }
+    }
+    $labelsOf = { param($r) @($r.labels | ForEach-Object { [string] $_.name }) }
+    $control = @($Runners | Where-Object { $_.status -eq 'online' -and (& $labelsOf $_) -contains 'aidotnet-control' }).Count
+    $pending = [Math]::Max(0, $ControlPending)
+    if ($control -gt 0 -and $pending -lt $control * $perControl) {
+        return [pscustomobject]@{ Tier = 'control'; Value = $null
+            Reason = "$control online aidotnet-control runner(s), $pending job(s) waiting, under $perControl each." }
+    }
+    $idle = @($Runners | Where-Object {
+        $l = & $labelsOf $_
+        $_.status -eq 'online' -and -not $_.busy -and $l -ccontains $label -and $l -contains 'Linux' -and $l -contains 'X64'
+    }).Count
+    $controlWhy = if ($control -gt 0) { "the $control aidotnet-control runner(s) have $pending job(s) waiting" } else { 'no aidotnet-control runner is online' }
+    if ($idle -gt 0) {
+        return [pscustomobject]@{ Tier = 'cpu'; Value = (ConvertTo-Json -InputObject @('self-hosted', 'linux', 'x64', $label) -Compress)
+            Reason = "$controlWhy; $idle idle '$label' runner(s)." }
+    }
+    return & $hosted "$controlWhy and no '$label' runner is idle."
+}
+
 # Counts jobs of unfinished runs that are queued for, or running on, the label. Returns 0 when the count
-# cannot be read in time; the online-runner check still bounds routing then.
+# cannot be read in time; the online-runner check still bounds routing then. Get-SelfHostedPendingJobCounts
+# counts several labels in the one scan and returns a hashtable of label to count.
 # Every page of runs and of jobs is read (a busy repository has more than one page of each), within one overall
 # budget so the calling job can still write its outputs before its own timeout. -Get replaces the HTTP call in tests.
 function Get-SelfHostedPendingJobs {
     param([string] $Repository, [string] $Token, [string] $Label, [int] $BudgetSeconds = 90, [scriptblock] $Get = $null)
-    if ([string]::IsNullOrWhiteSpace($Token) -or [string]::IsNullOrWhiteSpace($Label)) { return 0 }
+    if ([string]::IsNullOrWhiteSpace($Label)) { return 0 }
+    $counts = Get-SelfHostedPendingJobCounts -Repository $Repository -Token $Token -Labels @($Label) -BudgetSeconds $BudgetSeconds -Get $Get
+    return [int] $counts[$Label]
+}
+
+function Get-SelfHostedPendingJobCounts {
+    param([string] $Repository, [string] $Token, [string[]] $Labels, [int] $BudgetSeconds = 90, [scriptblock] $Get = $null)
+    $Labels = @($Labels | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+    $zero = @{}
+    foreach ($label in $Labels) { $zero[$label] = 0 }
+    if ([string]::IsNullOrWhiteSpace($Token) -or $Labels.Count -eq 0) { return $zero }
     $deadline = [DateTime]::UtcNow.AddSeconds($BudgetSeconds)
     $remaining = { [int][Math]::Floor(($deadline - [DateTime]::UtcNow).TotalSeconds) }
     if ($null -eq $Get) {
@@ -270,13 +368,15 @@ function Get-SelfHostedPendingJobs {
                 if ($batch.Count -lt 100) { break }
             }
         }
-        $pending = 0
+        $pending = @{}
+        foreach ($label in $Labels) { $pending[$label] = 0 }
         foreach ($run in @($runs | Where-Object { $_ } | Sort-Object id -Unique)) {
             # Pages of 30: a job list of 100 from a large run answered 502 every time.
             for ($page = 1; ; $page++) {
                 if ((& $remaining) -lt 1) { throw "pending-job scan exceeded its $BudgetSeconds s budget" }
                 $jobs = @((& $Get "https://api.github.com/repos/$Repository/actions/runs/$($run.id)/jobs?filter=latest&per_page=30&page=$page").jobs | Where-Object { $_ })
-                $pending += @($jobs | Where-Object { $_.status -ne 'completed' -and @($_.labels) -ccontains $Label }).Count
+                $open = @($jobs | Where-Object { $_.status -ne 'completed' })
+                foreach ($label in $Labels) { $pending[$label] += @($open | Where-Object { @($_.labels) -ccontains $label }).Count }
                 if ($jobs.Count -lt 30) { break }
             }
         }
@@ -284,7 +384,7 @@ function Get-SelfHostedPendingJobs {
     }
     catch {
         Write-Host "Pending self-hosted job count failed: $($_.Exception.Message)"
-        return 0
+        return $zero
     }
 }
 

@@ -116,7 +116,16 @@ jobs:
   # expensive validation job below falls back to running normally.
   validation-source:
     name: Resolve certified PR validation
-    runs-on: ubuntu-latest
+    # Light control and gating jobs (this one and every job that says `runs-on: *control-runner`) run where the
+    # cancel-on-pr-close family does: CI_CONTROL_RUNS_ON, which control-runner-watchdog.yml keeps pointing at an
+    # aidotnet-control runner with room, else an idle aidotnet-cpu runner, else '"ubuntu-latest"'
+    # (Get-ControlRunsOn in tools/TestImpact/CiWorkloadKinds.ps1). runs-on is read when the job queues, so each
+    # job follows the fleet as it is then, and the hosted pool - saturated for hours at a time - is only the
+    # fallback. Fork and bot pull requests always run hosted: their code never reaches a self-hosted machine.
+    # Only jobs with no hosted-only tooling qualify: no Docker, sudo, apt or image toolchains; gh, jq and yq come
+    # from ensure-ci-tools. runner-failover-plan stays hosted: the recovery from a lost self-hosted runner must not
+    # depend on the self-hosted fleet.
+    runs-on: &control-runner ${{ fromJSON((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
     # Artifact inspection may take time; pending evidence itself now defers without polling.
     timeout-minutes: 50
     permissions:
@@ -189,6 +198,14 @@ jobs:
           # map commit and both parents in history.
           # Quoted: in an expression '&& 0 ||' treats 0 as false and would always yield 1.
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
+
+      # This job may run on a self-hosted control or cpu runner (runs-on above); put gh, jq and yq on PATH there.
+      # A no-op on hosted runners, which have all three.
+      - name: Ensure CI tools
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          jq: 'true'
+          yq: 'true'
 
       - name: Resolve certified shard map for delta reuse
         id: delta-map
@@ -540,6 +557,8 @@ jobs:
           # The routing select-shards planned, so a narrowed matrix sends the same share to the self-hosted runners.
           SELF_HOSTED_SHARDS: ${{ needs.select-shards.outputs.self_hosted_shards || '0' }}
           SELF_HOSTED_LABEL: ${{ needs.select-shards.outputs.self_hosted_label }}
+          SELF_HOSTED_HEAVY_SHARDS: ${{ needs.select-shards.outputs.self_hosted_heavy_shards || '0' }}
+          SELF_HOSTED_HEAVY_LABEL: ${{ needs.select-shards.outputs.self_hosted_heavy_label }}
           # off (or unset) | report | on. Anything else reads as off.
           TEST_IMPACT_REPACK: ${{ vars.TEST_IMPACT_REPACK }}
         run: ./tools/TestImpact/Select-AffectedTests.ps1
@@ -700,7 +719,7 @@ jobs:
   # expensive matrix while preserving the useful red build check in the PR UI.
   cancel-after-build-failure:
     name: "Build failed: the rest of this run is cancelled, not failing"
-    runs-on: ubuntu-latest
+    runs-on: *control-runner
     timeout-minutes: 2
     needs: build
     if: ${{ always() && needs.build.result == 'failure' }}
@@ -725,11 +744,15 @@ jobs:
       - name: Cancel remaining jobs
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
+        # The REST call, not gh: this job may run on a self-hosted control runner without gh.
+        run: >-
+          curl -fsS --retry 3 --retry-all-errors -X POST -H "Authorization: Bearer $GH_TOKEN"
+          -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28'
+          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
   cancel-after-compat-build-failure:
     name: "Build (compat frameworks + pack) failed: the rest of this run is cancelled, not failing"
-    runs-on: ubuntu-latest
+    runs-on: *control-runner
     timeout-minutes: 2
     needs: build-compat
     # Not on a coverage-everywhere run. There the shard matrix runs past a failed `build-compat` (its
@@ -760,7 +783,11 @@ jobs:
       - name: Cancel remaining jobs
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
+        # The REST call, not gh: this job may run on a self-hosted control runner without gh.
+        run: >-
+          curl -fsS --retry 3 --retry-all-errors -X POST -H "Authorization: Bearer $GH_TOKEN"
+          -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28'
+          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
 
   # ---------------------------------------------------------------------------------------------
@@ -773,7 +800,7 @@ jobs:
   # ---------------------------------------------------------------------------------------------
   select-shards:
     name: Select shards
-    runs-on: ubuntu-latest
+    runs-on: *control-runner
     needs: validation-source
     if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     # The whole test matrix waits on this job through `needs`, and it makes uncapped network calls
@@ -797,6 +824,8 @@ jobs:
       shape_matrix: ${{ steps.select.outputs.shape_matrix }}
       self_hosted_shards: ${{ steps.select.outputs.self_hosted_shards }}
       self_hosted_label: ${{ steps.select.outputs.self_hosted_label }}
+      self_hosted_heavy_shards: ${{ steps.select.outputs.self_hosted_heavy_shards }}
+      self_hosted_heavy_label: ${{ steps.select.outputs.self_hosted_heavy_label }}
       requires_tests: ${{ steps.select.outputs.requires_tests }}
       requires_sweeps: ${{ steps.select.outputs.requires_sweeps }}
       requires_shapes: ${{ steps.select.outputs.requires_shapes }}
@@ -833,6 +862,14 @@ jobs:
           # Full history: the selector diffs from the MAP's commit, which is not reachable from a
           # shallow clone and is not an ancestor of any PR branched before the map was built.
           fetch-depth: 0
+
+      # This job may run on a self-hosted control or cpu runner (runs-on above); put gh, jq and yq on PATH there.
+      # A no-op on hosted runners, which have all three.
+      - name: Ensure CI tools
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          jq: 'true'
+          yq: 'true'
 
       - name: Download the shard map
         id: map
@@ -1043,6 +1080,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Isolated worker coverage proof failed' }
           ./tools/TestImpact/Test-ValidationReuseModes.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Validation reuse mode proof failed' }
+          ./tools/TestImpact/Test-RunnerFailover.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Runner failover proof failed' }
+          ./tools/TestImpact/Test-PrimaryAttemptDiagnostics.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Primary attempt diagnostics proof failed' }
           # Layer 2 (TEST_IMPACT_REPACK): the packing rules, set equality over generated matrices and the real
           # manifest, and the workflow's per-slice steps. A few seconds; the end-to-end half of this self-test
           # runs in the aggregate analysis job, and only while the variable is report or on.
@@ -1423,15 +1464,21 @@ jobs:
           $plan = Get-SelfHostedShardPlan -Config $env:SELF_HOSTED_RUNNERS `
               -Runners (Get-SelfHostedRunners -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN)
           if ($plan.Count -gt 0) {
-            $pending = Get-SelfHostedPendingJobs -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN -Label $plan.Label
-            $plan = Get-SelfHostedShardPlan -Config $env:SELF_HOSTED_RUNNERS -Pending $pending `
+            # One scan counts both: a heavy job's label array carries the shard label too.
+            $pending = Get-SelfHostedPendingJobCounts -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN `
+                -Labels @($plan.Label, $plan.HeavyLabel)
+            $heavyPending = if ($plan.HeavyLabel) { [int] $pending[$plan.HeavyLabel] } else { 0 }
+            $plan = Get-SelfHostedShardPlan -Config $env:SELF_HOSTED_RUNNERS -Pending ([int] $pending[$plan.Label]) -HeavyPending $heavyPending `
                 -Runners (Get-SelfHostedRunners -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN)
           }
-          Write-Host "Self-hosted routing: $($plan.Count) shard(s). $($plan.Reason)"
+          Write-Host "Self-hosted routing: $($plan.Count) shard(s), up to $($plan.HeavyCount) heavy. $($plan.Reason)"
           if ($plan.Warning) { Write-Host "::warning::Self-hosted routing is off: $($plan.Reason)" }
           "self_hosted_shards=$($plan.Count)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "self_hosted_label=$($plan.Label)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          $tests = @(Set-CiShardRunners -Shards @($workloads.Tests) -Count $plan.Count -Label $plan.Label)
+          "self_hosted_heavy_shards=$($plan.HeavyCount)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "self_hosted_heavy_label=$($plan.HeavyLabel)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $tests = @(Set-CiShardRunners -Shards @($workloads.Tests) -Count $plan.Count -Label $plan.Label `
+              -HeavyCount $plan.HeavyCount -HeavyLabel $plan.HeavyLabel)
           $json = ConvertTo-Json -InputObject $tests -Depth 5 -Compress
           "matrix=$json" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "ledger_matrix=$(ConvertTo-Json -InputObject @($ledgerShards) -Depth 5 -Compress)" |
@@ -1697,8 +1744,8 @@ jobs:
       COVERAGE_ROLLING: ${{ needs.select-shards.outputs.coverage_rolling }}
       SHARD_FORCE_COVERAGE: ${{ github.event.inputs.collect_coverage_everywhere }}
 
-    # select-shards routes some shards to online self-hosted runners (secrets.SELF_HOSTED_RUNNERS);
-    # the rest stay on the hosted pool.
+    # select-shards fills the online self-hosted capacity (secrets.SELF_HOSTED_RUNNERS) first - heavy and
+    # custom-timeout shards on the super-server label array - and leaves only the overflow on the hosted pool.
     runs-on: ${{ matrix.shard.runner || 'ubuntu-latest' }}
     # Both builds: a red compat build skips every shard instead of leaving the run to be cancelled by
     # a watcher job that itself queues for a runner (#2598: shards ran for 10+ minutes after
@@ -2697,7 +2744,7 @@ jobs:
     steps: *shard-attempt-steps
   reconcile-shard-attempts:
     name: Verify every logical shard result and provenance
-    runs-on: ubuntu-latest
+    runs-on: *control-runner
     needs:
     - build
     - build-compat
@@ -4337,7 +4384,7 @@ jobs:
 
   validation-gate:
     name: Validation Gate
-    runs-on: ubuntu-latest
+    runs-on: *control-runner
     timeout-minutes: 5
     if: "${{ always() && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     needs:
@@ -4386,7 +4433,7 @@ jobs:
 
   certify-expensive-validation:
     name: Publish expensive validation proof
-    runs-on: ubuntu-latest
+    runs-on: *control-runner
     timeout-minutes: 5
     if: "${{ always() && needs.reconcile-shard-attempts.result == 'success' && !cancelled() && needs.validation-gate.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
     needs: [validation-gate, validation-source, select-shards, reconcile-shard-attempts]
@@ -4428,7 +4475,7 @@ jobs:
   # trees are identical; direct or otherwise unverifiable pushes execute ci-test-analysis instead.
   promote-ci-test-analysis:
     name: Publish certified test baseline
-    runs-on: ubuntu-latest
+    runs-on: *control-runner
     timeout-minutes: 10
     if: "${{ always() && !cancelled() && github.event_name == 'push' && needs.validation-source.outputs.reuse == 'true' && fromJSON(needs.validation-source.outputs.reused_requires_validation) }}"
     needs:
@@ -4459,19 +4506,15 @@ jobs:
           merge-multiple: true
 
       - name: Record promotion provenance
-        shell: bash
         env:
           SOURCE_RUN_ID: ${{ needs.validation-source.outputs.run_id }}
           SOURCE_PR: ${{ needs.validation-source.outputs.pr_number }}
           TESTED_SHA: ${{ needs.validation-source.outputs.tested_sha }}
+        # pwsh, not jq: this job may run on a self-hosted control runner without jq. Same object, all strings.
+        shell: pwsh
         run: |
-          jq -n \
-            --arg masterSha "$GITHUB_SHA" \
-            --arg testedSha "$TESTED_SHA" \
-            --arg sourceRunId "$SOURCE_RUN_ID" \
-            --arg sourcePr "$SOURCE_PR" \
-            '{masterSha: $masterSha, testedSha: $testedSha, sourceRunId: $sourceRunId, sourcePr: $sourcePr}' \
-            > TestAnalysis/promotion.json
+          [ordered]@{ masterSha = $env:GITHUB_SHA; testedSha = "$env:TESTED_SHA"; sourceRunId = "$env:SOURCE_RUN_ID"; sourcePr = "$env:SOURCE_PR" } |
+            ConvertTo-Json | Set-Content -LiteralPath TestAnalysis/promotion.json -Encoding utf8NoBOM
 
       - name: Upload master-keyed analysis
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
@@ -4504,7 +4547,7 @@ jobs:
   # is decided explicitly below and printed, so a red gate names the job that caused it.
   ci-gate:
     name: CI Gate
-    runs-on: ubuntu-latest
+    runs-on: *control-runner
     timeout-minutes: 5
     if: "${{ always() && !cancelled() && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     needs:
@@ -4547,7 +4590,7 @@ jobs:
   # Master exact-tree reuse requires this artifact and fails closed when it is absent or malformed.
   certify-validation:
     name: Publish complete validation proof
-    runs-on: ubuntu-latest
+    runs-on: *control-runner
     timeout-minutes: 5
     needs: [ci-gate, select-shards, reconcile-shard-attempts]
     if: "${{ always() && needs.reconcile-shard-attempts.result == 'success' && !cancelled() && needs.ci-gate.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
