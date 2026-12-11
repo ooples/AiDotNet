@@ -137,6 +137,31 @@ internal static class ArimaMaximumLikelihood
             new double[parameters],
         };
 
+        double[]? best = Search(objective, starts, parameters, maxIterations, tolerance / w.Length, cancellationToken);
+        if (best is null) return null;
+
+        // The committed candidate's profiled mean, from one complete evaluation. It is not interruptible, so a
+        // cancelled search still commits a consistent fit; its cost is bounded by MaxStateDimension.
+        double logLikelihood = Evaluate(layout, best, w, constant, CancellationToken.None, out double mean);
+        var (ar, seasonalAr, ma, seasonalMa) = layout.Constrain(best);
+        double arSum = Expand(ar, seasonalAr, period, autoregressive: true).Sum();
+        return new Result
+        {
+            Ar = ar,
+            SeasonalAr = seasonalAr,
+            Ma = ma,
+            SeasonalMa = seasonalMa,
+            Constant = constant ? mean * (1.0 - arSum) : 0.0,
+            LogLikelihood = logLikelihood,
+        };
+    }
+
+    // Minimises the objective from every start and returns the best optimum, or null when no start could be
+    // evaluated. A cancelled evaluation ends the search with the best complete candidate so far.
+    private static double[]? Search(
+        Func<double[], double> objective, List<double[]> starts, int parameters, int maxIterations, double improvementTolerance,
+        CancellationToken cancellationToken)
+    {
         double[]? best = null;
         double bestValue = double.PositiveInfinity;
         foreach (double[] start in starts)
@@ -154,7 +179,7 @@ internal static class ArimaMaximumLikelihood
             if (!IsFinite(startValue)) continue;
             var (candidate, value) = parameters == 0
                 ? (start, startValue)
-                : Minimize(objective, start, startValue, Math.Max(1, maxIterations), tolerance / w.Length);
+                : Minimize(objective, start, startValue, Math.Max(1, maxIterations), improvementTolerance);
             if (IsFinite(value) && value < bestValue)
             {
                 bestValue = value;
@@ -164,22 +189,258 @@ internal static class ArimaMaximumLikelihood
             if (cancellationToken.IsCancellationRequested) break;
         }
 
-        if (best is null) return null;
+        return best;
+    }
 
-        // The committed candidate's profiled mean, from one complete evaluation. It is not interruptible, so a
-        // cancelled search still commits a consistent fit; its cost is bounded by MaxStateDimension.
-        double logLikelihood = Evaluate(layout, best, w, constant, CancellationToken.None, out double mean);
-        var (ar, seasonalAr, ma, seasonalMa) = layout.Constrain(best);
-        double arSum = Expand(ar, seasonalAr, period, autoregressive: true).Sum();
-        return new Result
+    /// <summary>
+    /// Fits the regression with seasonal ARMA errors <c>w[t] = μ + Σ β_j z_j[t] + u[t]</c>,
+    /// <c>φ(L) Φ(L^s) u[t] = θ(L) Θ(L^s) e[t]</c>, by exact maximum likelihood, and returns the regression
+    /// coefficients <c>β</c>: the estimator of <c>statsmodels</c>' <c>SARIMAX(exog=...)</c> (and R's
+    /// <c>Arima(xreg=...)</c>) applied to the differenced series and the identically differenced regressors.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The coefficients and the mean are profiled out of the likelihood by generalised least squares: the series and
+    /// every regressor are run through the same exact filter, and the innovations of the series are regressed on
+    /// theirs, weighted by the innovation variances. The optimiser then searches only the ARMA coefficients, starting
+    /// from the Hannan-Rissanen fit to the ordinary least squares residuals. The profile optimum is the joint optimum.
+    /// </para>
+    /// <para>
+    /// A regressor with no variation (constant, which the mean already carries, or all zero after differencing) or one
+    /// that the others determine has no identifiable coefficient and gets zero. When the likelihood cannot be maximised
+    /// (too few values, a state larger than <see cref="MaxStateDimension"/>) the ordinary least squares coefficients
+    /// are returned.
+    /// </para>
+    /// </remarks>
+    /// <param name="w">The differenced series.</param>
+    /// <param name="columns">The regressors, differenced as the series was, one array per regressor.</param>
+    internal static double[] FitRegression(
+        double[] w, double[][] columns, int p, int q, int seasonalP, int seasonalQ, int period, bool constant,
+        int maxIterations, double tolerance, CancellationToken cancellationToken = default)
+    {
+        if (period < 2)
         {
-            Ar = ar,
-            SeasonalAr = seasonalAr,
-            Ma = ma,
-            SeasonalMa = seasonalMa,
-            Constant = constant ? mean * (1.0 - arSum) : 0.0,
-            LogLikelihood = logLikelihood,
+            seasonalP = 0;
+            seasonalQ = 0;
+        }
+
+        int n = w.Length;
+        var beta = new double[columns.Length];
+        int[] used = Enumerable.Range(0, columns.Length).Where(j => HasVariation(columns[j], constant)).ToArray();
+        if (n == 0 || used.Length == 0) return beta;
+
+        double[][] design = used.Select(j => columns[j]).ToArray();
+        double[] ordinary = LeastSquares(WithOnes(design, constant, n), w, null);
+        double[] olsBeta = constant ? ordinary.Skip(1).ToArray() : ordinary;
+        for (int i = 0; i < used.Length; i++) beta[used[i]] = olsBeta[i];
+
+        int parameters = p + seasonalP + q + seasonalQ;
+        var layout = new Layout(p, seasonalP, q, seasonalQ, period);
+        if (n <= parameters + used.Length + (constant ? 1 : 0) + 1 || layout.StateDimension > MaxStateDimension) return beta;
+
+        // The first estimate: the Hannan-Rissanen fit to the ordinary least squares residuals.
+        var residuals = new double[n];
+        for (int t = 0; t < n; t++)
+        {
+            double fitted = 0.0;
+            for (int i = 0; i < used.Length; i++) fitted += olsBeta[i] * design[i][t];
+            residuals[t] = w[t] - fitted;
+        }
+
+        ArmaFit first = ArimaEstimation.FitArma(
+            residuals, ArimaEstimation.Lags(p, seasonalP, period), ArimaEstimation.Lags(q, seasonalQ, period),
+            constant, maxIterations, tolerance);
+        double[] startAr = first.Ar.Take(p).ToArray();
+        double[] startSeasonalAr = first.Ar.Skip(p).ToArray();
+        double[] startMa = first.Ma.Take(q).ToArray();
+        double[] startSeasonalMa = first.Ma.Skip(q).ToArray();
+
+        Func<double[], double> objective = u => -EvaluateRegression(layout, u, w, design, constant, cancellationToken, out _) / n;
+        var starts = new List<double[]>
+        {
+            layout.Unconstrain(startAr, startSeasonalAr, startMa, startSeasonalMa),
+            new double[parameters],
         };
+
+        double[]? best = Search(objective, starts, parameters, maxIterations, tolerance / n, cancellationToken);
+        if (best is null) return beta;
+
+        double logLikelihood = EvaluateRegression(layout, best, w, design, constant, CancellationToken.None, out double[] generalised);
+        if (!IsFinite(logLikelihood)) return beta;
+        for (int i = 0; i < used.Length; i++) beta[used[i]] = generalised[i];
+        return beta;
+    }
+
+    /// <summary>
+    /// Fits the regression of <paramref name="y"/> on <paramref name="columns"/> with seasonal ARIMA errors and
+    /// returns the regression coefficients. Differencing orders and the seasonal period the caller left open are
+    /// chosen from the ordinary least squares residuals (the errors, not the series: a trending regressor would
+    /// otherwise call for differencing the regression already explains), then the series and the regressors are
+    /// differenced alike and <see cref="FitRegression"/> fits the rest. The mean (drift after one difference) is
+    /// fitted when <paramref name="fitIntercept"/> and at most one difference is taken.
+    /// </summary>
+    internal static double[] FitRegressionWithOrders(
+        double[] y, double[][] columns, int configuredPeriod, bool detectPeriod, int d, int seasonalD,
+        int p, int q, int seasonalP, int seasonalQ, bool fitIntercept, int maxIterations, double tolerance,
+        CancellationToken cancellationToken = default)
+    {
+        int n = y.Length;
+        double[] ordinary = LeastSquares(WithOnes(columns, true, n), y, null);
+        var residuals = new double[n];
+        for (int t = 0; t < n; t++)
+        {
+            double fitted = ordinary[0];
+            for (int j = 0; j < columns.Length; j++) fitted += ordinary[j + 1] * columns[j][t];
+            residuals[t] = y[t] - fitted;
+        }
+
+        var (period, fitD, fitSeasonalD) = ArimaEstimation.ResolveOrders(
+            residuals, configuredPeriod, detectPeriod, d, d < 0, seasonalD, seasonalD < 0);
+        double[] polynomial = ArimaEstimation.DifferencingPolynomial(fitD, fitSeasonalD, period);
+        if (n <= polynomial.Length) return ordinary.Skip(1).ToArray();
+
+        return FitRegression(
+            ArimaEstimation.ApplyDifferencing(y, polynomial),
+            columns.Select(column => ArimaEstimation.ApplyDifferencing(column, polynomial)).ToArray(),
+            Math.Max(0, p), Math.Max(0, q),
+            period >= 2 ? Math.Max(0, seasonalP) : 0, period >= 2 ? Math.Max(0, seasonalQ) : 0, period,
+            fitIntercept && fitD + fitSeasonalD <= 1, maxIterations, tolerance, cancellationToken);
+    }
+
+    // The concentrated (σ²) log-likelihood of the regression with ARMA errors at unconstrained parameters u, with the
+    // mean (when constant) and the regression coefficients profiled out by generalised least squares; NaN when it
+    // cannot be evaluated. beta receives the coefficients of the design columns (the mean excluded). The series is
+    // filtered about its sample mean, for the reason given on Evaluate.
+    private static double EvaluateRegression(
+        Layout layout, double[] u, double[] w, double[][] design, bool constant, CancellationToken cancellationToken, out double[] beta)
+    {
+        beta = new double[design.Length];
+        var (ar, seasonalAr, ma, seasonalMa) = layout.Constrain(u);
+        double[] a = Expand(ar, seasonalAr, layout.Period, autoregressive: true);
+        double[] b = Expand(ma, seasonalMa, layout.Period, autoregressive: false);
+
+        int n = w.Length;
+        double reference = constant && n > 0 ? w.Average() : 0.0;
+        var vw = new double[n];
+        var v1 = new double[n];
+        var variances = new double[n];
+        if (RunFilter(a, b, w, reference, constant, cancellationToken, vw, v1, variances, null) is null) return double.NaN;
+
+        // The regressors' innovations share the series' gains: the gains depend on the coefficients alone.
+        var regressors = new List<double[]>();
+        if (constant) regressors.Add(v1);
+        foreach (double[] column in design)
+        {
+            var vz = new double[n];
+            if (RunFilter(a, b, column, 0.0, false, cancellationToken, vz, null, null, null) is null) return double.NaN;
+            regressors.Add(vz);
+        }
+
+        var weights = new double[n];
+        double logF = 0.0;
+        for (int t = 0; t < n; t++)
+        {
+            weights[t] = 1.0 / variances[t];
+            logF += Math.Log(variances[t]);
+        }
+
+        double[] coefficients = LeastSquares(regressors.ToArray(), vw, weights);
+        double sum = 0.0;
+        for (int t = 0; t < n; t++)
+        {
+            double residual = vw[t];
+            for (int i = 0; i < regressors.Count; i++) residual -= coefficients[i] * regressors[i][t];
+            sum += residual * residual * weights[t];
+        }
+
+        for (int i = 0; i < design.Length; i++) beta[i] = coefficients[i + (constant ? 1 : 0)];
+        double variance = sum / n;
+        if (!(variance > 1e-300) || !IsFinite(variance)) return double.NaN;
+        return -0.5 * n * (Math.Log(2.0 * Math.PI) + 1.0 + Math.Log(variance)) - 0.5 * logF;
+    }
+
+    // Whether a regressor has a coefficient to identify: with a mean, values that are not all equal; without one,
+    // values that are not all zero.
+    private static bool HasVariation(double[] column, bool constant)
+    {
+        if (column.Length == 0) return false;
+        double min = column.Min(), max = column.Max();
+        double scale = Math.Max(Math.Abs(min), Math.Abs(max));
+        return constant ? max - min > 1e-12 * Math.Max(scale, 1e-300) : scale > 0.0;
+    }
+
+    internal static double[][] WithOnes(double[][] columns, bool ones, int n)
+    {
+        if (!ones) return columns;
+        var all = new double[columns.Length + 1][];
+        all[0] = Enumerable.Repeat(1.0, n).ToArray();
+        Array.Copy(columns, 0, all, 1, columns.Length);
+        return all;
+    }
+
+    /// <summary>
+    /// The (weighted) least squares coefficients of <paramref name="y"/> on <paramref name="columns"/>, by the
+    /// Cholesky factor of the normal equations. A column the earlier ones determine (its remaining diagonal is
+    /// negligible) is dropped and gets a zero coefficient.
+    /// </summary>
+    internal static double[] LeastSquares(double[][] columns, double[] y, double[]? weights)
+    {
+        int k = columns.Length, n = y.Length;
+        var gram = new double[k, k];
+        var rhs = new double[k];
+        for (int i = 0; i < k; i++)
+        {
+            for (int t = 0; t < n; t++)
+            {
+                double wt = weights is null ? 1.0 : weights[t];
+                rhs[i] += wt * columns[i][t] * y[t];
+            }
+
+            for (int j = 0; j <= i; j++)
+            {
+                double sum = 0.0;
+                for (int t = 0; t < n; t++) sum += (weights is null ? 1.0 : weights[t]) * columns[i][t] * columns[j][t];
+                gram[i, j] = sum;
+                gram[j, i] = sum;
+            }
+        }
+
+        var lower = new double[k, k];
+        var keep = new bool[k];
+        for (int j = 0; j < k; j++)
+        {
+            double diagonal = gram[j, j];
+            for (int m = 0; m < j; m++) if (keep[m]) diagonal -= lower[j, m] * lower[j, m];
+            if (!(gram[j, j] > 0.0) || !(diagonal > 1e-10 * gram[j, j])) continue;
+            keep[j] = true;
+            lower[j, j] = Math.Sqrt(diagonal);
+            for (int i = j + 1; i < k; i++)
+            {
+                double value = gram[i, j];
+                for (int m = 0; m < j; m++) if (keep[m]) value -= lower[i, m] * lower[j, m];
+                lower[i, j] = value / lower[j, j];
+            }
+        }
+
+        var z = new double[k];
+        for (int i = 0; i < k; i++)
+        {
+            if (!keep[i]) continue;
+            double value = rhs[i];
+            for (int m = 0; m < i; m++) if (keep[m]) value -= lower[i, m] * z[m];
+            z[i] = value / lower[i, i];
+        }
+
+        var coefficients = new double[k];
+        for (int i = k - 1; i >= 0; i--)
+        {
+            if (!keep[i]) continue;
+            double value = z[i];
+            for (int m = i + 1; m < k; m++) if (keep[m]) value -= lower[m, i] * coefficients[m];
+            coefficients[i] = value / lower[i, i];
+        }
+
+        return coefficients;
     }
 
     /// <summary>
