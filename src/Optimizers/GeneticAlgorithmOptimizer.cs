@@ -155,7 +155,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         // Initialize genetic algorithm parameters
         var geneticParams = _geneticAlgorithm.GetGeneticParameters();
         geneticParams.PopulationSize = _geneticOptions.PopulationSize;
-        geneticParams.MaxGenerations = Options.MaxIterations;
+        geneticParams.MaxGenerations = _geneticOptions.MaxGenerations;
         geneticParams.CrossoverRate = Convert.ToDouble(_currentCrossoverRate);
         geneticParams.MutationRate = Convert.ToDouble(_currentMutationRate);
 
@@ -167,8 +167,9 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         }
 
         // Let the genetic algorithm handle the evolutionary process
+        // MaxGenerations is the evolution's budget (MaxIterations, the generic optimizer cap, used to stand in for it).
         var evolutionStats = _geneticAlgorithm.Evolve(
-            Options.MaxIterations,
+            _geneticOptions.MaxGenerations,
             inputData.XTrain,
             inputData.YTrain,
             inputData.XValidation,

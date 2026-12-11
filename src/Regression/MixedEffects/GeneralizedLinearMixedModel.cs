@@ -249,15 +249,19 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         // Initialize parameters
         InitializeParameters(fixedX, y);
 
-        // Fit using PQL (Penalized Quasi-Likelihood)
-        if (_options.EstimationMethod == GLMMEstimationMethod.PQL)
+        switch (_options.EstimationMethod)
         {
-            FitPQL(fixedX, x, y);
-        }
-        else
-        {
-            // Laplace approximation
-            FitLaplace(fixedX, x, y);
+            case GLMMEstimationMethod.PQL:
+                FitPQL(fixedX, x, y);
+                break;
+            case GLMMEstimationMethod.Laplace:
+                // PQL gives the starting point; the Laplace-approximated likelihood is then maximized from it.
+                FitPQL(fixedX, x, y);
+                FitLaplace(fixedX, x, y);
+                break;
+            default:
+                throw new NotSupportedException(
+                    $"GLMM estimation method {_options.EstimationMethod} is not implemented; use PQL or Laplace.");
         }
 
         // Compute variance decomposition
@@ -400,11 +404,21 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// Clamps every value into [1e-10, 1 - 1e-10].
+    /// Keeps a mean inside its family's domain: (0, 1) for the binomial, positive for the count and positive-continuous
+    /// families, unrestricted for the Gaussian.
     /// </summary>
+    /// <remarks>
+    /// This used to clamp EVERY family into [1e-10, 1 - 1e-10], so a Poisson or Gamma mean above one was read as one in
+    /// the working weights, the link derivative and the log-likelihood.
+    /// </remarks>
     private Vector<T> ClampUnit(Vector<T> values)
     {
-        return Engine.Clamp(values, NumOps.FromDouble(1e-10), NumOps.FromDouble(1 - 1e-10));
+        return _options.Family switch
+        {
+            GLMMFamily.Gaussian => values,
+            GLMMFamily.Binomial => Engine.Clamp(values, NumOps.FromDouble(1e-10), NumOps.FromDouble(1 - 1e-10)),
+            _ => RegressionEngineOps2.ClampMin(values, NumOps.FromDouble(1e-10))
+        };
     }
 
     /// <summary>
@@ -451,6 +465,22 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     }
 
     /// <summary>
+    /// The starting mean of R's glm() families (mustart): (y + 1/2) / 2 for the binomial, y + 1/10 for the Poisson and
+    /// negative binomial, y otherwise. Starting from y itself put a zero count or a 0/1 outcome at an infinite linear
+    /// predictor, and PQL's first working response overflowed.
+    /// </summary>
+    private Vector<T> StartingMean(Vector<T> y)
+    {
+        int n = y.Length;
+        return _options.Family switch
+        {
+            GLMMFamily.Binomial => Engine.Multiply(Engine.Add(y, Engine.Fill(n, NumOps.FromDouble(0.5))), NumOps.FromDouble(0.5)),
+            GLMMFamily.Poisson or GLMMFamily.NegativeBinomial => Engine.Add(y, Engine.Fill(n, NumOps.FromDouble(0.1))),
+            _ => y
+        };
+    }
+
+    /// <summary>
     /// Fits the model by penalized quasi-likelihood (Breslow and Clayton 1993; Schall 1991).
     /// </summary>
     /// <remarks>
@@ -480,7 +510,8 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
 
         T sigma2 = NumOps.One;
         var d = Matrix<T>.CreateDiagonal(Engine.Fill(q, NumOps.One));
-        var eta = FixedPredictions(fixedX, _fixedEffects ?? new Vector<T>(fixedX.Columns)).GetSubVector(0, _nObservations);
+        // Start where glm() does: the link of a starting mean that keeps every observation inside the family's domain.
+        var eta = ApplyLink(StartingMean(observedY));
         bool first = true;
 
         for (int outerIter = 0; outerIter < _options.MaxIterations; outerIter++)
@@ -522,6 +553,7 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
             _dispersion = fit.Sigma2;
             MixedModelDesign<T>.Distribute(_randomEffects, fit, ids);
 
+            var previousEta = eta;
             eta = Engine.Add(FixedPredictions(fixedX, _fixedEffects), MixedModelDesign<T>.Contributions(fullX, _randomEffects))
                 .GetSubVector(0, _nObservations);
             T newLogLik = ComputeLogLikelihood(y, ApplyInverseLink(eta));
@@ -531,7 +563,12 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
                 Console.WriteLine($"PQL step {outerIter + 1}: EM iterations = {fit.Iterations}, log-likelihood = {newLogLik}");
             }
 
-            bool converged = outerIter > 0 && ChangedLessThan(newLogLik, _logLikelihood, tolerance);
+            // glmmPQL's rule: stop when the linear predictor stops moving, sum (eta - eta_old)^2 / sum eta^2 < tolerance.
+            // (The log-likelihood is no criterion here: with a free dispersion it grows without bound as phi -> 0.)
+            var change = Engine.Subtract(eta, previousEta);
+            T relativeChange = NumOps.Divide(Engine.DotProduct(change, change),
+                NumOps.Add(Engine.DotProduct(eta, eta), NumOps.FromDouble(1e-300)));
+            bool converged = outerIter > 0 && NumOps.LessThan(relativeChange, tolerance);
             _logLikelihood = newLogLik;
             if (converged)
             {
@@ -557,24 +594,6 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// Whether |current - previous| is below the tolerance.
-    /// </summary>
-    private bool ChangedLessThan(T current, T previous, T tolerance)
-    {
-        return NumOps.LessThan(NumOps.Abs(NumOps.Subtract(current, previous)), tolerance);
-    }
-
-    /// <summary>
-    /// Fits the model using Laplace approximation.
-    /// </summary>
-    private void FitLaplace(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> y)
-    {
-        // Laplace approximation is similar to PQL but with better log-likelihood approximation
-        // For simplicity, we use PQL as the core algorithm
-        FitPQL(fixedX, fullX, y);
-    }
-
-    /// <summary>
     /// Computes the log-likelihood.
     /// </summary>
     private T ComputeLogLikelihood(Vector<T> y, Vector<T> mu)
@@ -585,25 +604,65 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
             return NumOps.Zero;
         }
 
-        var yVal = y.GetSubVector(0, n);
-        var muVal = ClampUnit(mu.GetSubVector(0, n));
+        return Engine.Sum(LogDensity(y.GetSubVector(0, n), mu.GetSubVector(0, n), _dispersion));
+    }
+
+    /// <summary>
+    /// log f(y | mu, phi) of every observation under the family (phi is ignored by the binomial and Poisson, and the
+    /// negative binomial uses NegBinomialTheta).
+    /// </summary>
+    private Vector<T> LogDensity(Vector<T> y, Vector<T> mu, T phi)
+    {
+        int n = y.Length;
+        var muVal = ClampUnit(mu);
         var ones = Engine.Fill(n, NumOps.One);
-        var diff = Engine.Subtract(yVal, muVal);
-        var gaussian = Engine.Multiply(Engine.Multiply(diff, NumOps.FromDouble(-0.5)), diff);
-
-        var terms = _options.Family switch
+        switch (_options.Family)
         {
-            GLMMFamily.Gaussian => gaussian,
-            GLMMFamily.Binomial => Engine.Add(
-                Engine.Multiply(yVal, Engine.Log(muVal)),
-                Engine.Multiply(Engine.Subtract(ones, yVal), Engine.Log(Engine.Subtract(ones, muVal)))),
-            GLMMFamily.Poisson => Engine.Subtract(
-                Engine.Subtract(Engine.Multiply(yVal, Engine.Log(muVal)), muVal),
-                LogGamma(Engine.Add(yVal, ones))),
-            _ => gaussian
-        };
-
-        return Engine.Sum(terms);
+            case GLMMFamily.Binomial:
+                return Engine.Add(
+                    Engine.Multiply(y, Engine.Log(muVal)),
+                    Engine.Multiply(Engine.Subtract(ones, y), Engine.Log(Engine.Subtract(ones, muVal))));
+            case GLMMFamily.Poisson:
+                return Engine.Subtract(Engine.Subtract(Engine.Multiply(y, Engine.Log(muVal)), muVal), LogGamma(Engine.Add(y, ones)));
+            case GLMMFamily.Gamma:
+            {
+                // shape nu = 1 / phi: nu log nu - nu log mu + (nu - 1) log y - nu y / mu - log Gamma(nu)
+                T nu = NumOps.Divide(NumOps.One, phi);
+                var logY = Engine.Log(y);
+                var terms = Engine.Multiply(Engine.Add(Engine.Log(muVal), Engine.Divide(y, muVal)), NumOps.Negate(nu));
+                terms = Engine.Add(terms, Engine.Multiply(logY, NumOps.Subtract(nu, NumOps.One)));
+                T constant = NumOps.Subtract(NumOps.Multiply(nu, NumOps.Log(nu)), LogGamma(Engine.Fill(1, nu))[0]);
+                return Engine.Add(terms, Engine.Fill(n, constant));
+            }
+            case GLMMFamily.InverseGaussian:
+            {
+                // -1/2 [log(2 pi phi y^3) + (y - mu)^2 / (phi mu^2 y)]
+                var diff = Engine.Subtract(y, muVal);
+                var quad = Engine.Divide(Engine.Multiply(diff, diff),
+                    Engine.Multiply(Engine.Multiply(Engine.Multiply(muVal, muVal), y), phi));
+                var logTerm = Engine.Add(Engine.Multiply(Engine.Log(y), NumOps.FromDouble(3.0)),
+                    Engine.Fill(n, NumOps.Log(NumOps.Multiply(NumOps.FromDouble(2 * Math.PI), phi))));
+                return Engine.Multiply(Engine.Add(logTerm, quad), NumOps.FromDouble(-0.5));
+            }
+            case GLMMFamily.NegativeBinomial:
+            {
+                T theta = _options.NegBinomialTheta;
+                var thetaPlusMu = Engine.Add(muVal, Engine.Fill(n, theta));
+                var terms = Engine.Subtract(LogGamma(Engine.Add(y, Engine.Fill(n, theta))), LogGamma(Engine.Add(y, ones)));
+                terms = Engine.Add(terms, Engine.Multiply(Engine.Log(Engine.Divide(Engine.Fill(n, theta), thetaPlusMu)), theta));
+                terms = Engine.Add(terms, Engine.Multiply(y, Engine.Log(Engine.Divide(muVal, thetaPlusMu))));
+                return Engine.Subtract(terms, Engine.Fill(n, LogGamma(Engine.Fill(1, theta))[0]));
+            }
+            default:
+            {
+                // Gaussian: -1/2 [(y - mu)^2 / phi + log(2 pi phi)]
+                var diff = Engine.Subtract(y, muVal);
+                var quad = Engine.Divide(Engine.Multiply(diff, diff), phi);
+                return Engine.Multiply(
+                    Engine.Add(quad, Engine.Fill(n, NumOps.Log(NumOps.Multiply(NumOps.FromDouble(2 * Math.PI), phi)))),
+                    NumOps.FromDouble(-0.5));
+            }
+        }
     }
 
     /// <summary>
@@ -702,7 +761,7 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         _nFixedParams = fixedX.Columns;
 
         // Initial fixed effects: OLS on the link-transformed response
-        var etaY = ApplyLink(y);
+        var etaY = ApplyLink(StartingMean(y));
         _fixedEffects = SolveOLS(fixedX, etaY);
 
         // Initial random effect covariances: identity
@@ -818,8 +877,18 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     /// </summary>
     private Vector<T> LogGamma(Vector<T> x)
     {
-        // Stirling's approximation; 0 for x <= 0
+        // Stirling's series at x + 6, brought back by log Gamma(x) = log Gamma(x + 6) - log(x (x+1) ... (x+5)); the
+        // shift makes the truncated series accurate to about 1e-10 for every x > 0 (Stirling at x itself was off by
+        // ~1e-3 near x = 1). 0 for x <= 0.
         int n = x.Length;
+        var original = x;
+        var product = new Vector<T>(original);
+        for (int k = 1; k < 6; k++)
+        {
+            product = Engine.Multiply(product, Engine.Add(original, Engine.Fill(n, NumOps.FromDouble(k))));
+        }
+
+        x = Engine.Add(original, Engine.Fill(n, NumOps.FromDouble(6.0)));
         var series = Engine.Subtract(
             Engine.Multiply(Engine.Subtract(x, Engine.Fill(n, NumOps.FromDouble(0.5))), Engine.Log(x)), x);
         series = Engine.Add(series, Engine.Fill(n, NumOps.FromDouble(0.5 * Math.Log(2 * Math.PI))));
@@ -827,8 +896,9 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         series = Engine.Subtract(series, Engine.Reciprocal(
             Engine.Multiply(Engine.Multiply(Engine.Multiply(x, NumOps.FromDouble(360.0)), x), x)));
 
+        series = Engine.Subtract(series, Engine.Log(Engine.Abs(product)));
         return Engine.TensorWhere(
-            RegressionEngineOps.LessOrEqualMask(x, NumOps.Zero),
+            RegressionEngineOps.LessOrEqualMask(original, NumOps.Zero),
             Tensor<T>.FromVector(Engine.FillZero<T>(n)),
             Tensor<T>.FromVector(series)).ToVector();
     }
