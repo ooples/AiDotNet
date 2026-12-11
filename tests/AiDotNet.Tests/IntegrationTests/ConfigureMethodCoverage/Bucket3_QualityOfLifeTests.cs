@@ -99,6 +99,64 @@ public class Bucket3_QualityOfLifeTests : ConfigureMethodTestBase
     }
 
     /// <summary>
+    /// ConfigureProfiling with loss attribution and the weight-entropy calorimeter: the build measures the trained
+    /// model and reports it on the result and on its profiling report.
+    /// </summary>
+    [Fact(Timeout = 60_000)]
+    [Trait("category", "integration-configure-method")]
+    public async Task ConfigureProfiling_LossAttribution_ReportsMeasuredModel()
+    {
+        var (features, labels) = MakeMemorizationSet();
+        var model = MakeCanaryModel();
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>();
+        builder.ConfigureProfiling(new ProfilingConfig
+        {
+            Enabled = true,
+            EnableLossAttribution = true,
+            EnableWeightEntropyCalorimeter = true,
+            WeightEntropyBins = 64,
+        });
+        builder.ConfigureModel(model);
+        builder.ConfigureDataLoader(MakeCanaryLoader(features, labels));
+        var result = await builder.BuildAsync();
+
+        var report = result.LossAttributionReport;
+        Assert.NotNull(report);
+        Assert.Same(report, result.ProfilingReport?.LossAttribution);
+
+        // One entry per parameterized layer, covering every trained parameter.
+        var trained = Assert.IsAssignableFrom<AiDotNet.NeuralNetworks.NeuralNetworkBase<float>>(result.Model);
+        long layerParameters = trained.Layers.Where(l => l.ParameterCount > 0).Sum(l => (long)l.ParameterCount);
+        Assert.NotEmpty(report.WeightEntropies);
+        Assert.Equal(layerParameters, report.WeightEntropies.Sum(w => w.ParameterCount));
+        Assert.Equal(report.WeightEntropies.Count, report.MantissaPrecisions.Count);
+        Assert.All(report.WeightEntropies, w => Assert.True(w.EmpiricalEntropyBits > 0.0, w.LayerName));
+        Assert.All(report.MantissaPrecisions, m => Assert.Equal(m.ParameterCount, m.FiniteCount));
+
+        // The canary trains with categorical cross-entropy, so the build measures its NLL.
+        Assert.NotNull(report.TrainingNll);
+        double trainingNll = report.TrainingNll ?? double.NaN;
+        Assert.True(trainingNll > 0.0 && !double.IsInfinity(trainingNll), $"training NLL {trainingNll}");
+        _output.WriteLine(report.FormatSummary());
+    }
+
+    /// <summary>Without the attribution flags the result carries no attribution report.</summary>
+    [Fact(Timeout = 60_000)]
+    [Trait("category", "integration-configure-method")]
+    public async Task ConfigureProfiling_WithoutLossAttribution_LeavesReportNull()
+    {
+        var (features, labels) = MakeMemorizationSet();
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>();
+        builder.ConfigureProfiling(new ProfilingConfig { Enabled = true });
+        builder.ConfigureModel(MakeCanaryModel());
+        builder.ConfigureDataLoader(MakeCanaryLoader(features, labels));
+        var result = await builder.BuildAsync();
+
+        Assert.Null(result.LossAttributionReport);
+        Assert.Null(result.ProfilingReport?.LossAttribution);
+    }
+
+    /// <summary>
     /// ConfigureTelemetry — verifies the metadata path doesn't crash builds.
     /// </summary>
     [Fact(Timeout = 60_000)]

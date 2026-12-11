@@ -514,6 +514,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     // Pending GPU-side global gradient norm handle from the most recent tape clip (read lazily on demand).
     private AiDotNet.Tensors.Engines.Gpu.DeviceGradientNorm? _lastDeviceGradientNorm;
 
+    // Whether _lastDeviceGradientNorm still describes the gradients the update consumes. A clip-ahead norm does not
+    // when the caller regularizes after the clip, so the step must keep scanning those gradients for anomalies.
+    private bool _lastDeviceGradientNormDescribesUpdate;
+
     /// <summary>
     /// The global L2 norm of the most recent tape <see cref="Step(TapeStepContext{T})"/>'s gradients, before any
     /// clipping, or null when that step did not compute one.
@@ -535,22 +539,26 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         return null;
     }
 
-    private void SetLastDeviceGradientNorm(AiDotNet.Tensors.Engines.Gpu.DeviceGradientNorm? handle)
+    private void SetLastDeviceGradientNorm(
+        AiDotNet.Tensors.Engines.Gpu.DeviceGradientNorm? handle, bool describesUpdate = false)
     {
         if (!ReferenceEquals(_lastDeviceGradientNorm, handle))
         {
             _lastDeviceGradientNorm?.Dispose();
             _lastDeviceGradientNorm = handle;
         }
+        _lastDeviceGradientNormDescribesUpdate = handle is not null && describesUpdate;
     }
 
     private protected bool TryCheckClippedDeviceNormFinite(out bool isFinite)
     {
-        if (_lastDeviceGradientNorm is { } dn)
+        if (_lastDeviceGradientNorm is { } dn && _lastDeviceGradientNormDescribesUpdate)
         {
             double norm = dn.TotalNorm;
             isFinite = !double.IsNaN(norm) && !double.IsInfinity(norm);
-            _lastStepGradientNormSq = norm * norm;
+            // Step's finally publishes this cache as the step's norm, so write it here rather than into the field it
+            // overwrites.
+            TapeClipNormThreadCache.LastPreClipNormSq = norm * norm;
             SetLastDeviceGradientNorm(null);
             return true;
         }
@@ -559,7 +567,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     private protected void ApplyTapeGlobalNormGradientClippingDeferred(
-        TapeStepContext<T> context, double maxNorm)
+        TapeStepContext<T> context, double maxNorm, bool normDescribesUpdate = true)
     {
         TapeClipNormThreadCache.LastPostClipNormSq = null;
         if (maxNorm <= 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm)) return;
@@ -575,7 +583,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             {
                 // Keep the device norm handle lazy: zero host readback and zero cuStreamSynchronize
                 // unless a caller explicitly requests the norm or checks finiteness.
-                SetLastDeviceGradientNorm(deviceNorm);
+                SetLastDeviceGradientNorm(deviceNorm, normDescribesUpdate);
                 return;
             }
         }
@@ -1090,7 +1098,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             TapeClipNormThreadCache.LastPostClipNormSq = null;
             try
             {
-                ApplyTapeGlobalNormGradientClippingDeferred(context, GradientOptions.MaxGradientNorm);
+                // Without canReuseNormInStep the caller may change the gradients after this clip (regularization),
+                // so the device norm cannot stand in for the step's anomaly scan.
+                ApplyTapeGlobalNormGradientClippingDeferred(
+                    context, GradientOptions.MaxGradientNorm, normDescribesUpdate: canReuseNormInStep);
                 _clippedAheadPreClipNormSq = TapeClipNormThreadCache.LastPreClipNormSq;
                 if (canReuseNormInStep)
                 {
@@ -3265,6 +3276,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         GradientCache.ClearCache();
         ClearSerializedTapeState();
         DisposeCachedGpuGradBuffers();
+        SetLastDeviceGradientNorm(null);
+        _lastStepGradientNormSq = null;
 
         // Fused training keeps this optimizer's moments inside the compiled plan, and a restored checkpoint may still
         // be waiting to be imported into the next plan. A reset must clear both: release the live plan so the next
@@ -4371,6 +4384,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _clippedAheadNormSq = null;
         _clippedAheadPreClipNormSq = null;
         _lastStepGradientNormSq = null;
+        // A previous step's unread device norm must not be reported for, or vouch for, this step's gradients.
+        if (!matchedClippedAhead)
+            SetLastDeviceGradientNorm(null);
         context = WithSparseLeavesAsValueViews(context);
         var learningRateGroups = CaptureLearningRateGroups(context);
         _stepNoGrad = new NoGradScope<T>();
@@ -6379,6 +6395,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _gpuState = null;
         _gpuStateInitialized = false;
         DisposeCachedGpuBuffersCore();
+        SetLastDeviceGradientNorm(null);
     }
 
     private readonly Dictionary<Tensor<T>, (IGpuBuffer Buffer, IDirectGpuBackend Backend)> _cachedGpuGradBuffers =

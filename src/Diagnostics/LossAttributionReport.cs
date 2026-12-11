@@ -16,7 +16,10 @@ public sealed class LossAttributionReport
     /// <summary>Total evaluated token count.</summary>
     public long EvaluatedTokens { get; init; }
 
-    /// <summary>Overall validation negative log-likelihood (nats/token).</summary>
+    /// <summary>
+    /// Overall validation negative log-likelihood (nats/token). When the builder fills the report, NaN unless the
+    /// model's loss is a cross-entropy (a negative log-likelihood) and the build produced validation predictions.
+    /// </summary>
     public double ValidationNll { get; init; }
 
     /// <summary>Overall validation perplexity (<c>exp(ValidationNll)</c>, unclamped).</summary>
@@ -37,8 +40,20 @@ public sealed class LossAttributionReport
     /// <summary>Optional irreducible teacher/reference entropy <c>H(Teacher)</c> in nats.</summary>
     public double? TeacherEntropyNats { get; init; }
 
-    /// <summary>Optional forward KL divergence <c>KL(Teacher || Student)</c> in nats (<c>ValidationNll - TeacherEntropyNats</c>).</summary>
-    public double? KlDivergenceNats => TeacherEntropyNats.HasValue ? ValidationNll - TeacherEntropyNats.Value : null;
+    /// <summary>
+    /// Optional teacher-distribution cross-entropy <c>H(Teacher, Student)</c> in nats: the student's expected negative
+    /// log-likelihood under the teacher's predictive distribution on the evaluated tokens.
+    /// </summary>
+    public double? TeacherCrossEntropyNats { get; init; }
+
+    /// <summary>
+    /// Optional forward KL divergence <c>KL(Teacher || Student) = H(Teacher, Student) - H(Teacher)</c> in nats, or
+    /// null unless both <see cref="TeacherCrossEntropyNats"/> and <see cref="TeacherEntropyNats"/> were measured.
+    /// </summary>
+    public double? KlDivergenceNats =>
+        TeacherCrossEntropyNats.HasValue && TeacherEntropyNats.HasValue
+            ? TeacherCrossEntropyNats.Value - TeacherEntropyNats.Value
+            : null;
 
     /// <summary>Per-layer logit-lens progression and zero-ablation contribution entries.</summary>
     public IReadOnlyList<LayerContributionEntry> LayerContributions { get; init; } = Array.Empty<LayerContributionEntry>();
@@ -54,6 +69,69 @@ public sealed class LossAttributionReport
 
     /// <summary>NLL stratification by context position bucket (e.g., pos 0..63 vs 256..511).</summary>
     public IReadOnlyList<TokenStratificationEntry> ContextPositionBuckets { get; init; } = Array.Empty<TokenStratificationEntry>();
+
+    // The report as plain dictionaries and lists, for ProfileReport.ToDictionary and ToJson.
+    internal Dictionary<string, object?> ToDictionary() => new()
+    {
+        ["modelName"] = ModelName,
+        ["evaluatedTokens"] = EvaluatedTokens,
+        ["validationNll"] = ValidationNll,
+        ["validationPerplexity"] = ValidationPerplexity,
+        ["trainingNll"] = TrainingNll,
+        ["referenceNll"] = ReferenceNll,
+        ["generalizationGapNats"] = GeneralizationGapNats,
+        ["totalGapVsReferenceNats"] = TotalGapVsReferenceNats,
+        ["teacherEntropyNats"] = TeacherEntropyNats,
+        ["teacherCrossEntropyNats"] = TeacherCrossEntropyNats,
+        ["klDivergenceNats"] = KlDivergenceNats,
+        ["layerContributions"] = LayerContributions.Select(l => new Dictionary<string, object?>
+        {
+            ["layerIndex"] = l.LayerIndex,
+            ["layerName"] = l.LayerName,
+            ["logitLensNll"] = l.LogitLensNll,
+            ["deltaNllFromPrevious"] = l.DeltaNllFromPrevious,
+            ["zeroAblationDeltaNll"] = l.ZeroAblationDeltaNll,
+            ["activationRms"] = l.ActivationRms,
+        }).ToList(),
+        ["weightEntropies"] = WeightEntropies.Select(w => new Dictionary<string, object?>
+        {
+            ["layerName"] = w.LayerName,
+            ["parameterCount"] = w.ParameterCount,
+            ["nominalBitsPerWeight"] = w.NominalBitsPerWeight,
+            ["empiricalEntropyBits"] = w.EmpiricalEntropyBits,
+            ["entropyEfficiency"] = w.EntropyEfficiency,
+            ["weightRms"] = w.WeightRms,
+            ["maxAbsWeight"] = w.MaxAbsWeight,
+            ["nearZeroFraction"] = w.NearZeroFraction,
+            ["meanAbsRowCosine"] = w.MeanAbsRowCosine,
+            ["codewordFlipRate"] = w.CodewordFlipRate,
+            ["relativeUpdateNorm"] = w.RelativeUpdateNorm,
+        }).ToList(),
+        ["mantissaPrecisions"] = MantissaPrecisions.Select(m => new Dictionary<string, object?>
+        {
+            ["layerName"] = m.LayerName,
+            ["parameterCount"] = m.ParameterCount,
+            ["finiteCount"] = m.FiniteCount,
+            ["nonFiniteCount"] = m.NonFiniteCount,
+            ["targetMantissaBits"] = m.TargetMantissaBits,
+            ["zeroFraction"] = m.ZeroFraction,
+            ["subnormalFraction"] = m.SubnormalFraction,
+            ["minExponent2"] = m.MinExponent2,
+            ["maxExponent2"] = m.MaxExponent2,
+            ["ulpUnderflowFlushRate"] = m.UlpUnderflowFlushRate,
+        }).ToList(),
+        ["tokenFrequencyBuckets"] = TokenFrequencyBuckets.Select(StratificationToDictionary).ToList(),
+        ["contextPositionBuckets"] = ContextPositionBuckets.Select(StratificationToDictionary).ToList(),
+    };
+
+    private static Dictionary<string, object?> StratificationToDictionary(TokenStratificationEntry b) => new()
+    {
+        ["bucketLabel"] = b.BucketLabel,
+        ["tokenCount"] = b.TokenCount,
+        ["meanNll"] = b.MeanNll,
+        ["perplexity"] = b.Perplexity,
+        ["lossShare"] = b.LossShare,
+    };
 
     /// <summary>Formats a concise human-readable reverse-math diagnostic summary.</summary>
     public string FormatSummary()

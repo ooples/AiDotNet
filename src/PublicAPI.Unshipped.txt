@@ -27638,6 +27638,8 @@ AiDotNet.Diagnostics.LossAttributionReport.ModelName.get -> string!
 AiDotNet.Diagnostics.LossAttributionReport.ModelName.init -> void
 AiDotNet.Diagnostics.LossAttributionReport.ReferenceNll.get -> double?
 AiDotNet.Diagnostics.LossAttributionReport.ReferenceNll.init -> void
+AiDotNet.Diagnostics.LossAttributionReport.TeacherCrossEntropyNats.get -> double?
+AiDotNet.Diagnostics.LossAttributionReport.TeacherCrossEntropyNats.init -> void
 AiDotNet.Diagnostics.LossAttributionReport.TeacherEntropyNats.get -> double?
 AiDotNet.Diagnostics.LossAttributionReport.TeacherEntropyNats.init -> void
 AiDotNet.Diagnostics.LossAttributionReport.TokenFrequencyBuckets.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.TokenStratificationEntry!>!
