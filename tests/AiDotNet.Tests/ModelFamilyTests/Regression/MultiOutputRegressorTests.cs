@@ -18,6 +18,8 @@ public class MultiOutputRegressorTests
 
     private const string SecondOutput = "sklearn.multioutput.MultiOutputRegressor(LinearRegression()) [output 1: y > 140]";
 
+    public IEnumerable<string> AdditionalReferences => new[] { SecondOutput };
+
     [Fact]
     public void ReferenceImplementation_ReproducesHeldOutPredictions()
     {

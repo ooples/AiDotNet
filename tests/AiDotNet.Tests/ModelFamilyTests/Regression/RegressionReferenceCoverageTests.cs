@@ -167,6 +167,12 @@ public class RegressionReferenceCoverageTests
             {
                 references.Add(reference);
             }
+
+            var additional = type.GetProperty("AdditionalReferences", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (additional?.GetValue(instance) is IEnumerable<string> more)
+            {
+                references.UnionWith(more);
+            }
         }
 
         return references;

@@ -37,6 +37,9 @@ public class MultinomialLogisticRegressionTests : RegressionModelTestBase
 
     protected override string? Reference => "statsmodels.MNLogit(bins [100, 200]) [labels]";
 
+    protected override IEnumerable<string> AdditionalReferences =>
+        new[] { 0, 1, 2 }.Select(c => $"statsmodels.MNLogit(bins [100, 200]) [P(class {c})]");
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
         => new MultinomialLogisticRegression<double>(new MultinomialLogisticRegressionOptions<double> { Tolerance = 1e-12, MaxIterations = 1000 });
 

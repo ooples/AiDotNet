@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
+using AiDotNet.Tests.ModelFamilyTests.Base.Reference;
 using Xunit;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Base;
@@ -141,8 +142,8 @@ public sealed class RegressionReference
     /// <summary>Why the tolerance is not zero.</summary>
     public string ToleranceReason { get; private set; } = string.Empty;
 
-    /// <summary>The reference's held-out predictions under each seed (randomized references).</summary>
-    public double[][] SeedPredictions { get; private set; } = Array.Empty<double[]>();
+    /// <summary>The reference's held-out MSE under each of its seeds 1..50 (randomized references).</summary>
+    public double[] ReferenceValues { get; private set; } = Array.Empty<double>();
 
     /// <summary>Per-row sample weights the reference was fitted with, when it used any.</summary>
     public double[]? SampleWeights { get; private set; }
@@ -177,8 +178,8 @@ public sealed class RegressionReference
         entry.IsSeedSpread = element.GetProperty("kind").GetString() == "seedSpread";
         if (entry.IsSeedSpread)
         {
-            entry.SeedPredictions = element.GetProperty("seedPredictions").EnumerateArray()
-                .Select(run => run.EnumerateArray().Select(e => e.GetDouble()).ToArray()).ToArray();
+            entry.Seeds = element.GetProperty("aidotnetSeeds").EnumerateArray().Select(e => e.GetInt32()).ToArray();
+            entry.ReferenceValues = element.GetProperty("referenceValues").EnumerateArray().Select(e => e.GetDouble()).ToArray();
         }
         else
         {
@@ -257,18 +258,16 @@ public sealed class RegressionReference
         }
     }
 
+    /// <summary>The seeds AiDotNet runs with for a randomized reference: 0..9.</summary>
+    public int[] Seeds { get; private set; } = Array.Empty<int>();
+
     /// <summary>
-    /// Asserts that <paramref name="predictions"/> match this reference: every held-out row within the stated
-    /// tolerance, or - for a randomized estimator - inside the reference's own spread over its seeds.
+    /// Asserts that <paramref name="predictions"/> match a deterministic reference: every held-out row within the
+    /// stated tolerance. A randomized reference is checked by <see cref="AssertSeedRunsMatch"/> instead.
     /// </summary>
     public void AssertMatches(Vector<double> predictions, Vector<double> heldOutTargets)
     {
-        if (IsSeedSpread)
-        {
-            AssertInsideSeedSpread(predictions, heldOutTargets);
-            return;
-        }
-
+        Assert.False(IsSeedSpread, $"{Reference} is randomized: check AiDotNet over its seeds with AssertSeedRunsMatch.");
         Assert.Equal(Predictions.Length, predictions.Length);
         var failures = new List<string>();
         for (int i = 0; i < Predictions.Length; i++)
@@ -288,39 +287,29 @@ public sealed class RegressionReference
             + string.Join("; ", failures.Take(5)));
     }
 
-    private void AssertInsideSeedSpread(Vector<double> predictions, Vector<double> heldOutTargets)
+    /// <summary>
+    /// Asserts that AiDotNet, run once per seed in <see cref="Seeds"/>, lands inside the reference's seed
+    /// distribution: the median of AiDotNet's held-out MSEs lies within the 5th..95th percentile of the reference's
+    /// held-out MSEs over its seeds 1..50 (<see cref="SeedDistribution"/>). The runs must differ: identical runs mean
+    /// the seed never reached the model.
+    /// </summary>
+    public void AssertSeedRunsMatch(IReadOnlyList<Vector<double>> runs, Vector<double> heldOutTargets)
     {
-        int rows = SeedPredictions[0].Length;
-        Assert.Equal(rows, predictions.Length);
-        var mean = new double[rows];
-        foreach (var run in SeedPredictions)
+        Assert.True(IsSeedSpread, $"{Reference} is deterministic: check it with AssertMatches.");
+        int rows = heldOutTargets.Length;
+        var actualRuns = runs.Select(r =>
         {
-            for (int i = 0; i < rows; i++) mean[i] += run[i] / SeedPredictions.Length;
-        }
-
-        // The spread: each seed's held-out MSE, and each seed's RMS distance to the mean of the OTHER seeds.
-        var seedMse = SeedPredictions.Select(run => MeanSquare(run, heldOutTargets)).ToArray();
-        double largestSeedDistance = 0.0;
-        for (int s = 0; s < SeedPredictions.Length; s++)
-        {
-            var others = new double[rows];
-            for (int o = 0; o < SeedPredictions.Length; o++)
-            {
-                if (o == s) continue;
-                for (int i = 0; i < rows; i++) others[i] += SeedPredictions[o][i] / (SeedPredictions.Length - 1);
-            }
-
-            largestSeedDistance = Math.Max(largestSeedDistance, RootMeanSquareDistance(SeedPredictions[s], others));
-        }
-
-        var actual = Enumerable.Range(0, rows).Select(i => predictions[i]).ToArray();
-        double mse = MeanSquare(actual, heldOutTargets);
-        double distance = RootMeanSquareDistance(actual, mean);
+            Assert.Equal(rows, r.Length);
+            return Enumerable.Range(0, rows).Select(i => r[i]).ToArray();
+        }).ToArray();
         Assert.True(
-            mse >= seedMse.Min() && mse <= seedMse.Max() && distance <= largestSeedDistance,
-            $"{Model} is outside the spread of {Reference} over {SeedPredictions.Length} seeds: held-out MSE {mse:G6} "
-            + $"(reference seeds {seedMse.Min():G6} to {seedMse.Max():G6}), RMS distance to the reference seed-mean "
-            + $"{distance:G4} (largest seed-to-others distance {largestSeedDistance:G4}).");
+            actualRuns.Skip(1).Any(r => RootMeanSquareDistance(r, actualRuns[0]) > 0.0),
+            $"{Model} gave the same predictions under every seed; the reference check needs the seed wired into the model.");
+
+        SeedDistribution.AssertMedianWithinReferenceRange(
+            $"{Model} vs {Reference} (held-out MSE)",
+            actualRuns.Select(r => MeanSquare(r, heldOutTargets)).ToArray(),
+            ReferenceValues);
     }
 
     private static double MeanSquare(double[] predictions, Vector<double> targets)

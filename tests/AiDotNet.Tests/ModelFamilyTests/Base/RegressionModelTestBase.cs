@@ -306,6 +306,20 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateReferenceModel(RegressionReference reference, int featureCount)
         => CreateModel(featureCount);
 
+    /// <summary>
+    /// Builds the model for one seed of a randomized reference, with <paramref name="seed"/> wired into the model's
+    /// own random state. A randomized model's test class must override this; the reference check fails when every
+    /// seed gives the same predictions.
+    /// </summary>
+    protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateReferenceModel(RegressionReference reference, int featureCount, int seed)
+        => CreateReferenceModel(reference, featureCount);
+
+    /// <summary>
+    /// Further fixture references this test class checks in its own tests (e.g. one per output or per class
+    /// probability), so the coverage gate can see that they are checked.
+    /// </summary>
+    protected virtual IEnumerable<string> AdditionalReferences => Array.Empty<string>();
+
     // =====================================================
     // REFERENCE ORACLE (issue #2809)
     // Every held-out prediction must match an independent implementation of the same algorithm -- scikit-learn,
@@ -327,10 +341,25 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
 
         var reference = RegressionReferenceFixtures.Get(Reference);
         var data = reference.LoadData();
-        var model = (IFullModel<double, Matrix<double>, Vector<double>>)(object)CreateReferenceModel(reference, data.TrainX.Columns);
-        Assert.Equal(reference.Model, StripArity(model.GetType().Name));
-        model.Train(data.TrainX, data.TrainY);
-        reference.AssertMatches(model.Predict(data.TestX), data.TestY);
+        if (!reference.IsSeedSpread)
+        {
+            reference.AssertMatches(FitAndPredict(CreateReferenceModel(reference, data.TrainX.Columns)), data.TestY);
+            return;
+        }
+
+        // A randomized model runs seeds 0..9; the median of its held-out MSEs must lie in the reference's 5th-95th percentile.
+        var runs = reference.Seeds
+            .Select(seed => FitAndPredict(CreateReferenceModel(reference, data.TrainX.Columns, seed)))
+            .ToList();
+        reference.AssertSeedRunsMatch(runs, data.TestY);
+
+        Vector<double> FitAndPredict(IFullModel<T, Matrix<T>, Vector<T>> created)
+        {
+            var model = (IFullModel<double, Matrix<double>, Vector<double>>)(object)created;
+            Assert.Equal(reference.Model, StripArity(model.GetType().Name));
+            model.Train(data.TrainX, data.TrainY);
+            return model.Predict(data.TestX);
+        }
     }
 
     private static string StripArity(string name)

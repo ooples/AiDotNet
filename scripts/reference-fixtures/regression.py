@@ -34,6 +34,11 @@ TESTS = os.path.join(ROOT, "tests", "AiDotNet.Tests")
 OUT_DIR = os.path.join(TESTS, "ModelFamilyTests", "Regression", "ReferenceData")
 DIABETES = "IntegrationTests/ScikitLearnParity/ReferenceData/diabetes.csv"
 SEEDS = list(range(10))
+# Randomized references (the shared seed-distribution bar of issue #2809): the reference's statistic is stored for
+# reference seeds 1..50, AiDotNet runs seeds 0..9, and AiDotNet's median must lie within the reference's 5th-95th
+# percentile (linear interpolation). Seed 0 is AiDotNet's first seed and is left out of the reference sample.
+REFERENCE_SEEDS = list(range(1, 51))
+AIDOTNET_SEEDS = list(range(10))
 EPS = np.finfo(float).eps
 
 
@@ -184,22 +189,17 @@ def entry(reference, model, data, predictions, tolerance, notes=None, extra=None
 
 
 def seed_entry(reference, model, data, fit_predict, notes=None):
-    """Randomized estimator: the reference's spread over 10 seeds."""
-    runs = np.array([fit_predict(s) for s in SEEDS])
-    mse = [float(np.mean((r - data.yte) ** 2)) for r in runs]
-    mean = runs.mean(axis=0)
-    loo = []
-    for i in range(len(SEEDS)):
-        others = np.delete(runs, i, axis=0).mean(axis=0)
-        loo.append(float(np.sqrt(np.mean((runs[i] - others) ** 2))))
-    e = {"reference": reference, "model": model, **data.spec(), "kind": "seedSpread", "seeds": SEEDS,
-         "seedPredictions": [[float(v) for v in r] for r in runs],
-         "spread": {"meanPredictions": [float(v) for v in mean], "heldOutMseMin": min(mse), "heldOutMseMax": max(mse),
-                    "maxRmsDistanceToOtherSeeds": max(loo)},
+    """Randomized estimator: its held-out MSE under reference seeds 1..50 (the statistic measured against the fixed
+    anchor, the held-out targets)."""
+    mse = [float(np.mean((np.asarray(fit_predict(s)) - data.yte) ** 2)) for s in REFERENCE_SEEDS]
+    e = {"reference": reference, "model": model, **data.spec(), "kind": "seedSpread",
+         "statistic": "heldOutMse", "referenceSeeds": REFERENCE_SEEDS, "referenceValues": mse,
+         "aidotnetSeeds": AIDOTNET_SEEDS,
+         "percentiles": {"p5": float(np.percentile(mse, 5)), "p95": float(np.percentile(mse, 95))},
          "tolerance": {"absolute": 0.0, "relative": 0.0,
-                       "reason": "Randomized estimator: a different random stream gives a different fit, so AiDotNet must "
-                                 "land inside the reference's own spread over 10 seeds (held-out MSE within the seeds' "
-                                 "range, RMS distance to the seed-mean no larger than any seed's distance to the others' mean)."}}
+                       "reason": "Randomized estimator: a different random stream gives a different fit. AiDotNet runs "
+                                 "seeds 0-9 and its median held-out MSE must lie within the 5th-95th percentile (linear "
+                                 "interpolation) of the reference's held-out MSE over seeds 1-50."}}
     if notes:
         e["notes"] = notes
     ENTRIES.append(e)
