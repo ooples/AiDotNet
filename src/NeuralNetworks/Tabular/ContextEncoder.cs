@@ -65,6 +65,11 @@ public class ContextEncoder<T>
         _numHeads = numHeads;
         _headDim = embeddingDim / numHeads;
 
+        // Arm the per-layer initialization seed scope before any layer is built: this encoder is not a NeuralNetworkBase,
+        // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
+        // armed, and equal seeds gave run-order-dependent weights. It takes no seed, so it falls back to the ambient seed, else
+        // stays unseeded.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(null);
         // Cross-attention projections
         _queryProjection = new FullyConnectedLayer<T>(embeddingDim, (IActivationFunction<T>?)null);
         _keyProjection = new FullyConnectedLayer<T>(embeddingDim, (IActivationFunction<T>?)null);

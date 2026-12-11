@@ -73,7 +73,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
         public BetaPolicy(BetaPolicyOptions<T> options)
             : this(
                 PolicyNetworks.Build((options ?? throw new ArgumentNullException(nameof(options))).StateSize,
-                    options.HiddenLayers, 2 * options.ActionSize, options.LossFunction, nameof(BetaPolicyOptions<T>)),
+                    options.HiddenLayers, 2 * options.ActionSize, options.LossFunction, nameof(BetaPolicyOptions<T>), options.Seed),
                 options.ActionSize, options.ExplorationStrategy, options.ActionMin, options.ActionMax,
                 PolicyNetworks.RandomFor(options.Seed))
         {

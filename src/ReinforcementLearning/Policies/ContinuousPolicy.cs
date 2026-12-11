@@ -67,7 +67,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
         public ContinuousPolicy(ContinuousPolicyOptions<T> options)
             : this(
                 PolicyNetworks.Build((options ?? throw new ArgumentNullException(nameof(options))).StateSize,
-                    options.HiddenLayers, 2 * options.ActionSize, options.LossFunction, nameof(ContinuousPolicyOptions<T>)),
+                    options.HiddenLayers, 2 * options.ActionSize, options.LossFunction, nameof(ContinuousPolicyOptions<T>), options.Seed),
                 options.ActionSize, options.ExplorationStrategy, options.UseTanhSquashing,
                 PolicyNetworks.RandomFor(options.Seed))
         {

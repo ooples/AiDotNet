@@ -59,7 +59,7 @@ public partial class CLSToken<T>
         if (embeddingDimension <= 0)
             throw new ArgumentOutOfRangeException(nameof(embeddingDimension), "Embedding dimension must be positive.");
         EmbeddingDimension = embeddingDimension;
-        _random = RandomHelper.CreateSecureRandom();
+        _random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
 
         _clsEmbedding = new Tensor<T>([1, embeddingDimension]);
         _clsGradient = new Tensor<T>([1, embeddingDimension]);
