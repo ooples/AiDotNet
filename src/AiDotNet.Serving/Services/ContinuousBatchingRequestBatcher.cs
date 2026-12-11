@@ -48,7 +48,8 @@ public class ContinuousBatchingRequestBatcher : RequestBatcherBase
     private readonly ConcurrentQueue<ContinuousRequest> _requestQueue = new();
     private readonly Task _processingLoop;
     private readonly CancellationTokenSource _cts = new();
-    private readonly PerformanceMetrics _performanceMetrics;
+    // Null when ServingOptions.EnablePerformanceMetrics is false: nothing is recorded or kept.
+    private readonly PerformanceMetrics? _performanceMetrics;
 
     // Configuration
     private readonly int _maxBatchSize;
@@ -103,7 +104,7 @@ public class ContinuousBatchingRequestBatcher : RequestBatcherBase
 
         _performanceMetrics = Options.EnablePerformanceMetrics
             ? new PerformanceMetrics(Options.MaxLatencySamples)
-            : new PerformanceMetrics(0);
+            : null;
 
         // Start the continuous processing loop
         _processingLoop = Task.Run(() => ProcessingLoop(_cts.Token));
@@ -161,7 +162,7 @@ public class ContinuousBatchingRequestBatcher : RequestBatcherBase
     /// <returns>Dictionary of performance metrics.</returns>
     public override Dictionary<string, object> GetPerformanceMetrics()
     {
-        if (!Options.EnablePerformanceMetrics)
+        if (_performanceMetrics is null)
         {
             return new Dictionary<string, object>
             {
@@ -363,7 +364,7 @@ public class ContinuousBatchingRequestBatcher : RequestBatcherBase
             stopwatch.Stop();
             var latencyMs = stopwatch.Elapsed.TotalMilliseconds;
             RecordBatch(batchSize, latencyMs);
-            if (Options.EnablePerformanceMetrics)
+            if (_performanceMetrics is not null)
             {
                 _performanceMetrics.RecordBatch(batchSize, latencyMs);
             }
