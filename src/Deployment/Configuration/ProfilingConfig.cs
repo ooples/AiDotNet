@@ -141,13 +141,18 @@ public class ProfilingConfig
     public Dictionary<string, string> CustomTags { get; set; } = new();
 
     /// <summary>
-    /// Gets or sets whether to collect reverse-attribution loss and perplexity diagnostics
-    /// (layer logit-lens, ablation deltas, and token-frequency / position stratification) (default: false).
+    /// Gets or sets whether the build measures the trained model's training and validation negative log-likelihood
+    /// (and perplexity) into <c>AiModelResult.LossAttributionReport</c> (default: false). Requires <see cref="Enabled"/>.
     /// </summary>
+    /// <remarks>
+    /// The NLL is measured only for a model whose loss is a cross-entropy; for any other loss it is reported as NaN.
+    /// </remarks>
     public bool EnableLossAttribution { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets whether to collect per-layer weight Shannon entropy and redundancy diagnostics (default: false).
+    /// Gets or sets whether the build measures each parameterized layer's weight Shannon entropy, redundancy and
+    /// mantissa / exponent-range summary into <c>AiModelResult.LossAttributionReport</c> (default: false). Requires
+    /// <see cref="Enabled"/>.
     /// </summary>
     public bool EnableWeightEntropyCalorimeter { get; set; } = false;
 

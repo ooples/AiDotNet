@@ -263,6 +263,10 @@ internal static class LossAttributionAnalyzer
             if (aw == 0f)
             {
                 zeroCount++;
+                // An update to a zero weight always lands (any nonzero float is representable), so it counts as an
+                // active, unflushed update; the zero weight itself has no exponent.
+                if (hasUpdates && IsActiveUpdate(updates[i]))
+                    activeUpdates++;
                 continue;
             }
             if (aw < 1.17549435e-38f)
@@ -270,13 +274,17 @@ internal static class LossAttributionAnalyzer
                 subnormalCount++;
             }
             int exp2 = (int)Math.Floor(Math.Log(aw) * invLn2);
+            // The logarithm can land one step off at exact powers of two (Log(8) * invLn2 = 2.9999999999999996);
+            // both bounds are exact in double, so correct against them.
+            if (Math.Pow(2.0, exp2) > aw) exp2--;
+            else if (Math.Pow(2.0, exp2 + 1) <= aw) exp2++;
             if (exp2 < minExp2) minExp2 = exp2;
             if (exp2 > maxExp2) maxExp2 = exp2;
 
             if (hasUpdates)
             {
                 float u = updates[i];
-                if (!float.IsNaN(u) && !float.IsInfinity(u) && u != 0f)
+                if (IsActiveUpdate(u))
                 {
                     activeUpdates++;
                     double halfUlp = Math.Pow(2.0, exp2) * halfUlpFactor;
@@ -302,4 +310,33 @@ internal static class LossAttributionAnalyzer
             UlpUnderflowFlushRate = activeUpdates > 0 ? (double)ulpFlushedUpdates / activeUpdates : 0.0,
         };
     }
+
+    /// <summary>
+    /// Measures the mean teacher-distribution cross-entropy <c>H(Teacher, Student)</c> and teacher entropy
+    /// <c>H(Teacher)</c>, in nats, over rows of <paramref name="vocabSize"/> probabilities (row-major, one row per token).
+    /// </summary>
+    public static (double CrossEntropyNats, double EntropyNats) MeasureTeacherCrossEntropy(
+        ReadOnlySpan<float> teacherProbabilities, ReadOnlySpan<float> studentProbabilities, int vocabSize)
+    {
+        if (vocabSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(vocabSize), "Vocabulary size must be at least 1.");
+        if (teacherProbabilities.Length != studentProbabilities.Length || teacherProbabilities.Length % vocabSize != 0)
+            throw new ArgumentException("Teacher and student probabilities must be equal-length whole rows of the vocabulary.");
+        int rows = teacherProbabilities.Length / vocabSize;
+        if (rows == 0)
+            return (0.0, 0.0);
+
+        double crossEntropy = 0.0, entropy = 0.0;
+        for (int i = 0; i < teacherProbabilities.Length; i++)
+        {
+            double p = teacherProbabilities[i];
+            if (p <= 0.0)
+                continue; // 0 * log(anything) contributes nothing.
+            crossEntropy -= p * Math.Log(studentProbabilities[i]);
+            entropy -= p * Math.Log(p);
+        }
+        return (crossEntropy / rows, entropy / rows);
+    }
+
+    private static bool IsActiveUpdate(float u) => !float.IsNaN(u) && !float.IsInfinity(u) && u != 0f;
 }

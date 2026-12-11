@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System;
 using AiDotNet.Deployment.Configuration;
 using AiDotNet.Diagnostics;
 using Xunit;
@@ -51,6 +53,54 @@ public sealed class LossAttributionAnalyzerTests
     }
 
     [Fact]
+    public void AnalyzeMantissaPrecision_CountsUpdatesAtZeroWeightsAsActive()
+    {
+        // The update at zero lands; the update at one is below half an ULP (2^-24) and flushes.
+        var summary = LossAttributionAnalyzer.AnalyzeMantissaPrecision(
+            "layer", new[] { 0f, 1f }, new[] { 1f, (float)Math.Pow(2, -25) }, targetMantissaBits: 23);
+
+        Assert.Equal(0.5, summary.UlpUnderflowFlushRate, precision: 12);
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(12)]
+    [InlineData(24)]
+    [InlineData(52)]
+    [InlineData(127)]
+    public void AnalyzeMantissaPrecision_UsesTheExactExponentAtPowersOfTwo(int exponent)
+    {
+        float w = (float)Math.Pow(2, exponent);
+        // Half an ULP of w at 23 mantissa bits is 2^(e-24); 3 * 2^(e-26) = 0.75 * 2^(e-24) is below it and must flush.
+        float u = (float)(3 * Math.Pow(2, exponent - 26));
+
+        var summary = LossAttributionAnalyzer.AnalyzeMantissaPrecision("layer", new[] { w }, new[] { u }, targetMantissaBits: 23);
+
+        Assert.Equal(exponent, summary.MaxExponent2);
+        Assert.Equal(1.0, summary.UlpUnderflowFlushRate, precision: 12);
+    }
+
+    [Fact]
+    public void KlDivergence_ComesFromMeasuredTeacherCrossEntropy()
+    {
+        // Teacher (0.5, 0.5), student (0.9, 0.1): KL(T || S) = 0.5 ln(0.5/0.9) + 0.5 ln(0.5/0.1) = 0.5108 nats.
+        var (crossEntropy, entropy) = LossAttributionAnalyzer.MeasureTeacherCrossEntropy(
+            new[] { 0.5f, 0.5f }, new[] { 0.9f, 0.1f }, vocabSize: 2);
+        var report = new LossAttributionReport
+        {
+            ValidationNll = -Math.Log(0.9), // a held-out first-class token: unrelated to KL
+            TeacherCrossEntropyNats = crossEntropy,
+            TeacherEntropyNats = entropy,
+        };
+
+        double expected = 0.5 * Math.Log(0.5 / 0.9) + 0.5 * Math.Log(0.5 / 0.1);
+        Assert.Equal(expected, report.KlDivergenceNats ?? double.NaN, precision: 6);
+        Assert.Equal(0.5108, report.KlDivergenceNats ?? double.NaN, precision: 4);
+    }
+
+    [Fact]
     public void ProfilerSession_AttachesLossAttributionReport()
     {
         var config = new ProfilingConfig
@@ -87,7 +137,16 @@ public sealed class LossAttributionAnalyzerTests
         var profile = session.GetReport();
         Assert.NotNull(profile.LossAttribution);
         Assert.Equal(1.0, profile.LossAttribution.GeneralizationGapNats ?? -1.0, precision: 6);
-        Assert.Equal(2.3, profile.LossAttribution.KlDivergenceNats ?? -1.0, precision: 6);
+        // No teacher cross-entropy was measured, so KL is unknown rather than ValidationNll - H(Teacher).
+        Assert.Null(profile.LossAttribution.KlDivergenceNats);
         Assert.Contains("TestLM", profile.LossAttribution.FormatSummary());
+
+        // Both exports carry the attached report.
+        var exported = Assert.IsType<Dictionary<string, object?>>(profile.ToDictionary()["lossAttribution"]);
+        Assert.Equal("TestLM", exported["modelName"]);
+        var json = Newtonsoft.Json.Linq.JObject.Parse(profile.ToJson());
+        Assert.Equal("TestLM", (string?)json["lossAttribution"]?["modelName"]);
+        Assert.Equal(4.5, (double?)json["lossAttribution"]?["validationNll"]);
+        Assert.Equal("proj0", (string?)json["lossAttribution"]?["weightEntropies"]?[0]?["layerName"]);
     }
 }
