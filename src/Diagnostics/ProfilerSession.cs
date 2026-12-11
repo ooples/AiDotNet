@@ -119,6 +119,7 @@ public class ProfilerSession
         {
             _entries.Clear();
             _callStacks.Clear();
+            _lossAttribution = null;
         }
     }
 

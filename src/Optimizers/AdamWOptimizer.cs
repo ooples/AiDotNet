@@ -734,7 +734,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
                 return;
             }
         }
-        else if (TryCheckClippedDeviceNormFinite(out bool clippedDeviceFinite))
+        else if (!GradientsClippedAhead && TryCheckClippedDeviceNormFinite(out bool clippedDeviceFinite))
         {
             if (!clippedDeviceFinite)
             {
