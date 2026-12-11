@@ -27853,3 +27853,5 @@ AiDotNet.Models.Options.DARTDropoutType.Weighted = 2 -> AiDotNet.Models.Options.
 *REMOVED*override AiDotNet.Classification.Boosting.DARTClassifier<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 AiDotNet.Classification.TimeSeries.RocketOptions<T>.Normalize.get -> bool
 AiDotNet.Classification.TimeSeries.RocketOptions<T>.Normalize.set -> void
+AiDotNet.Models.Options.TimeSeriesForestOptions<T>.MinIntervalLength.get -> int
+AiDotNet.Models.Options.TimeSeriesForestOptions<T>.MinIntervalLength.set -> void
