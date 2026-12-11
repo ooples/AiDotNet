@@ -2998,6 +2998,10 @@ AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.ImageEncoderLearnin
 AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.LayerDecay.get -> double?
 AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.ImageEncoderLearningRate.get -> double
 AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.LayerDecay.set -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ChiSquareDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.DixonQTestDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ZScoreDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.WeightDecay.get -> double
 AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.WeightDecay.set -> void
 AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.MaxGradientNorm.get -> double
@@ -27824,7 +27828,3 @@ AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.Privile
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedFeatureCount.set -> void
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedTeacher.get -> AiDotNet.Interfaces.IPrivilegedTeacherModel<T>?
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedTeacher.set -> void
-*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ChiSquareDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*override AiDotNet.AnomalyDetection.Statistical.DixonQTestDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ZScoreDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
