@@ -133,6 +133,9 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
     [Scratch]
     [KeepsActivation("Handed to the training objective after the forward by the network's auxiliary tape loss.")]
     private Tensor<T>? _pendingComplexityCost;
+    // The example count of the forward that produced _pendingComplexityCost.
+    [Scratch]
+    private int _pendingComplexityExamples;
 
     /// <summary>
     /// Gets a value indicating whether this layer supports training mode.
@@ -351,12 +354,22 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
     /// The same KL divergence as <see cref="GetKLDivergence"/>, built from engine operations on the parameters so a
     /// training step can back-propagate through it (the complexity cost of Blundell et al. 2015, eq. 2).
     /// </summary>
-    internal Tensor<T>? TakeComplexityCost()
+    /// <summary>
+    /// Takes the complexity cost of the latest training forward, per example: divided by
+    /// <paramref name="logicalExamples"/> when the forward is one micro-batch of a larger logical batch, otherwise by
+    /// the forward's own example count. Null when no training forward is pending.
+    /// </summary>
+    internal Tensor<T>? TakeComplexityCost(int? logicalExamples)
     {
         var cost = _pendingComplexityCost;
         _pendingComplexityCost = null;
-        return cost;
+        if (cost is null) return null;
+        int examples = logicalExamples is > 0 ? logicalExamples.Value : _pendingComplexityExamples;
+        return Engine.TensorDivideScalar(cost, NumOps.FromDouble(Math.Max(1, examples)));
     }
+
+    /// <summary>Drops a complexity cost no objective took (a failed step, or a forward outside a step).</summary>
+    internal void ClearComplexityCost() => _pendingComplexityCost = null;
 
     internal Tensor<T> ComplexityCost()
         => Engine.TensorAdd(GaussianKLTensor(_weightMean, _weightLogVar), GaussianKLTensor(_biasMean, _biasLogVar));
@@ -467,7 +480,11 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
         // The complexity cost belongs to the forward being trained on, whichever path ran it (the plain, fused-readout
         // or checkpointed forward), so the layer produces it here for the network to take once.
         if (useSample && IsTrainingMode && !AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward)
-            _pendingComplexityCost = Engine.TensorDivideScalar(ComplexityCost(), NumOps.FromDouble(batchSize));
+        {
+            _pendingComplexityCost = ComplexityCost();
+            // Examples are counted on the leading axis, as an accumulated step counts its micro-batches.
+            _pendingComplexityExamples = input.Rank > 1 ? input.Shape[0] : 1;
+        }
 
         var weightTranspose = Engine.TensorTranspose(effectiveWeights);
         var preActivation = Engine.TensorMatMul(flatInput, weightTranspose);

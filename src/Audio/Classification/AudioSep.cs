@@ -330,9 +330,10 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
 
     private T[] ClassifyWindow(Tensor<T> melSpec)
     {
-        // The layers act on each frame's mel bins, so the window goes in as [frames, bins] and comes out as
+        // The default layers act on each frame's mel bins, so the window goes in as [frames, bins] and comes out as
         // frame-level probabilities; a class's window score is its largest frame probability. (Flattening the
-        // window into one vector fed frames x bins values to layers sized for bins.)
+        // window into one vector fed frames x bins values to layers sized for bins.) Custom layers from the
+        // architecture keep the flattened window they have always been given.
         var frames = AudioEventDetectionOps.Frames(Engine, melSpec);
         Tensor<T> probabilities;
         if (IsOnnxMode && OnnxEncoder is not null)
@@ -342,7 +343,9 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         else if (_useNativeMode)
         {
             // PredictCore already applies the per-class sigmoid.
-            probabilities = Predict(frames);
+            probabilities = Predict(Architecture.Layers is { Count: > 0 }
+                ? AudioEventDetectionOps.Flatten(Engine, melSpec)
+                : frames);
         }
         else
         {

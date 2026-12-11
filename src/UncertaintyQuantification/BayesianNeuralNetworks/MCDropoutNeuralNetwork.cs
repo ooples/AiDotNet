@@ -141,7 +141,7 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     /// </summary>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        if (!Layers.OfType<MCDropoutLayer<T>>().Any())
+        if (SampledDropoutLayers().Count == 0)
             return base.PredictCore(input);
         return ComputeMean(SamplePredictions(input));
     }
@@ -174,27 +174,28 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     {
         int samples = _options?.NumSamples ?? 1;
         var predictions = new List<Tensor<T>>(samples);
-        var dropoutLayers = Layers.OfType<MCDropoutLayer<T>>().ToList();
+        var dropoutLayers = SampledDropoutLayers();
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(false);
-        EnableMCMode(true);
+        foreach (var dropoutLayer in dropoutLayers) dropoutLayer.MonteCarloMode = true;
 
         try
         {
             for (int i = 0; i < samples; i++)
             {
-                // A seeded network restarts its samples from the seed, so equal inputs give equal estimates.
-                if (_samplingSeed is int seed)
+                Tensor<T> sample;
+                try
                 {
-                    for (int l = 0; l < dropoutLayers.Count; l++)
-                        dropoutLayers[l].ResetRng(unchecked(seed + (i + 1) * 10007 + (l + 1) * 1009));
+                    sample = SampleOnce(input, dropoutLayers, i);
+                }
+                catch (Exception ex) when (IsGpuTransientFailure(ex))
+                {
+                    // A sticky GPU fault tripped the circuit breaker (the engine is now CPU): redraw the same sample on
+                    // CPU, as NeuralNetwork's PredictCore retries its forward.
+                    sample = SampleOnce(input, dropoutLayers, i);
                 }
 
-                // The layers run directly: a compiled replay of one pass would repeat its dropout masks.
-                var current = input;
-                foreach (var layer in Layers)
-                    current = layer.Forward(current);
-                predictions.Add(current);
+                predictions.Add(sample);
             }
         }
         finally
@@ -254,6 +255,42 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
         {
             mcDropoutLayer.MonteCarloMode = enable;
         }
+    }
+
+    /// <summary>
+    /// The dropout layers sampled at prediction: those at or after
+    /// <see cref="MCDropoutNeuralNetworkOptions.EncoderLayerCount"/>, so the encoder stays deterministic whether its
+    /// dropout layers were inserted here or came with the architecture's own layers.
+    /// </summary>
+    private List<MCDropoutLayer<T>> SampledDropoutLayers()
+    {
+        int encoderEnd = _options?.EncoderLayerCount ?? 0;
+        var sampled = new List<MCDropoutLayer<T>>();
+        for (int i = encoderEnd; i < Layers.Count; i++)
+        {
+            if (Layers[i] is MCDropoutLayer<T> dropout) sampled.Add(dropout);
+        }
+
+        return sampled;
+    }
+
+    /// <summary>
+    /// One pass with dropout on. A seeded network restarts sample <paramref name="index"/> from the seed, so equal
+    /// inputs give equal estimates and a retried sample draws the same masks.
+    /// </summary>
+    private Tensor<T> SampleOnce(Tensor<T> input, List<MCDropoutLayer<T>> dropoutLayers, int index)
+    {
+        if (_samplingSeed is int seed)
+        {
+            for (int l = 0; l < dropoutLayers.Count; l++)
+                dropoutLayers[l].ResetRng(unchecked(seed + (index + 1) * 10007 + (l + 1) * 1009));
+        }
+
+        // The layers run directly: a compiled replay of one pass would repeat its dropout masks.
+        var current = input;
+        foreach (var layer in Layers)
+            current = layer.Forward(current);
+        return current;
     }
 
     /// <summary>

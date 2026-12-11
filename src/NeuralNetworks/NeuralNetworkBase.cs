@@ -7285,6 +7285,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </remarks>
     protected virtual Tensor<T>? ConsumeAuxiliaryTapeLoss() => null;
 
+    /// <summary>
+    /// The number of examples in the logical batch while an accumulated step runs its micro-batches, or null outside
+    /// one. Each micro-batch's loss is a mean over its own examples, and the micro-batches are averaged by weights that
+    /// sum to one, so an auxiliary term that is a constant of the whole batch (such as a weight prior's KL divergence)
+    /// must be divided by this count, not by the micro-batch's, to keep the objective of one full-batch step.
+    /// </summary>
+    internal int? AccumulationLogicalBatchExamples { get; private set; }
+
     private Tensor<T> ComposeDeclaredObjective(Tensor<T> lossTensor, Tensor<T> input)
     {
         if (this is not ICompositeLoss<T> composite) return lossTensor;
@@ -8505,9 +8513,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         List<float[]>? mpSnapshots = null;
         List<Tensor<T>>? mpTargets = null;
         bool mpRestored = true;
+        var outerLogicalExamples = AccumulationLogicalBatchExamples;
+        int logicalExamples = 0;
+        foreach (var prepared in preparedMicroBatches)
+            logicalExamples += leadingAxisIsBatch && prepared.Input.Shape.Length > 1 ? prepared.Input.Shape[0] : 1;
 
         try
         {
+            AccumulationLogicalBatchExamples = logicalExamples;
             if (TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
             {
                 DropGpuActivationCacheForEagerStep();
@@ -8638,6 +8651,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         finally
         {
+            AccumulationLogicalBatchExamples = outerLogicalExamples;
             RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
             if (!wasTraining) SetTrainingMode(false);
         }
@@ -10225,9 +10239,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         bool wasTraining = IsTrainingMode;
         if (!wasTraining) SetTrainingMode(true);
+        var outerLogicalExamples = AccumulationLogicalBatchExamples;
         try
         {
             int n = input.Shape[0];
+            AccumulationLogicalBatchExamples = n;
             int nChunks = (n + batchSize - 1) / batchSize;
             Dictionary<Tensor<T>, Tensor<T>>? accumGrads = null;
             int totalSamples = 0;
@@ -10393,6 +10409,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         finally
         {
+            AccumulationLogicalBatchExamples = outerLogicalExamples;
             if (!wasTraining) SetTrainingMode(false);
         }
     }

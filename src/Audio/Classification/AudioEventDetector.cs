@@ -963,6 +963,11 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
         if (double.IsNaN(options.WindowOverlap) || options.WindowOverlap < 0.0 || options.WindowOverlap >= 1.0)
             throw new ArgumentOutOfRangeException(nameof(options.WindowOverlap), options.WindowOverlap,
                 "WindowOverlap must lie in [0, 1).");
+        int windowSamples = (int)(options.WindowSize * options.SampleRate);
+        if ((int)(windowSamples * (1 - options.WindowOverlap)) < 1)
+            throw new ArgumentOutOfRangeException(nameof(options.WindowOverlap), options.WindowOverlap,
+                $"WindowOverlap leaves a hop of less than one sample for a {windowSamples}-sample window, so the "
+                + "window would never advance.");
         if (double.IsNaN(options.Threshold) || options.Threshold < 0.0 || options.Threshold > 1.0)
             throw new ArgumentOutOfRangeException(nameof(options.Threshold), options.Threshold,
                 "Threshold is a presence probability and must lie in [0, 1].");
@@ -1097,7 +1102,9 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
                     }
 
                     // Advance buffer (with overlap)
-                    int hopSamples = (int)(_windowSamples * (1 - _detector._options.WindowOverlap));
+                    // A stream's own sample rate can shorten the window below the one the options were validated for,
+                    // so the hop is kept at one sample or more here too: a zero hop would repeat the window forever.
+                    int hopSamples = Math.Max(1, (int)(_windowSamples * (1 - _detector._options.WindowOverlap)));
                     _buffer.RemoveRange(0, hopSamples);
                     _processedTime += hopSamples / (double)_sampleRate;
                 }

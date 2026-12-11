@@ -90,18 +90,47 @@ public partial class BayesianNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEs
     /// variational free energy adds to the data term (Blundell et al. 2015, eq. 2). The training loss is a mean over
     /// the batch, so the cost is divided by the batch's example count, the full-batch weighting of eq. 8 on the
     /// per-example scale. Each Bayesian layer produces its cost in its training forward; layers kept as point
-    /// estimates (before EncoderLayerCount) carry no posterior and no cost.
+    /// estimates (before EncoderLayerCount) carry no posterior and no cost. Within an accumulated step the cost is
+    /// divided by the logical batch's example count, so splitting a batch into micro-batches keeps the objective.
     /// </summary>
     protected override Tensor<T>? ConsumeAuxiliaryTapeLoss()
     {
         Tensor<T>? total = null;
+        int? logicalExamples = AccumulationLogicalBatchExamples;
         foreach (var layer in Layers)
         {
-            if (layer is not BayesianDenseLayer<T> bayesian || bayesian.TakeComplexityCost() is not { } cost) continue;
+            if (layer is not BayesianDenseLayer<T> bayesian
+                || bayesian.TakeComplexityCost(logicalExamples) is not { } cost) continue;
             total = total is null ? cost : Engine.TensorAdd(total, cost);
         }
 
         return total;
+    }
+
+    /// <summary>
+    /// Drops any complexity cost an earlier forward left behind (a forward no step consumed, or a step whose loss
+    /// threw), so this forward's objective carries only its own cost.
+    /// </summary>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        foreach (var layer in Layers)
+        {
+            if (layer is BayesianDenseLayer<T> bayesian) bayesian.ClearComplexityCost();
+        }
+
+        ApplyEncoderSplit();
+        return base.ForwardForTraining(input);
+    }
+
+    /// <summary>
+    /// Also reapplies the <see cref="BayesianNeuralNetworkOptions.EncoderLayerCount"/> split. Training and prediction
+    /// both set the mode before they run, and deserialization sets it after installing its layers, so a restored
+    /// layer that does not carry the split gets it before it is used.
+    /// </summary>
+    public override void SetTrainingMode(bool isTraining)
+    {
+        base.SetTrainingMode(isTraining);
+        ApplyEncoderSplit();
     }
 
     /// <summary>
@@ -115,30 +144,43 @@ public partial class BayesianNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEs
         // Called first by the base constructor, before this network's options exist: the layers are built once they do.
         if (_options is null) return;
 
+        // The layer count is checked before Layers is touched, so a rejected model never claims the architecture's
+        // explicit layers and a corrected model can be built on the same architecture straight away.
+        var custom = Architecture.Layers is { Count: > 0 } supplied ? supplied : null;
+        var generated = custom is null ? LayerHelper<T>.CreateDefaultBayesianNeuralNetworkLayers(Architecture).ToList() : null;
+        int layerCount = custom?.Count ?? generated!.Count;
+        int encoderEnd = _options.EncoderLayerCount ?? 0;
+        if (encoderEnd > layerCount)
+            throw new ArgumentOutOfRangeException(nameof(Options),
+                $"EncoderLayerCount is {encoderEnd}, but the network has only {layerCount} layers.");
+
         Layers.Clear();
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
+        if (custom is not null)
         {
-            Layers.AddRange(Architecture.Layers);
+            Layers.AddRange(custom);
             ValidateCustomLayers(Layers);
         }
         else
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultBayesianNeuralNetworkLayers(Architecture));
+            Layers.AddRange(generated!);
         }
 
-        // EncoderLayerCount keeps the first layers as point estimates: a partially Bayesian network whose posterior
-        // covers only the layers after the encoder (the split Bayesian SegNet uses, Kendall et al. 2017).
-        int encoderEnd = _options.EncoderLayerCount ?? 0;
-        if (encoderEnd > Layers.Count)
-            throw new ArgumentOutOfRangeException(nameof(Options),
-                $"EncoderLayerCount is {encoderEnd}, but the network has only {Layers.Count} layers.");
+        ApplyEncoderSplit();
+        _samplingSeed = _options.Seed ?? LayerInitializationSeedScope.NextSeedOrNull();
+    }
+
+    /// <summary>
+    /// EncoderLayerCount keeps the first layers as point estimates: a partially Bayesian network whose posterior covers
+    /// only the layers after the encoder (the split Bayesian SegNet uses, Kendall et al. 2017).
+    /// </summary>
+    private void ApplyEncoderSplit()
+    {
+        int encoderEnd = _options?.EncoderLayerCount ?? 0;
         for (int i = 0; i < Layers.Count; i++)
         {
             if (Layers[i] is BayesianDenseLayer<T> bayesian)
                 bayesian.UsePosteriorMeanOnly = i < encoderEnd;
         }
-
-        _samplingSeed = _options.Seed ?? LayerInitializationSeedScope.NextSeedOrNull();
     }
 
     /// <summary>
@@ -190,29 +232,19 @@ public partial class BayesianNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEs
         {
             for (int i = 0; i < samples; i++)
             {
-                // One set of weights per sample. A seeded network restarts its samples from the seed, so equal inputs
-                // give equal estimates; an unseeded one draws from each layer's own stream.
-                for (int l = 0; l < Layers.Count; l++)
+                Tensor<T> sample;
+                try
                 {
-                    if (Layers[l] is BayesianDenseLayer<T> dense)
-                    {
-                        if (dense.UsePosteriorMeanOnly) continue;
-                        if (_samplingSeed is int seed)
-                            dense.SampleWeights(RandomHelper.CreateSeededRandom(unchecked(seed + (i + 1) * 10007 + (l + 1) * 1009)));
-                        else
-                            dense.SampleWeights();
-                    }
-                    else if (Layers[l] is IBayesianLayer<T> bayesian)
-                    {
-                        bayesian.SampleWeights();
-                    }
+                    sample = SampleOnce(input, i);
+                }
+                catch (Exception ex) when (IsGpuTransientFailure(ex))
+                {
+                    // A sticky GPU fault tripped the circuit breaker (the engine is now CPU): redraw the sample on CPU,
+                    // as NeuralNetwork's PredictCore retries its forward.
+                    sample = SampleOnce(input, i);
                 }
 
-                // The layers run directly: a compiled replay of one pass would repeat its weight sample.
-                var current = input;
-                foreach (var layer in Layers)
-                    current = layer.Forward(current);
-                predictions.Add(current);
+                predictions.Add(sample);
             }
         }
         finally
@@ -221,6 +253,36 @@ public partial class BayesianNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEs
         }
 
         return predictions;
+    }
+
+    /// <summary>
+    /// One pass on one set of sampled weights. A seeded network restarts sample <paramref name="index"/> from the
+    /// seed, so equal inputs give equal estimates and a retried sample draws the same weights; an unseeded one draws
+    /// from each layer's own stream.
+    /// </summary>
+    private Tensor<T> SampleOnce(Tensor<T> input, int index)
+    {
+        for (int l = 0; l < Layers.Count; l++)
+        {
+            if (Layers[l] is BayesianDenseLayer<T> dense)
+            {
+                if (dense.UsePosteriorMeanOnly) continue;
+                if (_samplingSeed is int seed)
+                    dense.SampleWeights(RandomHelper.CreateSeededRandom(unchecked(seed + (index + 1) * 10007 + (l + 1) * 1009)));
+                else
+                    dense.SampleWeights();
+            }
+            else if (Layers[l] is IBayesianLayer<T> bayesian)
+            {
+                bayesian.SampleWeights();
+            }
+        }
+
+        // The layers run directly: a compiled replay of one pass would repeat its weight sample.
+        var current = input;
+        foreach (var layer in Layers)
+            current = layer.Forward(current);
+        return current;
     }
 
     /// <summary>

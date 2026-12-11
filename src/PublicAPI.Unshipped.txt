@@ -27611,3 +27611,5 @@ override AiDotNet.Audio.Classification.CRNNEventDetector<T>.ResolveLazyLayerShap
 override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.MaxGradNormValue.get -> double
 override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.SetTrainingMode(bool isTraining) -> void

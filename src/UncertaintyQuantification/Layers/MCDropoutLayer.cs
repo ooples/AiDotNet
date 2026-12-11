@@ -41,6 +41,17 @@ public partial class MCDropoutLayer<T> : LayerBase<T>, IShapeContract
 
     // The number of training masks drawn since the last reset.
     private ulong _trainingDraws;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The training-mask counter, so a checkpoint resumes the mask sequence and each data-parallel rank's stream draws
+    /// its own masks, as for <see cref="AiDotNet.NeuralNetworks.Layers.DropoutLayer{T}"/>.
+    /// </remarks>
+    internal override long? StochasticDrawCounter
+    {
+        get => unchecked((long)_trainingDraws);
+        set => _trainingDraws = unchecked((ulong)(value ?? 0L));
+    }
     [Scratch]
     private readonly ThreadLocal<Tensor<T>?> _lastInput = new(() => null);
     private readonly ThreadLocal<Vector<T>?> _dropoutMask = new(() => null);

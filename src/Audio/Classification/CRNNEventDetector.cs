@@ -6,6 +6,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -72,7 +73,9 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     // True when the architecture supplied the layers; they then run in sequence on the input.
-    private bool _customLayers;
+    // True when Architecture.Layers is a custom stack that is not laid out as the CRNN graph: it runs in sequence and
+    // Detect gives it the flattened window, as it always has.
+    private bool _sequentialLayers;
     // Set once the lazy layers have been sized by a pass through the real graph.
     private bool _shapesWarmed;
     private bool _disposed;
@@ -281,13 +284,58 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
-        _customLayers = Architecture.Layers is not null && Architecture.Layers.Count > 0;
-        if (_customLayers) Layers.AddRange(Architecture.Layers!);
+        var custom = Architecture.Layers is { Count: > 0 } supplied ? supplied : null;
+        int blocks = _options.CNNChannels.Length;
+        _sequentialLayers = custom is not null && !IsCrnnLayout(custom, _options.Bidirectional, out blocks);
+
+        // The frequency pooling only runs in the CRNN graph, so only that graph has to leave a bin after every block.
+        // Checked before Layers is touched, so a rejected model never claims the architecture's layers.
+        if (!_sequentialLayers && _options.NumMels / Math.Pow(_options.PoolSize, blocks) < 1.0)
+            throw new ArgumentOutOfRangeException(nameof(_options.PoolSize), _options.PoolSize,
+                $"Pooling {_options.NumMels} mel bins by {_options.PoolSize} in each of {blocks} blocks leaves no bins.");
+
+        if (custom is not null) Layers.AddRange(custom);
         else Layers.AddRange(LayerHelper<T>.CreateDefaultCRNNEventDetectorLayers(
             cnnChannels: _options.CNNChannels, rnnHiddenSize: _options.RNNHiddenSize,
             numRNNLayers: _options.NumRNNLayers, numClasses: ClassLabels.Count,
             dropoutRate: _options.DropoutRate, cnnKernelSize: _options.CNNKernelSize,
             poolSize: _options.PoolSize, bidirectional: _options.Bidirectional));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="layers"/> is laid out as the CRNN graph that
+    /// <c>LayerHelper&lt;T&gt;.CreateDefaultCRNNEventDetectorLayers</c> builds:
+    /// convolution, batch-norm and activation blocks (each optionally followed by dropout), recurrent layers (a GRU,
+    /// paired with a reversed-frame GRU when <paramref name="bidirectional"/>, optionally followed by dropout), and a
+    /// final frame-wise linear layer. Such a list runs through the CRNN graph; any other list runs in sequence.
+    /// </summary>
+    private static bool IsCrnnLayout(IReadOnlyList<ILayer<T>> layers, bool bidirectional, out int blocks)
+    {
+        int i = 0, count = layers.Count, recurrent = 0;
+        blocks = 0;
+        while (i < count && layers[i] is ConvolutionalLayer<T>)
+        {
+            if (i + 2 >= count || layers[i + 1] is not BatchNormalizationLayer<T> || layers[i + 2] is not ActivationLayer<T>)
+                return false;
+            i += 3;
+            blocks++;
+            if (i < count && layers[i] is DropoutLayer<T>) i++;
+        }
+
+        while (i < count && layers[i] is GRULayer<T>)
+        {
+            i++;
+            if (bidirectional)
+            {
+                if (i >= count || layers[i] is not GRULayer<T>) return false;
+                i++;
+            }
+
+            recurrent++;
+            if (i < count && layers[i] is DropoutLayer<T>) i++;
+        }
+
+        return blocks > 0 && recurrent > 0 && i == count - 1 && layers[i] is FullyConnectedLayer<T> or DenseLayer<T>;
     }
 
     /// <inheritdoc />
@@ -328,7 +376,7 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
     /// </remarks>
     private Tensor<T> Logits(Tensor<T> input)
     {
-        if (_customLayers)
+        if (_sequentialLayers)
         {
             var chained = input;
             foreach (var layer in Layers) chained = layer.Forward(chained);
@@ -348,21 +396,21 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
             throw new ArgumentException(
                 $"CRNNEventDetector was configured for {_options.NumMels} mel bins (NumMels) but received {x.Shape[3]}.", nameof(input));
 
+        // The layout is checked when the layers are installed (IsCrnnLayout), so the walk goes by layer type.
         int cursor = 0;
-        bool dropout = _options.DropoutRate > 0;
-        for (int block = 0; block < _options.CNNChannels.Length; block++)
+        while (Layers[cursor] is ConvolutionalLayer<T>)
         {
             x = Layers[cursor++].Forward(x);   // convolution
             x = Layers[cursor++].Forward(x);   // batch normalization
             x = Layers[cursor++].Forward(x);   // ReLU
             x = PoolFrequency(x, _options.PoolSize);
-            if (dropout) x = Layers[cursor++].Forward(x);
+            if (Layers[cursor] is DropoutLayer<T>) x = Layers[cursor++].Forward(x);
         }
 
         int batch = x.Shape[0], channels = x.Shape[1], frames = x.Shape[2], bins = x.Shape[3];
         x = Engine.Reshape(Engine.TensorPermute(x, new[] { 0, 2, 1, 3 }), new[] { batch, frames, channels * bins });
 
-        for (int layer = 0; layer < _options.NumRNNLayers; layer++)
+        while (Layers[cursor] is GRULayer<T>)
         {
             var forward = Layers[cursor++].Forward(x);
             if (_options.Bidirectional)
@@ -371,7 +419,7 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
                 forward = Engine.TensorConcatenate(new[] { forward, backward }, 2);
             }
 
-            x = dropout ? Layers[cursor++].Forward(forward) : forward;
+            x = Layers[cursor] is DropoutLayer<T> ? Layers[cursor++].Forward(forward) : forward;
         }
 
         var logits = Layers[cursor].Forward(x);
@@ -388,7 +436,7 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
     {
         if (_shapesWarmed || _options is null || !_useNativeMode) return;
         _shapesWarmed = true; // first, so the training-mode switch below cannot re-enter
-        if (_customLayers)
+        if (_sequentialLayers)
         {
             base.ResolveLazyLayerShapes();
             return;
@@ -470,6 +518,8 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
     /// </summary>
     private T[] ClassifyWindow(Tensor<T> melSpec)
     {
+        // The CRNN graph takes the window's frames; a custom sequential stack takes the flattened window, the input
+        // it has always been given.
         var frames = AudioEventDetectionOps.Frames(Engine, melSpec);
         Tensor<T> probabilities;
         if (IsOnnxMode && OnnxEncoder is not null)
@@ -479,7 +529,7 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
         else if (_useNativeMode)
         {
             // PredictCore already applies the per-class sigmoid.
-            probabilities = Predict(frames);
+            probabilities = Predict(_sequentialLayers ? AudioEventDetectionOps.Flatten(Engine, melSpec) : frames);
         }
         else
         {
@@ -518,9 +568,6 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
             throw new ArgumentOutOfRangeException(nameof(options.CNNKernelSize), options.CNNKernelSize,
                 "CNNKernelSize must be a positive odd number, so \"same\" padding keeps every frame.");
         Positive(options.PoolSize, nameof(options.PoolSize));
-        if (options.NumMels / Math.Pow(options.PoolSize, options.CNNChannels.Length) < 1.0)
-            throw new ArgumentOutOfRangeException(nameof(options.PoolSize), options.PoolSize,
-                $"Pooling {options.NumMels} mel bins by {options.PoolSize} in each of {options.CNNChannels.Length} blocks leaves no bins.");
         Positive(options.RNNHiddenSize, nameof(options.RNNHiddenSize));
         Positive(options.NumRNNLayers, nameof(options.NumRNNLayers));
         UnitInterval(options.Threshold, nameof(options.Threshold), includeOne: true);
