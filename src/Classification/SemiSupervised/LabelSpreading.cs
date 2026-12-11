@@ -69,7 +69,7 @@ namespace AiDotNet.Classification.SemiSupervised;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Learning with Local and Global Consistency", "https://proceedings.neurips.cc/paper/2003/hash/87682805257e619d49b8e0dfdc14affa-Abstract.html", Year = 2003, Authors = "Dengyong Zhou, Olivier Bousquet, Thomas N. Lal, Jason Weston, Bernhard Scholkopf")]
-public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>
+public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProbabilisticClassifier<T>
 {
 
     /// <inheritdoc />
@@ -299,6 +299,10 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>
         _normalizedAffinity = SymmetricNormalize(affinity);
         _initialDistributions = InitializeLabelDistributions(y, x.Rows);
         _labelDistributions = _initialDistributions.Clone();
+
+        // Label spreading does not clamp labelled points (Zhou et al. 2004): with every point labelled the labels
+        // still spread over the graph, as scikit-learn's LabelSpreading.fit does (issue #2831)
+        SpreadLabels();
     }
 
     #endregion
@@ -525,6 +529,13 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>
 
         return PropagatedDistributions(_kernel, input, _allFeatures, _labelDistributions);
     }
+
+    /// <summary>
+    /// Predicts the log of each class probability, log(max(p, 1e-15)) of <see cref="PredictProbabilities"/>.
+    /// </summary>
+    /// <param name="input">The feature matrix.</param>
+    /// <returns>A matrix of log-probabilities, one row per sample and one column per class.</returns>
+    public Matrix<T> PredictLogProbabilities(Matrix<T> input) => LogOfProbabilities(PredictProbabilities(input));
 
     #endregion
 

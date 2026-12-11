@@ -1,5 +1,8 @@
 using AiDotNet.Classification.Linear;
+using AiDotNet.Classification;
 using AiDotNet.Classification.Meta;
+using AiDotNet.Classification.SemiSupervised;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json.Linq;
@@ -8,7 +11,7 @@ using Xunit;
 namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 /// <summary>
-/// The cases of issues #2821 and #2830 on the split they report (Iris, train_test_split(test_size=0.2,
+/// The cases of issues #2821, #2830 and #2831 on the split they report (Iris, train_test_split(test_size=0.2,
 /// random_state=42, stratify=y)), against scikit-learn's answers in ReferenceData/classification_iris_reference.json
 /// (scripts/reference-fixtures/classification_iris.py).
 /// </summary>
@@ -81,6 +84,106 @@ public class ClassificationIrisReferenceTests
 
         Assert.True(largest > 0.999, $"The largest probability is {largest:R}; scikit-learn's is 1.0.");
         Assert.True(worst <= 1e-9, $"Probabilities differ from scikit-learn by up to {worst:R}.");
+    }
+
+    /// <summary>
+    /// #2831: LabelPropagation and LabelSpreading are IProbabilisticClassifier, so their probabilities (scikit-learn's
+    /// predict_proba with the same kernel) reach meta-estimators: OneVsRestClassifier over them matches scikit-learn's
+    /// OneVsRestClassifier(LabelPropagation / LabelSpreading) instead of falling back to 0/1 labels.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("LabelPropagation")]
+    [InlineData("LabelSpreading")]
+    public async Task SemiSupervised_IsProbabilistic_AndFeedsOneVsRest(string name)
+    {
+        await Task.Yield();
+        Func<IClassifier<double>> create = name == "LabelPropagation"
+            ? () => new LabelPropagation<double>()
+            : () => new LabelSpreading<double>();
+        var reference = (JObject)Fixture.Value[name]!;
+        var trainX = Matrix("trainX");
+        var trainY = new Vector<double>(Doubles(Fixture.Value["trainY"]!));
+        var testX = Matrix("testX");
+
+        IClassifier<double> model = create();
+        var probabilistic = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(model);
+        model.Train(trainX, trainY);
+        var probabilities = probabilistic.PredictProbabilities(testX);
+        AssertClose($"{name} probabilities", (JArray)reference["probabilities"]!, probabilities, 1e-9);
+        AssertLogOf(probabilities, probabilistic.PredictLogProbabilities(testX));
+
+        var ovr = new OneVsRestClassifier<double>(create);
+        ovr.Train(trainX, trainY);
+        AssertClose($"OneVsRest({name}) probabilities", (JArray)reference["oneVsRestProbabilities"]!,
+            ovr.PredictProbabilities(testX), 1e-9);
+    }
+
+    /// <summary>
+    /// #2831: OrdinalRegression is IProbabilisticClassifier, so OneVsRestClassifier uses its binary probabilities: on
+    /// the ordinal diabetes split they are the logistic-regression MLE of each class against the rest (statsmodels
+    /// Logit), divided by their row sum.
+    /// </summary>
+    [Fact(Timeout = 900000)]
+    public async Task OrdinalRegression_IsProbabilistic_AndFeedsOneVsRest()
+    {
+        await Task.Yield();
+        var data = (JObject)JObject.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ModelFamilyTests",
+            "Classification", "ReferenceData", "datasets.json")))["diabetes_ordinal"]!;
+        var trainX = ToMatrix((JArray)data["train_x"]!);
+        var trainY = new Vector<double>(Doubles(data["train_y"]!));
+        var testX = ToMatrix((JArray)data["test_x"]!);
+        Func<IClassifier<double>> create = () => new OrdinalRegression<double>(new OrdinalRegressionOptions<double>
+        {
+            MaxIterations = 100000, Tolerance = 0.0, RegularizationStrength = 0.0, FitIntercept = true,
+        });
+
+        IClassifier<double> model = create();
+        var probabilistic = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(model);
+        model.Train(trainX, trainY);
+        AssertLogOf(probabilistic.PredictProbabilities(testX), probabilistic.PredictLogProbabilities(testX));
+
+        var ovr = new OneVsRestClassifier<double>(create);
+        ovr.Train(trainX, trainY);
+        AssertClose("OneVsRest(OrdinalRegression) probabilities",
+            (JArray)Fixture.Value["OrdinalRegression"]!["oneVsRestProbabilities"]!, ovr.PredictProbabilities(testX), 1e-6);
+    }
+
+    private static void AssertClose(string subject, JArray expected, Matrix<double> actual, double tolerance)
+    {
+        Assert.Equal(expected.Count, actual.Rows);
+        double worst = 0;
+        for (int i = 0; i < actual.Rows; i++)
+        {
+            for (int c = 0; c < actual.Columns; c++)
+            {
+                worst = Math.Max(worst, Math.Abs(actual[i, c] - (double)expected[i][c]!));
+            }
+        }
+
+        Assert.True(worst <= tolerance, $"{subject} differ from the reference by up to {worst:R} (allowed {tolerance:R}).");
+    }
+
+    private static void AssertLogOf(Matrix<double> probabilities, Matrix<double> logProbabilities)
+    {
+        for (int i = 0; i < probabilities.Rows; i++)
+        {
+            for (int c = 0; c < probabilities.Columns; c++)
+            {
+                Assert.Equal(Math.Log(Math.Max(probabilities[i, c], 1e-15)), logProbabilities[i, c], 12);
+            }
+        }
+    }
+
+    private static Matrix<double> ToMatrix(JArray rows)
+    {
+        int columns = ((JArray)rows[0]).Count;
+        var matrix = new Matrix<double>(rows.Count, columns);
+        for (int i = 0; i < rows.Count; i++)
+        {
+            for (int j = 0; j < columns; j++) matrix[i, j] = (double)rows[i][j]!;
+        }
+
+        return matrix;
     }
 
     private static Matrix<double> Matrix(string key)
