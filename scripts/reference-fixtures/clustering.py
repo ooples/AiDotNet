@@ -2,7 +2,7 @@
 
 Writes tests/AiDotNet.Tests/ModelFamilyTests/Clustering/ReferenceData/clustering_reference.json:
 per-row labels from a reference library on the UCI Seeds data, plus, for randomized algorithms, the
-per-seed mismatches (the rows each of seeds 0-9 differs from the seed-0 labels by).
+per-seed mismatches (the rows each of reference seeds 1-50 differs from the seed-0 anchor labels by).
 
 Run with the pinned interpreter (see README.md next to this file):
     python -I scripts/reference-fixtures/clustering.py
@@ -42,7 +42,13 @@ PINNED = {
     "kmedoids": "0.5.5", "scikit-fuzzy": "0.5.0", "river": "0.27.0", "MiniSom": "2.3.6",
     "active-semi-supervised-clustering": "0.0.1",
 }
-SPREAD_SEEDS = range(10)
+ANCHOR_SEED = 0
+REFERENCE_SEEDS = range(1, 51)
+STATISTIC = ("median over AiDotNet seeds 0-9 of the rows differing from the anchor (reference seed 0) labels must "
+             "lie within the 5th-95th percentile (linear interpolation) of perSeed: the rows each reference seed "
+             "1-50 differs from the anchor by. The anchor seed is excluded (it would add a 0 that biases the "
+             "interval low), and 50 seeds sample the reference's own variability; the 5th-95th percentile is "
+             "stable where the sample min..max is not")
 
 
 def check_versions():
@@ -115,11 +121,13 @@ def deterministic(key, dataset, reference, labels, note=""):
 
 def randomized(key, dataset, reference, fit, note=""):
     progress(key)
-    runs = [np.asarray(fit(seed)) for seed in SPREAD_SEEDS]
-    spread = [mismatched_rows(runs[0], run) for run in runs]
+    anchor = np.asarray(fit(ANCHOR_SEED))
+    per_seed = [mismatched_rows(anchor, np.asarray(fit(seed))) for seed in REFERENCE_SEEDS]
     CASES[key] = {"dataset": dataset, "reference": reference, "kind": "randomized",
-                  "labels": compact(runs[0]), "maxMismatchedRows": int(max(spread)), "spread": spread,
-                  "note": note}
+                  "labels": compact(anchor), "anchorSeed": ANCHOR_SEED,
+                  "referenceSeeds": [REFERENCE_SEEDS.start, REFERENCE_SEEDS.stop - 1], "perSeed": per_seed,
+                  "p5": float(np.percentile(per_seed, 5)), "p95": float(np.percentile(per_seed, 95)),
+                  "statistic": STATISTIC, "note": note}
 
 
 def main():
@@ -375,7 +383,7 @@ def main():
     for key, case in CASES.items():
         noise = sum(1 for v in case["labels"] if v < 0)
         k = len({v for v in case["labels"] if v >= 0})
-        print(f"{key:36s} k={k:3d} noise={noise:3d} spread={case['spread']}")
+        print(f"{key:36s} k={k:3d} noise={noise:3d} {case.get('spread') or (case['p5'], case['p95'])}")
 
     os.makedirs(os.path.dirname(OUTPUT), exist_ok=True)
     lines = ["{", f' "generator": "scripts/reference-fixtures/clustering.py",',

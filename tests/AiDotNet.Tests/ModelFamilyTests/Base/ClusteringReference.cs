@@ -17,6 +17,7 @@ public sealed class ClusteringReferenceCase
         Labels = (json["labels"] as JArray ?? new JArray()).Select(v => (int)v).ToArray();
         MaxMismatchedRows = (int?)json["maxMismatchedRows"] ?? 0;
         Spread = (json["spread"] as JArray ?? new JArray()).Select(v => (int)v).ToArray();
+        PerSeed = (json["perSeed"] as JArray ?? new JArray()).Select(v => (double)v).ToArray();
         Data = data;
         Json = json;
     }
@@ -40,16 +41,22 @@ public sealed class ClusteringReferenceCase
     public int[] Labels { get; }
 
     /// <summary>
-    /// The most rows the reference's own runs (ten seeds) differ from <see cref="Labels"/> by; 0 for a deterministic
-    /// reference.
+    /// The most rows a deterministic case may differ by: 0, or the stated distance-tie allowance. Not used for a
+    /// randomized case.
     /// </summary>
     public int MaxMismatchedRows { get; }
 
     /// <summary>
-    /// Per-seed values: the rows the reference run with each seed (0..9 for a randomized case) differs from
-    /// <see cref="Labels"/> by, the seed-0 labels.
+    /// For a deterministic case with an allowance (distance ties): the rows each alternative tie order differs from
+    /// <see cref="Labels"/> by. Empty for a randomized case.
     /// </summary>
     public int[] Spread { get; }
+
+    /// <summary>
+    /// For a randomized case: the rows each reference seed 1..50 differs from <see cref="Labels"/> (the seed-0
+    /// anchor) by; see <see cref="Reference.SeedDistribution"/> for the statistic.
+    /// </summary>
+    public double[] PerSeed { get; }
 
     /// <summary>The rows the reference clustered.</summary>
     public Matrix<double> Data { get; }

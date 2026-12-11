@@ -80,7 +80,8 @@ public abstract class ClusteringModelTestBase : System.IDisposable
     // REFERENCE ORACLE (issue #2809): the partition a reference library computes on real data (UCI Seeds), row by
     // row under the best renaming of cluster ids. A deterministic reference must be matched exactly, noise included.
     // For a randomized one (random starts, random eigen-solver vectors) the model is fitted with seeds 0..9 and the
-    // median of its mismatched rows must lie within the reference's own per-seed range (SeedDistribution). Unlike ARI > 0 on separated blobs, a model running a different algorithm cannot pass this.
+    // median of its mismatched rows must lie within the 5th..95th percentile of the rows reference seeds 1..50
+    // differ from the seed-0 labels by (SeedDistribution). Unlike ARI > 0 on separated blobs, a model running a different algorithm cannot pass this.
     // =====================================================
 
     [Fact(Timeout = 300000)]
@@ -101,7 +102,8 @@ public abstract class ClusteringModelTestBase : System.IDisposable
     /// <summary>
     /// Compares the model's training labels with the reference. A deterministic case fits the seed-0 model once and
     /// allows at most the case's MaxMismatchedRows (0, or the stated tie allowance). A randomized case fits seeds
-    /// 0..9 and requires the median mismatch to lie within the reference's per-seed mismatches.
+    /// 0..9 and requires the median mismatch to lie within the 5th..95th percentile of the reference's per-seed
+    /// mismatches (seeds 1..50 against the seed-0 labels).
     /// </summary>
     /// <param name="declaration">The reference call the test declares; must equal the one the fixture recorded.</param>
     /// <param name="reference">The fixture case.</param>
@@ -128,9 +130,9 @@ public abstract class ClusteringModelTestBase : System.IDisposable
             first ??= labels;
             return ClusteringReference.MismatchedRows(reference.Labels, labels);
         });
-        SeedDistribution.AssertMedianWithinReferenceRange(
+        SeedDistribution.AssertMedianWithinReferenceInterval(
             $"{reference.Key}, rows differing from {reference.Reference}",
-            perSeed, reference.Spread.Select(v => (double)v).ToArray(),
+            perSeed, reference.PerSeed,
             "Seed 0: " + Describe(reference, first ?? Array.Empty<int>()));
     }
 

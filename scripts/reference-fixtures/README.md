@@ -8,10 +8,11 @@ Pinned Python generators that write the reference answers the model-family tests
 `clustering.py` writes
 `tests/AiDotNet.Tests/ModelFamilyTests/Clustering/ReferenceData/clustering_reference.json`: for each
 clustering model, the reference library's labels on the standardized Seeds data, plus the library
-versions used. For a randomized algorithm the labels are the seed-0 run's, and `spread` holds one value
-per seed 0-9: the rows that seed's run differs from the seed-0 labels by. The test fits AiDotNet with
-seeds 0-9 and requires its median mismatch to lie within that range
-(`ModelFamilyTests/Base/Reference/SeedDistribution.cs`, shared by every family).
+versions used. For a randomized algorithm the labels are the seed-0 run's (the anchor), and `perSeed`
+holds one value per reference seed 1-50: the rows that seed's run differs from the anchor by. The test
+fits AiDotNet with seeds 0-9 and requires its median mismatch to lie within the 5th-95th percentile of
+`perSeed` (`ModelFamilyTests/Base/Reference/SeedDistribution.cs`, shared by every family; each case's
+`statistic` field states the rule).
 
 Regenerate:
 
