@@ -12,6 +12,15 @@ namespace AiDotNet.Regression;
 /// It can model autoregressive components (past values affecting future values), trend components (long-term
 /// directional movement), and seasonal components (recurring patterns at fixed intervals).
 /// </para>
+/// <para>
+/// When the configured time series model is univariate (ARIMA, the default, SARIMA, ARMA, AR, MA and the exponential
+/// smoothing models read only the target), the model is a regression with time series errors:
+/// <c>y[t] = β·d[t] + η[t]</c>, where <c>d[t]</c> is the design row (the features, their lags, the lagged targets,
+/// the trend and the seasonal indicators) and the time series model describes the errors <c>η</c>. For ARIMA and
+/// SARIMA, <c>β</c> is estimated jointly with the error model by exact maximum likelihood, as statsmodels'
+/// <c>SARIMAX(exog=...)</c> and R's <c>Arima(xreg=...)</c> do; for the others it is the least squares fit. A model that
+/// reads its regressors itself (ARIMAX, dynamic regression and the like) is given the design rows directly.
+/// </para>
 /// <para><b>For Beginners:</b> This class helps predict future values based on patterns in time-based data.
 ///
 /// Think of it like weather forecasting:
@@ -128,23 +137,13 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
     /// </summary>
     private Vector<T> _lastTrainingDesignRow = Vector<T>.Empty();
 
-    /// <summary>
-    /// The regularization strategy used to prevent overfitting.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This field stores the regularization method that helps prevent the model from overfitting
-    /// to the training data, which can improve generalization to new data.
-    /// </para>
-    /// <para><b>For Beginners:</b> This helps prevent the model from becoming too specialized
-    /// to your training data.
-    /// 
-    /// It's like adding guardrails that keep the model from going to extremes when learning patterns.
-    /// Without regularization, the model might perform perfectly on your training data but poorly
-    /// on new data because it learned the noise rather than the true patterns.
-    /// </para>
-    /// </remarks>
-    private readonly IRegularization<T, Matrix<T>, Vector<T>> _regularization;
+    // The regression coefficients over the design columns when the inner model is a univariate error model (see the
+    // class remarks); empty when the inner model reads the design rows itself, and for payloads saved before the
+    // regression was fitted, whose inner model was trained on the targets directly.
+    private Vector<T> _regressionCoefficients = Vector<T>.Empty();
+
+    // The last LagOrder rows of the training features, oldest first: the lagged features of the first forecast rows.
+    private Matrix<T> _trainingFeatureTail = new(0, 0);
 
     /// <summary>
     /// Initializes a new instance of the TimeSeriesRegression class with specified options and optional regularization.
@@ -175,7 +174,6 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         : base(options, regularization)
     {
         _options = options;
-        _regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         _timeSeriesModel = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(options.ModelType, options);
         _quasiDifferenceRho = NumOps.Zero;
     }
@@ -236,6 +234,8 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         // history instead of zeros.
         int tailStart = Math.Max(0, y.Length - Math.Max(_options.LagOrder, 1));
         _trainingTargetTail = [.. y.GetSubVector(tailStart, y.Length - tailStart)];
+        int featureTailRows = Math.Min(Math.Max(_options.LagOrder, 0), x.Rows);
+        _trainingFeatureTail = x.GetSubMatrix(x.Rows - featureTailRows, 0, featureTailRows, x.Columns);
 
         // Prepare the data
         Matrix<T> preparedX = PrepareInputData(x, y);
@@ -243,7 +243,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         Vector<T> preparedY = PrepareTargetData(y);
 
         // Train the time series model
-        _timeSeriesModel.Train(preparedX, preparedY);
+        FitDesign(preparedX, preparedY);
 
         // Extract coefficients and apply regularization
         ExtractCoefficients();
@@ -321,7 +321,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         // targets and then measured residuals of the original targets against it, comparing values on two
         // different scales, and prediction returned the inner model's quasi-differenced output as if it were the
         // target: a series shifted by a constant c came back shifted by (1 - rho) * c.
-        Vector<T> residuals = y.Subtract(_timeSeriesModel.Predict(x));
+        Vector<T> residuals = y.Subtract(PredictDesign(x));
         T rho = CalculateAutocorrelation(residuals);
 
         // A unit or explosive root is not serial correlation to remove: quasi-differencing with it would difference
@@ -335,9 +335,90 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         }
 
         var (correctedX, correctedY) = QuasiDifference(x, y, rho);
-        _timeSeriesModel.Train(correctedX, correctedY);
+        FitDesign(correctedX, correctedY);
         _quasiDifferenceRho = rho;
         _lastTrainingDesignRow = x.GetRow(x.Rows - 1);
+    }
+
+    /// <summary>
+    /// Whether the configured time series model reads only the target, so the design rows reach the prediction only
+    /// through the regression this class fits around it.
+    /// </summary>
+    private bool InnerModelIsUnivariate => _options.ModelType is TimeSeriesModelType.ARIMA or TimeSeriesModelType.SARIMA
+        or TimeSeriesModelType.ARMA or TimeSeriesModelType.AutoRegressive or TimeSeriesModelType.MA
+        or TimeSeriesModelType.ExponentialSmoothing or TimeSeriesModelType.SimpleExponentialSmoothing
+        or TimeSeriesModelType.DoubleExponentialSmoothing or TimeSeriesModelType.TripleExponentialSmoothing;
+
+    /// <summary>
+    /// Fits the design: with a univariate inner model, the regression <c>y = Xβ + η</c> with the inner model as the
+    /// error process (jointly by maximum likelihood when the inner model supports it, otherwise least squares), then
+    /// the inner model on the errors; with any other, the inner model on the design and targets.
+    /// </summary>
+    private void FitDesign(Matrix<T> x, Vector<T> y)
+    {
+        _regressionCoefficients = Vector<T>.Empty();
+        if (InnerModelIsUnivariate && x.Columns > 0 && x.Rows > 0)
+        {
+            var columns = new double[x.Columns][];
+            for (int j = 0; j < x.Columns; j++)
+            {
+                columns[j] = AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(x.GetColumn(j));
+            }
+
+            double[] target = AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(y);
+            double[] beta = _timeSeriesModel is AiDotNet.TimeSeries.IRegressionErrorModel errorModel
+                ? errorModel.EstimateRegression(columns, target)
+                : AiDotNet.TimeSeries.ArimaMaximumLikelihood.LeastSquares(
+                    AiDotNet.TimeSeries.ArimaMaximumLikelihood.WithOnes(columns, true, target.Length), target, null).Skip(1).ToArray();
+            _regressionCoefficients = AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(beta);
+            y = Engine.Subtract(y, x * _regressionCoefficients);
+        }
+
+        _timeSeriesModel.Train(x, y);
+    }
+
+    /// <summary>The fitted design's predictions for the rows of <paramref name="x"/>: the inner model's, plus the
+    /// regression part when there is one.</summary>
+    private Vector<T> PredictDesign(Matrix<T> x)
+    {
+        var predicted = _timeSeriesModel.Predict(x);
+        if (_regressionCoefficients.Length == 0 || _regressionCoefficients.Length != x.Columns)
+        {
+            return predicted;
+        }
+
+        return Engine.Add(predicted, x * _regressionCoefficients);
+    }
+
+    /// <summary>The bytes <see cref="Serialize"/> appends for the regression coefficients and the training-feature
+    /// tail, after the correction state.</summary>
+    internal int SerializedRegressionStateLength => sizeof(int) + _regressionCoefficients.Length * sizeof(double)
+        + 3 * sizeof(int) + _trainingFeatureTail.Rows * _trainingFeatureTail.Columns * sizeof(double);
+
+    private static void WriteDoubles(BinaryWriter writer, double[] values)
+    {
+        writer.Write(values.Length);
+        var bytes = new byte[values.Length * sizeof(double)];
+        Buffer.BlockCopy(values, 0, bytes, 0, bytes.Length);
+        writer.Write(bytes);
+    }
+
+    private static double[] ReadDoubles(BinaryReader reader, MemoryStream stream, string what)
+    {
+        if (stream.Length - stream.Position < sizeof(int))
+        {
+            throw new InvalidDataException($"The serialized {what} are truncated.");
+        }
+
+        int count = reader.ReadInt32();
+        if (count < 0 || (long)count * sizeof(double) > stream.Length - stream.Position)
+        {
+            throw new InvalidDataException($"The serialized {what} are invalid ({count} values).");
+        }
+
+        var values = new double[count];
+        Buffer.BlockCopy(reader.ReadBytes(count * sizeof(double)), 0, values, 0, count * sizeof(double));
+        return values;
     }
 
     /// <summary>
@@ -428,9 +509,15 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
 
         if (rows > 0 && totalFeatures > 0)
         {
-            // Column blocks in order: original features, then per lag the lagged X block and the
-            // lagged y column, then the trend column, then the seasonal indicators.
+            // Column blocks in order: the trend column, then the original features, then per lag the lagged X block
+            // and the lagged y column, then the seasonal indicators. The trend leads because a univariate inner model
+            // reads the first column as its time index: with it there, each forecast row asks for its own horizon.
             var blocks = new List<Tensor<T>>();
+            if (_options.IncludeTrend)
+            {
+                blocks.Add(TrendColumn(rows, 0));
+            }
+
             if (x.Columns > 0)
             {
                 blocks.Add(Tensor<T>.FromMatrix(x.GetSubMatrix(lagOrder, 0, rows, x.Columns)));
@@ -446,11 +533,6 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
                 blocks.Add(Engine.Reshape(y.GetSubVector(lagOrder - lag, rows).AsTensor(), new[] { rows, 1 }));
             }
 
-            if (_options.IncludeTrend)
-            {
-                blocks.Add(TrendColumn(rows, 0));
-            }
-
             if (seasonalFeatures > 0)
             {
                 blocks.Add(SeasonalColumns(rows, lagOrder, _options.SeasonalPeriod));
@@ -459,12 +541,9 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             preparedX = blocks.Count == 1 ? blocks[0].ToMatrix() : Engine.TensorConcatenate(blocks.ToArray(), 1).ToMatrix();
         }
 
-        // Apply regularization
-        if (_regularization != null)
-        {
-            preparedX = _regularization.Regularize(preparedX);
-        }
-
+        // The design is not passed through the regularization: IRegularization.Regularize(Matrix) is the penalty's
+        // contribution to the normal equations (zero for NoRegularization), not a transform of the data, and applying
+        // it here zeroed every regressor.
         return preparedX;
     }
 
@@ -531,13 +610,19 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         // implements IFullModel but not IParameterizable — so this tests for the capability rather
         // than demanding it. Coefficients stay empty for such models, which is honest: there are no
         // per-feature coefficients to report.
-        var fitted = _timeSeriesModel is IParameterizable<T, Matrix<T>, Vector<T>> parameterized
-            ? parameterized.GetParameters()
-            : Vector<T>.Empty();
+        // With a univariate inner model the design's regression coefficients are the per-feature coefficients: the
+        // original features are the design's first columns.
+        var fitted = _regressionCoefficients.Length > 0
+            ? _regressionCoefficients
+            : _timeSeriesModel is IParameterizable<T, Matrix<T>, Vector<T>> parameterized
+                ? parameterized.GetParameters()
+                : Vector<T>.Empty();
 
-        int copied = Math.Min(originalFeatures, fitted.Length);
+        // The design's original features follow its trend column.
+        int offset = _regressionCoefficients.Length > 0 && _options.IncludeTrend ? 1 : 0;
+        int copied = Math.Max(0, Math.Min(originalFeatures, fitted.Length - offset));
         Coefficients = Vector<T>.Concatenate(
-            fitted.GetSubVector(0, copied), Engine.FillZero<T>(originalFeatures - copied));
+            fitted.GetSubVector(offset, copied), Engine.FillZero<T>(originalFeatures - copied));
     }
 
     /// <summary>
@@ -748,7 +833,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             var modelFeatures = corrected
                 ? Engine.Subtract(features, Engine.Multiply(previousFeatures, _quasiDifferenceRho))
                 : features;
-            var predicted = _timeSeriesModel.Predict(RegressionEngineOps2.AsRowMatrix(modelFeatures));
+            var predicted = PredictDesign(RegressionEngineOps2.AsRowMatrix(modelFeatures));
             var next = predicted.Length > 0 ? predicted.GetSubVector(0, 1) : Engine.FillZero<T>(1);
             if (corrected)
             {
@@ -784,21 +869,36 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
         var blocks = new List<Tensor<T>>();
         var lagTargetColumns = new int[lagOrder];
         int column = 0;
+        if (_options.IncludeTrend)
+        {
+            blocks.Add(TrendColumn(rows, _trainingRowCount));
+            column++;
+        }
+
         if (input.Columns > 0)
         {
             blocks.Add(Tensor<T>.FromMatrix(input));
             column += input.Columns;
         }
 
+        // The forecast rows continue the training rows, so a lag reaching before the first input row reads the last
+        // training rows. A payload saved without them repeats the first input row instead.
+        Matrix<T> history = input;
+        int historyRows = 0;
+        if (_trainingFeatureTail.Rows > 0 && _trainingFeatureTail.Columns == input.Columns)
+        {
+            history = Engine.TensorConcatenate(
+                new[] { Tensor<T>.FromMatrix(_trainingFeatureTail), Tensor<T>.FromMatrix(input) }, 0).ToMatrix();
+            historyRows = _trainingFeatureTail.Rows;
+        }
+
         var zeroColumn = new Tensor<T>(new[] { rows, 1 });
         for (int lag = 1; lag <= lagOrder; lag++)
         {
-            // Lagged predictors come from earlier rows of the input; before the start of the matrix
-            // the first row is repeated, which is the standard edge treatment.
             if (input.Columns > 0)
             {
-                var sourceRows = Enumerable.Range(0, rows).Select(r => Math.Max(0, r - lag)).ToArray();
-                blocks.Add(Tensor<T>.FromMatrix(RegressionEngineOps2.GatherRows(input, sourceRows)));
+                var sourceRows = Enumerable.Range(0, rows).Select(r => Math.Max(0, historyRows + r - lag)).ToArray();
+                blocks.Add(Tensor<T>.FromMatrix(RegressionEngineOps2.GatherRows(history, sourceRows)));
                 column += input.Columns;
             }
 
@@ -806,11 +906,6 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             blocks.Add(zeroColumn);
             lagTargetColumns[lag - 1] = column;
             column++;
-        }
-
-        if (_options.IncludeTrend)
-        {
-            blocks.Add(TrendColumn(rows, _trainingRowCount));
         }
 
         if (seasonalFeatures > 0)
@@ -906,6 +1001,14 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             Buffer.BlockCopy(lastRow, 0, lastRowBytes, 0, lastRowBytes.Length);
             writer.Write(lastRowBytes);
 
+            // The regression around a univariate inner model, whose errors the inner model was trained on, and the
+            // last training rows of the features, which seed the lagged-feature columns of the first forecast rows.
+            WriteDoubles(writer, AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(_regressionCoefficients));
+            writer.Write(_trainingFeatureTail.Rows);
+            writer.Write(_trainingFeatureTail.Columns);
+            WriteDoubles(writer, AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(
+                new Vector<T>(Tensor<T>.FromMatrix(_trainingFeatureTail).ToArray())));
+
             return ms.ToArray();
         }
     }
@@ -960,6 +1063,9 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
 
             // OLS state
             _useOLS = reader.ReadBoolean();
+
+            _regressionCoefficients = Vector<T>.Empty();
+            _trainingFeatureTail = new Matrix<T>(0, 0);
 
             // Older payloads end after the OLS flag. The recursive-forecasting state was added as
             // an append-only tail so those models retain their historical one-step behavior.
@@ -1025,6 +1131,38 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             Buffer.BlockCopy(reader.ReadBytes(lastRowLength * sizeof(double)), 0, lastRow, 0, lastRowLength * sizeof(double));
             _quasiDifferenceRho = NumOps.FromDouble(rho);
             _lastTrainingDesignRow = AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(lastRow);
+
+            // Payloads written before the regression was fitted end here: their inner model was trained on the
+            // targets, so they predict with it alone.
+            if (ms.Position == ms.Length)
+            {
+                return;
+            }
+
+            if (ms.Length - ms.Position < sizeof(int))
+            {
+                throw new InvalidDataException("The serialized regression coefficients are truncated.");
+            }
+
+            double[] coefficients = ReadDoubles(reader, ms, "regression coefficients");
+            if (ms.Length - ms.Position < 2 * sizeof(int))
+            {
+                throw new InvalidDataException("The serialized training-feature tail is truncated.");
+            }
+
+            int tailRows = reader.ReadInt32();
+            int tailColumns = reader.ReadInt32();
+            double[] tail = ReadDoubles(reader, ms, "training-feature tail");
+            if (tailRows < 0 || tailColumns < 0 || (long)tailRows * tailColumns != tail.Length
+                || tailRows > Math.Max(_options.LagOrder, 0) || ms.Position != ms.Length)
+            {
+                throw new InvalidDataException(
+                    $"The serialized training-feature tail is invalid ({tailRows} x {tailColumns}, {tail.Length} values).");
+            }
+
+            _regressionCoefficients = AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(coefficients);
+            _trainingFeatureTail = new Tensor<T>(
+                AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(tail).ToArray(), new[] { tailRows, tailColumns }).ToMatrix();
         }
     }
 

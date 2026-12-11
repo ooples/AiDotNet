@@ -314,13 +314,16 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         var ones = Engine.TensorOnesLike(new Tensor<T>(new[] { n, 1 }));
         var xWithInt = Engine.TensorConcatenate(new[] { ones, Tensor<T>.FromMatrix(x) }, 1).ToMatrix();
 
-        // OLS with a small ridge on the diagonal: (XᵀX + 1e-6·I) β = Xᵀy
-        var xT = xWithInt.Transpose();
-        var xTx = Engine.MatrixAdd(xT * xWithInt,
-            Engine.MatrixMultiplyScalar(Matrix<T>.CreateIdentity(k + 1), NumOps.FromDouble(1e-6)));
-        var xTy = xT * y;
+        // Ordinary least squares. A regressor the intercept and the earlier regressors already determine (a constant
+        // column, a duplicate) has no identifiable coefficient and gets zero, rather than every coefficient being
+        // shrunk by a ridge nobody asked for.
+        var columns = new double[k + 1][];
+        for (int j = 0; j <= k; j++)
+        {
+            columns[j] = ArimaEstimation.ToDoubles(xWithInt.GetColumn(j));
+        }
 
-        var solution = MatrixSolutionHelper.SolveLinearSystem(xTx, xTy, _arimaxOptions.DecompositionType);
+        var solution = ArimaEstimation.ToVector<T>(ArimaMaximumLikelihood.LeastSquares(columns, ArimaEstimation.ToDoubles(y), null));
         _intercept = solution[0]; // intercept from OLS
         _exogenousCoefficients = solution.Slice(1, k);
 
@@ -358,10 +361,17 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
 
         // Yule-Walker: R φ = r with the Toeplitz matrix R[i, j] = ρ(|i - j|) and r[i] = ρ(i + 1)
         Vector<T> autocorrelations = CalculateAutocorrelations(residuals, Math.Max(p, q));
-        Matrix<T> R = TimeSeriesEngineOps<T>.Toeplitz(autocorrelations, p);
-        Vector<T> r = autocorrelations.GetSubVector(1, p);
-
-        _arCoefficients = MatrixSolutionHelper.SolveLinearSystem(R, r, _arimaxOptions.DecompositionType);
+        if (p > 0)
+        {
+            Matrix<T> R = TimeSeriesEngineOps<T>.Toeplitz(autocorrelations, p);
+            Vector<T> r = autocorrelations.GetSubVector(1, p);
+            _arCoefficients = MatrixSolutionHelper.SolveLinearSystem(R, r, _arimaxOptions.DecompositionType);
+        }
+        else
+        {
+            // No autoregressive part: an empty system, which the solver cannot take.
+            _arCoefficients = Vector<T>.Empty();
+        }
 
         // MA starting values: θ_i = 0.5 · ρ(i + 1), written into the existing coefficient vector
         if (q > 0)
