@@ -286,6 +286,11 @@ public class ModelStateGenerator : IIncrementalGenerator
             // writes the registry in full; declaring the member here as well wrote its weights a second
             // time. SDXLVAEModel carried its five convolutions twice, ControlNetModel its control encoder,
             // DuelingDQNAgent its target network.
+            //
+            // A time-series payload written before it carried the registry for untrained models holds
+            // these weights ONLY in the declared entry, so there the declaration stays as a read-only
+            // legacy entry: old files still restore it, and new files no longer write it.
+            bool readOnlyLegacyEntry = false;
             if (payloadCarriesRegistry
                 && classification.Kind is not ParameterMemberSemanticModel.Kind.Scratch
                     and not ParameterMemberSemanticModel.Kind.Alias
@@ -297,7 +302,8 @@ public class ModelStateGenerator : IIncrementalGenerator
                     || IsLayerReference(memberType)
                     || IsLayerReferenceCollection(memberType)))
             {
-                continue;
+                if (!InheritsFrom(type, TimeSeriesModelBasePrefix)) continue;
+                readOnlyLegacyEntry = true;
             }
 
             // Reported rather than resolved: inference keeps an UNCLASSIFIED dispose-assigned member out of the
@@ -419,6 +425,13 @@ public class ModelStateGenerator : IIncrementalGenerator
                 restoreInPlace: member is IFieldSymbol { IsReadOnly: true },
                 exactPrecisionShadow: carryNativePrecisionShadow,
                 childFactory: ChildFactoryExpression(type, memberType));
+
+            if (readOnlyLegacyEntry)
+            {
+                if (call is not null)
+                    members.Add((member.Name, $"{call} state.ReadOnlyFromLegacyPayloads(\"{type.Name}.{member.Name}\");"));
+                continue;
+            }
 
             if (call is null)
             {
@@ -560,14 +573,16 @@ public class ModelStateGenerator : IIncrementalGenerator
     private static bool InheritsNoisePredictorBase(INamedTypeSymbol type)
         => InheritsFrom(type, "AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<");
 
+    private const string TimeSeriesModelBasePrefix = "AiDotNet.TimeSeries.TimeSeriesModelBase<";
+
     /// <summary>
     /// Whether the type's payload writes its full parameter registry on every save: the diffusion and
-    /// VAE bases stream every registry chunk, and the generated agent surface writes GetParameters().
-    /// The time-series base is deliberately absent: it writes the registry only once the model is
-    /// trained, so for an untrained model the declared copy is the only one.
+    /// VAE bases stream every registry chunk, the time-series base writes it whenever its layout is
+    /// resolved (trained or not), and the generated agent surface writes GetParameters().
     /// </summary>
     private static bool PayloadCarriesParameterRegistry(INamedTypeSymbol type, bool emitsGeneratedSurface)
-        => InheritsFrom(type, "AiDotNet.Diffusion.DiffusionModelBase<")
+        => InheritsFrom(type, TimeSeriesModelBasePrefix)
+            || InheritsFrom(type, "AiDotNet.Diffusion.DiffusionModelBase<")
             || InheritsFrom(type, "AiDotNet.Diffusion.VAE.VAEModelBase<")
             || (emitsGeneratedSurface
                 && InheritsFrom(type, "AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<"));

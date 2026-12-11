@@ -400,6 +400,26 @@ public sealed class ModelStateRegistry<T>
         // the earlier ones applied.
         public Func<BinaryReader, Action> Stage = _ => NoOp;
         public bool RestoreAfterParameters;
+        // Read from older payloads, never written: the value now travels elsewhere in the payload.
+        public bool ReadOnly;
+    }
+
+    /// <summary>
+    /// Keeps restoring an already-declared entry from payloads that carry it, and stops writing it. Used when
+    /// a value's persistence has moved to another owner (the parameter registry) but files written while
+    /// the entry was its only copy must still restore it.
+    /// </summary>
+    /// <param name="name">The name the entry was declared under.</param>
+    internal void ReadOnlyFromLegacyPayloads(string name)
+    {
+        foreach (var entry in _entries)
+        {
+            if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
+            entry.ReadOnly = true;
+            return;
+        }
+
+        throw new ArgumentException($"State '{name}' is not declared on this model.", nameof(name));
     }
 
     /// <summary>Gets the number of declared state entries.</summary>
@@ -2962,10 +2982,16 @@ public sealed class ModelStateRegistry<T>
     /// </remarks>
     public void WriteAll(BinaryWriter writer)
     {
-        writer.Write(_entries.Count);
+        int written = 0;
+        foreach (var entry in _entries)
+        {
+            if (!entry.ReadOnly) written++;
+        }
+        writer.Write(written);
 
         foreach (var entry in _entries)
         {
+            if (entry.ReadOnly) continue;
             writer.Write(entry.Name);
 
             using var buffer = new MemoryStream();

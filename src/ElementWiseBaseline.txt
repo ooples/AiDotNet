@@ -4972,7 +4972,6 @@
 1	ADNELEM002|AiDotNet.TimeSeries.TemporalFusionTransformer<T>.DeserializeCore(System.IO.BinaryReader)
 1	ADNELEM002|AiDotNet.TimeSeries.TemporalFusionTransformer<T>.DeserializeTensor(System.IO.BinaryReader)
 1	ADNELEM002|AiDotNet.TimeSeries.TemporalFusionTransformer<T>.SerializeCore(System.IO.BinaryWriter)
-1	ADNELEM002|AiDotNet.TimeSeries.TemporalFusionTransformer<T>.SerializeTensor(System.IO.BinaryWriter, AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
 2	ADNELEM002|AiDotNet.TimeSeries.TemporalFusionTransformer<T>.TrainCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>)
 3	ADNELEM002|AiDotNet.TimeSeries.TimeSeriesModelBase<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>, AiDotNet.Interfaces.ILossFunction<T>?)
 2	ADNELEM002|AiDotNet.TimeSeries.TimeSeriesModelBase<T>.Deserialize(byte[])

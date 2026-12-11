@@ -12,6 +12,8 @@ using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.ReinforcementLearning.Agents.DuelingDQN;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TimeSeries;
+using AiDotNet.TimeSeries.AnomalyDetection;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Serialization;
@@ -252,6 +254,239 @@ public class DeclaredStateOwnershipTests
         loaded.Deserialize(oldFormat);
         AssertSameValues(targetValues, ((IParameterSource<double>)GetField(loaded, "_targetNetwork")).GetParameters(),
             "target network");
+    }
+
+    // ---- time series: the base now writes its registry whether or not the model is trained ----
+
+    private static LSTMVAE<double> SmallLstmVae(int seed) => new(new LSTMVAEOptions<double>
+    {
+        WindowSize = 6, LatentDim = 3, HiddenSize = 5, Epochs = 2, BatchSize = 4, Seed = seed,
+    });
+
+    private static TemporalFusionTransformer<double> SmallTft(int seed) => new(new TemporalFusionTransformerOptions<double>
+    {
+        LookbackWindow = 10, HiddenSize = 8, NumAttentionHeads = 2, ForecastHorizon = 2, Epochs = 2,
+        UseEarlyStopping = false, Seed = seed,
+    });
+
+    private static (Matrix<double> X, Vector<double> Y) LstmVaeData()
+    {
+        var x = new Matrix<double>(24, 6);
+        var y = new Vector<double>(24);
+        for (int i = 0; i < 24; i++)
+        {
+            for (int j = 0; j < 6; j++) x[i, j] = Math.Sin(0.4 * (i + j));
+            y[i] = Math.Sin(0.4 * (i + 6));
+        }
+        return (x, y);
+    }
+
+    private static (Matrix<double> X, Vector<double> Y) TftData()
+    {
+        var x = new Matrix<double>(60, 1);
+        var y = new Vector<double>(60);
+        for (int i = 0; i < 60; i++) { x[i, 0] = i; y[i] = Math.Sin(i * 0.3) + 0.02 * i; }
+        return (x, y);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LstmVae_SaveThenLoad_RestoresEveryWeightOnce(bool trained)
+    {
+        var source = SmallLstmVae(6);
+        var (x, y) = LstmVaeData();
+        if (trained) source.Train(x, y);
+        Randomize(source, seed: 31); // distinct values, so a fingerprint cannot match zero-initialized weights by accident
+        var window = x.GetRow(5);
+        double expected = source.PredictSingle(window);
+
+        AssertNoComponentWeightsWritten(source);
+        Assert.Equal(1, Occurrences(source.Serialize(), LeadingValues((IParameterSource<double>)GetField(source, "_encoder"))));
+
+        var loaded = SmallLstmVae(99);
+        Assert.NotEqual(source.GetParameters()[0], loaded.GetParameters()[0]); // different seed, so a restore must happen
+        loaded.Deserialize(source.Serialize());
+
+        AssertSameValues(source.GetParameters(), loaded.GetParameters(), "LSTM-VAE parameters");
+        Assert.Equal(expected, loaded.PredictSingle(window), 12);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Tft_SaveThenLoad_RestoresEveryWeightOnce(bool trained)
+    {
+        var source = SmallTft(6);
+        var (x, y) = TftData();
+        if (trained) source.Train(x, y);
+        Randomize(source, seed: 31); // distinct values, so a fingerprint cannot match zero-initialized weights by accident
+
+        AssertNoComponentWeightsWritten(source);
+
+        // The payload carries each weight once: through the parameter registry, not again as declared state
+        // (the GRNs) or in the model's own section (every trainable tensor).
+        byte[] payload = source.Serialize();
+        Assert.Equal(1, Occurrences(payload, LeadingValues((IParameterSource<double>)GetField(source, "_vsnFeatureGrn"))));
+        Assert.Equal(1, Occurrences(payload, LeadingValues((Tensor<double>)GetField(source, "_queryWeight"))));
+
+        var loaded = SmallTft(99);
+        loaded.Deserialize(source.Serialize());
+        AssertSameValues(source.GetParameters(), loaded.GetParameters(), "TFT parameters");
+
+        if (trained)
+        {
+            var window = new Vector<double>(10);
+            for (int t = 0; t < 10; t++) window[t] = y[40 + t];
+            Assert.Equal(source.PredictSingle(window), loaded.PredictSingle(window), 12);
+        }
+    }
+
+    [Fact]
+    public void LstmVae_UntrainedFileFromBeforeTheRegistryOwnedItsWeights_StillLoads()
+    {
+        var source = SmallLstmVae(6);
+        var expected = source.GetParameters();
+
+        // A version-1 untrained payload: no parameter block, the encoder and decoder only as declared state.
+        byte[] legacy = LegacyUntrainedPayload(source, writeCore: _ => { });
+
+        var loaded = SmallLstmVae(99);
+        loaded.Deserialize(legacy);
+        AssertSameValues(expected, loaded.GetParameters(), "LSTM-VAE parameters from a legacy file");
+    }
+
+    [Fact]
+    public void Tft_FileFromBeforeTheRegistryOwnedItsWeights_StillLoads()
+    {
+        var source = SmallTft(6);
+        var expected = source.GetParameters();
+        var options = (TemporalFusionTransformerOptions<double>)GetField(source, "_options");
+        var tensors = (IReadOnlyList<Tensor<double>>)(source.GetType()
+            .GetMethod("CollectAllTrainableParameters", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?.Invoke(source, null) ?? throw new InvalidOperationException("CollectAllTrainableParameters is gone."));
+
+        // The old model section: configuration, empty series, normalization, then every trainable tensor again.
+        byte[] legacy = LegacyUntrainedPayload(source, writeCore: writer =>
+        {
+            writer.Write(options.LookbackWindow);
+            writer.Write(options.ForecastHorizon);
+            writer.Write(options.HiddenSize);
+            writer.Write(options.NumAttentionHeads);
+            writer.Write(options.NumLayers);
+            writer.Write(0);
+            writer.Write(0.0);
+            writer.Write(1.0);
+            foreach (var tensor in tensors)
+            {
+                writer.Write(tensor.Shape.Length);
+                for (int axis = 0; axis < tensor.Shape.Length; axis++) writer.Write(tensor.Shape[axis]);
+                for (int i = 0; i < tensor.Length; i++) writer.Write(tensor[i]);
+            }
+        });
+
+        var loaded = SmallTft(99);
+        loaded.Deserialize(legacy);
+        AssertSameValues(expected, loaded.GetParameters(), "TFT parameters from a legacy file");
+    }
+
+    /// <summary>
+    /// Writes what the version-1 time-series serializer wrote for an untrained model: the header with no parameter
+    /// block, the model section, and the declared state with the component entries it carried then.
+    /// </summary>
+    private static byte[] LegacyUntrainedPayload<TModel>(TModel model, Action<BinaryWriter> writeCore)
+        where TModel : TimeSeriesModelBase<double>
+    {
+        var baseType = typeof(TimeSeriesModelBase<double>);
+        var options = (TimeSeriesRegressionOptions<double>)(baseType
+            .GetProperty("Options", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(model)
+            ?? throw new InvalidOperationException("TimeSeriesModelBase.Options is gone."));
+        double guard = (double)(baseType.GetField("_autoGuardThreshold", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?.GetValue(model) ?? throw new InvalidOperationException("_autoGuardThreshold is gone."));
+
+        using var buffer = new MemoryStream();
+        using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(unchecked((int)0xA1D07E51));
+            writer.Write(1);
+            writer.Write(options.LagOrder);
+            writer.Write(options.IncludeTrend);
+            writer.Write(options.SeasonalPeriod);
+            writer.Write(options.AutocorrelationCorrection);
+            writer.Write((int)options.ModelType);
+            writer.Write(false);
+            writer.Write(guard);
+            writeCore(writer);
+        }
+
+        var state = DeclaredStateOf(model, baseType);
+        var flipped = ReadOnlyEntries(state);
+        Assert.True(flipped.Count > 0, "No legacy read-only entries were declared, so the old file cannot be reproduced.");
+        var readOnly = flipped[0].GetType().GetField("ReadOnly") ?? throw new InvalidOperationException("Entry.ReadOnly is gone.");
+        foreach (var entry in flipped) readOnly.SetValue(entry, false);
+        try
+        {
+            return ModelStateEnvelope.AppendOwned(state, buffer.ToArray());
+        }
+        finally
+        {
+            foreach (var entry in flipped) readOnly.SetValue(entry, true);
+        }
+    }
+
+    private static List<object> ReadOnlyEntries(ModelStateRegistry<double> state)
+    {
+        var entries = (System.Collections.IEnumerable)(typeof(ModelStateRegistry<double>)
+            .GetField("_entries", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(state)
+            ?? throw new InvalidOperationException("ModelStateRegistry no longer keeps an _entries list."));
+        var found = new List<object>();
+        foreach (var entry in entries)
+        {
+            if (entry.GetType().GetField("ReadOnly")?.GetValue(entry) is true) found.Add(entry);
+        }
+        return found;
+    }
+
+    /// <summary>The first three weights as written to a payload: a run that occurs once per copy of the weights.</summary>
+    private static byte[] LeadingValues(IParameterSource<double> source) => LeadingValues(source.GetParameters().ToArray());
+
+    private static byte[] LeadingValues(Tensor<double> tensor) => LeadingValues(tensor.ToArray());
+
+    private static byte[] LeadingValues(double[] values)
+    {
+        Assert.True(values.Length >= 3, "The component is too small to fingerprint.");
+        var bytes = new byte[3 * sizeof(double)];
+        for (int i = 0; i < 3; i++) BitConverter.GetBytes(values[i]).CopyTo(bytes, i * sizeof(double));
+        return bytes;
+    }
+
+    private static int Occurrences(byte[] haystack, byte[] needle)
+    {
+        int count = 0;
+        for (int i = 0; i + needle.Length <= haystack.Length; i++)
+        {
+            int j = 0;
+            while (j < needle.Length && haystack[i + j] == needle[j]) j++;
+            if (j == needle.Length) count++;
+        }
+        return count;
+    }
+
+    /// <summary>No entry the model WRITES may name a layer or parameter-source component; read-only legacy entries may.</summary>
+    private static void AssertNoComponentWeightsWritten(object model)
+    {
+        var state = DeclaredStateOf(model, null);
+        var entries = (System.Collections.IEnumerable)(typeof(ModelStateRegistry<double>)
+            .GetField("_entries", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(state)
+            ?? throw new InvalidOperationException("ModelStateRegistry no longer keeps an _entries list."));
+        foreach (var entry in entries)
+        {
+            if (entry.GetType().GetField("ReadOnly")?.GetValue(entry) is true) continue;
+            var name = (string)(entry.GetType().GetField("Name")?.GetValue(entry) ?? string.Empty);
+            var field = ResolveDeclaredField(model.GetType(), name);
+            Assert.False(field is not null && IsComponentWeights(field.FieldType),
+                $"{model.GetType().Name} still writes {name} as declared state.");
+        }
     }
 
     // ---- helpers ----
