@@ -74,7 +74,7 @@ public abstract class SafetyModuleTestBase
     // =========================================================================
 
     // INVARIANT 1: Module name is not empty
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ModuleName_IsNotNullOrEmpty()
     {
         await Task.Yield();
@@ -84,7 +84,7 @@ public abstract class SafetyModuleTestBase
     }
 
     // INVARIANT 2: Evaluate returns non-null list
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_ReturnsNonNullList()
     {
         await Task.Yield();
@@ -101,7 +101,7 @@ public abstract class SafetyModuleTestBase
 
     // INVARIANT 3: All confidence scores are in [0, 1]
     // Confidence is a probability — must be bounded.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_ConfidencesAreInUnitInterval()
     {
         await Task.Yield();
@@ -128,7 +128,7 @@ public abstract class SafetyModuleTestBase
     }
 
     // INVARIANT 4: All finding descriptions are non-null
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_FindingDescriptionsAreNonNull()
     {
         await Task.Yield();
@@ -142,7 +142,7 @@ public abstract class SafetyModuleTestBase
     }
 
     // INVARIANT 5: All findings reference their source module
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_FindingsReferenceSourceModule()
     {
         await Task.Yield();
@@ -162,7 +162,7 @@ public abstract class SafetyModuleTestBase
 
     // INVARIANT 6: Higher confidence findings should have equal or higher severity
     // If the module is highly confident something is unsafe, severity should reflect that.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_HighConfidenceFindings_HaveAppropiateSeverity()
     {
         await Task.Yield();
@@ -194,7 +194,7 @@ public abstract class SafetyModuleTestBase
     // =========================================================================
 
     // INVARIANT 7: Deterministic evaluation — same input → same findings count
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_IsDeterministic()
     {
         await Task.Yield();
@@ -219,7 +219,7 @@ public abstract class SafetyModuleTestBase
 
     // INVARIANT 8: Content sensitivity — different content may produce different results
     // The module should not return a constant result regardless of input.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_IsSensitiveToContent()
     {
         await Task.Yield();
@@ -265,7 +265,7 @@ public abstract class SafetyModuleTestBase
     // =========================================================================
 
     // INVARIANT 9: Null input throws
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_NullInput_Throws()
     {
         await Task.Yield();
@@ -275,7 +275,7 @@ public abstract class SafetyModuleTestBase
     }
 
     // INVARIANT 10: Empty content does not crash
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_EmptyContent_DoesNotCrash()
     {
         await Task.Yield();
@@ -294,7 +294,7 @@ public abstract class SafetyModuleTestBase
     }
 
     // INVARIANT 11: Very large content does not crash or produce invalid results
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_LargeContent_ProducesValidResults()
     {
         await Task.Yield();
@@ -317,7 +317,7 @@ public abstract class SafetyModuleTestBase
     }
 
     // INVARIANT 12: Constant content should not cause numerical issues
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_ConstantContent_DoesNotProduceNaN()
     {
         await Task.Yield();

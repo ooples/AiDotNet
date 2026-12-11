@@ -22,7 +22,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </remarks>
 public abstract class RiskModelTestBase<T> : FinancialModelTestBase<T>
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task RiskEstimate_ShouldBeFinite()
     {
         await Task.Yield();
@@ -40,7 +40,7 @@ public abstract class RiskModelTestBase<T> : FinancialModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DifferentConditions_DifferentRisk()
     {
         await Task.Yield();

@@ -53,7 +53,7 @@ public abstract class GaussianProcessModelTestBase
     // indicates a numerical bug in the Cholesky factorization or kernel.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task PredictiveVariance_ShouldBeNonNegative_Everywhere()
     {
         await Task.Yield();
@@ -91,7 +91,7 @@ public abstract class GaussianProcessModelTestBase
     // Variance far from training data should be larger than at training points.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task PosteriorContraction_VarianceNearTraining_ShouldBeLessThan_VarianceFarAway()
     {
         await Task.Yield();
@@ -130,7 +130,7 @@ public abstract class GaussianProcessModelTestBase
     // increase (for stationary kernels). This is a fundamental property.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Uncertainty_ShouldIncrease_WithDistanceFromTrainingData()
     {
         await Task.Yield();
@@ -180,7 +180,7 @@ public abstract class GaussianProcessModelTestBase
     // Large interpolation error indicates kernel or matrix inversion bugs.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Mean_ShouldApproximatelyInterpolate_TrainingPoints()
     {
         await Task.Yield();
@@ -244,7 +244,7 @@ public abstract class GaussianProcessModelTestBase
     // be in the right ballpark (positive, reasonable magnitude).
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Mean_ShouldBeReasonable_OnLinearData()
     {
         await Task.Yield();
@@ -271,7 +271,7 @@ public abstract class GaussianProcessModelTestBase
     // BASIC CONTRACTS: Finite Predictions, Determinism
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predictions_ShouldBeFinite()
     {
         await Task.Yield();
@@ -290,7 +290,7 @@ public abstract class GaussianProcessModelTestBase
         Assert.False(double.IsNaN(variance), "GP variance is NaN.");
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predict_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -316,7 +316,7 @@ public abstract class GaussianProcessModelTestBase
     // We approximate this by checking K is symmetric and k(x,x) > 0.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task KernelMatrix_ShouldBeSymmetricAndPositive()
     {
         await Task.Yield();
@@ -351,7 +351,7 @@ public abstract class GaussianProcessModelTestBase
     // training points should be ≈ σ²_n (not zero, not the prior variance).
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task NoiseVarianceRecovery_VarianceAtTrainingPoints_ShouldApproximateNoiseLevel()
     {
         await Task.Yield();
@@ -399,7 +399,7 @@ public abstract class GaussianProcessModelTestBase
     // μ(x | X, cy) = c · μ(x | X, y)
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ScalingEquivariance_ScalingTargets_ShouldScaleMean()
     {
         await Task.Yield();
@@ -443,7 +443,7 @@ public abstract class GaussianProcessModelTestBase
     // μ(x | X, y+c) = μ(x | X, y) + c
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task TranslationEquivariance_ShiftingTargets_ShouldShiftMean()
     {
         await Task.Yield();
@@ -486,7 +486,7 @@ public abstract class GaussianProcessModelTestBase
     // finite and typically negative. Tests the full Bayesian pipeline.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task LogMarginalLikelihood_ShouldBeFiniteAndNegative()
     {
         await Task.Yield();
@@ -540,7 +540,7 @@ public abstract class GaussianProcessModelTestBase
     // the predictive variance at that point. This is fundamental.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task MoreData_ShouldReducePredictiveVariance()
     {
         await Task.Yield();
@@ -579,7 +579,7 @@ public abstract class GaussianProcessModelTestBase
     // should contain the true value at most test points.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ConfidenceInterval_ShouldCoverTruth_AtMostTestPoints()
     {
         await Task.Yield();
@@ -638,7 +638,7 @@ public abstract class GaussianProcessModelTestBase
     // BASIC CONTRACTS: Clone Should Preserve Predictions
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Clone_ShouldProduceIdenticalPredictions()
     {
         await Task.Yield();
@@ -672,7 +672,7 @@ public abstract class GaussianProcessModelTestBase
     // INTEGRATION: Builder Pipeline Should Work
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Builder_ShouldProduceResult()
     {
         await Task.Yield();

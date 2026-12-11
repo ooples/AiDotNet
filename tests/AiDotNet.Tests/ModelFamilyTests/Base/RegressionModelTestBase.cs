@@ -284,7 +284,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Any regression model violating this has a bias bug.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task TranslationEquivariance_ShiftingTargets_ShiftsPredictions()
     {
         await Task.Yield();
@@ -327,7 +327,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Scaling all targets by factor K must scale predictions by K.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ScalingEquivariance_ScalingTargets_ScalesPredictions()
     {
         await Task.Yield();
@@ -374,7 +374,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Violation indicates a bug in Train or Predict.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task TrainingError_ShouldNotExceedTestError_OnAverage()
     {
         await Task.Yield();
@@ -406,7 +406,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Doubling training data should not make R² worse by more than noise.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task MoreData_ShouldNotDegrade_R2()
     {
         await Task.Yield();
@@ -448,7 +448,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Adding a random noise feature should not improve predictions.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task IrrelevantFeature_ShouldNotImprove_Predictions()
     {
         await Task.Yield();
@@ -511,7 +511,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // must increase prediction. Tests the model learned correct sign/direction.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task MonotonicResponse_IncreasingFeature_IncreasesPrediction()
     {
         await Task.Yield();
@@ -556,7 +556,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Large residual mean indicates systematic bias in the model.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ResidualMean_ShouldBeNearZero()
     {
         await Task.Yield();
@@ -595,7 +595,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // both features have positive effect on prediction.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task CoefficientSigns_ShouldMatchDataGeneratingProcess()
     {
         await Task.Yield();
@@ -662,7 +662,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // structure should give equivalent predictions.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task FeaturePermutation_ShouldGiveConsistentPredictions()
     {
         await Task.Yield();
@@ -723,7 +723,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // that is actually linear. R²≤0 means the model is worse than guessing the mean.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task R2_ShouldBePositive_OnLinearData()
     {
         await Task.Yield();
@@ -753,7 +753,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // No NaN, no Infinity. Violations indicate numerical instability.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predictions_ShouldBeFinite()
     {
         await Task.Yield();
@@ -781,7 +781,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Same trained model + same input = same output. Always.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predict_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -804,7 +804,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Predict(N×F matrix) must return length-N vector.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task OutputDimension_ShouldMatchInputRows()
     {
         await Task.Yield();
@@ -828,7 +828,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // CONTRACT: Clone Produces Identical Predictions
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Clone_ShouldProduceIdenticalPredictions()
     {
         await Task.Yield();
@@ -852,7 +852,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // CONTRACT: Metadata Should Exist After Training
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Metadata_ShouldExistAfterTraining()
     {
         await Task.Yield();
@@ -869,7 +869,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // CONTRACT: Parameters Should Be Non-Empty After Training
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Parameters_ShouldBeNonEmpty_AfterTraining()
     {
         await Task.Yield();
@@ -892,7 +892,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // CONTRACT: Active Feature Indices Should Be Valid
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ActiveFeatureIndices_ShouldBeValid()
     {
         await Task.Yield();
@@ -923,7 +923,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // If not, the bias/intercept term is broken.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task InterceptRecovery_ConstantTarget_ShouldPredictConstant()
     {
         await Task.Yield();
@@ -963,7 +963,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Perfectly correlated features should not cause NaN/Infinity.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task CollinearFeatures_ShouldNotCrash()
     {
         await Task.Yield();
@@ -999,7 +999,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Regression model should handle 1-dimensional input.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SingleFeature_ShouldWork()
     {
         await Task.Yield();
@@ -1031,7 +1031,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // INTEGRATION: Builder Pipeline Produces Valid Result
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Builder_ShouldProduceResult()
     {
         await Task.Yield();
@@ -1050,7 +1050,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         Assert.NotNull(result);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Builder_R2ShouldBePositive()
     {
         await Task.Yield();
@@ -1087,7 +1087,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     /// <summary>The largest fraction of the mean predictor's held-out MSE a fitted regressor may keep.</summary>
     protected virtual double ToyTaskMaximumMseRatio => 0.5;
 
-    [SkippableFact(Timeout = 60000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 60000)]
     [Trait("Category", "PaperFidelity")]
     public async Task LearnsToyTask_LinearTarget()
     {

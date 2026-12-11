@@ -49,7 +49,7 @@ public abstract class ActiveLearningTestBase<T>
     // =========================================================================
 
     // INVARIANT 1: Selected count matches requested batch size
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SelectSamples_ReturnsRequestedCount()
     {
         await Task.Yield();
@@ -60,7 +60,7 @@ public abstract class ActiveLearningTestBase<T>
     }
 
     // INVARIANT 2: All selected indices are unique
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SelectSamples_IndicesAreUnique()
     {
         await Task.Yield();
@@ -71,7 +71,7 @@ public abstract class ActiveLearningTestBase<T>
     }
 
     // INVARIANT 3: All selected indices are within valid range
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SelectSamples_IndicesInRange()
     {
         await Task.Yield();
@@ -93,7 +93,7 @@ public abstract class ActiveLearningTestBase<T>
 
     // INVARIANT 4: Selected samples have higher-than-average informativeness scores
     // The whole point of active learning: selected samples should be MORE informative.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SelectSamples_SelectedHaveHigherThanAverageScores()
     {
         await Task.Yield();
@@ -124,7 +124,7 @@ public abstract class ActiveLearningTestBase<T>
     }
 
     // INVARIANT 5: Scores are non-negative (informativeness is a non-negative measure)
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeScores_AreNonNegative()
     {
         await Task.Yield();
@@ -142,7 +142,7 @@ public abstract class ActiveLearningTestBase<T>
     }
 
     // INVARIANT 6: Scores are finite
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeScores_AreFinite()
     {
         await Task.Yield();
@@ -160,7 +160,7 @@ public abstract class ActiveLearningTestBase<T>
     }
 
     // INVARIANT 7: Score count matches pool size
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeScores_CountMatchesPoolSize()
     {
         await Task.Yield();
@@ -176,7 +176,7 @@ public abstract class ActiveLearningTestBase<T>
 
     // INVARIANT 8: Selected samples are spread across the input space
     // Pairwise distances between selected samples should be non-trivial (not all identical).
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SelectSamples_AreSpreadAcrossInputSpace()
     {
         await Task.Yield();
@@ -212,7 +212,7 @@ public abstract class ActiveLearningTestBase<T>
 
     // INVARIANT 9: Selecting k<n from pool is a SUBSET of selecting k+1<n
     // If you select 3 samples, the top-1 sample should also appear in the top-5.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SelectSamples_TopKContainsTopOne()
     {
         await Task.Yield();
@@ -236,7 +236,7 @@ public abstract class ActiveLearningTestBase<T>
     // =========================================================================
 
     // INVARIANT 10: Requesting more than pool size is handled gracefully
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SelectSamples_RequestMoreThanPool_HandlesGracefully()
     {
         await Task.Yield();
@@ -257,7 +257,7 @@ public abstract class ActiveLearningTestBase<T>
     }
 
     // INVARIANT 11: Batch size of 1 returns exactly 1
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SelectSamples_BatchSizeOne_ReturnsSingle()
     {
         await Task.Yield();
@@ -269,7 +269,7 @@ public abstract class ActiveLearningTestBase<T>
     }
 
     // INVARIANT 12: Does not mutate input pool
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SelectSamples_DoesNotMutatePool()
     {
         await Task.Yield();
