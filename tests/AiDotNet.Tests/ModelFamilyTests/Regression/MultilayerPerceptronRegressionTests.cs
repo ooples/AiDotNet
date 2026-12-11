@@ -23,7 +23,7 @@ public class MultilayerPerceptronRegressionTests : RegressionModelTestBase
 }
 
 /// <summary>
-/// Repeated fits in one process must neither retain memory nor slow down. Each training sample's loss gradient comes
+/// Repeated fits in one process must neither retain memory nor slow down. Each training sample's loss gradient came
 /// from a small gradient tape (LossFunctionExtensions.ComputeGradient); a top-level tape opened and disposed a tensor
 /// arena of its own on every call, whose pooled buffers lived long enough to be promoted, so the old generation filled
 /// with them and every young-generation collection got slower. Measured on 353 x 10 rows, 50 epochs, 20 fits: before
@@ -31,72 +31,99 @@ public class MultilayerPerceptronRegressionTests : RegressionModelTestBase
 /// a full collection was flat before and after: the buffers were garbage, not a leak.
 /// </summary>
 /// <remarks>
-/// Serial collection: the timings and the process-wide memory reading must not see other tests' work.
+/// Serial collection, and the fits run synchronously on the test thread. The checks compare this test's own fits with
+/// each other (fastest late fit against fastest early fit; heap after a full collection, late readings against early
+/// ones; each fitted model collectable), so what earlier tests left in the process (heap size, pools, tiered JIT) cannot
+/// pass or fail them.
 /// </remarks>
 [Collection(ConvergenceSensitiveCollection.Name)]
 public class MultilayerPerceptronRepeatedFitTests
 {
-    [Fact(Timeout = 120000)]
-    public async Task RepeatedFits_RetainNoMemory_AndDoNotSlowDown()
+    [Fact]
+    public void RepeatedFits_RetainNoMemory_AndDoNotSlowDown()
     {
-        await Task.Yield();
-        const int fits = 20, rows = 300, features = 5;
-        var rng = new Random(7);
-        var x = new Matrix<double>(rows, features);
-        var y = new Vector<double>(rows);
-        for (int i = 0; i < rows; i++)
+        var (x, y) = Data();
+
+        // Both training paths: per sample (a loss with no per-element structure; the path whose per-sample tapes caused
+        // the slowdown) and batched (the default MSE).
+        foreach (bool perSample in new[] { true, false })
         {
-            double sum = 0;
-            for (int j = 0; j < features; j++)
+            string path = perSample ? "per-sample training" : "batched training";
+            MultilayerPerceptronRegression<double> NewModel(int seed) => new(
+                new MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>>
+                {
+                    LayerSizes = new List<int> { x.Columns, 10, 1 },
+                    MaxEpochs = 40,
+                    BatchSize = 32,
+                    LearningRate = 0.001,
+                    Seed = seed,
+                    LossFunction = perSample ? new PerSampleMeanSquaredErrorLoss() : new MeanSquaredErrorLoss<double>()
+                });
+
+            // Start from a collected heap, after warm-up fits (JIT, pools), so only this loop's own fits accumulate.
+            for (int fit = 0; fit < 3; fit++)
             {
-                x[i, j] = rng.NextDouble() * 10.0;
-                sum += (j + 1) * x[i, j];
+                NewModel(fit).Train(x, y);
             }
 
-            y[i] = sum + rng.NextDouble();
-        }
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
 
-        MultilayerPerceptronRegression<double> NewModel(int seed) => new(
-            new MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>>
+            // (a) No slowdown: the fastest of the last 5 fits within 2x the fastest of the first 5. No forced collection
+            // inside the loop: it would sweep away the old-generation garbage whose build-up slowed the later fits.
+            // Minima, because a stray pause (a background thread, the finalizer) slows single fits, not all of them;
+            // the slowdown this guards against slowed every late fit (fastest late / fastest early was about 2.6).
+            const int timedFits = 15;
+            var times = new double[timedFits];
+            var fitted = new List<WeakReference>(timedFits);
+            for (int fit = 0; fit < timedFits; fit++)
             {
-                LayerSizes = new List<int> { features, 10, 1 },
-                MaxEpochs = 40,
-                BatchSize = 32,
-                LearningRate = 0.001,
-                Seed = seed
-            });
+                (times[fit], var model) = TimedFit(NewModel(10 + fit), x, y);
+                fitted.Add(model);
+            }
 
-        // (a) Late fits are not slower than early ones: the median of the last 5 within 2x the median of fits 2-6 (fit 1
-        // pays JIT). No forced collection here: it would sweep away the old-generation garbage whose build-up is what
-        // slowed the later fits.
-        var times = new double[fits];
-        for (int fit = 0; fit < fits; fit++)
-        {
-            var model = NewModel(fit);
-            var watch = System.Diagnostics.Stopwatch.StartNew();
-            model.Train(x, y);
-            watch.Stop();
-            times[fit] = watch.Elapsed.TotalMilliseconds;
+            double early = times.Take(5).Min(), late = times.Skip(timedFits - 5).Min();
+            Assert.True(late <= 2.0 * early,
+                $"{path}: late fits slowed down: fastest of the last 5 took {late:F0} ms, fastest of the first 5 {early:F0} ms " +
+                $"(all: {string.Join(", ", times.Select(t => t.ToString("F0")))}).");
+
+            // (b) A fitted model is collectable once dropped and a later fit has run: nothing accumulates models. The most
+            // recent one may stay reachable from this thread's reused tape state until the next fit replaces it (one
+            // model, bounded), so it is excluded; a per-fit leak would keep all of them.
+            fitted.RemoveAt(fitted.Count - 1);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Assert.True(fitted.All(r => !r.IsAlive), $"{path}: dropped models still reachable (fit index): " +
+                $"{string.Join(", ", Enumerable.Range(0, fitted.Count).Where(i => fitted[i].IsAlive))} of {fitted.Count}.");
+
+            // (c) Nothing else accumulates either: the heap a full collection leaves behind, read after each of 9 fits;
+            // the smallest of the last 3 readings may exceed the largest of the first 3 by under 2 MB (a leak of a few
+            // hundred KB per fit, over the at least 4 fits between them, would not).
+            var retained = new long[9];
+            for (int fit = 0; fit < retained.Length; fit++)
+            {
+                NewModel(100 + fit).Train(x, y);
+                retained[fit] = GC.GetTotalMemory(forceFullCollection: true);
+            }
+
+            long growth = retained.Skip(retained.Length - 3).Min() - retained.Take(3).Max();
+            Assert.True(growth < 2L * 1024 * 1024,
+                $"{path}: retained memory grew by {growth / 1024} KB " +
+                $"(KB after each fit: {string.Join(", ", retained.Select(r => (r / 1024).ToString()))}).");
         }
+    }
 
-        double early = Median(times.Skip(1).Take(5)), late = Median(times.Skip(fits - 5));
-        Assert.True(late <= 2.0 * early,
-            $"Late fits slowed down: median {late:F0} ms over the last 5 vs {early:F0} ms over fits 2-6 " +
-            $"(all: {string.Join(", ", times.Select(t => t.ToString("F0")))}).");
-
-        // (b) Nothing survives a fit: what a full collection leaves behind may not grow by 2 MB over 8 more fits (a leak of
-        // a few hundred KB per fit would). Read after every fit so pools are trimmed the same way at every reading.
-        var retained = new long[10];
-        for (int fit = 0; fit < retained.Length; fit++)
-        {
-            NewModel(100 + fit).Train(x, y);
-            retained[fit] = GC.GetTotalMemory(forceFullCollection: true);
-        }
-
-        long growth = retained[^1] - retained[1];
-        Assert.True(growth < 2L * 1024 * 1024,
-            $"Retained memory grew by {growth / 1024} KB over {retained.Length - 2} fits " +
-            $"(KB after each fit: {string.Join(", ", retained.Select(r => (r / 1024).ToString()))}).");
+    // Not inlined, so no stack slot of the caller still holds the model when its collectability is checked.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (double Milliseconds, WeakReference Model) TimedFit(
+        MultilayerPerceptronRegression<double> model, Matrix<double> x, Vector<double> y)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        model.Train(x, y);
+        watch.Stop();
+        return (watch.Elapsed.TotalMilliseconds, new WeakReference(model));
     }
 
     /// <summary>
@@ -147,26 +174,29 @@ public class MultilayerPerceptronRepeatedFitTests
     }
 
     /// <summary>
-    /// The batched loss gradients change neither model's fit (the parameters came out bit-identical), and they cut what
-    /// a fit allocates. Measured on the diabetes training split (353 x 10, 50 epochs, batches of 32): the multilayer
-    /// perceptron went from 413 to 213 MB per fit, neural network regression from 396 to 197 MB.
+    /// Batched training (one matrix product per layer per minibatch, one loss-gradient tape per minibatch) gives the
+    /// per-sample loop's fit and allocates far less. The per-sample loop is what a non-separable loss still takes; an MSE
+    /// subclass forces it here. Measured on the diabetes training split (353 x 10, 50 epochs, batches of 32): parameters
+    /// bit-identical; the multilayer perceptron 413 -> 100 MB per fit (two outputs: 414 -> 107 MB), neural network
+    /// regression 394 -> 81 MB. Equality is asserted to 1e-12 relative rather than bitwise because the matrix products
+    /// may add a sample's terms in a different order than the per-sample dot products on other hardware.
     /// </summary>
     [Fact(Timeout = 120000)]
-    public async Task BatchedLossGradients_GiveTheSameFit_WithFarLessAllocation()
+    public async Task BatchedTraining_GivesThePerSampleFit_WithFarLessAllocation()
     {
         await Task.Yield();
         var (x, y) = Data();
-        foreach (bool mlp in new[] { true, false })
+        foreach (var (mlp, outputs) in new[] { (true, 1), (true, 2), (false, 1) })
         {
             IFullModel<double, Matrix<double>, Vector<double>> Create(ILossFunction<double> loss) => mlp
                 ? new MultilayerPerceptronRegression<double>(new MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>>
                 {
-                    LayerSizes = new List<int> { x.Columns, 10, 1 }, MaxEpochs = 40, BatchSize = 32, LearningRate = 0.001,
+                    LayerSizes = new List<int> { x.Columns, 10, outputs }, MaxEpochs = 40, BatchSize = 32, LearningRate = 0.001,
                     Seed = 3, LossFunction = loss
                 })
                 : new NeuralNetworkRegression<double>(new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
                 {
-                    LayerSizes = new List<int> { x.Columns, 10, 1 }, Epochs = 40, BatchSize = 32, LearningRate = 0.001,
+                    LayerSizes = new List<int> { x.Columns, 10, outputs }, Epochs = 40, BatchSize = 32, LearningRate = 0.001,
                     Seed = 3, LossFunction = loss
                 });
 
@@ -182,19 +212,98 @@ public class MultilayerPerceptronRepeatedFitTests
             Fit(new MeanSquaredErrorLoss<double>()); // JIT and one-time caches out of the measurement
             var batched = Fit(new MeanSquaredErrorLoss<double>());
             var perSample = Fit(new PerSampleMeanSquaredErrorLoss());
-            string name = mlp ? "MultilayerPerceptronRegression" : "NeuralNetworkRegression";
+            string name = (mlp ? "MultilayerPerceptronRegression" : "NeuralNetworkRegression") + $" ({outputs} output(s))";
 
             Assert.Equal(perSample.Parameters.Length, batched.Parameters.Length);
-            double maxDiff = 0;
+            double maxRelative = 0;
             for (int i = 0; i < batched.Parameters.Length; i++)
             {
-                maxDiff = Math.Max(maxDiff, Math.Abs(batched.Parameters[i] - perSample.Parameters[i]));
+                double scale = Math.Max(1.0, Math.Abs(perSample.Parameters[i]));
+                maxRelative = Math.Max(maxRelative, Math.Abs(batched.Parameters[i] - perSample.Parameters[i]) / scale);
             }
 
-            Assert.True(maxDiff <= 1e-12, $"{name}: parameters differ by up to {maxDiff:G3} between the batched and per-sample loss gradients.");
-            Assert.True(batched.Bytes < 0.75 * perSample.Bytes,
-                $"{name}: a fit allocated {batched.Bytes / 1048576.0:F0} MB with batched loss gradients vs " +
-                $"{perSample.Bytes / 1048576.0:F0} MB per sample; expected at least a quarter less.");
+            Assert.True(maxRelative <= 1e-12,
+                $"{name}: parameters differ by up to {maxRelative:G3} (relative) between batched and per-sample training.");
+            Assert.True(batched.Bytes < 0.4 * perSample.Bytes,
+                $"{name}: a fit allocated {batched.Bytes / 1048576.0:F0} MB batched vs {perSample.Bytes / 1048576.0:F0} MB " +
+                "per sample; expected under 40% (measured about 25%).");
+        }
+    }
+
+    /// <summary>
+    /// What batching relies on for every activation marked batch-element-wise: activating or back-propagating two
+    /// samples as one flat vector gives each sample's own result, and the scalar derivative is the diagonal of the vector
+    /// Jacobian (which is what the per-sample path of neural network regression reads). Element-wise alone is not enough:
+    /// RReLU (random slopes), Sign (Backward does not keep its input's shape) and Entmoid (Jacobian diagonal one ulp
+    /// off the scalar derivative) fail these checks and are not marked, so models train them per sample.
+    /// </summary>
+    [Fact]
+    public void ElementwiseActivations_ActTheSameOnAFlatBatchAsPerSample()
+    {
+        var types = typeof(AiDotNet.ActivationFunctions.ActivationFunctionBase<double>).Assembly.GetTypes()
+            .Where(t => t.IsClass && !t.IsAbstract && t.IsGenericTypeDefinition && t.GetGenericArguments().Length == 1)
+            .Select(t => { try { return t.MakeGenericType(typeof(double)); } catch (ArgumentException) { return null; } })
+            .Where(t => t is not null && typeof(AiDotNet.ActivationFunctions.ActivationFunctionBase<double>).IsAssignableFrom(t))
+            .ToList();
+        var rng = new Random(5);
+        var first = new Vector<double>(Enumerable.Range(0, 4).Select(_ => rng.NextDouble() * 6 - 3).ToArray());
+        var second = new Vector<double>(Enumerable.Range(0, 4).Select(_ => rng.NextDouble() * 6 - 3).ToArray());
+        var flat = Vector<double>.Concatenate(new[] { first, second });
+        var upstream = new Vector<double>(Enumerable.Range(0, 8).Select(_ => rng.NextDouble() - 0.5).ToArray());
+        int checkedCount = 0;
+        var mismatches = new List<string>();
+        foreach (var type in types)
+        {
+            var ctor = type!.GetConstructors().FirstOrDefault(c => c.GetParameters().All(p => p.HasDefaultValue));
+            if (ctor is null)
+            {
+                continue;
+            }
+
+            var activation = (AiDotNet.ActivationFunctions.ActivationFunctionBase<double>)ctor.Invoke(
+                ctor.GetParameters().Select(p => p.DefaultValue).ToArray());
+            if (!activation.IsBatchElementwise)
+            {
+                continue;
+            }
+
+            checkedCount++;
+            string name = type.Name;
+            var batch = activation.Activate(flat);
+            var perSample = Vector<double>.Concatenate(new[] { activation.Activate(first), activation.Activate(second) });
+            AssertSame(perSample, batch, name + " Activate", mismatches);
+
+            var batchBackward = activation.Backward(Tensor<double>.FromVector(flat), Tensor<double>.FromVector(upstream)).ToVector();
+            var perSampleBackward = Vector<double>.Concatenate(new[]
+            {
+                activation.Backward(Tensor<double>.FromVector(first), Tensor<double>.FromVector(upstream.GetSubVector(0, 4))).ToVector(),
+                activation.Backward(Tensor<double>.FromVector(second), Tensor<double>.FromVector(upstream.GetSubVector(4, 4))).ToVector()
+            });
+            AssertSame(perSampleBackward, batchBackward, name + " Backward", mismatches);
+
+            var jacobianDiagonal = activation.Derivative(flat).Diagonal();
+            AssertSame(jacobianDiagonal, flat.Transform(v => activation.Derivative(v)), name + " Derivative", mismatches);
+        }
+
+        Assert.True(mismatches.Count == 0, string.Join(Environment.NewLine, mismatches));
+        Assert.True(checkedCount >= 28, $"Only {checkedCount} batch-element-wise activations were checked.");
+    }
+
+    private static void AssertSame(Vector<double> expected, Vector<double> actual, string what, List<string> mismatches)
+    {
+        if (expected.Length != actual.Length)
+        {
+            mismatches.Add($"{what}: length {actual.Length}, expected {expected.Length}.");
+            return;
+        }
+
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (!expected[i].Equals(actual[i]))
+            {
+                mismatches.Add($"{what}: element {i} is {actual[i]:R}, expected {expected[i]:R}.");
+                return;
+            }
         }
     }
 
@@ -219,9 +328,4 @@ public class MultilayerPerceptronRepeatedFitTests
         return (x, y);
     }
 
-    private static double Median(IEnumerable<double> values)
-    {
-        var sorted = values.OrderBy(v => v).ToArray();
-        return sorted.Length % 2 == 1 ? sorted[sorted.Length / 2] : (sorted[sorted.Length / 2 - 1] + sorted[sorted.Length / 2]) / 2;
-    }
 }
