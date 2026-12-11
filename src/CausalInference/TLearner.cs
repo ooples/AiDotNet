@@ -113,12 +113,13 @@ public partial class TLearner<T> : CausalModelBase<T>
     /// Creates a new T-Learner.
     /// </summary>
     /// <param name="lambda">L2 regularization of the two ridge outcome models (default: 0.01).</param>
+    /// <param name="randomSeed">Seed of the bootstrap that resamples the rows for the standard errors of EstimateATE and EstimateATT; null draws a fresh one each call. The same seed gives the same standard error, bit for bit.</param>
     /// <remarks>
     /// Each outcome model is ridge regression solved exactly. It used to be approximated by a fixed number of
     /// gradient steps, which diverged on unscaled covariates, and is why the iteration count and learning rate are
     /// gone.
     /// </remarks>
-    public TLearner(double lambda = 0.01) : base()
+    public TLearner(double lambda = 0.01, int? randomSeed = null) : base(randomSeed)
     {
         Lambda = lambda;
         _biasTreated = NumOps.Zero;

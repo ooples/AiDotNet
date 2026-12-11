@@ -14,8 +14,8 @@ namespace AiDotNet.Tests.UnitTests.CausalInference;
 /// and bootstrap standard error against ReferenceData/causal_standard_errors.json
 /// (scripts/reference-fixtures/causal.py). The reference standard error refits the whole estimator, propensity model
 /// included, on each of 100 resamples, as econml's and DoWhy's bootstrap inference do; it records that standard
-/// error for reference seeds 1..50. The median of AiDotNet's standard error over ten runs must lie within the 5th..95th
-/// percentile of those 50 values. Before the fix the S-learner reported 0, the T- and X-learners sd(CATE)/sqrt(n)
+/// error for reference seeds 1..50. The median of AiDotNet's standard error over ten runs, seeded 0..9, must lie within
+/// the 5th..95th percentile of those 50 values. Before the fix the S-learner reported 0, the T- and X-learners sd(CATE)/sqrt(n)
 /// (about 0.044 against a reference near 0.065) and IPW about 0.20 against a reference near 0.085.
 /// </summary>
 public class CausalStandardErrorReferenceTests
@@ -79,11 +79,76 @@ public class CausalStandardErrorReferenceTests
         Assert.Equal(mean, ate, 12);
     }
 
+    /// <summary>
+    /// #2842: the causal forest's bootstrap standard error against econml's causal forest
+    /// (scripts/reference-fixtures/causal.py documents the settings, matched one for one with AiDotNet's defaults, and
+    /// the tree-average prediction that matches AiDotNet's aggregation). The two forests grow their trees from
+    /// different generators, so the check is the approved band: the median of AiDotNet's ATE and ATT standard errors
+    /// over five seeds must lie within the 5th..95th percentile of econml's over reference seeds 1..50. Before the
+    /// fix the standard error resampled one fitted forest's CATE and left out the forest's own estimation error.
+    /// </summary>
+    [Fact(Timeout = 3600000)]
+    public async Task CausalForest_StandardError_MatchesEconmlCausalForest()
+    {
+        await Task.Yield();
+        var (x, t, y) = Data();
+        var reference = (JObject)Fixture.Value["cases"]!["CausalForest"]!;
+        const int forests = 5;
+        var ateErrors = new double[forests];
+        var attErrors = new double[forests];
+        for (int seed = 0; seed < forests; seed++)
+        {
+            var forest = new CausalForest<double>(seed: seed);
+            forest.Fit(x, t, y);
+            ateErrors[seed] = forest.EstimateATE(x, t, y).standardError;
+            attErrors[seed] = forest.EstimateATT(x, t, y).standardError;
+        }
+
+        AssertWithinReference("CausalForest ATE standard error", ateErrors, (JArray)reference["ateStandardErrors"]!);
+        AssertWithinReference("CausalForest ATT standard error", attErrors, (JArray)reference["attStandardErrors"]!);
+    }
+
+    /// <summary>
+    /// A seeded meta-learner draws the same bootstrap resamples every time: two separately built learners with seed 7
+    /// report the same ATE and ATT standard errors, bit for bit, and those are the values recorded here. .NET Framework
+    /// rounds the ridge solves differently in the last bits (its runtime lacks the vector paths), so each runtime has
+    /// its own recorded values; they agree to 3e-15.
+    /// </summary>
+    [Theory(Timeout = 1800000)]
+#if NETFRAMEWORK
+    [InlineData("SLearner", 0.069309053868152518, 0.06930905386815206)]
+    [InlineData("TLearner", 0.0700100238586624, 0.081909940268730108)]
+    [InlineData("XLearner", 0.070060286907070057, 0.08101372323951)]
+#else
+    [InlineData("SLearner", 0.0693090538681501, 0.06930905386815049)]
+    [InlineData("TLearner", 0.07001002385866198, 0.08190994026872965)]
+    [InlineData("XLearner", 0.07006028690707, 0.08101372323951)]
+#endif
+    public async Task MetaLearner_Seeded_StandardErrorIsExact(string name, double expectedAteSe, double expectedAttSe)
+    {
+        await Task.Yield();
+        var (x, t, y) = Data();
+        var treatment = new Vector<double>(t.Select(v => (double)v).ToArray());
+        var first = Create(name, 7);
+        first.Fit(x, treatment, y);
+        var second = Create(name, 7);
+        second.Fit(x, treatment, y);
+
+        var (_, ateSe) = first.EstimateATE(x, t, y);
+        var (_, attSe) = first.EstimateATT(x, t, y);
+        Assert.Equal(ateSe, second.EstimateATE(x, t, y).standardError);
+        Assert.Equal(attSe, second.EstimateATT(x, t, y).standardError);
+        Assert.True(BitConverter.DoubleToInt64Bits(ateSe) == BitConverter.DoubleToInt64Bits(expectedAteSe),
+            $"{name} ATE standard error {ateSe:R}, expected {expectedAteSe:R}.");
+        Assert.True(BitConverter.DoubleToInt64Bits(attSe) == BitConverter.DoubleToInt64Bits(expectedAttSe),
+            $"{name} ATT standard error {attSe:R}, expected {expectedAttSe:R}.");
+    }
+
     private static CausalModelBase<double> Create(string name, int run) => name switch
     {
-        "SLearner" => new SLearner<double>(),
-        "TLearner" => new TLearner<double>(),
-        "XLearner" => new XLearner<double>(),
+        "SLearner" => new SLearner<double>(randomSeed: run),
+        "TLearner" => new TLearner<double>(randomSeed: run),
+        "XLearner" => new XLearner<double>(randomSeed: run),
         "InverseProbabilityWeighting" => new InverseProbabilityWeighting<double>(randomSeed: run),
         "DoublyRobustEstimator" => new DoublyRobustEstimator<double>(randomSeed: run),
         "PropensityScoreMatching" => new PropensityScoreMatching<double>(seed: run),

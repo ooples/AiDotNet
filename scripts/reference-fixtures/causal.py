@@ -22,7 +22,28 @@ propensity model included, on every resample (econml's BootstrapInference, DoWhy
 - PropensityScoreMatching: nearest neighbour on the propensity with replacement within caliper 0.2, ATT from treated
   matched to controls, ATC from controls matched to treated, ATE = (ATT n1 + ATC n0) / n (DoWhy's estimator).
 
-Run with the pinned interpreter:  python -I scripts/reference-fixtures/causal.py
+- CausalForest: econml.grf.CausalForest (Athey, Tibshirani and Wager 2019), the generalized random forest on the raw
+  outcome and treatment, so every leaf estimates the treated-minus-control difference of its honest half as
+  AiDotNet's leaves do. The settings match AiDotNet's defaults one for one: 100 trees, max_depth 10,
+  min_samples_leaf 5, max_features 1 (AiDotNet's floor(sqrt(3))), max_samples 0.5 drawn without replacement,
+  honest with a 50/50 structure/estimation split, the heterogeneity splitting criterion ("het": AiDotNet's
+  weighted squared deviation of the child effects from the parent's) and no balance constraint
+  (min_balancedness_tol 0.5). The effect is predict_tree_average, the mean of the trees' own leaf effects, which is
+  how AiDotNet aggregates (econml's predict instead solves one GRF-weighted regression and lands about 0.3 higher on
+  this data). What cannot be matched: econml grows its trees on a gradient approximation of the criterion while
+  AiDotNet evaluates it exactly, and the two draw their subsamples and feature candidates from different
+  generators. So the forests are compared as distributions: for reference seeds 1..50 the standard deviation
+  (ddof = 1) of 50 refitted forests (AiDotNet's resample count), each forest seeded from the resample's own
+  generator, and the ATE and ATT of forests seeded 1..50 on the full data.
+
+Run with the pinned interpreter:  python -I scripts/reference-fixtures/causal.py [model ...]
+Naming models regenerates only those and merges them into the existing file.
+
+Environment: numpy 2.5.5, scikit-learn 1.10.0, econml 0.17.1 and sparse 0.19.3 (the PINNED dictionary; the script
+refuses any other version). econml 0.17.1 declares scikit-learn < 1.10, which would downgrade the pinned core, so
+install it without dependencies; its other requirements (scipy, numba, joblib, statsmodels, pandas, lightgbm) are
+already in the environment and shap is only needed for econml's interpretation helpers:
+    python -m pip install --no-deps econml==0.17.1 sparse==0.19.3
 """
 
 import importlib.metadata as metadata
@@ -32,16 +53,18 @@ import sys
 import warnings
 
 import numpy as np
+from econml.grf import CausalForest
 from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUTPUT = os.path.join(ROOT, "tests", "AiDotNet.Tests", "UnitTests", "CausalInference", "ReferenceData",
                       "causal_standard_errors.json")
-PINNED = {"scikit-learn": "1.10.0", "numpy": "2.5.5"}
+PINNED = {"scikit-learn": "1.10.0", "numpy": "2.5.5", "econml": "0.17.1", "sparse": "0.19.3"}
 warnings.filterwarnings("ignore", category=FutureWarning)  # scikit-learn 1.10 deprecates C in favour of alpha = 1 / C
 LAMBDA = 0.01
 RESAMPLES = 100
 REFERENCE_SEEDS = range(1, 51)
+FOREST_RESAMPLES = 50
 
 
 def data():
@@ -115,6 +138,31 @@ def matching(x, t, y):
     return (att * n1 + atc * n0) / (n1 + n0), att
 
 
+def causal_forest(x, t, y, seed):
+    forest = CausalForest(n_estimators=100, criterion="het", max_depth=10, min_samples_leaf=5, max_features=1,
+                          max_samples=0.5, min_balancedness_tol=0.5, honest=True, inference=False,
+                          fit_intercept=True, random_state=seed, n_jobs=1).fit(x, t, y)
+    tau = np.asarray(forest.predict_tree_average(x)).reshape(len(y), -1)[:, 0]
+    return tau.mean(), tau[t == 1].mean()
+
+
+def forest_case(x, t, y):
+    n = len(y)
+    fits = np.array([causal_forest(x, t, y, seed) for seed in REFERENCE_SEEDS])
+    ate_se, att_se = [], []
+    for seed in REFERENCE_SEEDS:
+        rng = np.random.default_rng(seed)
+        draws = []
+        for _ in range(FOREST_RESAMPLES):
+            i = rng.integers(0, n, n)
+            draws.append(causal_forest(x[i], t[i], y[i], int(rng.integers(2 ** 31))))
+        draws = np.array(draws)
+        ate_se.append(float(draws[:, 0].std(ddof=1)))
+        att_se.append(float(draws[:, 1].std(ddof=1)))
+    return {"resamples": FOREST_RESAMPLES, "ates": fits[:, 0].tolist(), "atts": fits[:, 1].tolist(),
+            "ateStandardErrors": ate_se, "attStandardErrors": att_se}
+
+
 MODELS = {"SLearner": s_learner, "TLearner": t_learner, "XLearner": x_learner,
           "InverseProbabilityWeighting": ipw, "DoublyRobustEstimator": doubly_robust,
           "PropensityScoreMatching": matching}
@@ -126,8 +174,19 @@ def main():
         sys.exit(f"unpinned versions (found, pinned): {found}, {PINNED}")
     x, t, y = data()
     n = len(y)
+    names = sys.argv[1:] or [*MODELS, "CausalForest"]
     cases = {}
+    if sys.argv[1:]:
+        with open(OUTPUT, encoding="utf-8") as handle:
+            cases = json.load(handle)["cases"]
+    if "CausalForest" in names:
+        cases["CausalForest"] = case = forest_case(x, t, y)
+        print("CausalForest ATE p5..p95", np.percentile(case["ates"], [5, 50, 95]).round(4),
+              "ATE SE", np.percentile(case["ateStandardErrors"], [5, 50, 95]).round(4),
+              "ATT SE", np.percentile(case["attStandardErrors"], [5, 50, 95]).round(4), flush=True)
     for name, estimator in MODELS.items():
+        if name not in names:
+            continue
         ate, att = estimator(x, t, y)
         ate_se, att_se = [], []
         for seed in REFERENCE_SEEDS:

@@ -137,13 +137,14 @@ public partial class XLearner<T> : CausalModelBase<T>
     /// Creates a new X-Learner.
     /// </summary>
     /// <param name="lambda">L2 regularization of the ridge outcome and effect models (default: 0.01).</param>
+    /// <param name="randomSeed">Seed of the bootstrap that resamples the rows for the standard errors of EstimateATE and EstimateATT; null draws a fresh one each call. The same seed gives the same standard error, bit for bit.</param>
     /// <remarks>
     /// The outcome and effect models are ridge regressions solved exactly and the propensity model is the base
     /// logistic regression (scikit-learn's default L2 fit, as DoWhy uses). They used to be approximated by a fixed
     /// number of gradient steps, which diverged on unscaled covariates, and is why the iteration count and learning
     /// rate are gone.
     /// </remarks>
-    public XLearner(double lambda = 0.01) : base()
+    public XLearner(double lambda = 0.01, int? randomSeed = null) : base(randomSeed)
     {
         Lambda = lambda;
         BiasControl = NumOps.Zero;
