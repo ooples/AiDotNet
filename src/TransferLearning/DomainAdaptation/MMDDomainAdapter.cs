@@ -60,6 +60,10 @@ public class MMDDomainAdapter<T> : IDomainAdapter<T>
     /// </summary>
     public string AdaptationMethod => "Maximum Mean Discrepancy (MMD)";
 
+    /// <inheritdoc/>
+    /// <remarks>TCA returns transfer-component coordinates, not the original features.</remarks>
+    public bool PreservesFeatureSpace => false;
+
     /// <summary>
     /// Gets whether this adapter requires training: the transfer components are learned from source and target data.
     /// </summary>

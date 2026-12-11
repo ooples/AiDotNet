@@ -27713,3 +27713,7 @@ virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBas
 *REMOVED*AiDotNet.TransferLearning.DomainAdaptation.CORALDomainAdapter<T>.CORALDomainAdapter() -> void
 *REMOVED*AiDotNet.TransferLearning.DomainAdaptation.MMDDomainAdapter<T>.MMDDomainAdapter(double sigma = 1) -> void
 *REMOVED*override AiDotNet.MetaLearning.Algorithms.SEALAlgorithm<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+
+AiDotNet.TransferLearning.DomainAdaptation.IDomainAdapter<T>.PreservesFeatureSpace.get -> bool
+AiDotNet.TransferLearning.DomainAdaptation.CORALDomainAdapter<T>.PreservesFeatureSpace.get -> bool
+AiDotNet.TransferLearning.DomainAdaptation.MMDDomainAdapter<T>.PreservesFeatureSpace.get -> bool

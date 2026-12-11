@@ -35,6 +35,10 @@ public class CORALDomainAdapter<T> : IDomainAdapter<T>
     /// </summary>
     public string AdaptationMethod => "CORAL (CORrelation ALignment)";
 
+    /// <inheritdoc/>
+    /// <remarks>CORAL re-colors the data with a linear map in the original feature space.</remarks>
+    public bool PreservesFeatureSpace => true;
+
     /// <summary>
     /// Gets whether this adapter requires training.
     /// </summary>

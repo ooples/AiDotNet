@@ -84,18 +84,12 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
         Matrix<T> targetData,
         Vector<T> targetLabels)
     {
-        // Apply domain adaptation if available
-        Matrix<T> adaptedData = targetData;
-        if (DomainAdapter != null)
-        {
-            // Get some source data for adaptation (would need to be passed in a full implementation)
-            // For now, we'll skip this step or use targetData as-is
-            adaptedData = targetData;
-        }
+        // A domain adapter needs source-domain data, which this overload does not receive.
+        RejectAdapterWithoutSourceData();
 
         // Fine-tune on target domain
         var targetModel = new RandomForestRegression<T>(_options, _regularization);
-        targetModel.Train(adaptedData, targetLabels);
+        targetModel.Train(targetData, targetLabels);
 
         return targetModel;
     }
@@ -145,25 +139,14 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
                 "use the public Transfer() method with source data for automatic training.");
         }
 
-        // Validate domain adapter if present
-        if (DomainAdapter != null && DomainAdapter.RequiresTraining)
-        {
-            throw new InvalidOperationException(
-                "Domain adapter requires training but source data is not available in this method. " +
-                "Either train the adapter beforehand or use the public Transfer() method with source data.");
-        }
+        // A domain adapter needs source-domain data, which this overload does not receive.
+        RejectAdapterWithoutSourceData();
 
         // Get source model's feature dimension
         int sourceFeatures = InterfaceGuard.FeatureAware(sourceModel).GetActiveFeatureIndices().Count();
 
         // Map target features to source feature space
         Matrix<T> mappedTargetData = FeatureMapper.MapToSource(targetData, sourceFeatures);
-
-        // Apply domain adaptation if available and trained
-        if (DomainAdapter != null)
-        {
-            mappedTargetData = DomainAdapter.AdaptSource(mappedTargetData, targetData);
-        }
 
         // Use source model for predictions on mapped data (knowledge distillation)
         Vector<T> pseudoLabels = sourceModel.Predict(mappedTargetData);
@@ -198,7 +181,18 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
 
         if (!needsCrossDomain)
         {
-            return TransferSameDomain(sourceModel, targetData, targetLabels);
+            if (DomainAdapter == null)
+            {
+                return TransferSameDomain(sourceModel, targetData, targetLabels);
+            }
+
+            // Same feature space: the adapter aligns the two distributions, the source model
+            // supplies pseudo-labels in the adapter's output space, and the target model is
+            // trained on the target features with the combined labels.
+            Vector<T> sameDomainPseudoLabels = PseudoLabelTarget(sourceModel, sourceData, targetData);
+            var sameDomainModel = new RandomForestRegression<T>(_options, _regularization);
+            sameDomainModel.Train(targetData, CombineLabels(sameDomainPseudoLabels, targetLabels, 0.7));
+            return sameDomainModel;
         }
 
         // Cross-domain transfer with proper source data
@@ -228,21 +222,10 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
         // Step 3: Map target features to source feature space
         Matrix<T> mappedTargetData = FeatureMapper.MapToSource(targetData, sourceFeatures);
 
-        // Step 4: Apply domain adaptation if available
-        if (DomainAdapter != null && DomainAdapter.RequiresTraining)
-        {
-            // Train domain adapter with actual source and mapped target data
-            Matrix<T> mappedSourceData = FeatureMapper.MapToSource(sourceData, sourceFeatures);
-            DomainAdapter.Train(mappedSourceData, mappedTargetData);
-        }
-
-        if (DomainAdapter != null)
-        {
-            mappedTargetData = DomainAdapter.AdaptSource(mappedTargetData, targetData);
-        }
-
-        // Step 5: Use source model for predictions on mapped data (knowledge distillation)
-        Vector<T> pseudoLabels = sourceModel.Predict(mappedTargetData);
+        // Steps 4-5: Pseudo-label the target rows with the source model (knowledge distillation),
+        // aligning the domains first when a domain adapter is set. Both the source data and the
+        // mapped target data are in the source feature space here.
+        Vector<T> pseudoLabels = PseudoLabelTarget(sourceModel, sourceData, mappedTargetData);
 
         // Step 6: Combine pseudo-labels with true labels (if available)
         var combinedLabels = CombineLabels(pseudoLabels, targetLabels, 0.7); // 70% weight on true labels
@@ -253,6 +236,67 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
 
         // Step 8: Wrap the model to handle feature mapping at prediction time
         return new MappedRandomForestModel<T>(targetModel, FeatureMapper, sourceFeatures);
+    }
+
+    /// <summary>
+    /// Produces source-model pseudo-labels for target rows that are already in the source feature space.
+    /// </summary>
+    /// <remarks>
+    /// <para>Without an adapter the source model labels the target rows directly. With an adapter the
+    /// labels are produced in the same feature space the adapter outputs:</para>
+    /// <list type="bullet">
+    /// <item>A feature-preserving adapter (for example CORAL) maps the target rows onto the source
+    /// distribution in the original features, so the source model consumes them directly.</item>
+    /// <item>An embedding adapter (for example Transfer Component Analysis, Pan et al. 2011) moves both
+    /// domains into a new component space. Following that method, a forest is trained on the embedded
+    /// source rows, labeled by the source model, and applied to the embedded target rows.</item>
+    /// </list>
+    /// </remarks>
+    private Vector<T> PseudoLabelTarget(
+        IFullModel<T, Matrix<T>, Vector<T>> sourceModel,
+        Matrix<T> sourceData,
+        Matrix<T> targetInSourceSpace)
+    {
+        if (DomainAdapter == null)
+        {
+            return sourceModel.Predict(targetInSourceSpace);
+        }
+
+        if (sourceData.Columns != targetInSourceSpace.Columns)
+        {
+            throw new InvalidOperationException(
+                $"Domain adaptation needs source and target rows in the same feature space, but the source data has " +
+                $"{sourceData.Columns} features and the (mapped) target data has {targetInSourceSpace.Columns}.");
+        }
+
+        if (DomainAdapter.RequiresTraining)
+        {
+            DomainAdapter.Train(sourceData, targetInSourceSpace);
+        }
+
+        Matrix<T> adaptedTarget = DomainAdapter.AdaptTarget(targetInSourceSpace, sourceData);
+        if (DomainAdapter.PreservesFeatureSpace)
+        {
+            return sourceModel.Predict(adaptedTarget);
+        }
+
+        Matrix<T> adaptedSource = DomainAdapter.AdaptSource(sourceData, targetInSourceSpace);
+        var embeddedLabeler = new RandomForestRegression<T>(_options, _regularization);
+        embeddedLabeler.Train(adaptedSource, sourceModel.Predict(sourceData));
+        return embeddedLabeler.Predict(adaptedTarget);
+    }
+
+    /// <summary>
+    /// Throws when a domain adapter is set but the calling overload has no source-domain data to adapt with.
+    /// </summary>
+    private void RejectAdapterWithoutSourceData()
+    {
+        if (DomainAdapter != null)
+        {
+            throw new InvalidOperationException(
+                "A domain adapter is set, and domain adaptation needs source-domain data. Use the " +
+                "Transfer(sourceModel, sourceData, targetData, targetLabels) overload.");
+        }
     }
 
     /// <summary>

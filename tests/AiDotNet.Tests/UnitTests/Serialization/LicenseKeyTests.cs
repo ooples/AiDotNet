@@ -82,8 +82,10 @@ public class LicenseKeyTests
         {
             string? resolved = LicenseKeyResolver.Resolve(null);
 
-            // Without explicit key, env var, or license file, should return null
-            Assert.Null(resolved);
+            // Without an explicit key or env var, resolution falls through to the per-user license
+            // file. That file is machine state (a developer machine may have one), so the expected
+            // value is its first non-empty, non-comment line, or null when it does not exist.
+            Assert.Equal(ReadUserLicenseFileKey(), resolved);
         }
         finally
         {
@@ -266,5 +268,24 @@ public class LicenseKeyTests
         var builder = new AiModelBuilder<double, double[], double>();
 
         Assert.Throws<ArgumentNullException>(() => builder.ConfigureLicenseKey(global::AiDotNet.Tests.TestNull.Of<AiDotNet.Models.AiDotNetLicenseKey>()));
+    }
+
+    private static string? ReadUserLicenseFileKey()
+    {
+        string home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(home))
+        {
+            return null;
+        }
+
+        string path = System.IO.Path.Combine(home, ".aidotnet", "license.key");
+        if (!System.IO.File.Exists(path))
+        {
+            return null;
+        }
+
+        return System.IO.File.ReadLines(path)
+            .Select(line => line.Trim())
+            .FirstOrDefault(line => line.Length > 0 && !line.StartsWith("#", StringComparison.Ordinal));
     }
 }
