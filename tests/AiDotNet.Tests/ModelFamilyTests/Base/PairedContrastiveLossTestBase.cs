@@ -20,7 +20,7 @@ public abstract class PairedContrastiveLossTestBase
     // INVARIANT 1: Loss is finite for similar pairs
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_SimilarPair_ShouldBeFinite()
     {
         await Task.Yield();
@@ -39,7 +39,7 @@ public abstract class PairedContrastiveLossTestBase
     // INVARIANT 2: Loss is finite for dissimilar pairs
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_DissimilarPair_ShouldBeFinite()
     {
         await Task.Yield();
@@ -58,7 +58,7 @@ public abstract class PairedContrastiveLossTestBase
     // INVARIANT 3: Loss is non-negative
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_ShouldBeNonNegative()
     {
         await Task.Yield();
@@ -75,7 +75,7 @@ public abstract class PairedContrastiveLossTestBase
     // INVARIANT 4: Identical vectors → zero loss for similar pairs
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_IdenticalVectors_SimilarLabel_ShouldBeZero()
     {
         await Task.Yield();
@@ -92,7 +92,7 @@ public abstract class PairedContrastiveLossTestBase
     // INVARIANT 5: Closer similar pairs → lower loss
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_CloserSimilarPair_ShouldProduceLowerLoss()
     {
         await Task.Yield();
@@ -113,7 +113,7 @@ public abstract class PairedContrastiveLossTestBase
     // INVARIANT 6: Well-separated dissimilar pairs → zero loss
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_WellSeparatedDissimilarPair_ShouldBeZero()
     {
         await Task.Yield();
@@ -131,7 +131,7 @@ public abstract class PairedContrastiveLossTestBase
     // INVARIANT 7: Gradients are finite
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateDerivative_ShouldBeFinite()
     {
         await Task.Yield();

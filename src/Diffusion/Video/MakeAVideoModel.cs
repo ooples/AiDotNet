@@ -255,8 +255,14 @@ public partial class MakeAVideoModel<T> : VideoDiffusionModelBase<T>
         Tensor<T> imageEmbedding,
         Tensor<T> motionEmbedding)
     {
-        return _videoUNet.PredictNoiseWithImageCondition(latents, timestep, imageEmbedding, textConditioning: null);
+        // The 3D U-Net convolves [batch, channels, frames, height, width]; latents here are frames-first.
+        return SwapFrameAndChannelAxes(_videoUNet.PredictNoiseWithImageCondition(
+            SwapFrameAndChannelAxes(latents), timestep, imageEmbedding, textConditioning: null));
     }
+
+    /// <inheritdoc />
+    /// <remarks>The 3D U-Net takes the image latent itself, added to every frame's features.</remarks>
+    protected override bool ConditionsOnFirstLatentFrame => false;
 
     #endregion
 

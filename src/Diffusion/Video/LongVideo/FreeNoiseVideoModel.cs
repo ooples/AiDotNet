@@ -152,8 +152,14 @@ public partial class FreeNoiseVideoModel<T> : VideoDiffusionModelBase<T>
         Tensor<T> imageEmbedding,
         Tensor<T> motionEmbedding)
     {
-        return _predictor.PredictNoise(latents, timestep, imageEmbedding);
+        // The 3D U-Net convolves [batch, channels, frames, height, width]; latents here are frames-first.
+        return SwapFrameAndChannelAxes(_predictor.PredictNoiseWithImageCondition(
+            SwapFrameAndChannelAxes(latents), timestep, imageEmbedding, textConditioning: null));
     }
+
+    /// <inheritdoc />
+    /// <remarks>The 3D U-Net takes the image latent itself, added to every frame's features.</remarks>
+    protected override bool ConditionsOnFirstLatentFrame => false;
 
 
 

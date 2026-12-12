@@ -26,7 +26,7 @@ public abstract class GANModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // The generator should produce output matching the declared OutputShape.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task GeneratorOutput_ShouldHaveCorrectShape()
     {
         await Task.Yield();
@@ -70,7 +70,7 @@ public abstract class GANModelTestBase<T> : NeuralNetworkModelTestBase<T>
     //
     // So assert both halves move, and name the half that did not.
     // =====================================================
-    [SkippableFact(Timeout = 120000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 120000)]
     public async Task EveryAdversarialComponent_ShouldChangeDuringTraining()
     {
         await Task.Yield();
@@ -133,7 +133,7 @@ public abstract class GANModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // mode-collapsed — a fundamental GAN failure mode.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DifferentLatentInputs_ProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -167,7 +167,7 @@ public abstract class GANModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // is likely misconfigured.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ParameterCount_ShouldBeSubstantial()
     {
         await Task.Yield();
@@ -184,7 +184,7 @@ public abstract class GANModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // Generated output values should not be extreme (no exploding values).
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OutputValues_ShouldBeInReasonableRange()
     {
         await Task.Yield();

@@ -161,6 +161,21 @@ public partial class Causal3DVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Each time-expanding stage keeps the first frame of an odd count above one and doubles the rest, doubles an even
+    /// count, and leaves a single frame alone (diffusers' <c>CogVideoXUpsample3D</c>). So 13 latent frames decode to 49,
+    /// but 2 decode to 8, not 5: the clip lengths this VAE round-trips are 1, 8, 9, 16, 17, ... (8k and 8k + 1).
+    /// </remarks>
+    public int GetDecodedFrameCount(int latentFrames)
+    {
+        if (latentFrames <= 0) throw new ArgumentOutOfRangeException(nameof(latentFrames));
+        int frames = latentFrames;
+        for (int i = 0; i < _temporalCompressLevel; i++)
+            frames = frames == 1 ? 1 : frames % 2 == 1 ? 1 + 2 * (frames - 1) : 2 * frames;
+        return frames;
+    }
+
+    /// <inheritdoc />
     public override Tensor<T> Encode(Tensor<T> input, bool sampleMode = true)
     {
         var (mean, logVar) = EncodeWithDistribution(input);

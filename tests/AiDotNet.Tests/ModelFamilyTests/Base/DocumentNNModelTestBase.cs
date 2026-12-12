@@ -27,7 +27,7 @@ public abstract class DocumentNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // should produce finite output, not NaN or exceptions.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task EmptyInput_ShouldNotCrash()
     {
         await Task.Yield();
@@ -52,7 +52,7 @@ public abstract class DocumentNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // Same input shape should always produce same output shape.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OutputDimensionality_Consistent()
     {
         await Task.Yield();
@@ -74,7 +74,7 @@ public abstract class DocumentNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // different representations. A model ignoring content is broken.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DifferentDocuments_DifferentOutputs()
     {
         await Task.Yield();
@@ -129,7 +129,7 @@ public abstract class DocumentNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // Doubling input values should not cause overflow.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task LargerInput_ShouldNotExplode()
     {
         await Task.Yield();

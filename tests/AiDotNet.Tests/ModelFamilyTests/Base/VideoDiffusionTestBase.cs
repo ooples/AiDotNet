@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class VideoDiffusionTestBase : LatentDiffusionTestBase
 {
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task TemporalCoherence_AdjacentFrames()
     {
         await Task.Yield();
@@ -34,7 +34,7 @@ public abstract class VideoDiffusionTestBase : LatentDiffusionTestBase
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task FrameCount_ShouldBePositive()
     {
         await Task.Yield();

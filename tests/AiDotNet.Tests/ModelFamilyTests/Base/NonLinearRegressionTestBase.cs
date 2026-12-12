@@ -19,7 +19,7 @@ public abstract class NonLinearRegressionTestBase : RegressionModelTestBase
     // If it can't, the non-linear capacity is not functioning.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task CanFitQuadratic()
     {
         await Task.Yield();
@@ -54,7 +54,7 @@ public abstract class NonLinearRegressionTestBase : RegressionModelTestBase
     // non-linear model should have lower MSE than a constant predictor.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task NonLinearResiduals_ShouldBeSmaller()
     {
         await Task.Yield();
@@ -100,7 +100,7 @@ public abstract class NonLinearRegressionTestBase : RegressionModelTestBase
     // be finite. Infinite extrapolation indicates numerical instability.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Extrapolation_ShouldBeFinite()
     {
         await Task.Yield();

@@ -205,7 +205,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     private readonly int _inputWidth;
 
     /// <summary>
-    /// Typical number of video frames for temporal attention.
+    /// Typical number of video frames, used to size warm-up passes; the temporal layers take clips of any length.
     /// </summary>
     private readonly int _numFrames;
 
@@ -319,7 +319,8 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     /// <param name="supportsImageConditioning">Whether to support image conditioning (default: true).</param>
     /// <param name="inputHeight">Latent spatial height (default: 64 for 512/8).</param>
     /// <param name="inputWidth">Latent spatial width (default: 64 for 512/8).</param>
-    /// <param name="numFrames">Typical number of video frames for temporal attention (default: 25).</param>
+    /// <param name="numFrames">Typical clip length in frames (default: 25). The temporal convolutions and attention take
+    /// clips of any length, as Stable Video Diffusion's U-Net does.</param>
     /// <param name="clipTokenLength">CLIP text token sequence length for cross-attention (default: 77).</param>
     /// <param name="lossFunction">Optional loss function (default: MSE).</param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
@@ -463,7 +464,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
                 _encoderBlocks.Add(new VideoBlock
                 {
                     SpatialResBlock = CreateSpatialResBlock(inChannels, outChannels),
-                    TemporalResBlock = CreateTemporalMixingBlock(),
+                    TemporalResBlock = CreateTemporalResBlock(outChannels),
                     SpatialAttention = useAttention ? CreateSpatialAttention(outChannels, level) : null,
                     TemporalAttention = useAttention ? CreateTemporalAttention(outChannels) : null,
                     CrossAttention = useAttention && _contextDim > 0 ? CreateCrossAttention(outChannels, level) : null,
@@ -487,7 +488,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         _middleBlocks.Add(new VideoBlock
         {
             SpatialResBlock = CreateSpatialResBlock(inChannels, inChannels),
-            TemporalResBlock = CreateTemporalMixingBlock(),
+            TemporalResBlock = CreateTemporalResBlock(inChannels),
             SpatialAttention = CreateSpatialAttention(inChannels, middleLevel),
             TemporalAttention = CreateTemporalAttention(inChannels),
             CrossAttention = _contextDim > 0 ? CreateCrossAttention(inChannels, middleLevel) : null,
@@ -496,7 +497,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         _middleBlocks.Add(new VideoBlock
         {
             SpatialResBlock = CreateSpatialResBlock(inChannels, inChannels),
-            TemporalResBlock = CreateTemporalMixingBlock(),
+            TemporalResBlock = CreateTemporalResBlock(inChannels),
             TimeCondProjection = CreateTimeCondProjection(inChannels)
         });
 
@@ -556,7 +557,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
                 _decoderBlocks.Add(new VideoBlock
                 {
                     SpatialResBlock = CreateSpatialResBlock(actualInChannels, outChannels),
-                    TemporalResBlock = CreateTemporalMixingBlock(),
+                    TemporalResBlock = CreateTemporalResBlock(outChannels),
                     SpatialAttention = useAttention ? CreateSpatialAttention(outChannels, level) : null,
                     TemporalAttention = useAttention ? CreateTemporalAttention(outChannels) : null,
                     CrossAttention = useAttention && _contextDim > 0 ? CreateCrossAttention(outChannels, level) : null,
@@ -1101,9 +1102,9 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         {
             x = temporalModule.Forward(x, timeEmbed);
         }
-        else if (block.TemporalResBlock != null && isVideo)
+        else if (block.TemporalResBlock is TemporalResnetBlock3DLayer<T> temporalResBlock && isVideo)
         {
-            x = ApplyTemporalProcessing(block.TemporalResBlock, x);
+            x = temporalResBlock.Forward(x, timeEmbed);
         }
 
         // Released Upscale-A-Video Transformer3D jointly owns spatial/text and
@@ -1371,70 +1372,6 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     }
 
     /// <summary>
-    /// Applies temporal processing with a residual connection, per Ho et al. 2022 §3.1.
-    /// The temporal layer is a learned mixing operation along the frame axis: for each
-    /// (batch, channel, height, width) position, the layer receives a vector of length
-    /// <c>numFrames</c> and outputs a mixed vector of the same length. A residual
-    /// connection preserves the original signal so the layer only needs to learn the
-    /// temporal delta.
-    /// </summary>
-    /// <remarks>
-    /// The paper uses 3D convolution with kernel (3,1,1) for temporal processing. Since
-    /// this codebase does not yet have a 1D/3D temporal conv primitive, we approximate
-    /// with a DenseLayer(<c>numFrames</c>, <c>numFrames</c>) applied per spatial-channel
-    /// position. This captures global temporal mixing (each output frame is a learned
-    /// linear combination of ALL input frames, vs. the paper's local kernel-3 receptive
-    /// field). Both are viable — the dense version is more expressive but has O(F²)
-    /// parameters vs. O(F) for the kernel-3 conv.
-    /// </remarks>
-    private Tensor<T> ApplyTemporalProcessing(ILayer<T> temporalLayer, Tensor<T> video)
-    {
-        // Video shape: [B, C, F, H, W]. Use the public Shape API and materialize
-        // an independent int[] so we don't couple to Tensor<T>'s internal backing
-        // field (which could be refactored) or share mutable shape storage with
-        // the source tensor.
-        var shape = video._shape;
-        int batch = shape[0];
-        int channels = shape[1];
-        int frames = shape[2];
-        int height = shape[3];
-        int width = shape[4];
-
-        // A plain reshape from [B,C,F,H,W] to [B*C*H*W, F] does NOT produce
-        // rows that hold one spatial-channel position's frame vector — F is
-        // not the innermost dimension in the source, so neighboring elements
-        // along the flattened last axis span multiple H/W/F indices. Rows of
-        // the naive reshape would therefore mix values across H and W, and
-        // the DenseLayer would learn a meaningless cross-spatial mixing
-        // instead of temporal mixing.
-        //
-        // Correct layout: permute [B,C,F,H,W] → [B,C,H,W,F] so F is the
-        // innermost axis. Then reshape to [B*C*H*W, F] yields rows that ARE
-        // the per-(b,c,h,w) frame vectors. Apply the temporal mixing and
-        // reverse the permute so the caller sees [B,C,F,H,W] again.
-        var permuted = Engine.TensorPermute(video, new[] { 0, 1, 3, 4, 2 });
-        int spatialChannelPositions = batch * channels * height * width;
-        var flat = Engine.Reshape(permuted, new[] { spatialChannelPositions, frames });
-
-        // Apply temporal mixing layer: [B*C*H*W, F] → [B*C*H*W, F]
-        var mixed = temporalLayer.Forward(flat);
-
-        // Reshape back to [B, C, H, W, F] then un-permute to [B, C, F, H, W].
-        // The final .Contiguous() materializes the permuted view — downstream
-        // ops (ExtractFrame, AsSpan callers) require contiguous backing buffers,
-        // and permutation views don't materialize automatically.
-        var mixedPermuted = Engine.Reshape(mixed, new[] { batch, channels, height, width, frames });
-        var mixedVideo = Engine.TensorPermute(mixedPermuted, new[] { 0, 1, 4, 2, 3 }).Contiguous();
-
-        // Residual connection: output = input + temporalDelta
-        // Per the paper, the residual ensures the temporal block only needs to
-        // learn the temporal refinement, not reconstruct the full signal from
-        // scratch. .Contiguous() on the result — TensorAdd can return a view
-        // in some engine paths.
-        return Engine.TensorAdd(video, mixedVideo).Contiguous();
-    }
-
-    /// <summary>
     /// Applies temporal attention across frames using GPU/CPU accelerated tensor operations.
     /// </summary>
     /// <remarks>
@@ -1492,22 +1429,26 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     private Tensor<T> AddImageCondition(Tensor<T> videoFeatures, Tensor<T> imageCond, int numFrames)
     {
         var engine = AiDotNetEngine.Current;
+        // Features are channels-first [batch, channels, frames, height, width]: the image is broadcast over the frame
+        // axis as [batch, channels, 1, height, width], and the per-frame weight over the rest as [1, 1, frames, 1, 1],
+        // so each frame receives every channel's own image value.
         int batch = videoFeatures.Shape[0];
         int channels = videoFeatures.Shape[1];
-        int spatialSize = videoFeatures.Shape[3] * videoFeatures.Shape[4];
-        int frameSize = channels * spatialSize;
+        int height = videoFeatures.Shape[3];
+        int width = videoFeatures.Shape[4];
+        var videoShape = videoFeatures._shape;
 
         // Add the image condition to every frame: at full strength on the first frame, scaled by 0.1 on the others
-        var frameShape = new[] { batch, numFrames, frameSize };
         var image = engine.TensorBroadcastTo(
-            engine.Reshape(engine.TensorNarrow(engine.Reshape(imageCond, new[] { imageCond.Length }), 0, 0, batch * frameSize),
-                new[] { batch, 1, frameSize }), frameShape);
+            engine.Reshape(
+                engine.TensorNarrow(engine.Reshape(imageCond, new[] { imageCond.Length }), 0, 0, batch * channels * height * width),
+                new[] { batch, channels, 1, height, width }),
+            videoShape);
         var frameScale = Vector<T>.Concatenate(
             DiffusionVectorOps.Full(Math.Min(1, numFrames), NumOps.One),
             DiffusionVectorOps.Full(Math.Max(0, numFrames - 1), NumOps.FromDouble(0.1)));
-        var scale = engine.TensorBroadcastTo(engine.Reshape(frameScale.AsTensor(), new[] { 1, numFrames, 1 }), frameShape);
-        var video = engine.Reshape(videoFeatures, frameShape);
-        return engine.Reshape(engine.TensorAdd(video, engine.TensorMultiply(image, scale)), videoFeatures._shape);
+        var scale = engine.TensorBroadcastTo(engine.Reshape(frameScale.AsTensor(), new[] { 1, 1, numFrames, 1, 1 }), videoShape);
+        return engine.TensorAdd(videoFeatures, engine.TensorMultiply(image, scale));
     }
 
     /// <summary>
@@ -1701,24 +1642,17 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     }
 
     /// <summary>
-    /// Creates a temporal mixing block that learns a frame-axis transform.
-    /// Per Ho et al. 2022 §3.1 the paper uses a 1D convolution along T; since
-    /// this codebase has no 1D temporal conv primitive we approximate with a
-    /// DenseLayer mapping <c>[numFrames] → [numFrames]</c>, applied per
-    /// (batch, channel, height, width) position (analogous to a depthwise
-    /// temporal 1×1 conv). The reshape+layer+reshape pipeline lives in
-    /// <see cref="ApplyTemporalProcessing"/>; a residual add connects input
-    /// and output so this layer only needs to learn the temporal refinement.
+    /// Creates the temporal ResNet block of a video U-Net level (diffusers <c>TemporalResnetBlock</c>, the temporal half
+    /// of Stable Video Diffusion's <c>SpatioTemporalResBlock</c>): two (3, 1, 1) convolutions over time with the
+    /// timestep embedding added between them and a residual connection.
     /// </summary>
     /// <remarks>
-    /// Takes no parameters: the block's shape depends solely on
-    /// <see cref="_numFrames"/>, not on the channel count. The earlier
-    /// signature <c>CreateTemporalResBlock(int channels)</c> mislead callers
-    /// into sizing the block by channel count — now removed per review.
+    /// The convolutions slide over the frame axis, so the predictor runs on clips of any length, as the reference
+    /// does; <c>numFrames</c> is only the typical clip length.
     /// </remarks>
-    private ILayer<T> CreateTemporalMixingBlock()
+    private ILayer<T> CreateTemporalResBlock(int channels)
     {
-        return LazyDense(_numFrames, _numFrames, new SiLUActivation<T>());
+        return new TemporalResnetBlock3DLayer<T>(channels, _timeEmbeddingDim);
     }
 
     /// <summary>
@@ -1972,9 +1906,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         // the temporal-mixing, image-condition, and cross-attention layers are
         // never touched. Resolving those here (via a 5D video pass) would leave
         // them resolved on the clone but with state the real forward never
-        // exercises, and the temporal-mixing DenseLayer is sized strictly
-        // [_numFrames -> _numFrames] so any partial video pass risks shape
-        // mismatches. The lazy layers the real forward DOES use (input/output
+        // exercises. The lazy layers the real forward DOES use (input/output
         // convs, spatial ResBlocks, spatial attention, time-embedding and FiLM
         // MLPs) all resolve to spatial-independent shapes, so a tiny dummy
         // resolves identical shapes on both source and clone at negligible cost.

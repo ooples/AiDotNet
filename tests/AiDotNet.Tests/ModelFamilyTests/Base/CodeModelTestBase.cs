@@ -18,7 +18,7 @@ public abstract class CodeModelTestBase : NeuralNetworkModelTestBase
     // Code model outputs (embeddings, token probabilities) must be finite.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task CodeOutput_ShouldBeFinite()
     {
         await Task.Yield();
@@ -43,7 +43,7 @@ public abstract class CodeModelTestBase : NeuralNetworkModelTestBase
     // Different code inputs should produce different embeddings/outputs.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DifferentCode_DifferentOutputs()
     {
         await Task.Yield();
@@ -75,7 +75,7 @@ public abstract class CodeModelTestBase : NeuralNetworkModelTestBase
     // An empty code file is a valid edge case.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task EmptyInput_ShouldNotCrash()
     {
         await Task.Yield();

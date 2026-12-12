@@ -97,7 +97,6 @@ public partial class OpenSora2Model<T> : VideoDiffusionModelBase<T>
     /// <inheritdoc />
     public override bool SupportsVideoToVideo => false;
 
-
     /// <summary>
     /// Initializes a new instance of OpenSora2Model with full customization support.
     /// </summary>
@@ -162,17 +161,6 @@ public partial class OpenSora2Model<T> : VideoDiffusionModelBase<T>
             causalMode: true,
             latentScaleFactor: 0.18215,
             seed: seed);
-    }
-
-    /// <inheritdoc />
-    protected override Tensor<T> PredictVideoNoise(
-        Tensor<T> latents,
-        int timestep,
-        Tensor<T> imageEmbedding,
-        Tensor<T> motionEmbedding)
-    {
-        EnsureInitialized();
-        return _predictor.PredictNoise(latents, timestep, imageEmbedding);
     }
 
     /// <inheritdoc />

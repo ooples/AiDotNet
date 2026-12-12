@@ -135,7 +135,7 @@ public abstract class AssociativeMemoryTestBase
     // MATHEMATICAL INVARIANT: Output Finite (No NaN/Infinity)
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ForwardPass_ShouldProduceFiniteOutput()
     {
         await Task.Yield();
@@ -158,7 +158,7 @@ public abstract class AssociativeMemoryTestBase
     // MATHEMATICAL INVARIANT: Finite Output After Training
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ForwardPass_ShouldBeFinite_AfterTraining()
     {
         await Task.Yield();
@@ -185,7 +185,7 @@ public abstract class AssociativeMemoryTestBase
     // MATHEMATICAL INVARIANT: Output Sensitivity to Input
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DifferentInputs_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -213,7 +213,7 @@ public abstract class AssociativeMemoryTestBase
             "The network may have collapsed.");
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predict_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -230,7 +230,7 @@ public abstract class AssociativeMemoryTestBase
             Assert.Equal(out1[i], out2[i]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Parameters_ShouldBeNonEmpty()
     {
         await Task.Yield();
@@ -240,7 +240,7 @@ public abstract class AssociativeMemoryTestBase
         Assert.True(parameters.Length > 0, "Network should have learnable parameters.");
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Clone_ShouldProduceIdenticalOutput()
     {
         await Task.Yield();
@@ -258,7 +258,7 @@ public abstract class AssociativeMemoryTestBase
             Assert.Equal(original[i], clonedOutput[i]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Metadata_ShouldExist()
     {
         await Task.Yield();
@@ -274,7 +274,7 @@ public abstract class AssociativeMemoryTestBase
             "Metadata.Complexity (parameter count) should be positive after training.");
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Architecture_ShouldHaveValidDimensions()
     {
         await Task.Yield();
@@ -286,7 +286,7 @@ public abstract class AssociativeMemoryTestBase
             "Architecture should have positive input dimensions.");
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task NamedLayerActivations_ShouldBeNonEmpty()
     {
         await Task.Yield();
@@ -300,7 +300,7 @@ public abstract class AssociativeMemoryTestBase
         Assert.True(activations.Count > 0, "Named layer activations should not be empty.");
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task OutputDimension_ShouldMatchExpectedShape()
     {
         await Task.Yield();
@@ -318,7 +318,7 @@ public abstract class AssociativeMemoryTestBase
         Assert.Equal(expectedLength, output.Length);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ScaledInput_ShouldChangeOutput()
     {
         await Task.Yield();
@@ -356,7 +356,7 @@ public abstract class AssociativeMemoryTestBase
     // MATHEMATICAL INVARIANT: Training Changes Network Behavior
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Training_ShouldChangeOutputBehavior()
     {
         await Task.Yield();
@@ -392,7 +392,7 @@ public abstract class AssociativeMemoryTestBase
     // MATHEMATICAL INVARIANT: Training Should Change Parameters
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Training_ShouldChangeParameters()
     {
         await Task.Yield();
@@ -429,7 +429,7 @@ public abstract class AssociativeMemoryTestBase
     // MATHEMATICAL INVARIANT: Training Loss Should Be Finite
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task TrainingLoss_ShouldBeFinite()
     {
         await Task.Yield();
@@ -461,7 +461,7 @@ public abstract class AssociativeMemoryTestBase
     // toward the target after training.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task PatternAutoAssociation_TrainedPatternShouldBeRecalled()
     {
         await Task.Yield();
@@ -520,7 +520,7 @@ public abstract class AssociativeMemoryTestBase
     // associative memory.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task NoiseRobustness_ShouldCorrectNoisyInput()
     {
         await Task.Yield();
@@ -569,7 +569,7 @@ public abstract class AssociativeMemoryTestBase
     // the network has sufficient capacity.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Capacity_AllStoredPatternsShouldBeRecallable()
     {
         await Task.Yield();
@@ -643,7 +643,7 @@ public abstract class AssociativeMemoryTestBase
         return null; // Not all associative memory models have an energy function
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task EnergyMonotonicity_TrainedPatternsShouldHaveLowerEnergy()
     {
         await Task.Yield();
@@ -690,7 +690,7 @@ public abstract class AssociativeMemoryTestBase
     // patterns and verify each is recalled without interference.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task OrthogonalPatterns_ShouldBeRecalledWithoutInterference()
     {
         await Task.Yield();
@@ -747,7 +747,7 @@ public abstract class AssociativeMemoryTestBase
     // that the deserialized network produces identical output.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SerializationRoundTrip_ShouldPreserveRecall()
     {
         await Task.Yield();
@@ -796,7 +796,7 @@ public abstract class AssociativeMemoryTestBase
     // (catastrophic forgetting check).
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task MultiplePatternStability_OlderPatternsShouldNotBeCompletelyForgotten()
     {
         await Task.Yield();

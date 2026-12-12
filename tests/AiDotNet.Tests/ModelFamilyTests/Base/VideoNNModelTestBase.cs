@@ -28,7 +28,7 @@ public abstract class VideoNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // At minimum, output should not be empty.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task TemporalDim_Preserved()
     {
         await Task.Yield();
@@ -51,7 +51,7 @@ public abstract class VideoNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // A single-frame input is a valid edge case (degenerate video).
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SingleFrame_ShouldNotCrash()
     {
         await Task.Yield();
@@ -80,7 +80,7 @@ public abstract class VideoNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // will cause temporal flickering artifacts.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ConsecutiveFrames_SmoothOutput()
     {
         await Task.Yield();
