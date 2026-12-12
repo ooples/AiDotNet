@@ -126,6 +126,82 @@ public class FreshInstanceRoundTripTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task AutoML_LoadReplacesASelectedModelOfAnotherType()
+    {
+        var trainX = new Matrix<double>(20, 2);
+        var trainY = new Vector<double>(20);
+        for (int i = 0; i < 20; i++)
+        {
+            trainX[i, 0] = i;
+            trainX[i, 1] = i * i;
+            trainY[i] = 2.0 * i + 3.0 * i * i;
+        }
+
+        async Task<BayesianOptimizationAutoML<double, Matrix<double>, Vector<double>>> Search(Type candidate)
+        {
+            var search = new BayesianOptimizationAutoML<double, Matrix<double>, Vector<double>>(random: RandomHelper.CreateSeededRandom(123));
+            search.TrialLimit = 2;
+            search.SetCandidateModels(new List<Type> { candidate });
+            await search.SearchAsync(trainX, trainY, trainX, trainY, TimeSpan.FromSeconds(10));
+            return search;
+        }
+
+        var tree = await Search(typeof(AiDotNet.Regression.DecisionTreeRegression<>));
+        var expected = tree.Predict(trainX);
+        var bytes = tree.Serialize();
+
+        // A destination whose own winner is a different, equally valid candidate: the payload's recorded type wins.
+        var destination = await Search(typeof(AiDotNet.Regression.MultipleRegression<>));
+        Assert.IsNotType(tree.BestModel?.GetType() ?? typeof(object), destination.BestModel);
+        destination.Deserialize(bytes);
+
+        Assert.IsType(tree.BestModel?.GetType() ?? typeof(object), destination.BestModel);
+        Assert.Equal(expected.ToArray(), destination.Predict(trainX).ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ETPN_LoadsACheckpointWithAnotherTransformDim()
+    {
+        await Task.Yield();
+        ETPNAlgorithm<double, Matrix<double>, Vector<double>> Create(int width, int transformDim)
+            => new(new ETPNOptions<double, Matrix<double>, Vector<double>>(new LinearVectorModel(width))
+            {
+                TransformDim = transformDim,
+                RandomSeed = 7
+            });
+
+        // Same inner width, different TransformDim: only the restored options can size the projection.
+        var saved = Create(width: 3, transformDim: 2);
+        var sameWidth = Create(width: 3, transformDim: 4);
+        sameWidth.Deserialize(saved.Serialize());
+        Assert.Equal(2, ((ETPNOptions<double, Matrix<double>, Vector<double>>)sameWidth.Options).TransformDim);
+        Assert.Equal(saved.GetParameters().ToArray(), sameWidth.GetParameters().ToArray());
+
+        // Both differ: the layout rebuild runs before the saved options are installed.
+        var otherWidth = Create(width: 5, transformDim: 4);
+        otherWidth.Deserialize(saved.Serialize());
+        Assert.Equal(saved.GetParameters().ToArray(), otherWidth.GetParameters().ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MetaLearner_DirectDeserializeAdoptsTheSavedNeuralArchitecture()
+    {
+        await Task.Yield();
+        static AiDotNet.NeuralNetworks.NeuralNetwork<double> Network(int inputs)
+            => new(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: inputs, outputSize: 1));
+        static MAMLAlgorithm<double, Tensor<double>, Tensor<double>> Learner(int inputs)
+            => new(new MAMLOptions<double, Tensor<double>, Tensor<double>>(Network(inputs)));
+
+        var saved = Learner(inputs: 2);
+        var fresh = Learner(inputs: 4);
+        fresh.Deserialize(saved.Serialize());
+
+        var restored = Assert.IsAssignableFrom<AiDotNet.NeuralNetworks.NeuralNetwork<double>>(fresh.GetMetaModel());
+        Assert.Equal(2, restored.Architecture.InputSize);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task SEAL_LoadsIntoInstanceWithDifferentAdaptiveSetting()
     {
         await Task.Yield();
@@ -143,5 +219,32 @@ public class FreshInstanceRoundTripTests
         fresh.Deserialize(bytes);
 
         Assert.Equal(saved.GetParameters().ToArray(), fresh.GetParameters().ToArray());
+        // Both instances start from identical LinearVectorModel(2) parameters, so the comparison above would pass
+        // even if Deserialize did nothing; the restored adaptive setting is what shows the options came back.
+        Assert.True(((SEALOptions<double, Matrix<double>, Vector<double>>)fresh.Options).UseAdaptiveInnerLR);
+        Assert.True(((SEALOptions<double, Matrix<double>, Vector<double>>)fresh.GetOptions()).UseAdaptiveInnerLR);
+    }
+
+    [Theory(Timeout = 300000)]
+    [MemberData(nameof(FitShapedAnomalyDetectors))]
+    public async Task AnomalyDetector_FreshLoadContinuesTheSavedRandomSequence(string typeName)
+    {
+        // Restore-time weight allocation must not consume the restored generator: a fresh load and the saved
+        // instance have to draw the same numbers when they are fitted again.
+        await Task.Yield();
+        var open = typeof(AnomalyDetectorBase<>).Assembly.GetTypes()
+            .Single(t => t.Name == typeName && t.Namespace is "AiDotNet.AnomalyDetection.NeuralNetwork" or "AiDotNet.AnomalyDetection.Ensemble");
+        var type = open.MakeGenericType(typeof(double));
+        var x = AnomalyData();
+
+        var trained = (IAnomalyDetector<double>)Construct(type);
+        trained.Fit(x);
+        var bytes = ((IModelSerializer)trained).Serialize();
+        var fresh = (IAnomalyDetector<double>)Construct(type);
+        ((IModelSerializer)fresh).Deserialize(bytes);
+
+        trained.Fit(x);
+        fresh.Fit(x);
+        Assert.Equal(trained.ScoreAnomalies(x).ToArray(), fresh.ScoreAnomalies(x).ToArray());
     }
 }

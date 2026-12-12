@@ -105,6 +105,27 @@ public partial class ETPNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The transform projection is sized by <c>TransformDim</c> as well as by the meta-model. The saved options are
+    /// installed with the generated state, after the meta-model layout step, so a checkpoint whose
+    /// <c>TransformDim</c> differs from this learner's is re-sized here, before its transform values are poured in.
+    /// The allocation's random draws are discarded with the generator's restored continuation put back.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareAfterRestore("ETPNAlgorithm.$transformLayout", () =>
+        {
+            int paramDim = ParamModel.GetParameters().Length;
+            if (_transformParams.Length == Math.Min(paramDim, 64) * _algoOptions.TransformDim) return;
+            var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(RandomGenerator);
+            SizeForMetaModel();
+            restoreContinuation();
+            InvalidateParameterComponents();
+        });
+    }
+
+    /// <inheritdoc />
     /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
     protected override void RebuildForMetaModel()
     {

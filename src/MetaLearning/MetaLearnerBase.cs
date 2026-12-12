@@ -91,6 +91,21 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         });
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The saved meta-model is restored as a child of this payload, so a neural meta-model adopts the architecture
+    /// recorded with it - not the one this learner happened to be constructed around. Without the scope a direct
+    /// <c>Deserialize</c> or <c>LoadModel</c> restored the saved layers but kept the constructed descriptor, so the
+    /// next metadata call and the next save reported the wrong sizes.
+    /// </remarks>
+    public override void Deserialize(byte[] data)
+    {
+        using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
+        {
+            base.Deserialize(data);
+        }
+    }
+
     /// <summary>The meta-model parameter count this learner's own members are sized for.</summary>
     [AiDotNet.Attributes.Scratch]
     private long _builtForMetaParameterCount;

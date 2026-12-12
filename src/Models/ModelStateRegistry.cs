@@ -410,7 +410,7 @@ public sealed class ModelStateRegistry<T>
     /// the entry was its only copy must still restore it.
     /// </summary>
     /// <param name="name">The name the entry was declared under.</param>
-    internal void ReadOnlyFromLegacyPayloads(string name)
+    public void ReadOnlyFromLegacyPayloads(string name)
     {
         foreach (var entry in _entries)
         {
@@ -904,6 +904,27 @@ public sealed class ModelStateRegistry<T>
         }
 
         return copy;
+    }
+
+    /// <summary>
+    /// Captures the continuation state of <paramref name="random"/> and returns an action that puts it back into the
+    /// same instance, for restore steps that must allocate through code which draws from the model's generator.
+    /// </summary>
+    internal static Action PreserveRandomContinuation(Random random)
+    {
+        if (random is null) throw new ArgumentNullException(nameof(random));
+        var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            WriteRandomState(writer, random);
+        }
+
+        return () =>
+        {
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: false);
+            ReadRandomState(reader, random, set: null, "continuation");
+        };
     }
 
     private static Random ReadRandomIntoNewInstance(BinaryReader reader, string name)
@@ -1934,9 +1955,7 @@ public sealed class ModelStateRegistry<T>
                 if (child is null) { w.Write(-1); return; }
                 var bytes = child.Serialize();
                 w.Write(TypedChildMarker);
-                w.Write(child.GetType().AssemblyQualifiedName
-                    ?? child.GetType().FullName
-                    ?? child.GetType().Name);
+                w.Write(TypeKey(child.GetType()));
                 w.Write(bytes.Length);
                 w.Write(bytes);
             },
@@ -1962,14 +1981,22 @@ public sealed class ModelStateRegistry<T>
 
                 var bytes = r.ReadBytes(length);
                 var child = get();
-                if (child is null)
+                if (child is not null
+                    && (typeName.Length == 0 || string.Equals(TypeKey(child.GetType()), typeName, StringComparison.Ordinal)))
                 {
-                    child = CreateChild<TChild>(name, typeName);
-                    set(child);
+                    if (length > 0) child.Deserialize(bytes);
+                    return;
                 }
 
-                if (length > 0) child.Deserialize(bytes);
+                // No child yet, or one of a different type than the payload recorded: the bytes belong to the
+                // recorded type, so build that, load it, and only then publish it in place of the old one.
+                var replacement = CreateChild<TChild>(name, typeName);
+                if (length > 0) replacement.Deserialize(bytes);
+                set(replacement);
+                if (child is IDisposable previous && !ReferenceEquals(previous, replacement)) previous.Dispose();
             }));
+
+    private static string TypeKey(Type type) => type.AssemblyQualifiedName ?? type.FullName ?? type.Name;
 
     /// <summary>
     /// Declares an assignable fitted child whose parent already owns the canonical construction

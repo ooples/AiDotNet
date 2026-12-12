@@ -60,7 +60,15 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareAfterRestore("AnomalyDetectorBase.$fittedShapes", PrepareFittedShapesForRestore);
+        state.DeclareAfterRestore("AnomalyDetectorBase.$fittedShapes", () =>
+        {
+            // The restored generator already holds the saved continuation; weight allocation below may draw
+            // from it, and those draws are thrown away when the saved parameters are poured in. Put the
+            // continuation back so a fresh load and a load into a fitted instance continue identically.
+            var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(_random);
+            PrepareFittedShapesForRestore();
+            restoreContinuation();
+        });
     }
 
     /// <summary>
