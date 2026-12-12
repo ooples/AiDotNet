@@ -89,6 +89,26 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
     protected DomainAdaptationClassifierBase(DomainAdaptationClassifierOptions<T> options)
         : base(options ?? throw new ArgumentNullException(nameof(options)))
     {
+        // Rejected here as well as in Fit: a configuration no training run could accept fails where it is made,
+        // instead of on the first call to Train. Fit re-checks because the options object stays mutable.
+        if (options.HiddenUnits <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "HiddenUnits must be positive.");
+        if (options.Epochs <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "Epochs must be positive.");
+        if (options.BatchSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "BatchSize must be positive.");
+        if (!(options.LearningRate > 0) || double.IsInfinity(options.LearningRate))
+            throw new ArgumentOutOfRangeException(nameof(options), "LearningRate must be a positive, finite number.");
+        if (!(options.WeightDecay >= 0) || double.IsInfinity(options.WeightDecay))
+            throw new ArgumentOutOfRangeException(nameof(options), "WeightDecay must be a non-negative, finite number.");
+        if (!(options.Momentum >= 0 && options.Momentum < 1))
+            throw new ArgumentOutOfRangeException(nameof(options), "Momentum must be in [0, 1).");
+        if (!(options.AdaptationWeight >= 0) || double.IsInfinity(options.AdaptationWeight))
+            throw new ArgumentOutOfRangeException(nameof(options), "AdaptationWeight must be a non-negative, finite number.");
+        if (options.TaskType is ClassificationTaskType.MultiLabel or ClassificationTaskType.Ordinal)
+            throw new NotSupportedException(
+                $"{options.TaskType} classification is not supported: these classifiers predict one class per row " +
+                "with a softmax output, as in the papers they implement.");
     }
 
     /// <summary>Gets the domain adaptation options.</summary>
@@ -195,10 +215,23 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         Tensor<T> sourceHidden, Tensor<T> sourceOutput, Tensor<T> targetHidden, Tensor<T> targetOutput,
         double progress, double learningRate);
 
-    /// <summary>Creates the parameters of the alignment criterion, if it has any.</summary>
+    /// <summary>Creates the alignment criterion's own trainable parameters, on every training run.</summary>
     /// <param name="hiddenUnits">The width of the hidden representation.</param>
     /// <param name="outputUnits">The number of logits.</param>
     /// <param name="random">The training random number generator.</param>
+    /// <remarks>
+    /// Runs whether or not target-domain data was supplied, so a model's fitted parameter layout is the same after
+    /// source-only training as after adaptation. DANN's domain regressor lives here: allocated only on adapted runs,
+    /// it left two parameter slots unresolved after a source-only fit, and <c>GetParameters</c> then failed.
+    /// </remarks>
+    protected virtual void InitializeAuxiliaryParameters(int hiddenUnits, int outputUnits, Random random)
+    {
+    }
+
+    /// <summary>Prepares the alignment statistic's state at the start of an adapted training run.</summary>
+    /// <param name="hiddenUnits">The hidden-layer width.</param>
+    /// <param name="outputUnits">The number of output logits (classes).</param>
+    /// <param name="random">The run's random source.</param>
     protected virtual void InitializeAlignment(int hiddenUnits, int outputUnits, Random random)
     {
     }
@@ -318,6 +351,11 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
                     target.Rows < minimum ? nameof(target) : nameof(x));
         }
 
+        if (options.ClassWeights is not null && options.ClassWeights.Length != NumClasses)
+            throw new ArgumentException(
+                $"ClassWeights has {options.ClassWeights.Length} entries but the labels hold {NumClasses} classes; " +
+                "give one weight per class, in the order of the sorted class labels.", nameof(y));
+
         // Per-row source weights from ClassWeights / UseClassWeights. Null when every weight is 1, so an
         // unweighted run performs exactly the update it always did.
         var classWeights = ComputeClassWeights(y);
@@ -328,6 +366,7 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
             rowWeights = new double[classIndex.Length];
             for (int i = 0; i < classIndex.Length; i++) rowWeights[i] = classIndex[i] >= 0 ? classWeights[classIndex[i]] : 0.0;
         }
+        InitializeAuxiliaryParameters(hiddenUnits, NumClasses, random);
         if (adapt) InitializeAlignment(hiddenUnits, NumClasses, random);
 
         var engine = Engine;

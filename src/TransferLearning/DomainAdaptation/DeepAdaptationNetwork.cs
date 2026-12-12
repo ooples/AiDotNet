@@ -75,6 +75,13 @@ public partial class DeepAdaptationNetwork<T> : DomainAdaptationClassifierBase<T
     public DeepAdaptationNetwork(DeepAdaptationNetworkOptions<T>? options = null)
         : base(options ?? new DeepAdaptationNetworkOptions<T>())
     {
+        var dan = DanOptions;
+        if (!(dan.BandwidthLog2Step > 0) || double.IsInfinity(dan.BandwidthLog2Step))
+            throw new ArgumentOutOfRangeException(nameof(options), "BandwidthLog2Step must be a positive, finite number.");
+        if (!(dan.BandwidthLog2Range >= 0) || double.IsInfinity(dan.BandwidthLog2Range))
+            throw new ArgumentOutOfRangeException(nameof(options), "BandwidthLog2Range must be a non-negative, finite number.");
+        if (!(dan.KernelWeightRegularization > 0) || double.IsInfinity(dan.KernelWeightRegularization))
+            throw new ArgumentOutOfRangeException(nameof(options), "KernelWeightRegularization must be a positive, finite number.");
     }
 
     private DeepAdaptationNetworkOptions<T> DanOptions => (DeepAdaptationNetworkOptions<T>)Options;

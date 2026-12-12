@@ -27701,7 +27701,7 @@ override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwo
 override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.ActivateHiddenDerivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! preActivation, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! activation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.AdaptationMethod.get -> string!
 override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.ComputeAlignmentGradients(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetOutput, double progress, double learningRate) -> AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>!
-override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.InitializeAlignment(int hiddenUnits, int outputUnits, System.Random! random) -> void
+override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.InitializeAuxiliaryParameters(int hiddenUnits, int outputUnits, System.Random! random) -> void
 override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.LearningRateAt(double progress) -> double
 override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 override AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
@@ -27869,3 +27869,4 @@ override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SpecialTok
 virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
 virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.InitializeAuxiliaryParameters(int hiddenUnits, int outputUnits, System.Random! random) -> void

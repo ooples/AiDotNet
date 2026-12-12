@@ -178,17 +178,27 @@ public class DomainAdaptationTrainingContractTests
     [InlineData("AdaptationWeight")]
     public void NonFiniteTrainingOptions_AreRejectedBeforeTraining(string option)
     {
-        var options = new DeepCoralClassifierOptions<double> { Seed = 1, Epochs = 2 };
-        switch (option)
+        static void Corrupt(DeepCoralClassifierOptions<double> options, string name)
         {
-            case "LearningRate": options.LearningRate = double.NaN; break;
-            case "WeightDecay": options.WeightDecay = double.NaN; break;
-            case "Momentum": options.Momentum = double.NaN; break;
-            default: options.AdaptationWeight = double.PositiveInfinity; break;
+            switch (name)
+            {
+                case "LearningRate": options.LearningRate = double.NaN; break;
+                case "WeightDecay": options.WeightDecay = double.NaN; break;
+                case "Momentum": options.Momentum = double.NaN; break;
+                default: options.AdaptationWeight = double.PositiveInfinity; break;
+            }
         }
 
-        var (x, y, target) = Data();
+        // Rejected where the configuration is made...
+        var invalid = new DeepCoralClassifierOptions<double> { Seed = 1, Epochs = 2 };
+        Corrupt(invalid, option);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DeepCoralClassifier<double>(invalid));
+
+        // ...and, because options stay mutable, again before training when changed after construction.
+        var options = new DeepCoralClassifierOptions<double> { Seed = 1, Epochs = 2 };
         var model = new DeepCoralClassifier<double>(options);
+        Corrupt(options, option);
+        var (x, y, target) = Data();
         Assert.Throws<InvalidOperationException>(() => model.TrainWithTargetDomain(x, y, target));
         Assert.False(model.IsDomainAdapted);
     }

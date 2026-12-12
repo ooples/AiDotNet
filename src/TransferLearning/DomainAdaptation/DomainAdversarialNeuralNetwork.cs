@@ -61,6 +61,13 @@ public partial class DomainAdversarialNeuralNetwork<T> : DomainAdaptationClassif
     public DomainAdversarialNeuralNetwork(DomainAdversarialNeuralNetworkOptions<T>? options = null)
         : base(options ?? new DomainAdversarialNeuralNetworkOptions<T>())
     {
+        var dann = DannOptions;
+        if (!(dann.LambdaScheduleGamma >= 0) || double.IsInfinity(dann.LambdaScheduleGamma))
+            throw new ArgumentOutOfRangeException(nameof(options), "LambdaScheduleGamma must be a non-negative, finite number.");
+        if (!(dann.LearningRateDecayAlpha >= 0) || double.IsInfinity(dann.LearningRateDecayAlpha))
+            throw new ArgumentOutOfRangeException(nameof(options), "LearningRateDecayAlpha must be a non-negative, finite number.");
+        if (!(dann.LearningRateDecayBeta >= 0) || double.IsInfinity(dann.LearningRateDecayBeta))
+            throw new ArgumentOutOfRangeException(nameof(options), "LearningRateDecayBeta must be a non-negative, finite number.");
     }
 
     private DomainAdversarialNeuralNetworkOptions<T> DannOptions => (DomainAdversarialNeuralNetworkOptions<T>)Options;
@@ -98,7 +105,7 @@ public partial class DomainAdversarialNeuralNetwork<T> : DomainAdaptationClassif
         => AnnealedLearningRate(DannOptions.LearningRate, progress, DannOptions.LearningRateDecayAlpha, DannOptions.LearningRateDecayBeta);
 
     /// <inheritdoc/>
-    protected override void InitializeAlignment(int hiddenUnits, int outputUnits, Random random)
+    protected override void InitializeAuxiliaryParameters(int hiddenUnits, int outputUnits, Random random)
     {
         _domainWeights = GlorotUniform(hiddenUnits, 1, random);
         _domainBias = new Tensor<T>(new[] { 1 });

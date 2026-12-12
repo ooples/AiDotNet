@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using AiDotNet.Enums;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Options;
 using AiDotNet.TransferLearning.DomainAdaptation;
@@ -172,5 +173,52 @@ public class DomainAdaptiveClassifierTests
         var model = Create("CORAL");
         Assert.Throws<ArgumentException>(() => model.TrainWithTargetDomain(sourceX, sourceY, new Matrix<double>(5, 3)));
         Assert.Throws<ArgumentException>(() => model.SetTargetDomainData(new Matrix<double>(0, 2)));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("DANN")]
+    [InlineData("CORAL")]
+    [InlineData("DAN")]
+    public async Task SourceOnlyTraining_ExposesEveryFittedParameter(string name)
+    {
+        // A source-only fit must resolve the whole parameter layout. DANN allocated its domain regressor only on
+        // adapted runs, so GetParameters threw ParameterLayoutNotReadyException after a plain Train.
+        await Task.Yield();
+        var (x, y) = Moons(40, 0.0, 5);
+        var model = Create(name);
+        model.Train(x, y);
+
+        var parameters = model.GetParameters();
+
+        int hidden = 15, features = 2, classes = 2;
+        int expected = features * hidden + hidden + hidden * classes + classes + (name == "DANN" ? hidden + 1 : 0);
+        Assert.Equal(expected, parameters.Length);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task InvalidOptions_AreRejectedAtConstruction()
+    {
+        await Task.Yield();
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new DomainAdversarialNeuralNetwork<double>(new DomainAdversarialNeuralNetworkOptions<double> { Momentum = 1.0 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double> { LearningRate = -0.1 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new DeepAdaptationNetwork<double>(new DeepAdaptationNetworkOptions<double> { BandwidthLog2Step = 0.0 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new DomainAdversarialNeuralNetwork<double>(new DomainAdversarialNeuralNetworkOptions<double> { LearningRateDecayBeta = -1.0 }));
+        Assert.Throws<NotSupportedException>(() =>
+            new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double> { TaskType = ClassificationTaskType.MultiLabel }));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ClassWeights_OfTheWrongLength_AreRejected()
+    {
+        // One weight for two classes used to be ignored silently, training an unweighted model.
+        await Task.Yield();
+        var (x, y) = Moons(20, 0.0, 6);
+        var model = new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double> { Epochs = 2, ClassWeights = new[] { 2.0 } });
+
+        Assert.Throws<ArgumentException>(() => model.Train(x, y));
     }
 }
