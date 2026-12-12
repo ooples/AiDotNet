@@ -3096,8 +3096,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 trialManager.RecordOperationOrThrow();
             }
 
-            var result = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>());
+            var result = new AiModelResult<T, TInput, TOutput>();
             result.Model = fullModel;
+            // After the model is set: the loss-attribution report measures it.
+            AttachDiagnostics(result);
 
             // Reattach Graph RAG components if configured
             if (_knowledgeGraph != null || _graphStore != null || _hybridGraphRetriever != null)
