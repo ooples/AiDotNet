@@ -27855,20 +27855,6 @@ AiDotNet.Classification.TimeSeries.RocketOptions<T>.Normalize.get -> bool
 AiDotNet.Classification.TimeSeries.RocketOptions<T>.Normalize.set -> void
 AiDotNet.Models.Options.TimeSeriesForestOptions<T>.MinIntervalLength.get -> int
 AiDotNet.Models.Options.TimeSeriesForestOptions<T>.MinIntervalLength.set -> void
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.EarlyStoppingTolerance.get -> double
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.EarlyStoppingTolerance.set -> void
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.GreedyRatio.get -> double
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.GreedyRatio.set -> void
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxRounds.get -> int
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxRounds.set -> void
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MinHessian.get -> double
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MinHessian.set -> void
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MinSamplesLeaf.get -> int
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MinSamplesLeaf.set -> void
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.SmoothingRounds.get -> int
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.SmoothingRounds.set -> void
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ValidationSize.get -> double
-AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ValidationSize.set -> void
 AiDotNet.Classification.Linear.RidgeClassifierOptions<T>
 AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.RidgeClassifierOptions() -> void
 AiDotNet.Classification.OrdinalRegression<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
