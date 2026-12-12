@@ -716,6 +716,13 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         var ops = MathHelper.GetNumericOperations<T>();
         // Reject non-finite values, fractional IDs, and IDs outside the vocabulary on every replay.
         int badIndex;
+        if (InputContractValidator.WasValidatedAsIndicesWithin(input, 0.0, vocabularySize))
+        {
+            // The input-contract node that produced this tensor just checked its host values as integer token IDs
+            // inside the vocabulary (a stricter check than the one below), so they need no second look.
+            return;
+        }
+
         if (!input.HasPendingGpuData)
         {
             // Token IDs almost always arrive from the host (a data loader batch). Checking them where they are costs

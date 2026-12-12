@@ -612,6 +612,33 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private int _embeddingHeadStructureVersion = -1;
     private int _embeddingHeadSurfaceEpoch = -1;
     private HashSet<Tensor<T>>? _embeddingHeadParameters;
+    private HashSet<Tensor<T>>? _positionalTableParameters;
+
+    // The trainable tensors of a layer and of every layer under it, without materializing lazy weights.
+    private static void AddLayerTreeParameters(LayerBase<T> root, HashSet<Tensor<T>> into)
+    {
+        var pending = new Stack<LayerBase<T>>();
+        var seen = new HashSet<LayerBase<T>>(ReferenceEqualityComparer<LayerBase<T>>.Instance);
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var layer = pending.Pop();
+            if (!seen.Add(layer)) continue;
+            foreach (var tensor in layer.GetTrainableParametersWithoutMaterialization()) into.Add(tensor);
+            var subLayers = layer.GetSubLayers();
+            if (subLayers is null) continue;
+            for (int i = 0; i < subLayers.Count; i++)
+                if (subLayers[i] is LayerBase<T> sub) pending.Push(sub);
+        }
+    }
+
+    /// <summary>
+    /// The live parameter tensors of the bound network's learned positional tables (layers whose type name contains
+    /// "Positional"), compared by reference: a subset of <see cref="GetEmbeddingAndOutputHeadParameters"/>. <c>null</c>
+    /// when no neural network is bound.
+    /// </summary>
+    internal HashSet<Tensor<T>>? GetPositionalTableParameters()
+        => GetEmbeddingAndOutputHeadParameters() is null ? null : _positionalTableParameters;
 
     /// <summary>
     /// The live parameter tensors of the bound network's embedding layers (every layer whose type name contains
@@ -637,6 +664,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         var result = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+        var positional = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
         var pending = new Stack<ILayer<T>>();
         for (int i = network.Layers.Count - 1; i >= 0; i--) pending.Push(network.Layers[i]);
         var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
@@ -644,9 +672,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             var layer = pending.Pop();
             if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.GetType().Name.IndexOf("Embedding", StringComparison.Ordinal) >= 0)
+            string typeName = owner.GetType().Name;
+            bool isPositional = typeName.IndexOf("Positional", StringComparison.Ordinal) >= 0;
+            if (isPositional) AddLayerTreeParameters(owner, positional);
+
+            // A composite embedding (a learned positional table holding its own EmbeddingLayer) keeps its tables in its
+            // sublayers, so the whole subtree is collected: the layer's own list alone left them to the hidden-matrix step.
+            if (typeName.IndexOf("Embedding", StringComparison.Ordinal) >= 0)
             {
-                foreach (var tensor in owner.GetTrainableParametersWithoutMaterialization()) result.Add(tensor);
+                AddLayerTreeParameters(owner, result);
                 continue;
             }
 
@@ -668,6 +702,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _embeddingHeadStructureVersion = structureVersion;
         _embeddingHeadSurfaceEpoch = surfaceEpoch;
         _embeddingHeadParameters = result;
+        _positionalTableParameters = positional;
         return result;
     }
 

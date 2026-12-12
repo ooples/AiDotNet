@@ -175,6 +175,8 @@ override AiDotNet.TextToSpeech.FlowDiffusion.E3TTSOptions.NumHeads.set -> void
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.NumEncoderLayers.set -> void
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.NumHeads.get -> int
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.NumHeads.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.GroupedQueryAttentionLayer(int sequenceLength, int embeddingDimension, int numHeads, int numKVHeads, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, bool deferAllocation = false, int? headDimension = null, bool useProjectionBias = false, double attnLogitSoftcap = 0, bool useCausalMask = false) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>.PreLNTransformerBlock(int hiddenSize, int ffnDim, AiDotNet.NeuralNetworks.Layers.LayerBase<T>! attention, AiDotNet.Interfaces.IActivationFunction<T>? ffnActivation = null, bool gated = false) -> void
 virtual AiDotNet.TextToSpeech.TtsModelOptions.DropoutRate.get -> double
 virtual AiDotNet.TextToSpeech.TtsModelOptions.DropoutRate.set -> void
 virtual AiDotNet.TextToSpeech.TtsModelOptions.MelChannels.get -> int
@@ -27244,6 +27246,10 @@ AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Epsilon.get -> 
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Epsilon.set -> void
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.MaxOrthogonalizedVocabDim.get -> int
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.MaxOrthogonalizedVocabDim.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.OrthogonalizeEmbeddingAndHead.get -> bool
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.OrthogonalizeEmbeddingAndHead.set -> void
+AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.GroupedQueryAttentionLayer(int sequenceLength, int embeddingDimension, int numHeads, int numKVHeads, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, bool deferAllocation = false, int? headDimension = null, bool useProjectionBias = false, double attnLogitSoftcap = 0, bool useCausalMask = false, bool useOutputBias = true) -> void
+AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>.PreLNTransformerBlock(int hiddenSize, int ffnDim, AiDotNet.NeuralNetworks.Layers.LayerBase<T>! attention, AiDotNet.Interfaces.IActivationFunction<T>? ffnActivation = null, bool gated = false, AiDotNet.Enums.BiasMode ffnBiasMode = AiDotNet.Enums.BiasMode.Auto) -> void
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Momentum.get -> double
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Momentum.set -> void
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.MuonOptimizerOptions() -> void

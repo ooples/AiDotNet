@@ -3037,6 +3037,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The streaming path previously skipped this, so ConfigureLossFunction / ConfigureLearningRateScheduler
         // were silently ignored whenever a streaming loader was used.
         PromoteStreamingOptimizerForRegularization();
+        // The optimizer steps this model, as the in-memory path binds it (SetModel). An optimizer constructed without a
+        // model was left unbound here, so whatever reads the model at step time saw none: Muon then orthogonalized the
+        // embedding tables and the output head it routes to AdamW.
+        if (_optimizer is not null && _model is { } streamingModel
+            && !(_optimizer is Optimizers.OptimizerBase<T, TInput, TOutput> boundOptimizer && ReferenceEquals(boundOptimizer.Model, streamingModel)))
+        {
+            _optimizer.SetModel(streamingModel);
+        }
         EnsureStreamingCheckpointsCanBeWritten();
         ApplyConfiguredLossFunction();
         ApplyConfiguredLearningRateScheduler();
@@ -3396,6 +3404,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
                 {
                     T epochLoss = numOps.Zero;
+                    // Step losses of this epoch still on the device (owned copies of compiled steps' losses), summed into
+                    // epochLoss when something reads it. Reading each as its step finished made the host wait for the
+                    // device every step, so the next step could not be prepared while the device ran this one.
+                    Tensor<T>? deferredEpochLossSum = null;
+                    void SettleDeferredEpochLosses() => epochLoss = SettleDeferredLoss(epochLoss, ref deferredEpochLossSum);
                     int epochBatches = 0;
                     int batchInEpoch = 0;
                     long samplesInEpoch = (epoch == startEpoch && resumeSkipBatches == 0) ? resumeSkipSamples : 0L;
@@ -3428,6 +3441,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     {
                         batchInEpoch++;
                         T stepLoss = streamingLastLoss;
+                        // The step's loss when it is still on the device (an owned copy, handed to the reporter).
+                        Tensor<T>? deferredStepLoss = null;
                         bool stepHasLoss = false;
                         // Optimizer updates this step applied: one, except when a batch that cannot be stacked is trained
                         // one sample at a time (each sample its own update); the reporter then works in update units.
@@ -3647,9 +3662,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 if (stacked)
                                 {
                                     nn.Train((batchedInput ?? throw new InvalidOperationException("batchedInput is null where it is required.")), (batchedTarget ?? throw new InvalidOperationException("batchedTarget is null where it is required.")));
-                                    var lastLoss = nn.GetLastLoss();
-                                    epochLoss = numOps.Add(epochLoss, lastLoss);
-                                    stepLoss = lastLoss;
+                                    if (nn is NeuralNetworks.NeuralNetworkBase<T> deferringNn)
+                                    {
+                                        // A compiled step leaves its loss on the device: keep it there (one copy each for
+                                        // the epoch sum and the reporter) until something reads it.
+                                        deferringNn.CaptureLastLoss(out var capturedLoss, out var epochCopy);
+                                        if (epochCopy is not null)
+                                        {
+                                            deferredEpochLossSum = AddDeferredLoss(deferredEpochLossSum, epochCopy);
+                                            if (stepReporter is not null)
+                                                deferringNn.CaptureLastLoss(out _, out deferredStepLoss);
+                                        }
+                                        else
+                                        {
+                                            epochLoss = numOps.Add(epochLoss, capturedLoss);
+                                            stepLoss = capturedLoss;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        var lastLoss = nn.GetLastLoss();
+                                        epochLoss = numOps.Add(epochLoss, lastLoss);
+                                        stepLoss = lastLoss;
+                                    }
                                     stepHasLoss = true;
                                     epochBatches++;
                                 }
@@ -3751,7 +3786,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             stepReporter.TotalSteps,
                             epoch + 1,
                             monitorEpochs,
-                            stepUpdates);
+                            stepUpdates,
+                            deferredStepLoss);
+                        // Only a checkpoint reads the running loss; without a checkpoint manager the step losses stay
+                        // on the device until the epoch ends.
+                        if (_checkpointManager is not null) SettleDeferredEpochLosses();
                         T runningEpochLoss = epochBatches > 0
                             ? numOps.Divide(epochLoss, numOps.FromDouble(epochBatches))
                             : numOps.Zero;
@@ -3795,6 +3834,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             break;
                         }
                     }
+
+                    // The epoch's step losses, left on the device as they ran, are read once here.
+                    SettleDeferredEpochLosses();
 
                     // Flush any partial gradient-accumulation buffer collected at the tail of the epoch.
                     if (!stepBudgetReached

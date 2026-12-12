@@ -33,11 +33,12 @@ public class InjectedSublayerBlockRoundTripTests
     /// causal, RoPE with a non-default theta and a table longer than the sequence capacity.
     /// </summary>
     private static GroupedQueryAttentionLayer<double> Attention(
-        bool causal = true, bool projectionBias = false, double softcap = 0.0)
+        bool causal = true, bool projectionBias = false, double softcap = 0.0, bool outputBias = true)
     {
         var attention = new GroupedQueryAttentionLayer<double>(
             sequenceLength: SequenceCapacity, embeddingDimension: Hidden, numHeads: 2, numKVHeads: 1,
-            useProjectionBias: projectionBias, attnLogitSoftcap: softcap, useCausalMask: causal);
+            useProjectionBias: projectionBias, attnLogitSoftcap: softcap, useCausalMask: causal,
+            useOutputBias: outputBias);
         attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, ropeTheta: 500000.0, maxSequenceLength: 16);
         return attention;
     }
@@ -214,6 +215,100 @@ public class InjectedSublayerBlockRoundTripTests
             new PreLNTransformerBlock<double>(Hidden, 16, Attention(), new SiLUActivation<double>(), gated: true));
         Assert.Equal(0.05, Convert.ToDouble(restored.Norm1.GetEpsilon()));
         Assert.Equal(0.05, Convert.ToDouble(restored.Norm2.GetEpsilon()));
+    }
+
+    /// <summary>
+    /// A bias-free block (no FFN biases, no attention output bias) has exactly the LLaMA-style parameter count and
+    /// round-trips without the biases coming back. The control differs only in the attention output bias, which it
+    /// has: initialized to zero it computes the same function, so the control's metadata differs and its own forward
+    /// with a nonzero bias is checked separately.
+    /// </summary>
+    [Fact]
+    public void PreLNTransformerBlock_BiasFree_HasNoBiasParametersAndRoundTrips()
+    {
+        var block = new PreLNTransformerBlock<double>(
+            Hidden, 16, Attention(outputBias: false), new SiLUActivation<double>(), gated: true, ffnBiasMode: BiasMode.Never);
+        block.SetTrainingMode(false);
+        _ = block.Forward(Input());
+        // Q (8x8) + K, V (8x4 each: one KV head of width 4) + O (8x8) + gate, up (8x16) + down (16x8) + two norms (8).
+        int expected = 64 + 32 + 32 + 64 + 3 * 128 + 2 * Hidden;
+        Assert.Equal(expected, block.ParameterCount);
+
+        var withBias = new PreLNTransformerBlock<double>(
+            Hidden, 16, Attention(), new SiLUActivation<double>(), gated: true);
+        withBias.SetTrainingMode(false);
+        _ = withBias.Forward(Input());
+        // The default keeps today's biases: attention output (8) and FFN gate, up (16 each) and down (8).
+        Assert.Equal(expected + Hidden + 16 + 16 + Hidden, withBias.ParameterCount);
+
+        var metadata = block.GetMetadata();
+        var restored = Assert.IsType<PreLNTransformerBlock<double>>(DeserializationHelper.CreateLayerFromType<double>(
+            typeof(PreLNTransformerBlock<double>).Name, block.GetInputShape(), block.GetOutputShape(),
+            metadata.ToDictionary(pair => pair.Key, pair => (object)pair.Value)));
+        restored.SetTrainingMode(false);
+        _ = restored.Forward(Input());
+        Assert.Equal(expected, restored.ParameterCount);
+        restored.SetParameters(block.GetParameters());
+        Assert.True(MaxAbsDifference(block.Forward(Input()), restored.Forward(Input())) < 1e-12);
+    }
+
+    /// <summary>
+    /// A block saved before the bias options existed (no "FfnBiasMode" or "Attn.UseOutputBias" key) loads with the
+    /// biases it was saved with.
+    /// </summary>
+    [Fact]
+    public void PreLNTransformerBlock_OldMetadata_LoadsWithBiases()
+    {
+        var block = new PreLNTransformerBlock<double>(Hidden, 16, Attention(), new SiLUActivation<double>(), gated: true);
+        block.SetTrainingMode(false);
+        _ = block.Forward(Input());
+        var metadata = block.GetMetadata()
+            .Where(pair => pair.Key != "FfnBiasMode" && pair.Key != "Attn.UseOutputBias")
+            .ToDictionary(pair => pair.Key, pair => (object)pair.Value);
+        Assert.Equal(block.GetMetadata().Count - 2, metadata.Count);
+
+        var restored = Assert.IsType<PreLNTransformerBlock<double>>(DeserializationHelper.CreateLayerFromType<double>(
+            typeof(PreLNTransformerBlock<double>).Name, block.GetInputShape(), block.GetOutputShape(), metadata));
+        restored.SetTrainingMode(false);
+        _ = restored.Forward(Input());
+        Assert.Equal(block.ParameterCount, restored.ParameterCount);
+        var weights = block.GetParameters();
+        for (int i = 0; i < weights.Length; i++) weights[i] += 0.01 * (i % 7);   // nonzero biases too
+        block.SetParameters(weights);
+        restored.SetParameters(weights);
+        Assert.True(MaxAbsDifference(block.Forward(Input()), restored.Forward(Input())) < 1e-12);
+    }
+
+    /// <summary>
+    /// The attention output bias is a real parameter when on (a nonzero bias shifts every output) and absent when off.
+    /// </summary>
+    [Fact]
+    public void GroupedQueryAttention_OutputBias_IsOptional()
+    {
+        var with = Attention();
+        var without = Attention(outputBias: false);
+        with.SetTrainingMode(false);
+        without.SetTrainingMode(false);
+        var x = Input();
+        _ = with.Forward(x);
+        _ = without.Forward(x);
+        Assert.Equal(with.ParameterCount - Hidden, without.ParameterCount);
+
+        // Same weights, output bias zero: the same function.
+        var weights = with.GetParameters();
+        var shared = new Vector<double>((int)without.ParameterCount);
+        for (int i = 0; i < shared.Length; i++) shared[i] = weights[i];
+        without.SetParameters(shared);
+        for (int i = shared.Length; i < weights.Length; i++) weights[i] = 0.0;
+        with.SetParameters(weights);
+        Assert.True(MaxAbsDifference(with.Forward(x), without.Forward(x)) < 1e-12);
+
+        // A nonzero output bias moves the output by exactly the bias.
+        for (int i = shared.Length; i < weights.Length; i++) weights[i] = 0.5;
+        with.SetParameters(weights);
+        var shiftedOut = with.Forward(x);
+        var plainOut = without.Forward(x);
+        for (int i = 0; i < plainOut.Length; i++) Assert.Equal(plainOut[i] + 0.5, shiftedOut[i], 10);
     }
 
     /// <summary>

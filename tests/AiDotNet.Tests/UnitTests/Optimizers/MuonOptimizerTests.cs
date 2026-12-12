@@ -210,4 +210,29 @@ public class MuonOptimizerTests
         Assert.Equal(0.9, copy.Momentum);
         Assert.Equal(3, copy.NewtonSchulzSteps);
     }
+
+    /// <summary>
+    /// The batched Newton-Schulz the step uses for same-shape matrices is the per-matrix iteration on every slice: each
+    /// slice normalized by its own norm (the slices here differ in scale by 100x), the same polynomial steps.
+    /// </summary>
+    [Fact]
+    public void BatchedNewtonSchulz_MatchesPerMatrix()
+    {
+        var engine = new CpuEngine();
+        const double a = 3.4445, b = -4.7750, c = 2.0315, eps = 1e-7;
+        var slices = new[] { RandomMatrix(6, 10, 1), RandomMatrix(6, 10, 2), RandomMatrix(6, 10, 3) };
+        for (int i = 0; i < slices[1].Length; i++) slices[1].SetFlat(i, slices[1].GetFlat(i) * 100.0);
+
+        var batched = MuonOptimizer<double, Tensor<double>, Tensor<double>>.OrthogonalizeNewtonSchulzBatched(
+            engine, engine.TensorStack(slices, 0), 5, a, b, c, eps);
+        Assert.Equal(new[] { 3, 6, 10 }, batched.Shape.ToArray());
+        var unstacked = engine.TensorUnstack(batched, 0);
+        for (int k = 0; k < slices.Length; k++)
+        {
+            var single = MuonOptimizer<double, Tensor<double>, Tensor<double>>.OrthogonalizeNewtonSchulz(
+                engine, slices[k], 5, a, b, c, eps);
+            for (int i = 0; i < single.Length; i++)
+                Assert.Equal(single.GetFlat(i), unstacked[k].GetFlat(i), 10);
+        }
+    }
 }
