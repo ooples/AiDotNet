@@ -35,7 +35,8 @@ public class BayesianNeuralNetworkOptions : ModelHyperparameterOptions
     /// <summary>
     /// The number of training examples N the weight prior's complexity cost is spread over (Blundell et al. 2015,
     /// eq. 8: KL/M per minibatch over M minibatches, i.e. KL/N per example). Null (the default) takes N from the fit
-    /// data: the training set of the optimizer fitting the model, else the examples of each Train call.
+    /// data: the training set of the optimizer fitting the model (under data parallelism, every rank's training set
+    /// together), else the examples of each Train call.
     /// </summary>
     public int? TrainingSetSize { get; set; }
 

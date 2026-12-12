@@ -7297,25 +7297,75 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     [ThreadStatic]
     private static int? s_trainingSetExamples;
 
+    // Identifies the fit s_trainingSetExamples belongs to, so a per-fit derived value is computed once per fit.
+    [ThreadStatic]
+    private static object? s_trainingSetFit;
+
     /// <summary>
     /// The size of the training set the current fit draws its batches from, set by the optimizer around each batch
     /// step; null outside such a fit. A per-dataset term such as a weight prior's KL divergence is spread over it.
+    /// This is the training set the optimizer on this process holds; see <see cref="StepTrainingSetExamples"/> for the
+    /// size across a data-parallel world.
     /// </summary>
     internal static int? TrainingSetExamples => s_trainingSetExamples;
 
-    /// <summary>Sets <see cref="TrainingSetExamples"/> until the returned scope is disposed.</summary>
-    internal static IDisposable ScopeTrainingSetExamples(int? examples)
+    /// <summary>
+    /// Sets <see cref="TrainingSetExamples"/> until the returned scope is disposed. <paramref name="fit"/> identifies
+    /// the fit (the same object for every batch of one fit), so the data-parallel total is summed once per fit.
+    /// </summary>
+    internal static IDisposable ScopeTrainingSetExamples(int? examples, object? fit = null)
     {
-        var previous = s_trainingSetExamples;
-        s_trainingSetExamples = examples is > 0 ? examples : previous;
-        return new TrainingSetExamplesScope(previous);
+        var previous = (s_trainingSetExamples, s_trainingSetFit);
+        if (examples is > 0)
+        {
+            s_trainingSetExamples = examples;
+            s_trainingSetFit = fit;
+        }
+
+        return new TrainingSetExamplesScope(previous.s_trainingSetExamples, previous.s_trainingSetFit);
     }
 
     private sealed class TrainingSetExamplesScope : IDisposable
     {
         private readonly int? _previous;
-        public TrainingSetExamplesScope(int? previous) => _previous = previous;
-        public void Dispose() => s_trainingSetExamples = _previous;
+        private readonly object? _previousFit;
+        public TrainingSetExamplesScope(int? previous, object? previousFit)
+        {
+            _previous = previous;
+            _previousFit = previousFit;
+        }
+
+        public void Dispose()
+        {
+            s_trainingSetExamples = _previous;
+            s_trainingSetFit = _previousFit;
+        }
+    }
+
+    // The data-parallel training-set total of the fit _globalTrainingSetFit, summed across ranks once per fit.
+    private object? _globalTrainingSetFit;
+    private int? _globalTrainingSetExamples;
+
+    /// <summary>
+    /// The training-set size for this step: under data parallelism, the sum of every rank's training set (each rank's
+    /// optimizer holds its own shard), computed once per fit; otherwise <see cref="TrainingSetExamples"/>.
+    /// </summary>
+    internal int? StepTrainingSetExamples
+        => _distributedCoordinator is not null && s_trainingSetExamples is not null
+           && s_trainingSetFit is not null && ReferenceEquals(s_trainingSetFit, _globalTrainingSetFit)
+            ? _globalTrainingSetExamples
+            : s_trainingSetExamples;
+
+    /// <summary>
+    /// Sums the ranks' training-set sizes the first time a step of a new fit runs. Called where every rank takes part
+    /// in the step's collectives (an idle rank included), so the exchange lines up across ranks.
+    /// </summary>
+    private void ResolveGlobalTrainingSetExamples()
+    {
+        if (_distributedCoordinator is not { } coordinator || s_trainingSetFit is not { } fit
+            || s_trainingSetExamples is not int local || ReferenceEquals(fit, _globalTrainingSetFit)) return;
+        _globalTrainingSetExamples = checked((int)coordinator.SumAcrossRanks(local));
+        _globalTrainingSetFit = fit;
     }
 
     /// <summary>The examples a training input holds on its leading axis (one for an unbatched input).</summary>
@@ -8529,6 +8579,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             logicalExamples += LeadingAxisExamples(prepared.Input);
         if (_distributedCoordinator is { } exampleCoordinator)
             logicalExamples = checked((int)exampleCoordinator.SumAcrossRanks(logicalExamples));
+        ResolveGlobalTrainingSetExamples();
 
         if (preparedMicroBatches.Count == 0)
         {
@@ -17621,6 +17672,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         using var __reentrancyGuard = AcquireTrainSentinel();
 
         // Each rank's forward sees its own slice of the global batch; every rank, idle or not, takes part in the count.
+        ResolveGlobalTrainingSetExamples();
         var outerLogicalExamples = AccumulationLogicalBatchExamples;
         AccumulationLogicalBatchExamples = _distributedCoordinator is { } exampleCoordinator
             ? checked((int)exampleCoordinator.SumAcrossRanks(expected.Length == 0 ? 0 : LeadingAxisExamples(input)))
