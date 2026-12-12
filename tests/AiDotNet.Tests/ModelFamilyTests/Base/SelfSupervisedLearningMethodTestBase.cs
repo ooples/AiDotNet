@@ -84,7 +84,7 @@ public abstract class SelfSupervisedLearningMethodTestBase
         return max;
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task TrainStep_ReportsAFiniteNonZeroLoss()
     {
         await Task.Yield();
@@ -99,7 +99,7 @@ public abstract class SelfSupervisedLearningMethodTestBase
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task TrainStep_MovesTheEncoder()
     {
         await Task.Yield();
@@ -113,7 +113,7 @@ public abstract class SelfSupervisedLearningMethodTestBase
             "Three training steps left every encoder parameter unchanged.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Encode_IsDeterministicAndChangesNothing()
     {
         await Task.Yield();

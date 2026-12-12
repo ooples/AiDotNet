@@ -64,7 +64,7 @@ namespace AiDotNet.Diffusion.VAE;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
     [ResearchPaper("Video Diffusion Models", "https://arxiv.org/abs/2204.03458")]
-public partial class TemporalVAE<T> : VAEModelBase<T>
+public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
 {
     /// <inheritdoc />
     /// <remarks>Same layers, same order, as the previous GetParameters walked.</remarks>
@@ -237,6 +237,27 @@ public partial class TemporalVAE<T> : VAEModelBase<T>
     /// Gets whether this VAE uses causal convolutions.
     /// </summary>
     public bool IsCausal => _causalMode;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// One: the temporal layers mix neighbouring frames but never merge them, so every frame keeps its own latent
+    /// frame (the per-frame encoder of Stable Video Diffusion and Open-Sora 1.0).
+    /// </remarks>
+    public int TemporalCompression => 1;
+
+    /// <inheritdoc />
+    public int GetLatentFrameCount(int frames)
+    {
+        if (frames <= 0) throw new ArgumentOutOfRangeException(nameof(frames));
+        return frames;
+    }
+
+    /// <inheritdoc />
+    public int GetDecodedFrameCount(int latentFrames)
+    {
+        if (latentFrames <= 0) throw new ArgumentOutOfRangeException(nameof(latentFrames));
+        return latentFrames;
+    }
 
     /// <summary>
     /// Gets the temporal kernel size.

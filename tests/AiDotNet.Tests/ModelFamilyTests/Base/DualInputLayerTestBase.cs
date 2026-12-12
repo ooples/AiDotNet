@@ -90,7 +90,7 @@ public abstract class DualInputLayerTestBase<T>
     // INVARIANT 1: Forward produces finite, non-empty output
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Forward_ShouldProduceFiniteOutput()
     {
         await Task.Yield();
@@ -115,7 +115,7 @@ public abstract class DualInputLayerTestBase<T>
     // INVARIANT 2: Forward is deterministic
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Forward_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -138,7 +138,7 @@ public abstract class DualInputLayerTestBase<T>
     // INVARIANT 3: Different primary inputs produce different outputs
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Forward_DifferentPrimaryInputs_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -177,7 +177,7 @@ public abstract class DualInputLayerTestBase<T>
     // INVARIANT 5: Parameter count consistency
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Parameters_CountShouldMatchVector()
     {
         await Task.Yield();
@@ -254,7 +254,7 @@ public abstract class DualInputLayerTestBase<T>
     // INVARIANT 6: SetParameters → GetParameters roundtrip
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Parameters_SetGet_Roundtrip()
     {
         await Task.Yield();
@@ -290,7 +290,7 @@ public abstract class DualInputLayerTestBase<T>
     // INVARIANT 8: ResetState doesn't break the layer
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task ResetState_ShouldNotBreakForward()
     {
         await Task.Yield();

@@ -85,7 +85,7 @@ public abstract class ContinualLearningTestBase<T>
     // EWC: L = λ/2 * Σ F_i (θ_i - θ*_i)² >= 0 since F_i >= 0 and squared terms >= 0
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeLoss_IsNonNegative()
     {
         await Task.Yield();
@@ -108,7 +108,7 @@ public abstract class ContinualLearningTestBase<T>
     // INVARIANT 2: Regularization loss is finite
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeLoss_IsFinite()
     {
         await Task.Yield();
@@ -132,7 +132,7 @@ public abstract class ContinualLearningTestBase<T>
     // This is a fundamental property of quadratic regularization.
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeLoss_IncreasesWithParameterDeviation()
     {
         await Task.Yield();
@@ -171,7 +171,7 @@ public abstract class ContinualLearningTestBase<T>
     // L(λ) = λ * g(θ), so L(2λ) ≈ 2 * L(λ) for the same parameters.
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeLoss_ScalesWithLambda()
     {
         await Task.Yield();
@@ -239,7 +239,7 @@ public abstract class ContinualLearningTestBase<T>
     // INVARIANT 5: Modified gradients have same length as input
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ModifyGradients_PreservesLength()
     {
         await Task.Yield();
@@ -264,7 +264,7 @@ public abstract class ContinualLearningTestBase<T>
     // INVARIANT 6: Modified gradients are finite
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ModifyGradients_AreFinite()
     {
         await Task.Yield();
@@ -295,7 +295,7 @@ public abstract class ContinualLearningTestBase<T>
     // Gradient projection should not increase the gradient magnitude.
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ModifyGradients_DoesNotIncreaseNorm()
     {
         await Task.Yield();
@@ -338,7 +338,7 @@ public abstract class ContinualLearningTestBase<T>
     // VCL just shifts the prior to the last posterior — loss may decrease.
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeLoss_IncreasesWithMoreTasks()
     {
         await Task.Yield();
@@ -385,7 +385,7 @@ public abstract class ContinualLearningTestBase<T>
     // INVARIANT 9: Lambda is non-negative
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Lambda_IsNonNegative()
     {
         await Task.Yield();
@@ -399,7 +399,7 @@ public abstract class ContinualLearningTestBase<T>
     // INVARIANT 10: Reset clears state without errors
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Reset_DoesNotThrow()
     {
         await Task.Yield();

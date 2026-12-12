@@ -106,6 +106,15 @@ function Get-ShardSliceProperty {
     return $property.Value
 }
 
+# A slice's runner as text, for grouping and reports. Set-CiShardRunners gives a label string to an ordinary
+# self-hosted slice and a label array (self-hosted, aidotnet-cpu, super-server) to a heavy one; a [string] cast
+# would join the array with spaces into one label no runner has, so the job keeps the original value and only
+# its text form is used here.
+function Format-ShardRunner {
+    param([AllowNull()] [object] $Runner)
+    return ((@($Runner) | Where-Object { $null -ne $_ } | ForEach-Object { [string] $_ }) -join ',')
+}
+
 function Get-TestClassName {
     <# 'Ns.Class.Method' or 'Ns.Class.Method(x: 1.5)' -> 'Ns.Class'. #>
     param([AllowNull()] [AllowEmptyString()] [string] $FullyQualifiedName)
@@ -414,7 +423,7 @@ function Group-ShardSlices {
                 Index = $index; Name = $name; Slice = $slice; Minutes = $predicted; Characters = $characters; Alone = $why
                 Heavy = $isHeavy
                 Key   = (@([string] (Get-ShardSliceProperty $slice 'project'), [string] (Get-ShardSliceProperty $slice 'framework'),
-                        [string] (Get-ShardSliceProperty $slice 'runner'), $(if ($isHeavy) { 'heavy' } else { 'ordinary' })) -join '|')
+                        (Format-ShardRunner (Get-ShardSliceProperty $slice 'runner')), $(if ($isHeavy) { 'heavy' } else { 'ordinary' })) -join '|')
             })
     }
 
@@ -481,8 +490,8 @@ function ConvertTo-PackedShardMatrix {
             framework = [string] (Get-ShardSliceProperty $first 'framework')
             project   = [string] (Get-ShardSliceProperty $first 'project')
         }
-        $runner = [string] (Get-ShardSliceProperty $first 'runner')
-        if ($runner) { $entry['runner'] = $runner }
+        $runner = Get-ShardSliceProperty $first 'runner'
+        if (Format-ShardRunner $runner) { $entry['runner'] = $runner }
         if ($group.Heavy) { $entry['heavy'] = $true }
         $entry['timeout'] = Get-ShardPackTimeout -Minutes ([double] $group.Minutes)
         $entry['predictedMinutes'] = [double] $group.Minutes
@@ -620,7 +629,7 @@ function New-ShardPackPlan {
             name             = [string] (Get-ShardSliceProperty $entry 'name')
             packed           = $packed
             heavy            = [bool] $group.Heavy
-            runner           = [string] (Get-ShardSliceProperty $entry 'runner')
+            runner           = Format-ShardRunner (Get-ShardSliceProperty $entry 'runner')
             framework        = [string] (Get-ShardSliceProperty $entry 'framework')
             predictedMinutes = [double] $group.Minutes
             timeout          = $(if ($packed) { [int] $entry.timeout } else { $null })

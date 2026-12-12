@@ -281,7 +281,7 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // A TTS model ignoring its text conditioning is broken.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task DifferentText_DifferentAudio()
     {
         await Task.Yield();
@@ -314,7 +314,7 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // TTS models must produce audio output of positive length.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Output_ShouldBeNonEmpty()
     {
         await Task.Yield();
@@ -334,7 +334,7 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // Extreme values produce clipping or distortion.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OutputValues_ShouldBeBounded()
     {
         await Task.Yield();
@@ -361,7 +361,7 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // A TTS model with high variance is unstable.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SpeakerConsistency()
     {
         await Task.Yield();
@@ -401,7 +401,7 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         return (ITtsModel<T>)network;
     }
 
-    [SkippableFact(Timeout = 120000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 120000)]
     public async Task Synthesize_ShouldProduceFiniteNonEmptyOutput()
     {
         await Task.Yield();
@@ -418,7 +418,7 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         }
     }
 
-    [SkippableFact(Timeout = 120000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 120000)]
     public async Task Synthesize_IsDeterministic()
     {
         await Task.Yield();
@@ -433,7 +433,7 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
             Assert.Equal(first[i], second[i]);
     }
 
-    [SkippableFact(Timeout = 120000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 120000)]
     public virtual async Task Synthesize_DifferentText_DifferentOutput()
     {
         await Task.Yield();

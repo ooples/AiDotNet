@@ -42,7 +42,7 @@ public abstract class MultiLabelClassifierTestBase<T>
         return (x, y);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predictions_ShouldBeFinite()
     {
         await Task.Yield();
@@ -63,7 +63,7 @@ public abstract class MultiLabelClassifierTestBase<T>
             }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predict_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -84,7 +84,7 @@ public abstract class MultiLabelClassifierTestBase<T>
                 Assert.Equal(pred1[i, j], pred2[i, j]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task OutputDimension_ShouldMatchLabels()
     {
         await Task.Yield();
