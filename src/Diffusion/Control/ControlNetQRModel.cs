@@ -114,12 +114,13 @@ public partial class ControlNetQRModel<T> : LatentDiffusionModelBase<T>
     {
         _baseUNet = baseUNet ?? new UNetNoisePredictor<T>(
             architecture: Architecture, inputChannels: LATENT_CHANNELS, outputChannels: LATENT_CHANNELS,
-            baseChannels: 320, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: 2,
-            attentionResolutions: new[] { 4, 2, 1 }, contextDim: 768, seed: seed);
+            baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            attentionResolutions: new[] { 4, 2, 1 }, contextDim: 768, seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
-            inputChannels: 3, latentChannels: LATENT_CHANNELS, baseChannels: 128,
-            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: 2, seed: seed);
+            inputChannels: 3, latentChannels: LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
+            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);
 
         // Per the ControlNet paper the control branch is a trainable copy of the base UNet's encoder,
         // so it must mirror the base UNet's channel configuration (else the injected control residuals

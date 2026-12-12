@@ -199,7 +199,6 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
     /// <param name="baseUNet">Optional base U-Net noise predictor.</param>
     /// <param name="vae">Optional custom VAE.</param>
     /// <param name="conditioner">Optional conditioning module for text encoding.</param>
-    /// <param name="embedDim">Image embedding dimension.</param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     public IPAdapterModel(
         NeuralNetworkArchitecture<T>? architecture = null,
@@ -208,7 +207,6 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
         UNetNoisePredictor<T>? baseUNet = null,
         StandardVAE<T>? vae = null,
         IConditioningModule<T>? conditioner = null,
-        int embedDim = CLIP_EMBED_DIM,
         int? seed = null)
         : base(
             options ?? new DiffusionModelOptions<T>
@@ -222,33 +220,37 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
             architecture)
     {
         _conditioner = conditioner;
+        // The reference-image encoder's width is a size setting (DiffusionModelOptions.ImageEncoder); unset, it is
+        // CLIP's 768.
+        int embedDim = ImageEncoderSize.HiddenSize ?? CLIP_EMBED_DIM;
         _embedDim = embedDim;
 
         _baseUNet = baseUNet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: IPA_LATENT_CHANNELS,
             outputChannels: IPA_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: 768,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: IPA_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
 
         _imageEncoder = new ImageEncoder<T>(
             imageSize: 224,
             patchSize: 16,
             embedDim: embedDim,
-            numLayers: 12,
-            numHeads: 12,
+            numLayers: ImageEncoderSize.NumLayers ?? 12,
+            numHeads: ImageEncoderSize.NumHeads ?? 12,
             seed: seed);
 
         _imageProjector = new ImageProjector<T>(

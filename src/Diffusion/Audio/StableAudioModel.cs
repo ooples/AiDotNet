@@ -190,13 +190,17 @@ public partial class StableAudioModel<T> : AudioDiffusionModelBase<T>
     {
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: HIDDEN_DIM,
-            numLayers: NUM_LAYERS,
-            numHeads: NUM_HEADS,
+            hiddenSize: PredictorSize.HiddenSize ?? HIDDEN_DIM,
+            numLayers: PredictorSize.NumLayers ?? NUM_LAYERS,
+            numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
             patchSize: 1,
             contextDim: CONTEXT_DIM);
 
-        _audioVAE = audioVAE ?? new AudioVAE<T>(melBins: STABLE_AUDIO_MEL_CHANNELS, latentChannels: LATENT_CHANNELS);
+        _audioVAE = audioVAE ?? new AudioVAE<T>(
+            melBins: STABLE_AUDIO_MEL_CHANNELS,
+            latentChannels: LATENT_CHANNELS,
+            baseChannels: VaeSize.BaseChannels,
+            layersPerBlock: VaeSize.NumResBlocksPerLevel ?? 2);
     }
 
     #endregion

@@ -121,19 +121,25 @@ public partial class ControlNetFluxModel<T> : LatentDiffusionModelBase<T>
     [MemberNotNull(nameof(_predictor), nameof(_vae), nameof(_controlEncoder))]
     private void InitializeLayers(FluxDoubleStreamPredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
-        _predictor = predictor ?? new FluxDoubleStreamPredictor<T>(seed: seed);
+        _predictor = predictor ?? new FluxDoubleStreamPredictor<T>(
+            inputChannels: 16,
+            hiddenSize: PredictorSize.HiddenSize ?? FluxDoubleStreamPredictor<T>.PaperHiddenSize,
+            numJointLayers: PredictorSize.NumLayers ?? FluxDoubleStreamPredictor<T>.PaperNumJointLayers,
+            numSingleLayers: PredictorSize.NumSingleLayers ?? FluxDoubleStreamPredictor<T>.PaperNumSingleLayers,
+            numHeads: PredictorSize.NumHeads ?? FluxDoubleStreamPredictor<T>.PaperNumHeads,
+            seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: FLUX_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
 
         _controlEncoder = new ControlNetEncoder<T>(
             inputChannels: 3,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
             seed: seed);
     }

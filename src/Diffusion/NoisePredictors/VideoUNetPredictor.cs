@@ -596,12 +596,15 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     /// at levels 1-3, self-attention only at the deepest cross-attention stage,
     /// and one convolutional temporal module after every down/up stage plus mid.
     /// Transformer3D blocks retain their distinct zero-initialized temporal-attention path.
+    /// The released widths (base 256), depth (two ResNets per down block) and head count (eight)
+    /// are the defaults the model passes; they are sizes, not topology, so a smaller instance of
+    /// the same network can be built from them.
     /// </summary>
     private void BuildUpscaleAVideoTopology()
     {
-        if (_inputChannels != 4 || _outputChannels != 4 || _baseChannels != 256)
+        if (_inputChannels != 4 || _outputChannels != 4)
             throw new ArgumentException(
-                "Upscale-A-Video requires four latent input/output channels and baseChannels 256.");
+                "Upscale-A-Video requires four latent input/output channels.");
         if (!_supportsImageConditioning || !_concatenateImageCondition || _imageConditionChannels != 3)
             throw new ArgumentException(
                 "Upscale-A-Video requires concatenated three-channel low-resolution conditioning.");
@@ -615,12 +618,11 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
             !_channelMultipliers.SequenceEqual(new[] { 1, 2, 2, 4 }))
             throw new ArgumentException(
                 "Upscale-A-Video requires channelMultipliers [1,2,2,4].");
-        if (_numResBlocks != 2)
-            throw new ArgumentException("Upscale-A-Video requires two spatial ResNets per down block.");
         if (_contextDim != 1024)
             throw new ArgumentException("Upscale-A-Video requires cross-attention width 1024.");
-        if (_numHeads != 8)
-            throw new ArgumentException("Upscale-A-Video requires eight attention heads.");
+        if (_baseChannels % _numHeads != 0)
+            throw new ArgumentException(
+                $"Upscale-A-Video's base width {_baseChannels} must split evenly into {_numHeads} attention heads.");
 
         int inChannels = _baseChannels;
         int lastLevel = _channelMultipliers.Length - 1;

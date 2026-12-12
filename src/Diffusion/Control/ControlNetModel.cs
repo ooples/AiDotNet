@@ -248,24 +248,25 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: CN_LATENT_CHANNELS,
             outputChannels: CN_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: 768,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: CN_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
 
         _controlNetEncoder = new ControlNetEncoder<T>(
             inputChannels: _controlChannels,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
             seed: seed);
 
@@ -313,7 +314,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
         // Create a new encoder for this control type and cache it
         var newEncoder = new ControlNetEncoder<T>(
             inputChannels: GetControlChannels(controlType),
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 });
 
         _encoderCache[controlType] = newEncoder;

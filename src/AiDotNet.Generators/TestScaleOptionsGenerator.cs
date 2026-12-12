@@ -43,6 +43,9 @@ public class TestScaleOptionsGenerator : IIncrementalGenerator
     private const string DimensionDivisibilityAttributeName =
         "AiDotNet.Attributes.DimensionDivisibilityAttribute";
 
+    private const string TestScaleValueAttributeName =
+        "AiDotNet.Attributes.TestScaleValueAttribute";
+
     /// <summary>Names that must KEEP their value even though they are ints above the cap.</summary>
     /// <remarks>
     /// An allow-list of size words cannot work here and the attempt is instructive: bounding CSM by
@@ -597,6 +600,44 @@ public class TestScaleOptionsGenerator : IIncrementalGenerator
         }
         sb.AppendLine("    };");
         sb.AppendLine();
+
+        // DECLARED TEST-SCALE VALUES. A nullable size whose null means "the model's paper value" has nothing to divide:
+        // the paper number lives in each model's constructor because one options type serves many papers
+        // (DiffusionModelOptions.NoisePredictor serves every diffusion model). [TestScaleValue(n)] names the value
+        // test-scale construction gives it instead; null or anything larger becomes n, and a smaller value is kept.
+        sb.AppendLine("    private static readonly (global::System.Type Type, string Property, int Value)[] ValueKnobs =");
+        sb.AppendLine("    {");
+        var valueSeen = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+        int valueKnobCount = 0;
+        foreach (var type in types)
+        {
+            if (type is null) continue;
+            var fullName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            if (!valueSeen.Add(fullName)) continue;
+            var typeOfArgument = type.IsGenericType
+                ? type.ConstructUnboundGenericType().ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                : fullName;
+            var declaredNames = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+            for (var walk = type; walk is not null && walk.SpecialType != SpecialType.System_Object; walk = walk.BaseType)
+            {
+                foreach (var property in walk.GetMembers().OfType<IPropertySymbol>())
+                {
+                    if (!declaredNames.Add(property.Name)) continue;
+                    if (property.DeclaredAccessibility != Accessibility.Public
+                        || property.SetMethod is not { DeclaredAccessibility: Accessibility.Public }
+                        || property.IsStatic
+                        || property.Type is not INamedTypeSymbol nullable
+                        || nullable.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T
+                        || nullable.TypeArguments[0].SpecialType != SpecialType.System_Int32) continue;
+                    var value = DeclaredTestScaleValue(property);
+                    if (value is null) continue;
+                    sb.AppendLine($"        (typeof({typeOfArgument}), \"{property.Name}\", {value.Value}),");
+                    valueKnobCount++;
+                }
+            }
+        }
+        sb.AppendLine("    };");
+        sb.AppendLine();
         sb.AppendLine("    private static readonly (global::System.Type Type, string Dimension, string Divisor)[] DivisibilityConstraints =");
         sb.AppendLine("    {");
 
@@ -624,7 +665,7 @@ public class TestScaleOptionsGenerator : IIncrementalGenerator
         // assembly shadows the useful implementation from AiDotNet and makes every request fall
         // back to paper-scale defaults. A constraint-only type is useful even when its current
         // values already satisfy the relationship, so constraints count as supported behavior.
-        if (knobCount == 0 && arrayKnobCount == 0 && synthesizedCount == 0 && constraintCount == 0) return;
+        if (knobCount == 0 && arrayKnobCount == 0 && valueKnobCount == 0 && synthesizedCount == 0 && constraintCount == 0) return;
 
         sb.AppendLine("    };");
         sb.AppendLine();
@@ -666,6 +707,8 @@ public class TestScaleOptionsGenerator : IIncrementalGenerator
         sb.AppendLine("        }");
         sb.AppendLine("        for (int i = 0; !known && i < ArrayKnobs.Length; i++)");
         sb.AppendLine("            known = ArrayKnobs[i].Type == key;");
+        sb.AppendLine("        for (int i = 0; !known && i < ValueKnobs.Length; i++)");
+        sb.AppendLine("            known = ValueKnobs[i].Type == key;");
         sb.AppendLine("        if (!known)");
         sb.AppendLine("        {");
         sb.AppendLine("            for (int i = 0; i < DivisibilityConstraints.Length; i++)");
@@ -729,6 +772,7 @@ public class TestScaleOptionsGenerator : IIncrementalGenerator
         sb.AppendLine("    {");
         sb.AppendLine("        for (int i = 0; i < Knobs.Length; i++) if (Knobs[i].Type == key) return true;");
         sb.AppendLine("        for (int i = 0; i < ArrayKnobs.Length; i++) if (ArrayKnobs[i].Type == key) return true;");
+        sb.AppendLine("        for (int i = 0; i < ValueKnobs.Length; i++) if (ValueKnobs[i].Type == key) return true;");
         sb.AppendLine("        for (int i = 0; i < DivisibilityConstraints.Length; i++) if (DivisibilityConstraints[i].Type == key) return true;");
         sb.AppendLine("        return false;");
         sb.AppendLine("    }");
@@ -795,6 +839,17 @@ public class TestScaleOptionsGenerator : IIncrementalGenerator
         sb.AppendLine("                changed |= scaled[j] != current[j];");
         sb.AppendLine("            }");
         sb.AppendLine("            if (changed) property.SetValue(instance, scaled);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        // A declared test-scale value replaces an unset (paper-value) setting or a larger one, never a smaller one.");
+        sb.AppendLine("        for (int i = 0; i < ValueKnobs.Length; i++)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (ValueKnobs[i].Type != key) continue;");
+        sb.AppendLine("            var property = optionsType.GetProperty(ValueKnobs[i].Property);");
+        sb.AppendLine("            if (property is null || !property.CanRead || !property.CanWrite) continue;");
+        sb.AppendLine("            var current = (int?)property.GetValue(instance);");
+        sb.AppendLine("            if (current is int set && set <= ValueKnobs[i].Value) continue;");
+        sb.AppendLine("            property.SetValue(instance, (int?)ValueKnobs[i].Value);");
         sb.AppendLine("        }");
         sb.AppendLine("    }");
         sb.AppendLine();
@@ -992,6 +1047,22 @@ public class TestScaleOptionsGenerator : IIncrementalGenerator
     private const string NotScaledAttributeName = "AiDotNet.Attributes.NotScaledAttribute";
 
     /// <summary>Whether a property carries [NotScaled]: a size fixed by the data it indexes (a tokenizer's vocabulary).</summary>
+    /// <summary>The value a [TestScaleValue] on the property (or one it overrides) declares, if any.</summary>
+    private static int? DeclaredTestScaleValue(IPropertySymbol property)
+    {
+        if (IsMarkedNotScaled(property)) return null;
+        for (var p = property; p is not null; p = p.OverriddenProperty)
+        {
+            foreach (var attribute in p.GetAttributes())
+            {
+                if (attribute.AttributeClass?.ToDisplayString() != TestScaleValueAttributeName) continue;
+                if (attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is int value && value > 0)
+                    return value;
+            }
+        }
+        return null;
+    }
+
     private static bool IsMarkedNotScaled(IPropertySymbol property)
     {
         for (var p = property; p is not null; p = p.OverriddenProperty)

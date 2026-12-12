@@ -266,18 +266,19 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         _imageVAE = imageVAE ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: MVDREAM_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
 
         _multiViewUNet = multiViewUNet ?? new MultiViewUNet<T>(
             inputChannels: MVDREAM_LATENT_CHANNELS,
             outputChannels: MVDREAM_LATENT_CHANNELS,
-            baseChannels: MVDREAM_BASE_CHANNELS,
+            baseChannels: PredictorSize.BaseChannels ?? MVDREAM_BASE_CHANNELS,
             numViews: _config.DefaultNumViews,
             contextDim: MVDREAM_CONTEXT_DIM,
-            seed: seed);
+            seed: seed,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2);
 
         // MVDream adds the camera embedding to the timestep embedding, so it has the U-Net's time-embedding width.
         _cameraEmbedding = new CameraEmbedding<T>(
@@ -1122,13 +1123,21 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
     /// <summary>
     /// Creates a new multi-view U-Net.
     /// </summary>
+    /// <param name="inputChannels">Latent channels in.</param>
+    /// <param name="outputChannels">Latent channels out.</param>
+    /// <param name="baseChannels">Channels of the U-Net's first level.</param>
+    /// <param name="numViews">Views denoised jointly.</param>
+    /// <param name="contextDim">Cross-attention (text embedding) width.</param>
+    /// <param name="seed">Optional weight-initialization seed.</param>
+    /// <param name="numResBlocks">Residual blocks per U-Net level (2, Stable Diffusion's, which MVDream fine-tunes).</param>
     public MultiViewUNet(
         int inputChannels,
         int outputChannels,
         int baseChannels,
         int numViews,
         int contextDim,
-        int? seed = null)
+        int? seed = null,
+        int numResBlocks = 2)
         : this(
             inputChannels,
             outputChannels,
@@ -1140,7 +1149,7 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
                 outputChannels: outputChannels,
                 baseChannels: baseChannels,
                 channelMultipliers: new[] { 1, 2, 4, 4 },
-                numResBlocks: 2,
+                numResBlocks: numResBlocks,
                 attentionResolutions: new[] { 4, 2, 1 },
                 contextDim: contextDim,
                 seed: seed),

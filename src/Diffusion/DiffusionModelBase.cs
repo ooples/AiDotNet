@@ -206,6 +206,24 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// <summary>The diffusion options this model was built with, typed.</summary>
     protected DiffusionModelOptions<T> DiffusionOptions => _options;
 
+    /// <summary>
+    /// The size settings for a noise predictor this model builds itself. Each unset setting means the paper value, which
+    /// the model supplies at the construction site (<c>PredictorSize.BaseChannels ?? 320</c>).
+    /// </summary>
+    protected DiffusionNoisePredictorOptions PredictorSize => _options.NoisePredictor;
+
+    /// <summary>
+    /// The size settings for a VAE this model builds itself. Each unset setting means the paper value, which the model
+    /// supplies at the construction site (<c>VaeSize.BaseChannels ?? 128</c>).
+    /// </summary>
+    protected DiffusionVaeOptions VaeSize => _options.Vae;
+
+    /// <summary>
+    /// The size settings for an image encoder this model builds itself. Each unset setting means the paper value, which
+    /// the model supplies at the construction site.
+    /// </summary>
+    protected DiffusionImageEncoderOptions ImageEncoderSize => _options.ImageEncoder;
+
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => _options;
 

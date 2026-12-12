@@ -27700,3 +27700,66 @@ override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SpecialTok
 virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
 virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Attributes.TestScaleValueAttribute
+AiDotNet.Attributes.TestScaleValueAttribute.TestScaleValueAttribute(int value) -> void
+AiDotNet.Attributes.TestScaleValueAttribute.Value.get -> int
+AiDotNet.Diffusion.DiffusionModelBase<T>.PredictorSize.get -> AiDotNet.Models.Options.DiffusionNoisePredictorOptions!
+AiDotNet.Diffusion.DiffusionModelBase<T>.VaeSize.get -> AiDotNet.Models.Options.DiffusionVaeOptions!
+AiDotNet.Models.Options.DiffusionModelOptions<T>.NoisePredictor.get -> AiDotNet.Models.Options.DiffusionNoisePredictorOptions!
+AiDotNet.Models.Options.DiffusionModelOptions<T>.NoisePredictor.set -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.Vae.get -> AiDotNet.Models.Options.DiffusionVaeOptions!
+AiDotNet.Models.Options.DiffusionModelOptions<T>.Vae.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.BaseChannels.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.BaseChannels.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.DiffusionNoisePredictorOptions() -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.DiffusionNoisePredictorOptions(AiDotNet.Models.Options.DiffusionNoisePredictorOptions! other) -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.HiddenSize.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.HiddenSize.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumHeads.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumHeads.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumKeyValueHeads.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumKeyValueHeads.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumLayers.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumLayers.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumResBlocks.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumResBlocks.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumSingleLayers.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumSingleLayers.set -> void
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumTemporalLayers.get -> int?
+AiDotNet.Models.Options.DiffusionNoisePredictorOptions.NumTemporalLayers.set -> void
+AiDotNet.Models.Options.DiffusionVaeOptions
+AiDotNet.Models.Options.DiffusionVaeOptions.BaseChannels.get -> int?
+AiDotNet.Models.Options.DiffusionVaeOptions.BaseChannels.set -> void
+AiDotNet.Models.Options.DiffusionVaeOptions.DiffusionVaeOptions() -> void
+AiDotNet.Models.Options.DiffusionVaeOptions.DiffusionVaeOptions(AiDotNet.Models.Options.DiffusionVaeOptions! other) -> void
+AiDotNet.Models.Options.DiffusionVaeOptions.NumResBlocksPerLevel.get -> int?
+AiDotNet.Models.Options.DiffusionVaeOptions.NumResBlocksPerLevel.set -> void
+AiDotNet.Models.Options.DiffusionVaeOptions.NumTemporalLayers.get -> int?
+AiDotNet.Models.Options.DiffusionVaeOptions.NumTemporalLayers.set -> void
+AiDotNet.Diffusion.ThreeD.MultiViewUNet<T>.MultiViewUNet(int inputChannels, int outputChannels, int baseChannels, int numViews, int contextDim, int? seed = null, int numResBlocks = 2) -> void
+AiDotNet.Diffusion.VAE.AudioVAE<T>.AudioVAE(int inputChannels = 1, int latentChannels = 8, int[]? blockOutChannels = null, int layersPerBlock = 2, int normGroups = 32, int melBins = 64, double latentScaleFactor = 0.9392935633659363, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, int? baseChannels = null) -> void
+const AiDotNet.Diffusion.NoisePredictors.FluxDoubleStreamPredictor<T>.PaperHiddenSize = 3072 -> int
+const AiDotNet.Diffusion.NoisePredictors.FluxDoubleStreamPredictor<T>.PaperNumHeads = 24 -> int
+const AiDotNet.Diffusion.NoisePredictors.FluxDoubleStreamPredictor<T>.PaperNumJointLayers = 19 -> int
+const AiDotNet.Diffusion.NoisePredictors.FluxDoubleStreamPredictor<T>.PaperNumSingleLayers = 38 -> int
+*REMOVED*AiDotNet.Diffusion.ThreeD.MultiViewUNet<T>.MultiViewUNet(int inputChannels, int outputChannels, int baseChannels, int numViews, int contextDim, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.VAE.AudioVAE<T>.AudioVAE(int inputChannels = 1, int latentChannels = 8, int[]? blockOutChannels = null, int layersPerBlock = 2, int normGroups = 32, int melBins = 64, double latentScaleFactor = 0.9392935633659363, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.Control.IPAdapterModel<T>.IPAdapterModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? baseUNet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+AiDotNet.Diffusion.DiffusionModelBase<T>.ImageEncoderSize.get -> AiDotNet.Models.Options.DiffusionImageEncoderOptions!
+AiDotNet.Diffusion.TextToImage.PixArtModel<T>.PixArtModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Enums.PixArtVariant modelSize = AiDotNet.Enums.PixArtVariant.Alpha, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.DiTNoisePredictor<T>? dit = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null) -> void
+AiDotNet.Diffusion.VAE.Causal3DVAE<T>.Causal3DVAE(int inputChannels = 3, int latentChannels = 16, int[]? blockOutChannels = null, int layersPerBlock = 3, int normGroups = 32, int temporalCompression = 4, double latentScaleFactor = 1.15258426, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, int? baseChannels = null) -> void
+AiDotNet.Models.Options.DiffusionImageEncoderOptions
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.DiffusionImageEncoderOptions() -> void
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.DiffusionImageEncoderOptions(AiDotNet.Models.Options.DiffusionImageEncoderOptions! other) -> void
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.HiddenSize.get -> int?
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.HiddenSize.set -> void
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.NumHeads.get -> int?
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.NumHeads.set -> void
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.NumLayers.get -> int?
+AiDotNet.Models.Options.DiffusionImageEncoderOptions.NumLayers.set -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.ImageEncoder.get -> AiDotNet.Models.Options.DiffusionImageEncoderOptions!
+AiDotNet.Models.Options.DiffusionModelOptions<T>.ImageEncoder.set -> void
+*REMOVED*AiDotNet.Diffusion.Control.IPAdapterModel<T>.IPAdapterModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? baseUNet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int embedDim = 768, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.TextToImage.PixArtModel<T>.PixArtModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Enums.PixArtVariant modelSize = AiDotNet.Enums.PixArtVariant.Alpha, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.DiTNoisePredictor<T>? dit = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.VAE.Causal3DVAE<T>.Causal3DVAE(int inputChannels = 3, int latentChannels = 16, int[]? blockOutChannels = null, int layersPerBlock = 3, int normGroups = 32, int temporalCompression = 4, double latentScaleFactor = 1.15258426, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void

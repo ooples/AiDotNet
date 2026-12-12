@@ -250,12 +250,13 @@ public partial class T2IAdapterModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: ADAPTER_LATENT_CHANNELS,
             outputChannels: ADAPTER_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2, 1],
             contextDim: ADAPTER_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Adapter network: Lightweight encoder (~77M parameters)
         // Processes spatial conditions and produces multi-scale features
@@ -263,20 +264,21 @@ public partial class T2IAdapterModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: ADAPTER_CONDITION_CHANNELS,
             outputChannels: ADAPTER_LATENT_CHANNELS,
-            baseChannels: 64,
+            baseChannels: PredictorSize.BaseChannels ?? 64,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 1,
+            numResBlocks: PredictorSize.NumResBlocks ?? 1,
             attentionResolutions: [4, 2],
             contextDim: ADAPTER_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Standard SD 1.5 VAE
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: ADAPTER_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215,
             seed: seed);
     }
