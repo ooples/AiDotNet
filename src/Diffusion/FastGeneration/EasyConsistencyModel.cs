@@ -135,18 +135,19 @@ public partial class EasyConsistencyModel<T> : LatentDiffusionModelBase<T>
         _predictor = predictor ?? new UNetNoisePredictor<T>(
             inputChannels: ECT_LATENT_CHANNELS,
             outputChannels: ECT_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2, 1],
             contextDim: 768,
             architecture: Architecture,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: ECT_LATENT_CHANNELS,
-            baseChannels: 128, channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2, latentScaleFactor: 0.18215, seed: seed);
+            baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: [1, 2, 4, 4],
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.18215, seed: seed);
     }
 
     #endregion

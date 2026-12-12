@@ -216,39 +216,44 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         StandardVAE<T>? vae,
         int? seed)
     {
+        // The CLIP image embedding is the U-Net's cross-attention context, so one width serves the image encoder, the
+        // pose encoder and the U-Net's context; unset, it is the paper's 768.
+        int embedDim = ImageEncoderSize.HiddenSize ?? 768;
+
         // U-Net with doubled input channels for concatenated input latent
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: Z123_LATENT_CHANNELS + Z123_LATENT_CHANNELS,
             outputChannels: Z123_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
-            contextDim: 768,
+            contextDim: embedDim,
             architecture: Architecture,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Standard SD 1.5 VAE
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: Z123_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
 
         // CLIP image encoder for conditioning
         _imageEncoder = new ImageEncoder<T>(
             imageSize: 224,
             patchSize: 16,
-            embedDim: 768,
-            numLayers: 12,
-            numHeads: 12,
+            embedDim: embedDim,
+            numLayers: ImageEncoderSize.NumLayers ?? 12,
+            numHeads: ImageEncoderSize.NumHeads ?? 12,
             seed: seed);
 
         // Camera pose encoder for viewpoint control
         _poseEncoder = new CameraPoseEncoder<T>(
-            embedDim: 768,
+            embedDim: embedDim,
             seed: seed);
     }
 

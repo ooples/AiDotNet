@@ -307,13 +307,14 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
         _noisePredictor = noisePredictor ?? new UNetNoisePredictor<T>(
             inputChannels: CM_LATENT_CHANNELS,
             outputChannels: CM_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
             contextDim: 768,
             architecture: Architecture,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Standard SD VAE (lazy — constructed on first VAE access). Use
         // ExecutionAndPublication, not PublicationOnly: PublicationOnly lets
@@ -327,9 +328,9 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
             () => vae ?? new StandardVAE<T>(
                 inputChannels: 3,
                 latentChannels: CM_LATENT_CHANNELS,
-                baseChannels: 128,
+                baseChannels: VaeSize.BaseChannels ?? 128,
                 channelMultipliers: new[] { 1, 2, 4, 4 },
-                numResBlocksPerLevel: 2,
+                numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
                 seed: seed),
             LazyThreadSafetyMode.ExecutionAndPublication);
     }

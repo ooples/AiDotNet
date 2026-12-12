@@ -31,9 +31,6 @@ internal static class DiffusionModelCatalog
     /// </summary>
     internal static readonly IReadOnlyList<string> NotYetSizedNamespaces = new[]
     {
-        "AiDotNet.Diffusion.FastGeneration",
-        "AiDotNet.Diffusion.ImageEditing",
-        "AiDotNet.Diffusion.ThreeD",
         "AiDotNet.Diffusion.TextToImage",
         "AiDotNet.Diffusion.Video",
     };
@@ -42,7 +39,6 @@ internal static class DiffusionModelCatalog
     internal static readonly IReadOnlyList<string> SizedAhead = new[]
     {
         "AiDotNet.Diffusion.TextToImage.PixArtModel",
-        "AiDotNet.Diffusion.ThreeD.MVDreamModel",
     };
 
     internal static bool NotYetSized(string name) =>
