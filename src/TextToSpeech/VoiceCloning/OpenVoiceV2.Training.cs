@@ -22,7 +22,7 @@ public partial class OpenVoiceV2<T>
         var native = _native;
         BuildFromConstructionSequence(() =>
             graph = new OpenVoiceTrainingGraph<T>(Engine, native, _options.Training, _options.HiddenDim, SampleRate));
-        if (graph is null) throw new InvalidOperationException("The OpenVoice training graph was not built.");
+        if (graph is null) throw new InvalidOperationException("The OpenVoice V2 training graph was not built.");
         if (ComponentLayers.Count != 0) graph.RestoreAuxiliaryParameters(ComponentLayers);
         ComponentLayers.Clear();
         ComponentLayers.AddRange(graph.AdditionalLayers); _options.Training.IncludeTrainingComponents = true;
