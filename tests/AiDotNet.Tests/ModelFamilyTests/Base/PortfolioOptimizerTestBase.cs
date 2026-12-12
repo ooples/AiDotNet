@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class PortfolioOptimizerTestBase<T> : FinancialModelTestBase<T>
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Allocations_ShouldBeFinite()
     {
         await Task.Yield();
@@ -31,7 +31,7 @@ public abstract class PortfolioOptimizerTestBase<T> : FinancialModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Portfolio_ShouldBeNonEmpty()
     {
         await Task.Yield();

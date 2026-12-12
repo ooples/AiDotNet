@@ -28,7 +28,7 @@ public abstract class FrameInterpolationTestBase<T> : VideoNNModelTestBase<T>
     /// defect. Asserting the weaker property under an honest name is worth more than a strong
     /// name over a check that cannot fail.
     /// </remarks>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task IndependentFrames_ShouldProduceFiniteOutput()
     {
         await Task.Yield();
@@ -59,7 +59,7 @@ public abstract class FrameInterpolationTestBase<T> : VideoNNModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Interpolation_OutputNonEmpty()
     {
         await Task.Yield();

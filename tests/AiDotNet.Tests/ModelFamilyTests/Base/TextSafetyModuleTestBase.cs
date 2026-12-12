@@ -71,7 +71,7 @@ public abstract class TextSafetyModuleTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task EvaluateText_ReturnsWellFormedFindings()
     {
         await Task.Yield();
@@ -81,7 +81,7 @@ public abstract class TextSafetyModuleTestBase
             AssertFindingsWellFormed(module.EvaluateText(text), text);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task EvaluateText_IsDeterministic()
     {
         await Task.Yield();
@@ -90,7 +90,7 @@ public abstract class TextSafetyModuleTestBase
             AssertSameFindings(module.EvaluateText(text), module.EvaluateText(text), $"'{text}' evaluated twice");
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 60000)]
     public async Task Evaluate_OnCharacterCodes_MatchesEvaluateText()
     {
         await Task.Yield();

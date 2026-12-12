@@ -41,119 +41,69 @@ public class VideoUNetPredictorIntegrationTests
     }
 
     /// <summary>
-    /// Verifies that <c>ApplyTemporalProcessing</c> preserves the input shape
-    /// [B, C, F, H, W] end-to-end. This is the specific path the PR's
-    /// permute-before-reshape fix addresses — without the correct axis layout,
-    /// the reshape/mix/reshape round-trip would return a tensor of a different
-    /// shape or throw mid-flight.
+    /// The temporal ResNet block (diffusers <c>TemporalResnetBlock</c>) convolves over the frame axis, so one block
+    /// returns a clip of the input's shape at every frame count: the property that lets Stable Video Diffusion's
+    /// U-Net generate clips of any length from the same weights.
     /// </summary>
     [Fact(Timeout = 60000)]
-    public async System.Threading.Tasks.Task ApplyTemporalProcessing_PreservesShape()
+    public async System.Threading.Tasks.Task TemporalResnetBlock_PreservesShapeAtEveryFrameCount()
     {
         await System.Threading.Tasks.Task.CompletedTask;
-        var predictor = new VideoUNetPredictor<float>(
-            inputChannels: 2, outputChannels: 2, baseChannels: 8,
-            channelMultipliers: new[] { 1 }, numResBlocks: 1,
-            attentionResolutions: new int[0], numTemporalLayers: 1,
-            contextDim: 0, numHeads: 1, supportsImageConditioning: false,
-            inputHeight: 4, inputWidth: 4, numFrames: 3, clipTokenLength: 1);
-
-        var video = MakeVideo(batch: 1, channels: 2, frames: 3, h: 4, w: 4, seed: 42);
-
-        // Build the same kind of temporal layer the predictor uses — DenseLayer
-        // mapping [F] → [F]. Forward it once on a dummy [1, F] input to force
-        // lazy init to a known shape.
-        var temporalLayer = new DenseLayer<float>( outputSize: 3);
-        temporalLayer.Forward(Make2D(rows: 1, cols: 3));
-
-        var method = typeof(VideoUNetPredictor<float>).GetMethod(
-            "ApplyTemporalProcessing",
-            BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(method);
-
-        var output = (Tensor<float>)(method.Invoke(predictor, new object[] { temporalLayer, video }) ?? throw new InvalidOperationException("(Tensor<float>)method.Invoke(predictor, new object[] { temporalLayer, video }) is null where it is required."));
-
-        Assert.Equal(video.Shape.Length, (output ?? throw new InvalidOperationException("output is null where it is required.")).Shape.Length);
-        for (int i = 0; i < video.Shape.Length; i++)
-            Assert.Equal(video.Shape[i], output.Shape[i]);
+        var block = new TemporalResnetBlock3DLayer<float>(channels: 4, timeEmbeddingDim: 8);
+        var time = Make2D(rows: 1, cols: 8, seed: 7);
+        Assert.Equal(3, block.TemporalKernelDepth);
+        foreach (int frames in new[] { 1, 3, 14, 25 })
+        {
+            var video = MakeVideo(batch: 2, channels: 4, frames: frames, h: 3, w: 2, seed: frames);
+            var output = block.Forward(video, time);
+            Assert.Equal(video.Shape.ToArray(), output.Shape.ToArray());
+        }
     }
 
     /// <summary>
-    /// Verifies that <c>ApplyTemporalProcessing</c> actually mixes values across
-    /// the F (frames) axis rather than across H/W. Construct a video where the
-    /// only variation is across frames (per-frame-constant planes), apply the
-    /// identity-like mixing layer, and confirm the output still has the expected
-    /// per-frame variation. A broken axis layout (reshape without permute) would
-    /// mix H/W values into the F slot, producing a wrong-shape temporal mixing.
+    /// The block's convolutions are (3, 1, 1): they mix values across frames but never across height or width. A
+    /// clip whose every frame is a constant plane therefore stays constant within each frame, while the frames
+    /// still differ from one another.
     /// </summary>
     [Fact(Timeout = 60000)]
-    public async System.Threading.Tasks.Task ApplyTemporalProcessing_MixesAcrossFramesAxis()
+    public async System.Threading.Tasks.Task TemporalResnetBlock_MixesAcrossFramesOnly()
     {
         await System.Threading.Tasks.Task.CompletedTask;
-        var predictor = new VideoUNetPredictor<float>(
-            inputChannels: 1, outputChannels: 1, baseChannels: 8,
-            channelMultipliers: new[] { 1 }, numResBlocks: 1,
-            attentionResolutions: new int[0], numTemporalLayers: 1,
-            contextDim: 0, numHeads: 1, supportsImageConditioning: false,
-            inputHeight: 2, inputWidth: 2, numFrames: 4, clipTokenLength: 1);
-
-        // Shape [1, 1, 4, 2, 2]: frame f has every pixel = (f + 1).
-        // After ANY temporal mixing layer, frame-0 pixels should be functions
-        // ONLY of the original per-frame values (1, 2, 3, 4), not of H/W.
-        int B = 1, C = 1, F = 4, H = 2, W = 2;
+        int B = 1, C = 2, F = 4, H = 2, W = 2;
         var data = new float[B * C * F * H * W];
-        for (int b = 0; b < B; b++)
         for (int c = 0; c < C; c++)
         for (int f = 0; f < F; f++)
-        for (int h = 0; h < H; h++)
-        for (int w = 0; w < W; w++)
-        {
-            int idx = b * C * F * H * W + c * F * H * W + f * H * W + h * W + w;
-            data[idx] = f + 1; // per-frame constant: 1, 2, 3, 4
-        }
+        for (int i = 0; i < H * W; i++)
+            data[(c * F + f) * H * W + i] = (f + 1) * (c + 1); // constant within each frame
         var video = new Tensor<float>(data, new[] { B, C, F, H, W });
 
-        // Identity-like temporal layer: Dense(F, F) with weights set to identity.
-        // After the residual add in ApplyTemporalProcessing, output = video + layer(video) ≈ 2*video for identity.
-        var temporalLayer = new DenseLayer<float>( outputSize: F);
-        temporalLayer.Forward(Make2D(rows: 1, cols: F)); // force lazy init
+        var block = new TemporalResnetBlock3DLayer<float>(channels: C, timeEmbeddingDim: 4);
+        var time = Make2D(rows: 1, cols: 4, seed: 3);
+        var output = block.Forward(video, time);
 
-        var method = typeof(VideoUNetPredictor<float>).GetMethod(
-            "ApplyTemporalProcessing",
-            BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(method);
-
-        var output = (Tensor<float>)(method.Invoke(predictor, new object[] { temporalLayer, video }) ?? throw new InvalidOperationException("(Tensor<float>)method.Invoke(predictor, new object[] { temporalLayer, video }) is null where it is required."));
-
-        // Verify the output shape is still [1, 1, 4, 2, 2] — the permute-then-reshape
-        // round-trip preserves the layout.
-        Assert.Equal(5, (output ?? throw new InvalidOperationException("output is null where it is required.")).Shape.Length);
-        Assert.Equal(B, output.Shape[0]);
-        Assert.Equal(C, output.Shape[1]);
-        Assert.Equal(F, output.Shape[2]);
-        Assert.Equal(H, output.Shape[3]);
-        Assert.Equal(W, output.Shape[4]);
-
-        // Key invariant: within a single frame, all H*W pixels must still have
-        // the SAME value after temporal mixing — because the input was per-frame
-        // constant, and temporal mixing only mixes values across the F axis.
-        // A broken axis layout (mixing H/W into F) would produce per-frame pixels
-        // with DIFFERENT values.
+        for (int c = 0; c < C; c++)
         for (int f = 0; f < F; f++)
         {
-            int idx00 = f * H * W;
-            int idx01 = f * H * W + 1;
-            int idx10 = f * H * W + W;
-            int idx11 = f * H * W + W + 1;
-            float p00 = output[0, 0, f, 0, 0];
-            float p01 = output[0, 0, f, 0, 1];
-            float p10 = output[0, 0, f, 1, 0];
-            float p11 = output[0, 0, f, 1, 1];
-
-            Assert.Equal(p00, p01, precision: 4);
-            Assert.Equal(p00, p10, precision: 4);
-            Assert.Equal(p00, p11, precision: 4);
+            float p00 = output[0, c, f, 0, 0];
+            Assert.Equal(p00, output[0, c, f, 0, 1], precision: 4);
+            Assert.Equal(p00, output[0, c, f, 1, 0], precision: 4);
+            Assert.Equal(p00, output[0, c, f, 1, 1], precision: 4);
         }
+        Assert.NotEqual(output[0, 0, 0, 0, 0], output[0, 0, F - 1, 0, 0]);
+
+        // Mixing across frames: with frame 0 and the timestep unchanged, changing only its neighbour frame 1 changes
+        // frame 0's output (an identity or per-frame block would leave it as it was).
+        var neighbourData = (float[])data.Clone();
+        for (int c = 0; c < C; c++)
+        for (int i = 0; i < H * W; i++)
+            neighbourData[(c * F + 1) * H * W + i] += 5f;
+        var neighbourOutput = block.Forward(new Tensor<float>(neighbourData, new[] { B, C, F, H, W }), time);
+        double frame0Change = 0;
+        for (int c = 0; c < C; c++)
+        for (int h = 0; h < H; h++)
+        for (int w = 0; w < W; w++)
+            frame0Change += Math.Abs(neighbourOutput[0, c, 0, h, w] - output[0, c, 0, h, w]);
+        Assert.True(frame0Change > 1e-4, $"Frame 0's output did not change when frame 1 did (total change {frame0Change}).");
     }
 
     /// <summary>
@@ -213,5 +163,34 @@ public class VideoUNetPredictorIntegrationTests
         Assert.True(anyDifference,
             "FiLM conditioning did not modulate the feature map — output identical to input. " +
             "The timestep embedding is not threading through the projection path correctly.");
+    }
+
+    /// <summary>
+    /// The image condition is added per channel to every frame of the channels-first features: frame 0 at full
+    /// strength, the others at 0.1. Two channels, three frames, one pixel, image values [10, 20]: channel 0 gains
+    /// [10, 1, 1] and channel 1 [20, 2, 2] (flattening frames and channels together gave [10, 20, 1] and [2, 1, 2]).
+    /// </summary>
+    [Fact(Timeout = 60000)]
+    public async System.Threading.Tasks.Task AddImageCondition_AddsEachChannelsImageValueToEveryFrame()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var predictor = new VideoUNetPredictor<float>(
+            inputChannels: 1, outputChannels: 1, baseChannels: 8,
+            channelMultipliers: new[] { 1 }, numResBlocks: 1,
+            attentionResolutions: new int[0], numTemporalLayers: 1,
+            contextDim: 0, numHeads: 1, supportsImageConditioning: false,
+            inputHeight: 2, inputWidth: 2, numFrames: 2, clipTokenLength: 1);
+        var method = typeof(VideoUNetPredictor<float>).GetMethod("AddImageCondition", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("AddImageCondition not found.");
+
+        var features = new Tensor<float>(new[] { 1, 2, 3, 1, 1 });
+        var image = new Tensor<float>(new float[] { 10f, 20f }, new[] { 1, 2, 1, 1 });
+        var result = (Tensor<float>)method.Invoke(predictor, new object[] { features, image, 3 })!;
+
+        Assert.Equal(new[] { 1, 2, 3, 1, 1 }, result.Shape.ToArray());
+        var expected = new[,] { { 10f, 1f, 1f }, { 20f, 2f, 2f } };
+        for (int c = 0; c < 2; c++)
+        for (int f = 0; f < 3; f++)
+            Assert.Equal(expected[c, f], result[0, c, f, 0, 0], precision: 4);
     }
 }

@@ -45,7 +45,7 @@ public abstract class VAEModelTestBase
             Assert.False(double.IsNaN(tensor[i]) || double.IsInfinity(tensor[i]), $"{what}[{i}] is {tensor[i]}.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Encode_ProducesTheDeclaredLatentShape()
     {
         await Task.Yield();
@@ -59,7 +59,7 @@ public abstract class VAEModelTestBase
         AssertFinite(latent, "latent");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Decode_RestoresTheImageShape()
     {
         await Task.Yield();
@@ -72,7 +72,7 @@ public abstract class VAEModelTestBase
         AssertFinite(reconstruction, "reconstruction");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DeterministicEncode_IsTheDistributionMean()
     {
         await Task.Yield();
@@ -88,7 +88,7 @@ public abstract class VAEModelTestBase
             Assert.Equal(mean[i], latent[i]);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Sample_IsReproducibleForASeed()
     {
         await Task.Yield();
@@ -103,7 +103,7 @@ public abstract class VAEModelTestBase
             Assert.Equal(first[i], second[i]);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task UnscaleLatent_InvertsScaleLatent()
     {
         await Task.Yield();
@@ -117,7 +117,7 @@ public abstract class VAEModelTestBase
                 $"Element {i}: {latent[i]} came back as {roundTrip[i]}.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Parameters_AreReadableAfterAForward()
     {
         await Task.Yield();
@@ -130,7 +130,7 @@ public abstract class VAEModelTestBase
         Assert.Equal(vae.ParameterCount, parameters.Length);
     }
 
-    [SkippableFact(Timeout = 120000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 120000)]
     public async Task VideoEncode_CompressesTimeAsDeclared()
     {
         await Task.Yield();

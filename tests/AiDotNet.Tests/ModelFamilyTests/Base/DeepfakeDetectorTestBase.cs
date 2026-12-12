@@ -198,7 +198,7 @@ public abstract class DeepfakeDetectorTestBase
         return artifact;
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task GetDeepfakeScore_IsAProbability()
     {
         await Task.Yield();
@@ -212,7 +212,7 @@ public abstract class DeepfakeDetectorTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task FlagsTheArtifactItTargets()
     {
         await Task.Yield();
@@ -234,7 +234,7 @@ public abstract class DeepfakeDetectorTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task PassesNaturalImages()
     {
         await Task.Yield();
@@ -250,7 +250,7 @@ public abstract class DeepfakeDetectorTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task GetDeepfakeScore_IsDeterministic()
     {
         await Task.Yield();
@@ -261,7 +261,7 @@ public abstract class DeepfakeDetectorTestBase
         Assert.Equal(detector.GetDeepfakeScore(image), detector.GetDeepfakeScore(image));
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task RefusesAnImageTooSmallToAnalyse()
     {
         // A score for an image the detector could not analyse would read as "authentic".

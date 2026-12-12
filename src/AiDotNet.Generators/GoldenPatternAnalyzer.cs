@@ -27,8 +27,11 @@ namespace AiDotNet.Generators;
 /// warning that is actually read. Ratchet each rule to Error once its backlog reaches zero.
 /// </para>
 /// <para>
-/// <b>Scope.</b> The analyzer is referenced by AiDotNet.csproj, so it runs over production
-/// source only; test projects consume the library as a package reference and are unaffected.
+/// <b>Scope.</b> These are this repository's own code-quality rules, not guidance for users of the
+/// library. The same assembly ships in the NuGet package (so consumers get the generated layer
+/// factories) and is loaded by the test project, so every rule is gated on the compilation being the
+/// AiDotNet library itself: any other compilation -- a consumer project, a test project -- registers
+/// no actions and gets no AIDN070-AIDN077 diagnostics.
 /// </para>
 /// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
@@ -145,6 +148,8 @@ public sealed class GoldenPatternAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
+            if (!IsAiDotNetLibrary(start.Compilation)) return;
+
             // A creation can name a bound type through a using alias (file, namespace or global), so the alias
             // names join the filter. An alias's target cannot itself be an alias, so one pass finds them all.
             var createdNames = new HashSet<string>(BoundTypeNames, System.StringComparer.Ordinal);
@@ -183,6 +188,13 @@ public sealed class GoldenPatternAnalyzer : DiagnosticAnalyzer
             }, SyntaxKind.ClassDeclaration);
         });
     }
+
+    /// <summary>
+    /// Whether <paramref name="compilation"/> is the AiDotNet library, the only compilation these internal rules
+    /// apply to. Matched on the assembly name, as the other library-only analyzers here are.
+    /// </summary>
+    internal static bool IsAiDotNetLibrary(Compilation compilation)
+        => string.Equals(compilation.AssemblyName, "AiDotNet", System.StringComparison.Ordinal);
 
     /// <summary>The name a type reference ends in, or null for a form that has none (arrays, pointers, tuples).</summary>
     private static string? RightmostName(TypeSyntax type) => type switch
