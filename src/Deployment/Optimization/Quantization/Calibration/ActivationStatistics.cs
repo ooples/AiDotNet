@@ -33,6 +33,12 @@ public class ActivationStatistics<T>
     public Dictionary<string, LayerActivationStats<T>> LayerStats { get; } = new();
 
     /// <summary>
+    /// Per-layer activation statistics indexed by <see cref="LayerInfo{T}.Index"/>.
+    /// Used internally for per-layer full-Hessian GPTQ calibration where multiple layers can share a name.
+    /// </summary>
+    internal Dictionary<int, LayerActivationStats<T>> LayerStatsByIndex { get; } = new();
+
+    /// <summary>
     /// Global (flattened) activation magnitudes across all layers, normalized to [0,1].
     /// Used by AWQ for importance scoring.
     /// </summary>
@@ -161,6 +167,111 @@ public class LayerActivationStats<T>
             double absVal = Math.Abs(NumOps.ToDouble(dataSpan[i]));
             PerChannelMaxAbs[channel] = Math.Max(PerChannelMaxAbs[channel], absVal);
         }
+    }
+
+    /// <summary>
+    /// Maximum input feature width for which a full <c>inF x inF</c> input Gram matrix is accumulated.
+    /// Layers wider than this fall back safely to diagonal Hessian approximation to bound calibration memory.
+    /// </summary>
+    internal const int MaxFullHessianFeatures = 4096;
+
+    /// <summary>
+    /// Layer index in <see cref="ILayeredModel{T}.GetAllLayerInfo"/>, or -1 if unindexed.
+    /// </summary>
+    internal int LayerIndex { get; set; } = -1;
+
+    /// <summary>
+    /// Running upper-triangular sum of <c>X^T X</c> over observed layer inputs, stored row-major as <c>[inF, inF]</c>.
+    /// </summary>
+    internal double[]? InputHessianSum { get; private set; }
+
+    /// <summary>
+    /// Input feature dimension of <see cref="InputHessianSum"/>.
+    /// </summary>
+    internal int InputFeatureCount { get; private set; }
+
+    /// <summary>
+    /// Total number of input rows (samples * sequence positions) accumulated into <see cref="InputHessianSum"/>.
+    /// </summary>
+    internal long InputRowCount { get; private set; }
+
+    /// <summary>
+    /// Streams a batch of layer inputs into the running Gram matrix <c>sum(X^T X)</c> without caching activations.
+    /// </summary>
+    internal void AccumulateInputGram(Tensor<T> layerInput)
+    {
+        if (layerInput is null) return;
+
+        var shape = layerInput._shape;
+        if (shape.Length == 0) return;
+
+        int inF = shape[shape.Length - 1];
+        if (inF <= 0 || inF > MaxFullHessianFeatures) return;
+
+        var doubleTensor = layerInput as Tensor<double> ?? layerInput.Cast<double>();
+        var dataSpan = doubleTensor.Data.Span;
+        if (dataSpan.Length == 0 || dataSpan.Length % inF != 0) return;
+
+        int rows = dataSpan.Length / inF;
+        if (InputHessianSum is null)
+        {
+            InputHessianSum = new double[inF * inF];
+            InputFeatureCount = inF;
+        }
+        else if (InputFeatureCount != inF)
+        {
+            return;
+        }
+
+        double[] hessianSum = InputHessianSum;
+
+        for (int r = 0; r < rows; r++)
+        {
+            int rowBase = r * inF;
+            for (int i = 0; i < inF; i++)
+            {
+                double xi = dataSpan[rowBase + i];
+                if (xi == 0.0) continue;
+
+                int hRow = i * inF;
+                for (int j = i; j < inF; j++)
+                {
+                    hessianSum[hRow + j] += xi * dataSpan[rowBase + j];
+                }
+            }
+        }
+
+        InputRowCount += rows;
+    }
+
+    /// <summary>
+    /// Materializes the symmetric normalized GPTQ Hessian <c>H = (2 / N) * sum(X^T X)</c>, or <c>null</c> if none was accumulated.
+    /// </summary>
+    internal double[]? BuildNormalizedInputHessian()
+    {
+        if (InputHessianSum is null || InputRowCount <= 0 || InputFeatureCount <= 0)
+        {
+            return null;
+        }
+
+        int inF = InputFeatureCount;
+        var hessian = new double[inF * inF];
+        double scale = 2.0 / InputRowCount;
+        double[] sum = InputHessianSum;
+
+        for (int i = 0; i < inF; i++)
+        {
+            int rowBase = i * inF;
+            hessian[rowBase + i] = sum[rowBase + i] * scale;
+            for (int j = i + 1; j < inF; j++)
+            {
+                double val = sum[rowBase + j] * scale;
+                hessian[rowBase + j] = val;
+                hessian[j * inF + i] = val;
+            }
+        }
+
+        return hessian;
     }
 
     /// <summary>
