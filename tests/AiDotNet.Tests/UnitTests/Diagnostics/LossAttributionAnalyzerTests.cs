@@ -18,7 +18,7 @@ public sealed class LossAttributionAnalyzerTests
         var constSummary = LossAttributionAnalyzer.AnalyzeWeights("const_layer", constant, rows: 4, cols: 4, nominalBitsPerWeight: 8.0, numBins: 256);
         Assert.Equal(16, constSummary.ParameterCount);
         Assert.True(constSummary.EmpiricalEntropyBits < 0.01, $"Expected ~0 entropy, got {constSummary.EmpiricalEntropyBits}");
-        Assert.InRange(constSummary.MeanAbsRowCosine, 0.99, 1.01);
+        Assert.InRange(constSummary.MeanAbsRowCosine!.Value, 0.99, 1.01);
 
         // Orthogonal rows: 0.0 row cosine, positive entropy
         var ortho = new float[]
@@ -29,7 +29,7 @@ public sealed class LossAttributionAnalyzerTests
             0f, 0f, 0f, 1f
         };
         var orthoSummary = LossAttributionAnalyzer.AnalyzeWeights("ortho_layer", ortho, rows: 4, cols: 4, nominalBitsPerWeight: 8.0, numBins: 16);
-        Assert.True(orthoSummary.MeanAbsRowCosine < 1e-6);
+        Assert.True(orthoSummary.MeanAbsRowCosine!.Value < 1e-6);
         Assert.True(orthoSummary.NearZeroFraction >= 0.74);
     }
 
@@ -59,7 +59,7 @@ public sealed class LossAttributionAnalyzerTests
         var summary = LossAttributionAnalyzer.AnalyzeMantissaPrecision(
             "layer", new[] { 0f, 1f }, new[] { 1f, (float)Math.Pow(2, -25) }, targetMantissaBits: 23);
 
-        Assert.Equal(0.5, summary.UlpUnderflowFlushRate, precision: 12);
+        Assert.Equal(0.5, summary.UlpUnderflowFlushRate!.Value, precision: 12);
     }
 
     [Theory]
@@ -79,7 +79,7 @@ public sealed class LossAttributionAnalyzerTests
         var summary = LossAttributionAnalyzer.AnalyzeMantissaPrecision("layer", new[] { w }, new[] { u }, targetMantissaBits: 23);
 
         Assert.Equal(exponent, summary.MaxExponent2);
-        Assert.Equal(1.0, summary.UlpUnderflowFlushRate, precision: 12);
+        Assert.Equal(1.0, summary.UlpUnderflowFlushRate!.Value, precision: 12);
     }
 
     [Fact]
@@ -148,5 +148,112 @@ public sealed class LossAttributionAnalyzerTests
         Assert.Equal("TestLM", (string?)json["lossAttribution"]?["modelName"]);
         Assert.Equal(4.5, (double?)json["lossAttribution"]?["validationNll"]);
         Assert.Equal("proj0", (string?)json["lossAttribution"]?["weightEntropies"]?[0]?["layerName"]);
+    }
+
+    [Fact]
+    public void AnalyzeWeights_WithoutAMatrixLayout_ReportsRedundancyAsNotMeasured()
+    {
+        var summary = LossAttributionAnalyzer.AnalyzeWeights("bias_only", new[] { 1f, 1f, 1f, 1f });
+
+        Assert.Null(summary.MeanAbsRowCosine);
+        Assert.Contains("rowCos=not measured", new LossAttributionReport { WeightEntropies = new[] { summary } }.FormatSummary());
+    }
+
+    [Fact]
+    public void AnalyzeWeights_MeasuresRedundancyOnTheWeightMatrixAlone()
+    {
+        // Two identical weight rows followed by two distinct biases: the matrix's rows have cosine 1, which the biases
+        // appended to the parameter vector must not dilute.
+        var parameters = new[] { 1f, 2f, 1f, 2f, 5f, -3f };
+        var matrix = new[] { 1f, 2f, 1f, 2f };
+
+        var summary = LossAttributionAnalyzer.AnalyzeWeights("dense", parameters, rows: 2, cols: 2, matrix: matrix);
+
+        Assert.Equal(6, summary.ParameterCount);
+        Assert.Equal(1.0, summary.MeanAbsRowCosine!.Value, precision: 12);
+    }
+
+    [Fact]
+    public void AnalyzeMantissaPrecision_WithoutUpdates_ReportsTheFlushRateAsNotMeasured()
+    {
+        var summary = LossAttributionAnalyzer.AnalyzeMantissaPrecision("layer", new[] { 0.5f, 1f });
+
+        Assert.Null(summary.UlpUnderflowFlushRate);
+        Assert.Contains("ulpFlush=not measured", new LossAttributionReport { MantissaPrecisions = new[] { summary } }.FormatSummary());
+    }
+
+    [Fact]
+    public void MeanNll_CategoricalAveragesOverRowsNotRowsTimesClasses()
+    {
+        // Two three-class rows, each giving its true class probability 0.5: NLL ln 2 per row, two rows.
+        var predictions = new[] { 0.5, 0.25, 0.25, 0.25, 0.5, 0.25 };
+        var targets = new[] { 1.0, 0, 0, 0, 1, 0 };
+
+        Assert.True(LossAttributionAnalyzer.TryMeanNegativeLogLikelihood(
+            NegativeLogLikelihoodKind.Categorical, predictions, 3, targets, out double nll, out long count));
+        Assert.Equal(Math.Log(2), nll, precision: 12);
+        Assert.Equal(2, count);
+    }
+
+    [Fact]
+    public void MeanNll_LogitsNormalizeWithinEachRow()
+    {
+        // Zero logits over three classes: ln 3 per row, not ln 6 from a softmax across both rows.
+        var logits = new double[6];
+        var targets = new[] { 1.0, 0, 0, 0, 0, 1 };
+
+        Assert.True(LossAttributionAnalyzer.TryMeanNegativeLogLikelihood(
+            NegativeLogLikelihoodKind.CategoricalLogits, logits, 3, targets, out double nll, out long count));
+        Assert.Equal(Math.Log(3), nll, precision: 12);
+        Assert.Equal(2, count);
+    }
+
+    [Fact]
+    public void MeanNll_LogitsLossOnPredictedProbabilitiesDoesNotApplySoftmaxTwice()
+    {
+        // A model trained on logits [2, 0] that returns softmax probabilities from Predict: the NLL of class 0 is
+        // -log softmax([2, 0])[0] = 0.1269, not 0.3832 from treating the probabilities as logits.
+        double p0 = Math.Exp(2) / (Math.Exp(2) + 1);
+        var probabilities = new[] { p0, 1 - p0 };
+        var logits = new[] { 2.0, 0.0 };
+        var targets = new[] { 1.0, 0.0 };
+
+        Assert.True(LossAttributionAnalyzer.TryMeanNegativeLogLikelihood(
+            NegativeLogLikelihoodKind.CategoricalLogits, probabilities, 2, targets, out double fromProbabilities, out _));
+        Assert.True(LossAttributionAnalyzer.TryMeanNegativeLogLikelihood(
+            NegativeLogLikelihoodKind.CategoricalLogits, logits, 2, targets, out double fromLogits, out _));
+        Assert.Equal(0.1269, fromProbabilities, precision: 4);
+        Assert.Equal(fromLogits, fromProbabilities, precision: 12);
+    }
+
+    [Fact]
+    public void MeanNll_SparseReadsEachRowsOwnLabel()
+    {
+        // Labels [0, 1] select 0.9 from each row: 0.105 nats, not 1.204 from reading both labels in the first row.
+        var predictions = new[] { 0.9, 0.1, 0.1, 0.9 };
+        var labels = new[] { 0.0, 1.0 };
+
+        Assert.True(LossAttributionAnalyzer.TryMeanNegativeLogLikelihood(
+            NegativeLogLikelihoodKind.SparseCategorical, predictions, 2, labels, out double nll, out long count));
+        Assert.Equal(-Math.Log(0.9), nll, precision: 12);
+        Assert.Equal(2, count);
+        Assert.False(LossAttributionAnalyzer.TryMeanNegativeLogLikelihood(
+            NegativeLogLikelihoodKind.SparseCategorical, predictions, 2, new[] { 0.0, 2.0 }, out _, out _));
+    }
+
+    [Fact]
+    public void MeanNll_BinaryLogitsMatchTheProbabilityForm()
+    {
+        var logits = new[] { 1.5, -0.5, 3.0 };
+        var targets = new[] { 1.0, 0.0, 0.0 };
+        var probabilities = new double[logits.Length];
+        for (int i = 0; i < logits.Length; i++) probabilities[i] = 1 / (1 + Math.Exp(-logits[i]));
+
+        Assert.True(LossAttributionAnalyzer.TryMeanNegativeLogLikelihood(
+            NegativeLogLikelihoodKind.BinaryLogits, logits, 1, targets, out double fromLogits, out long count));
+        Assert.True(LossAttributionAnalyzer.TryMeanNegativeLogLikelihood(
+            NegativeLogLikelihoodKind.Binary, probabilities, 1, targets, out double fromProbabilities, out _));
+        Assert.Equal(fromProbabilities, fromLogits, precision: 10);
+        Assert.Equal(3, count);
     }
 }

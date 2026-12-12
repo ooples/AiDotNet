@@ -164,7 +164,7 @@ public sealed class LossAttributionReport
             foreach (var we in WeightEntropies)
             {
                 sb.AppendLine(
-                    $"    {we.LayerName,-28} | params={we.ParameterCount,9} | H={we.EmpiricalEntropyBits:F3}/{we.NominalBitsPerWeight:F1}b ({we.EntropyEfficiency * 100.0:F1}%) | nearZero={we.NearZeroFraction * 100.0:F1}% | rowCos={we.MeanAbsRowCosine:F4}");
+                    $"    {we.LayerName,-28} | params={we.ParameterCount,9} | H={we.EmpiricalEntropyBits:F3}/{we.NominalBitsPerWeight:F1}b ({we.EntropyEfficiency * 100.0:F1}%) | nearZero={we.NearZeroFraction * 100.0:F1}% | rowCos={Measured(we.MeanAbsRowCosine, "F4")}");
             }
         }
 
@@ -174,7 +174,7 @@ public sealed class LossAttributionReport
             foreach (var mp in MantissaPrecisions)
             {
                 sb.AppendLine(
-                    $"    {mp.LayerName,-28} | mBits={mp.TargetMantissaBits,2} | exp2=[{mp.MinExponent2,4},{mp.MaxExponent2,4}] | ulpFlush={mp.UlpUnderflowFlushRate * 100.0:F1}% | subnorm={mp.SubnormalFraction * 100.0:F2}% | nonFin={mp.NonFiniteCount}");
+                    $"    {mp.LayerName,-28} | mBits={mp.TargetMantissaBits,2} | exp2=[{mp.MinExponent2,4},{mp.MaxExponent2,4}] | ulpFlush={Measured(mp.UlpUnderflowFlushRate * 100.0, "F1", "%")} | subnorm={mp.SubnormalFraction * 100.0:F2}% | nonFin={mp.NonFiniteCount}");
             }
         }
 
@@ -200,6 +200,9 @@ public sealed class LossAttributionReport
 
         return sb.ToString();
     }
+
+    private static string Measured(double? value, string format, string suffix = "") =>
+        value is double v ? v.ToString(format, System.Globalization.CultureInfo.CurrentCulture) + suffix : "not measured";
 }
 
 /// <summary>Per-layer logit-lens and zero-ablation contribution measurement.</summary>
@@ -225,7 +228,11 @@ public sealed class WeightEntropySummary
     public double WeightRms { get; init; }
     public double MaxAbsWeight { get; init; }
     public double NearZeroFraction { get; init; }
-    public double MeanAbsRowCosine { get; init; }
+    /// <summary>
+    /// Mean absolute cosine between sampled rows of the layer's weight matrix (biases excluded), or null when the layer
+    /// has no weight matrix with at least two rows and columns, so it was not measured.
+    /// </summary>
+    public double? MeanAbsRowCosine { get; init; }
 
     /// <summary>Optional fraction of discrete/quantized codes that changed on the most recent optimizer step.</summary>
     public double? CodewordFlipRate { get; init; }
@@ -256,5 +263,9 @@ public sealed class MantissaPrecisionSummary
     public double SubnormalFraction { get; init; }
     public int MinExponent2 { get; init; }
     public int MaxExponent2 { get; init; }
-    public double UlpUnderflowFlushRate { get; init; }
+    /// <summary>
+    /// Fraction of active updates smaller than half an ULP of their weight (lost to rounding), or null when no updates
+    /// were supplied, so none was examined.
+    /// </summary>
+    public double? UlpUnderflowFlushRate { get; init; }
 }

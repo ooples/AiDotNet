@@ -27670,7 +27670,7 @@ AiDotNet.Diagnostics.MantissaPrecisionSummary.SubnormalFraction.get -> double
 AiDotNet.Diagnostics.MantissaPrecisionSummary.SubnormalFraction.init -> void
 AiDotNet.Diagnostics.MantissaPrecisionSummary.TargetMantissaBits.get -> int
 AiDotNet.Diagnostics.MantissaPrecisionSummary.TargetMantissaBits.init -> void
-AiDotNet.Diagnostics.MantissaPrecisionSummary.UlpUnderflowFlushRate.get -> double
+AiDotNet.Diagnostics.MantissaPrecisionSummary.UlpUnderflowFlushRate.get -> double?
 AiDotNet.Diagnostics.MantissaPrecisionSummary.UlpUnderflowFlushRate.init -> void
 AiDotNet.Diagnostics.MantissaPrecisionSummary.ZeroFraction.get -> double
 AiDotNet.Diagnostics.MantissaPrecisionSummary.ZeroFraction.init -> void
@@ -27696,7 +27696,7 @@ AiDotNet.Diagnostics.WeightEntropySummary.LayerName.get -> string!
 AiDotNet.Diagnostics.WeightEntropySummary.LayerName.init -> void
 AiDotNet.Diagnostics.WeightEntropySummary.MaxAbsWeight.get -> double
 AiDotNet.Diagnostics.WeightEntropySummary.MaxAbsWeight.init -> void
-AiDotNet.Diagnostics.WeightEntropySummary.MeanAbsRowCosine.get -> double
+AiDotNet.Diagnostics.WeightEntropySummary.MeanAbsRowCosine.get -> double?
 AiDotNet.Diagnostics.WeightEntropySummary.MeanAbsRowCosine.init -> void
 AiDotNet.Diagnostics.WeightEntropySummary.NearZeroFraction.get -> double
 AiDotNet.Diagnostics.WeightEntropySummary.NearZeroFraction.init -> void
