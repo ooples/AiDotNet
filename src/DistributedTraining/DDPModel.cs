@@ -67,7 +67,7 @@ namespace AiDotNet.DistributedTraining;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.High)]
 [ResearchPaper("PyTorch Distributed: Accelerating Data Parallel Training", "https://arxiv.org/abs/2006.15704")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class DDPModel<T, TInput, TOutput> : ShardedModelBase<T, TInput, TOutput>
 {
     [AiDotNet.Attributes.FittedParameter]

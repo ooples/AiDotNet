@@ -55,7 +55,7 @@ namespace AiDotNet.Diffusion.Video.WorldModels;
 [ModelTask(ModelTask.ImageToVideo)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Oasis: A Universe in a Transformer", "https://oasis-model.github.io")]
+[ResearchPaper("Oasis: A Universe in a Transformer", "https://oasis-model.github.io")]
 public partial class OasisModel<T> : VideoDiffusionModelBase<T>
 {
     /// <inheritdoc />

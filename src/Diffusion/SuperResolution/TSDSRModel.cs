@@ -101,8 +101,10 @@ public partial class TSDSRModel<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.00085,
-                BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.ScaledLinear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
@@ -134,9 +136,11 @@ public partial class TSDSRModel<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "TSD-SR", Version = "1.0",
+            Name = "TSD-SR",
+            Version = "1.0",
             Description = "Timestep-shifted diffusion for fast 4-10 step super-resolution",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "timestep-shifted-sd21-sr-unet");
         m.SetProperty("base_model", "Stable Diffusion 2.1");

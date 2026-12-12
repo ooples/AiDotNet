@@ -63,7 +63,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
 [ResearchPaper("Sundial: A Family of Highly Capable Time Series Foundation Models", "https://arxiv.org/abs/2502.00816")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.AdamW,
                 Source = "Liu et al. 2025, Sec. 4: the AdamW optimizer is employed for model "
                         + "optimization. The paper states no learning rate, batch size or schedule in "

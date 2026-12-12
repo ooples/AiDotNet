@@ -141,31 +141,51 @@ internal sealed class FinancialModelFactory<T>
     {
         [typeof(PatchTST<>)] = new(StringComparer.Ordinal)
         {
-            ["HiddenSize"] = "ModelDimension", ["DropoutRate"] = "Dropout", ["PatchLength"] = "PatchSize",
-            ["NumAttentionHeads"] = "NumHeads", ["Epochs"] = null, ["BatchSize"] = null,
+            ["HiddenSize"] = "ModelDimension",
+            ["DropoutRate"] = "Dropout",
+            ["PatchLength"] = "PatchSize",
+            ["NumAttentionHeads"] = "NumHeads",
+            ["Epochs"] = null,
+            ["BatchSize"] = null,
         },
         [typeof(ITransformer<>)] = new(StringComparer.Ordinal)
         {
-            ["HiddenSize"] = "ModelDimension", ["DropoutRate"] = "Dropout", ["NumAttentionHeads"] = "NumHeads",
-            ["FeedForwardDim"] = "FeedForwardDimension", ["Epochs"] = null, ["BatchSize"] = null,
+            ["HiddenSize"] = "ModelDimension",
+            ["DropoutRate"] = "Dropout",
+            ["NumAttentionHeads"] = "NumHeads",
+            ["FeedForwardDim"] = "FeedForwardDimension",
+            ["Epochs"] = null,
+            ["BatchSize"] = null,
         },
         [typeof(NBEATSFinance<>)] = new(StringComparer.Ordinal)
         {
-            ["HiddenSize"] = "HiddenLayerSize", ["NumLayers"] = "NumHiddenLayers", ["DropoutRate"] = null,
+            ["HiddenSize"] = "HiddenLayerSize",
+            ["NumLayers"] = "NumHiddenLayers",
+            ["DropoutRate"] = null,
         },
         [typeof(NeuralVaR<>)] = new(StringComparer.Ordinal)
         {
-            ["HiddenSize"] = "HiddenDimension", ["NumLayers"] = "HiddenLayers", ["LearningRate"] = null,
-            ["DropoutRate"] = null, ["Epochs"] = null, ["BatchSize"] = null,
+            ["HiddenSize"] = "HiddenDimension",
+            ["NumLayers"] = "HiddenLayers",
+            ["LearningRate"] = null,
+            ["DropoutRate"] = null,
+            ["Epochs"] = null,
+            ["BatchSize"] = null,
         },
         [typeof(TabNet<>)] = new(StringComparer.Ordinal)
         {
-            ["HiddenSize"] = "FeatureDimension", ["NumLayers"] = "NumSharedLayers", ["Epochs"] = null, ["BatchSize"] = null,
+            ["HiddenSize"] = "FeatureDimension",
+            ["NumLayers"] = "NumSharedLayers",
+            ["Epochs"] = null,
+            ["BatchSize"] = null,
         },
         [typeof(TabTransformer<>)] = new(StringComparer.Ordinal)
         {
-            ["HiddenSize"] = "HiddenDimension", ["EmbeddingDim"] = "EmbeddingDimension", ["NumAttentionHeads"] = "NumHeads",
-            ["Epochs"] = null, ["BatchSize"] = null,
+            ["HiddenSize"] = "HiddenDimension",
+            ["EmbeddingDim"] = "EmbeddingDimension",
+            ["NumAttentionHeads"] = "NumHeads",
+            ["Epochs"] = null,
+            ["BatchSize"] = null,
         },
     };
 
