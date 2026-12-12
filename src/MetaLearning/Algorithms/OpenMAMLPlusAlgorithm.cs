@@ -71,7 +71,8 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
 {
 
     private readonly OpenMAMLPlusOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
 
     /// <summary>Meta-learned per-parameter learning rates (MAML++ style).</summary>
     [AiDotNet.Attributes.TrainableParameter]
@@ -91,16 +92,34 @@ public partial class OpenMAMLPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     {
         _algoOptions = options;
         RequirePlainSgdInnerSteps(options.LearnPerParamLR, "learned per-parameter inner learning rates");
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
-
-        // Initialize per-parameter learning rates
-        _perParamLR = new Vector<T>(_paramDim);
-        for (int d = 0; d < _paramDim; d++)
-            _perParamLR[d] = NumOps.FromDouble(options.InnerLearningRate);
+        SizeForMetaModel();
 
         // Novelty threshold (single scalar stored as 1-dim vector for SPSA)
         _noveltyThreshold = new Vector<T>(1);
         _noveltyThreshold[0] = NumOps.FromDouble(options.InitialNoveltyThreshold);
+    }
+
+    /// <summary>
+    /// Derives the parameter dimension from the meta-model and allocates the per-parameter learning rates.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_perParamLR))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
+
+        // Initialize per-parameter learning rates
+        _perParamLR = new Vector<T>(_paramDim);
+        for (int d = 0; d < _paramDim; d++)
+            _perParamLR[d] = NumOps.FromDouble(_algoOptions.InnerLearningRate);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

@@ -115,6 +115,51 @@ public sealed class ModelStateDisposeBindingTests
         Assert.DoesNotContain("Probe.value", Generated(driver.GetRunResult()), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void LegacyLayerEntryOfAnExternalTimeSeriesModelCompilesOutsideFriendAssemblies()
+    {
+        // The generator ships to NuGet consumers. A consumer's partial TimeSeriesModelBase subclass holding a
+        // layer reaches the read-only legacy branch, and the call it emits must be reachable from an assembly
+        // AiDotNet does not list in InternalsVisibleTo.
+        var aiDotNet = typeof(AiDotNet.TimeSeries.TimeSeriesModelBase<double>).Assembly.Location;
+        var paths = (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string platformAssemblies
+                ? platformAssemblies.Split(System.IO.Path.PathSeparator)
+                : AppDomain.CurrentDomain.GetAssemblies()
+                    .Where(assembly => !assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
+                    .Select(assembly => assembly.Location).ToArray())
+            .Append(aiDotNet)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        var compilation = CSharpCompilation.Create("ExternalConsumerModels",
+            new[]
+            {
+                CSharpSyntaxTree.ParseText("""
+                    namespace Consumer
+                    {
+                        public partial class ConsumerSeries : AiDotNet.TimeSeries.TimeSeriesModelBase<double>
+                        {
+                            private AiDotNet.NeuralNetworks.Layers.DenseLayer<double> _head = null!;
+                        }
+                    }
+                    """)
+            },
+            paths.Select(path => CachedMetadataReference.FromFile(path)),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new AiDotNet.Generators.ModelStateGenerator());
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
+        var generated = driver.GetRunResult().GeneratedTrees;
+        Assert.Contains("ReadOnlyFromLegacyPayloads(\"ConsumerSeries._head\")",
+            string.Join("\n", generated.Select(tree => tree.ToString())), StringComparison.Ordinal);
+
+        // Only errors located in generated source count: the consumer type above is deliberately incomplete.
+        var generatedErrors = output.GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error
+                && d.Location.SourceTree is { } tree && generated.Any(g => g.FilePath == tree.FilePath))
+            .Select(d => d.ToString())
+            .ToArray();
+        Assert.Empty(generatedErrors);
+    }
+
     private static CSharpCompilation CreateCompilation(params string[] sources)
     {
         var paths = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string platformAssemblies

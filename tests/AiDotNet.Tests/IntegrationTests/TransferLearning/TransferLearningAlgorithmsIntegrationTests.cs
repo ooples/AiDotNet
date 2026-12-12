@@ -4,6 +4,7 @@ using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Regularization;
 using AiDotNet.TransferLearning.Algorithms;
+using AiDotNet.TransferLearning.DomainAdaptation;
 using AiDotNet.TransferLearning.FeatureMapping;
 using Xunit;
 using System.Threading.Tasks;
@@ -160,6 +161,35 @@ public class TransferLearningAlgorithmsIntegrationTests
     #region TransferRandomForest Tests
 
     [Fact(Timeout = 120000)]
+    public async Task TransferRandomForest_SameDomainWithAdapter_RejectsATargetLabelCountMismatch()
+    {
+        await Task.Yield();
+        var transfer = new TransferRandomForest<double>(new RandomForestRegressionOptions
+        {
+            NumberOfTrees = 5,
+            MaxDepth = 3,
+            MinSamplesSplit = 2
+        });
+        transfer.SetDomainAdapter(new AiDotNet.TransferLearning.DomainAdaptation.CORALDomainAdapter<double>());
+        var sourceModel = new MockFullModel<double>(featureCount: 3);
+        var sourceData = new Matrix<double>(new double[,]
+        {
+            { 1.0, 2.0, 3.0 }, { 4.0, 5.0, 6.5 }, { 7.0, 8.5, 9.0 }, { 10.0, 11.0, 12.0 }, { 0.5, 1.5, 2.0 }
+        });
+        var targetData = new Matrix<double>(new double[,]
+        {
+            { 2.0, 3.0, 4.0 }, { 5.0, 6.0, 7.5 }, { 8.0, 9.5, 10.0 }, { 11.0, 12.0, 13.0 }, { 1.5, 2.5, 3.0 }
+        });
+
+        // Six labels for five target rows: the sixth used to be dropped without a word.
+        var tooMany = Vector<double>.FromArray(new double[] { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 });
+        Assert.Throws<ArgumentException>(() => transfer.Transfer(sourceModel, sourceData, targetData, tooMany));
+
+        var matching = Vector<double>.FromArray(new double[] { 1.0, 2.0, 3.0, 4.0, 5.0 });
+        Assert.NotNull(transfer.Transfer(sourceModel, sourceData, targetData, matching));
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task TransferRandomForest_Transfer_SameDomain_ReturnsTrainedModel()
     {
         // Arrange
@@ -233,6 +263,55 @@ public class TransferLearningAlgorithmsIntegrationTests
         // Assert
         Assert.NotNull(result);
         Assert.True(featureMapper.IsTrained, "Feature mapper should be trained");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TransferRandomForest_CrossDomainWithEmbeddingAdapter_FeedsSourceModelOnlySourceSpaceRows()
+    {
+        // Transfer Component Analysis outputs 2 transfer components, not the 3 source features.
+        // The source model was trained on the 3 source features, so it must never receive the embedding.
+        var transfer = new TransferRandomForest<double>(new RandomForestRegressionOptions
+        {
+            NumberOfTrees = 3,
+            MaxDepth = 2,
+            MinSamplesSplit = 2,
+            Seed = 1
+        });
+        var sourceModel = new MockFullModel<double>(featureCount: 3);
+        var sourceData = new Matrix<double>(8, 3);
+        var targetData = new Matrix<double>(8, 5);
+        for (int i = 0; i < 8; i++)
+        {
+            for (int j = 0; j < 3; j++) sourceData[i, j] = Math.Sin(i + 0.7 * j) + 0.1 * i;
+            for (int j = 0; j < 5; j++) targetData[i, j] = Math.Cos(i + 0.3 * j) + 0.2 * i + 1.0;
+        }
+        var targetLabels = Vector<double>.FromArray(new double[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+        transfer.SetFeatureMapper(new LinearFeatureMapper<double>());
+        transfer.SetDomainAdapter(new MMDDomainAdapter<double>(sigma: 0.0, numComponents: 2));
+
+        var result = transfer.Transfer(sourceModel, sourceData, targetData, targetLabels);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(sourceModel.PredictColumnCounts);
+        Assert.All(sourceModel.PredictColumnCounts, columns => Assert.Equal(3, columns));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TransferRandomForest_SameDomainWithAdapter_PseudoLabelsAlignedTargetWithSourceModel()
+    {
+        // Previously the same-domain path ignored a configured adapter (and the source model) entirely.
+        var transfer = new TransferRandomForest<double>(new RandomForestRegressionOptions { NumberOfTrees = 3, MaxDepth = 2, Seed = 1 });
+        transfer.SetDomainAdapter(new CORALDomainAdapter<double>());
+        var sourceModel = new MockFullModel<double>(featureCount: 3);
+        var sourceData = new Matrix<double>(new double[,] { { 1, 2, 3 }, { 2, 1, 0 }, { 0, 1, 1 }, { 3, 3, 1 }, { 1, 0, 2 } });
+        var targetData = new Matrix<double>(new double[,] { { 2, 5, 6 }, { 4, 2, 1 }, { 1, 2, 3 }, { 6, 7, 2 }, { 2, 1, 4 } });
+        var labels = Vector<double>.FromArray(new double[] { 1, 2, 3, 4, 5 });
+
+        var result = transfer.Transfer(sourceModel, sourceData, targetData, labels);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(sourceModel.PredictColumnCounts);
+        Assert.All(sourceModel.PredictColumnCounts, columns => Assert.Equal(3, columns));
     }
 
     [Fact(Timeout = 120000)]
@@ -428,8 +507,12 @@ public class TransferLearningAlgorithmsIntegrationTests
             _parameters = new Vector<T>(input.Columns);
         }
 
+        /// <summary>Column count of every matrix passed to Predict, to check the feature space it was given.</summary>
+        public List<int> PredictColumnCounts { get; } = new List<int>();
+
         public Vector<T> Predict(Matrix<T> input)
         {
+            PredictColumnCounts.Add(input.Columns);
             // Return simple predictions
             var result = new Vector<T>(input.Rows);
             for (int i = 0; i < input.Rows; i++)

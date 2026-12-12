@@ -119,4 +119,35 @@ public class LinearEmbeddingModelTests
         // 65536 * 65536 = 2^32 wraps to 0 in int, which would silently build a 65536-parameter model.
         Assert.Throws<ArgumentOutOfRangeException>(() => new LinearEmbeddingModel(65536, 65536));
     }
+    [Fact]
+    public void LoadState_RestoresTheSavedWidthsIntoAModelOfAnotherShape()
+    {
+        // Twelve values are (inputDim 2, embeddingDim 4) and also (inputDim 5, embeddingDim 2): the widths must travel
+        // with the values, not be guessed from their count.
+        var saved = new LinearEmbeddingModel(2, 4);
+        var values = new double[saved.GetParameters().Length];
+        for (int i = 0; i < values.Length; i++) values[i] = 0.1 * (i + 1);
+        saved.SetParameters(Parameters(values));
+        using var stream = new System.IO.MemoryStream();
+        saved.SaveState(stream);
+
+        var loaded = new LinearEmbeddingModel(2, 2);
+        stream.Position = 0;
+        loaded.LoadState(stream);
+
+        Assert.Equal(4, loaded.EmbeddingDimension);
+        var x = new Matrix<double>(1, 2);
+        x[0, 0] = 0.5;
+        x[0, 1] = -1.5;
+        Assert.Equal(saved.Predict(x).ToArray(), loaded.Predict(x).ToArray());
+    }
+
+    [Fact]
+    public void LoadState_RejectsValuesWithoutTheirWidths()
+    {
+        var model = new LinearEmbeddingModel(2, 2);
+        var text = string.Join(",", System.Linq.Enumerable.Repeat("0.5", 12));
+        using var stream = new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(text));
+        Assert.Throws<System.IO.InvalidDataException>(() => model.LoadState(stream));
+    }
 }

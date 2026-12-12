@@ -78,10 +78,9 @@ public class TransferLearningDeepMathIntegrationTests
         // Data: [[1,2],[3,4],[5,6]]
         // Mean: [3, 4]
         // Centered: [[-2,-2],[0,0],[2,2]]
-        // Cov = (1/3) * X_c^T * X_c + reg*I
-        //     = (1/3) * [[(-2)²+0²+2², (-2)(-2)+0*0+2*2], [same, (-2)²+0²+2²]]
-        //     = (1/3) * [[8, 8], [8, 8]] + 1e-5*I
-        //     = [[8/3 + 1e-5, 8/3], [8/3, 8/3 + 1e-5]]
+        // Cov = (1/(n-1)) * X_c^T * X_c + I  (Sun, Feng and Saenko 2016, Algorithm 1)
+        //     = (1/2) * [[8, 8], [8, 8]] + I
+        //     = [[4 + 1, 4], [4, 4 + 1]]
         //
         // Frobenius norm of cov - cov = 0
         var coral = new CORALDomainAdapter<double>();
@@ -156,9 +155,41 @@ public class TransferLearningDeepMathIntegrationTests
         var adapted = coral.AdaptSource(source, target);
         var discrepancyAfter = coral.ComputeDomainDiscrepancy(adapted, target);
 
-        // Adaptation should reduce (or at least not drastically increase) discrepancy
-        // Note: due to diagonal approximation, might not always decrease but should be reasonable
+        // Full CORAL whitens with C_S^-1/2 and re-colors with C_T^1/2, so the adapted covariance is much closer to
+        // the target's.
         Assert.True(discrepancyBefore > 0, "Initial discrepancy should be positive");
+        Assert.True(discrepancyAfter < discrepancyBefore, $"CORAL should reduce the discrepancy ({discrepancyBefore} -> {discrepancyAfter}).");
+    }
+
+    [Fact(Timeout = 120000)]
+    [Trait("Category", "IntegrationTest")]
+    public async Task CORAL_WithoutRegularization_MatchesFullTargetCovariance()
+    {
+        await Task.Yield();
+        // With lambda = 0, D_S C_S^-1/2 C_T^1/2 has covariance C_T^1/2 C_S^-1/2 C_S C_S^-1/2 C_T^1/2 = C_T exactly,
+        // including the off-diagonal (correlation) terms a diagonal approximation would miss.
+        var random = new Random(3);
+        var source = new Matrix<double>(40, 3);
+        var target = new Matrix<double>(40, 3);
+        for (int i = 0; i < 40; i++)
+        {
+            double a = random.NextDouble(), b = random.NextDouble(), c = random.NextDouble();
+            source[i, 0] = a;
+            source[i, 1] = 0.8 * a + 0.2 * b;
+            source[i, 2] = c;
+            a = random.NextDouble();
+            b = random.NextDouble();
+            c = random.NextDouble();
+            target[i, 0] = 2.0 * a;
+            target[i, 1] = b - 0.5 * c;
+            target[i, 2] = 3.0 * c + a;
+        }
+
+        var coral = new CORALDomainAdapter<double>(regularization: 0.0);
+        var adapted = coral.AdaptSource(source, target);
+
+        Assert.True(coral.ComputeDomainDiscrepancy(source, target) > 0.1);
+        Assert.Equal(0.0, coral.ComputeDomainDiscrepancy(adapted, target), 1e-6);
     }
 
     [Fact(Timeout = 120000)]
@@ -292,10 +323,10 @@ public class TransferLearningDeepMathIntegrationTests
 
     [Fact(Timeout = 120000)]
     [Trait("Category", "IntegrationTest")]
-    public async Task MMD_AdaptSource_ShiftsMean()
+    public async Task MMD_AdaptSource_EmbedsBothDomainsIntoTheSameComponentSpace()
     {
         await Task.Yield();
-        var mmd = new MMDDomainAdapter<double>(sigma: 1.0);
+        var mmd = new MMDDomainAdapter<double>(sigma: 1.0, numComponents: 2);
         var source = MakeMatrix(new double[,]
         {
             { 1, 2 },
@@ -309,22 +340,24 @@ public class TransferLearningDeepMathIntegrationTests
             { 15, 26 }
         });
 
-        // Source mean: [3, 4], Target mean: [13, 24]
-        // Shift: [10, 20]
-        var adapted = mmd.AdaptSource(source, target);
+        // TCA embeds a sample x as [k(x, x_1), ..., k(x, x_n)] W, one column per transfer component, for both
+        // domains and for samples it was not trained on.
+        var adaptedSource = mmd.AdaptSource(source, target);
+        var adaptedTarget = mmd.AdaptTarget(target, source);
+        Assert.Equal(3, adaptedSource.Rows);
+        Assert.Equal(2, adaptedSource.Columns);
+        Assert.Equal(3, adaptedTarget.Rows);
+        Assert.Equal(2, adaptedTarget.Columns);
 
-        // Adapted source should have mean close to target mean [13, 24]
-        double meanCol0 = 0, meanCol1 = 0;
-        for (int i = 0; i < adapted.Rows; i++)
+        // Embedding is a fixed function once trained: the same rows embed to the same values.
+        var again = mmd.AdaptSource(source, target);
+        for (int i = 0; i < again.Rows; i++)
         {
-            meanCol0 += adapted[i, 0];
-            meanCol1 += adapted[i, 1];
+            for (int j = 0; j < again.Columns; j++)
+            {
+                Assert.Equal(adaptedSource[i, j], again[i, j], 12);
+            }
         }
-        meanCol0 /= adapted.Rows;
-        meanCol1 /= adapted.Rows;
-
-        Assert.Equal(13.0, meanCol0, 1e-6);
-        Assert.Equal(24.0, meanCol1, 1e-6);
     }
 
     [Fact(Timeout = 120000)]
@@ -383,11 +416,11 @@ public class TransferLearningDeepMathIntegrationTests
 
     [Fact(Timeout = 120000)]
     [Trait("Category", "IntegrationTest")]
-    public async Task MMD_RequiresTraining_IsFalse()
+    public async Task MMD_RequiresTraining_IsTrue()
     {
         await Task.Yield();
         var mmd = new MMDDomainAdapter<double>();
-        Assert.False(mmd.RequiresTraining);
+        Assert.True(mmd.RequiresTraining);
     }
 
     #endregion

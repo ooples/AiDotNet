@@ -42,7 +42,8 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("Efficient Algorithms for Mining Outliers from Large Data Sets", "https://doi.org/10.1145/335191.335437", Year = 2000, Authors = "Sridhar Ramaswamy, Rajeev Rastogi, Kyuseok Shim")]
 public partial class KNNDetector<T> : AnomalyDetectorBase<T>
 {
-    private readonly int _k;
+    // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
+    private int _k;
     [Buffer]
     private Matrix<T>? _trainingData;
     private int _nFeatures;

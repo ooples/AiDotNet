@@ -1950,7 +1950,11 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CustomObjectiveFusedRoutingTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.PreActivationCacheTraceTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedLrScheduleEverySchedulerTests.|
-      FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedScheduledMomentumParityTests.)
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedScheduledMomentumParityTests.|
+      FullyQualifiedName~AiDotNet.Tests.TransferLearning.DomainAdversarialNeuralNetworkPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.TransferLearning.DeepCoralClassifierPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.TransferLearning.DeepAdaptationNetworkPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.TransferLearning.DomainAdaptationTrainingContractTests.)
   # =====================================================================
   # TEXT-TO-SPEECH PAPER TESTS - the per-model paper-fidelity suites (AiDotNet.Tests.TextToSpeech.*).
   # =====================================================================

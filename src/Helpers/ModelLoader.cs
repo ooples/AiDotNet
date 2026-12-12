@@ -65,8 +65,68 @@ public static class ModelLoader
             throw new FileNotFoundException($"Model file not found: {filePath}", filePath);
         }
 
+        // An unencrypted file for a model that streams its payload is read from disk on demand. Reading the
+        // whole file into one array first capped every loadable model at ~2 GB, whatever memory was free.
+        using (var file = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
+        {
+            if (TryLoadStreaming<T>(file, decryptionToken) is { } streamed)
+                return streamed;
+        }
+
         byte[] data = File.ReadAllBytes(filePath);
         return LoadFromBytes<T>(data, licenseKey, decryptionToken);
+    }
+
+    /// <summary>
+    /// Loads an unencrypted AIMF file straight from <paramref name="file"/> when the model it names implements
+    /// <see cref="IStreamingModelSerializer"/>. Returns null, having loaded nothing, for anything else.
+    /// </summary>
+    private static IModelSerializer? TryLoadStreaming<T>(Stream file, byte[]? decryptionToken)
+    {
+        var magic = new byte[sizeof(int)];
+        int read = 0;
+        while (read < magic.Length)
+        {
+            int n = file.Read(magic, read, magic.Length - read);
+            if (n == 0) return null;
+            read += n;
+        }
+        if (!ModelFileHeader.HasHeader(magic)) return null;
+
+        file.Position = 0;
+        var info = ModelFileHeader.ReadHeaderFromStream(file);
+        if (info.IsEncrypted) return null;
+
+        var openGenericType = ModelTypeRegistry.Resolve(info.TypeName, info.AssemblyQualifiedName);
+        // Decided from the type before the licence gate runs, so a fallback to LoadFromBytes is not counted twice.
+        if (openGenericType is null || !typeof(IStreamingModelSerializer).IsAssignableFrom(openGenericType)) return null;
+
+        // Same gate as LoadFromBytes, checked before any instance is built.
+        if (decryptionToken is null || decryptionToken.Length == 0)
+        {
+            ModelPersistenceGuard.EnforceBeforeLoad();
+        }
+
+        var instance = ModelTypeRegistry.CreateInstance<T>(openGenericType);
+        // Chosen from the instance the registered factory returned, not from the registered type: a factory may
+        // hand back a byte-only serializer (or a subclass that overrides Deserialize(byte[])), and that instance
+        // receives the payload as one array, under the same scopes and without running the factory or gate again.
+        var readPayload = StreamingModelPersistence.SelectReader(
+            instance, instance is IStreamingModelSerializer streaming ? (Action<Stream>)streaming.Deserialize : null);
+
+        using (var payload = new PayloadWindowStream(file, info.HeaderLength, info.PayloadLength))
+        using (ModelPersistenceGuard.InternalOperation())
+        using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
+        {
+            readPayload(payload);
+        }
+
+        if (instance is IModelShape shapeModel)
+        {
+            ValidateShapes(shapeModel, info);
+        }
+
+        return instance;
     }
 
     /// <summary>

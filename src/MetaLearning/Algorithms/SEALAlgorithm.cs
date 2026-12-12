@@ -77,8 +77,6 @@ public partial class SEALAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
 {
 
     private readonly SEALOptions<T, TInput, TOutput> _sealOptions;
-    [Buffer]
-    private readonly Dictionary<string, Vector<T>>? _adaptiveLearningRateState;
 
     /// <summary>
     /// Initializes a new instance of the SEALAlgorithm class.
@@ -116,11 +114,6 @@ public partial class SEALAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     {
         _sealOptions = options;
         RequirePlainSgdInnerSteps(options.UseAdaptiveInnerLR, "adaptive per-parameter inner learning rates");
-
-        if (_sealOptions.UseAdaptiveInnerLR)
-        {
-            _adaptiveLearningRateState = new Dictionary<string, Vector<T>>();
-        }
     }
 
     /// <summary>

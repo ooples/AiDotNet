@@ -597,8 +597,8 @@ public class TimeSeriesTrainPredictTests
         using var reader = new BinaryReader(input);
         _ = reader.ReadInt32(); // serialization magic
         int version = reader.ReadInt32();
-        if (version != 1)
-            throw new InvalidDataException($"Expected time-series checkpoint version 1, got {version}.");
+        if (version != 2)
+            throw new InvalidDataException($"Expected time-series checkpoint version 2, got {version}.");
 
         long legacyStart = input.Position;
         _ = reader.ReadInt32(); // LagOrder
@@ -609,6 +609,11 @@ public class TimeSeriesTrainPredictTests
         bool isTrained = reader.ReadBoolean();
         if (!isTrained)
             throw new InvalidDataException("The compatibility fixture must be trained.");
+
+        // Version 2 flags the parameter block; the pre-versioned format had none (trained implied it).
+        long flagPosition = input.Position;
+        if (!reader.ReadBoolean())
+            throw new InvalidDataException("The compatibility fixture must carry a parameter block.");
 
         int parameterCount = reader.ReadInt32();
         input.Position = checked(input.Position + (long)parameterCount * sizeof(double));
@@ -627,7 +632,8 @@ public class TimeSeriesTrainPredictTests
         long layoutEnd = input.Position;
 
         using var legacy = new MemoryStream(payload.Length);
-        legacy.Write(payload, checked((int)legacyStart), checked((int)(layoutStart - legacyStart)));
+        legacy.Write(payload, checked((int)legacyStart), checked((int)(flagPosition - legacyStart)));
+        legacy.Write(payload, checked((int)flagPosition + 1), checked((int)(layoutStart - flagPosition - 1)));
         legacy.Write(payload, checked((int)layoutEnd), checked(payload.Length - (int)layoutEnd));
         return legacy.ToArray();
     }

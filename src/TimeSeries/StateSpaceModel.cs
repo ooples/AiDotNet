@@ -129,6 +129,17 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     private Matrix<T> _previousObservationMatrix;
 
     /// <summary>
+    /// The process and observation noise from the previous iteration. For a scalar model the observation matrix is
+    /// held fixed, so a transition that barely moves on one step would otherwise end EM while Q and R were still
+    /// changing.
+    /// </summary>
+    [Scratch]
+    private Matrix<T> _previousProcessNoise;
+
+    [Scratch]
+    private Matrix<T> _previousObservationNoise;
+
+    /// <summary>
     /// The threshold for determining when the parameter updates have converged.
     /// </summary>
     private double _convergenceThreshold = 1e-6;
@@ -162,6 +173,8 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         _initialState = new Vector<T>(_stateSize);
         _previousTransitionMatrix = Matrix<T>.CreateIdentity(_stateSize);
         _previousObservationMatrix = _observationMatrix.Clone();
+        _previousProcessNoise = _processNoise.Clone();
+        _previousObservationNoise = _observationNoise.Clone();
         _smoothedStates = new List<Vector<T>>();
     }
 
@@ -236,13 +249,16 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     /// This method works backward in time, refining each state estimate using information from future observations.
     /// </para>
     /// </remarks>
-    private (List<Vector<T>>, List<Matrix<T>>) KalmanSmoother(
+    private (List<Vector<T>>, List<Matrix<T>>, List<Matrix<T>>) KalmanSmoother(
         List<Vector<T>> filteredStates, List<Vector<T>> predictedStates,
         List<Matrix<T>> filteredCovariances, List<Matrix<T>> predictedCovariances)
     {
         int n = filteredStates.Count;
         var smoothedStates = new List<Vector<T>>(filteredStates);
         var smoothedCovariances = new List<Matrix<T>>(filteredCovariances);
+        // Lag-one smoothed covariances Cov(x_t, x_{t-1} | Y_n) = P_t|n L_{t-1}^T (de Jong 1989), indexed by t;
+        // the EM transition update needs them (Shumway & Stoffer 1982).
+        var lagOneCovariances = new List<Matrix<T>>(new Matrix<T>[n]);
 
         // The last smoothed state/covariance equals the last filtered state/covariance
         // Cache F^T to avoid recomputing per iteration
@@ -260,13 +276,16 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
                 smoothingGain.Multiply(smoothedStates[t + 1].Subtract(predictedStates[t + 1])));
 
             // Smoothed covariance: P_t|T = P_t|t + L_t * (P_{t+1|T} - P_{t+1|t}) * L_t^T
+            var smoothingGainTranspose = smoothingGain.Transpose();
             smoothedCovariances[t] = filteredCovariances[t].Add(
                 smoothingGain.Multiply(
                     smoothedCovariances[t + 1].Subtract(predictedCovariances[t + 1])
-                ).Multiply(smoothingGain.Transpose()));
+                ).Multiply(smoothingGainTranspose));
+
+            lagOneCovariances[t + 1] = smoothedCovariances[t + 1].Multiply(smoothingGainTranspose);
         }
 
-        return (smoothedStates, smoothedCovariances);
+        return (smoothedStates, smoothedCovariances, lagOneCovariances);
     }
 
     /// <summary>
@@ -289,42 +308,57 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     /// adjusts its parameters to better explain the patterns seen in the data.
     /// </para>
     /// </remarks>
-    private void UpdateParameters(Matrix<T> observations, List<Vector<T>> smoothedStates, List<Matrix<T>> smoothedCovariances)
+    private void UpdateParameters(
+        Matrix<T> observations, List<Vector<T>> smoothedStates, List<Matrix<T>> smoothedCovariances,
+        List<Matrix<T>> lagOneCovariances)
     {
-        // Update transition matrix
-        Matrix<T> sumXX = Matrix<T>.CreateZeros(_stateSize, _stateSize);
-        Matrix<T> sumXY = Matrix<T>.CreateZeros(_stateSize, _stateSize);
+        // Shumway & Stoffer (1982) M-step for the transition and its noise:
+        //   S11 = sum E[x_t x_t'], S10 = sum E[x_t x_{t-1}'], S00 = sum E[x_{t-1} x_{t-1}'] (t = 1..n-1),
+        //   F = S10 S00^-1, Q = (S11 - F S10') / (n - 1).
+        // The cross moment needs the lag-one smoothed covariance. Without it F was biased toward zero and Q,
+        // computed as a sum of residual outer products plus P_t - F P_{t-1} F', was not the maximiser either,
+        // so EM crept along for hundreds of iterations and timed out on noisy series.
+        Matrix<T> s11 = Matrix<T>.CreateZeros(_stateSize, _stateSize);
+        Matrix<T> s10 = Matrix<T>.CreateZeros(_stateSize, _stateSize);
+        Matrix<T> s00 = Matrix<T>.CreateZeros(_stateSize, _stateSize);
 
         for (int t = 1; t < smoothedStates.Count; t++)
         {
-            sumXX = sumXX.Add(smoothedCovariances[t - 1].Add(smoothedStates[t - 1].OuterProduct(smoothedStates[t - 1])));
-            sumXY = sumXY.Add(smoothedStates[t].OuterProduct(smoothedStates[t - 1]));
+            s11 = s11.Add(smoothedCovariances[t].Add(smoothedStates[t].OuterProduct(smoothedStates[t])));
+            s10 = s10.Add(lagOneCovariances[t].Add(smoothedStates[t].OuterProduct(smoothedStates[t - 1])));
+            s00 = s00.Add(smoothedCovariances[t - 1].Add(smoothedStates[t - 1].OuterProduct(smoothedStates[t - 1])));
         }
 
-        _transitionMatrix = sumXY.Multiply(sumXX.Inverse());
+        _transitionMatrix = s10.Multiply(s00.Inverse());
 
-        // Update observation matrix
-        Matrix<T> sumYX = Matrix<T>.CreateZeros(_observationSize, _stateSize);
-        Matrix<T> sumXX_obs = Matrix<T>.CreateZeros(_stateSize, _stateSize);
-
-        for (int t = 0; t < observations.Rows; t++)
+        // The observation matrix and the state's scale are not jointly identified: scaling the state by c and
+        // the loadings by 1/c, with Q scaled by c^2, leaves the likelihood unchanged. Estimating both let EM
+        // drift along that ridge for its whole iteration budget. So one of them is held, as the references do:
+        // - more observations than states (a dynamic factor model): estimate the loadings, normalise Q = I
+        //   (Watson & Engle 1983);
+        // - otherwise the observation matrix is the known design (Shumway & Stoffer 1982; Durbin & Koopman
+        //   2012, sec. 7.3) and Q is estimated.
+        if (_observationSize > _stateSize)
         {
-            sumYX = sumYX.Add(observations.GetRow(t).OuterProduct(smoothedStates[t]));
-            sumXX_obs = sumXX_obs.Add(smoothedCovariances[t].Add(smoothedStates[t].OuterProduct(smoothedStates[t])));
+            Matrix<T> sumYX = Matrix<T>.CreateZeros(_observationSize, _stateSize);
+            Matrix<T> sumXX = Matrix<T>.CreateZeros(_stateSize, _stateSize);
+
+            for (int t = 0; t < observations.Rows; t++)
+            {
+                sumYX = sumYX.Add(observations.GetRow(t).OuterProduct(smoothedStates[t]));
+                sumXX = sumXX.Add(smoothedCovariances[t].Add(smoothedStates[t].OuterProduct(smoothedStates[t])));
+            }
+
+            _observationMatrix = sumYX.Multiply(sumXX.Inverse());
+            _processNoise = Matrix<T>.CreateIdentity(_stateSize);
         }
-
-        _observationMatrix = sumYX.Multiply(sumXX_obs.Inverse());
-
-        // Update process noise
-        _processNoise = Matrix<T>.CreateZeros(_stateSize, _stateSize);
-        for (int t = 1; t < smoothedStates.Count; t++)
+        else
         {
-            var diff = smoothedStates[t].Subtract(_transitionMatrix.Multiply(smoothedStates[t - 1]));
-            _processNoise = _processNoise.Add(diff.OuterProduct(diff)).Add(smoothedCovariances[t]);
-            _processNoise = _processNoise.Subtract(_transitionMatrix.Multiply(smoothedCovariances[t - 1]).Multiply(_transitionMatrix.Transpose()));
+            // Process noise from the same moments, symmetrised against rounding.
+            var processNoise = s11.Subtract(_transitionMatrix.Multiply(s10.Transpose()))
+                .Divide(NumOps.FromDouble(smoothedStates.Count - 1));
+            _processNoise = processNoise.Add(processNoise.Transpose()).Divide(NumOps.FromDouble(2.0));
         }
-
-        _processNoise = _processNoise.Divide(NumOps.FromDouble(smoothedStates.Count - 1));
 
         // Update observation noise
         _observationNoise = Matrix<T>.CreateZeros(_observationSize, _observationSize);
@@ -544,20 +578,30 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     private bool CheckConvergence()
     {
-        if (_previousTransitionMatrix == null || _previousObservationMatrix == null)
+        if (_previousTransitionMatrix == null || _previousObservationMatrix == null
+            || _previousProcessNoise == null || _previousObservationNoise == null)
         {
             _previousTransitionMatrix = _transitionMatrix.Clone();
             _previousObservationMatrix = _observationMatrix.Clone();
+            _previousProcessNoise = _processNoise.Clone();
+            _previousObservationNoise = _observationNoise.Clone();
             return false;
         }
 
+        // Every parameter the M-step estimates must have settled, not only F and H: a scalar model holds H fixed,
+        // and F can stall for a step while Q and R are still moving.
         double transitionDiff = CalculateMatrixDifference(_transitionMatrix, _previousTransitionMatrix);
         double observationDiff = CalculateMatrixDifference(_observationMatrix, _previousObservationMatrix);
+        double processNoiseDiff = CalculateMatrixDifference(_processNoise, _previousProcessNoise);
+        double observationNoiseDiff = CalculateMatrixDifference(_observationNoise, _previousObservationNoise);
 
         _previousTransitionMatrix = _transitionMatrix.Clone();
         _previousObservationMatrix = _observationMatrix.Clone();
+        _previousProcessNoise = _processNoise.Clone();
+        _previousObservationNoise = _observationNoise.Clone();
 
-        return transitionDiff < _convergenceThreshold && observationDiff < _convergenceThreshold;
+        return transitionDiff < _convergenceThreshold && observationDiff < _convergenceThreshold
+            && processNoiseDiff < _convergenceThreshold && observationNoiseDiff < _convergenceThreshold;
     }
 
     /// <summary>
@@ -684,6 +728,8 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         // Initialize parameters if needed
         _previousTransitionMatrix = _transitionMatrix.Clone();
         _previousObservationMatrix = _observationMatrix.Clone();
+        _previousProcessNoise = _processNoise.Clone();
+        _previousObservationNoise = _observationNoise.Clone();
 
         // Run the EM algorithm
         List<Vector<T>> lastSmoothedStates = new List<Vector<T>>();
@@ -705,11 +751,11 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
             }
 
             previousLikelihood = likelihood;
-            var (smoothedStates, smoothedCovariances) = KalmanSmoother(filteredStates, predictedStates, filteredCovariances, predictedCovariances);
+            var (smoothedStates, smoothedCovariances, lagOneCovariances) = KalmanSmoother(filteredStates, predictedStates, filteredCovariances, predictedCovariances);
             lastSmoothedStates = smoothedStates;
 
             // M-step: Update parameters
-            UpdateParameters(observations, smoothedStates, smoothedCovariances);
+            UpdateParameters(observations, smoothedStates, smoothedCovariances, lagOneCovariances);
 
             // Check convergence
             if (CheckConvergence())

@@ -61,7 +61,8 @@ public partial class SDCLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
 {
 
     private readonly SDCLOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
 
     /// <summary>Teacher model parameters (EMA of student).</summary>
     [AiDotNet.Attributes.TrainableParameter]
@@ -82,11 +83,26 @@ public partial class SDCLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
             throw new ArgumentOutOfRangeException(nameof(options), "DistillationWeight must be non-negative.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
+        SizeForMetaModel();
+        _distillationLoss = new TemperatureDistillationLoss(options.DistillationTemperature);
+    }
+
+    /// <summary>Sizes the members this learner derives from the meta-model's parameter vector.</summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_teacherParams))]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
 
         // Initialize teacher as copy of student
-        _teacherParams = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Clone();
-        _distillationLoss = new TemperatureDistillationLoss(options.DistillationTemperature);
+        _teacherParams = ParamModel.GetParameters().Clone();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <summary>tau^2 KL(softmax(teacher / tau) || softmax(student / tau)), the inner loop's distillation loss.</summary>

@@ -113,9 +113,27 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
             {
                 _declaredStateRegistered = true;
                 RegisterGeneratedState(_declaredState);
+                RegisterLegacyParameterVectorReaders(_declaredState);
                 RegisterState(_declaredState);
             }
             return _declaredState;
+        }
+    }
+
+    /// <summary>
+    /// Payloads written before version 2 carried the packed parameter vector as declared state, and for an
+    /// untrained model that was its only copy. Those entries are still read; they are no longer written,
+    /// because the payload's parameter block now carries the same values.
+    /// </summary>
+    private void RegisterLegacyParameterVectorReaders(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        foreach (var name in new[] { "TimeSeriesModelBase.ModelParameters", "TimeSeriesModelBase._modelParameters" })
+        {
+            state.Declare(name, () => ModelParameters, value =>
+            {
+                if (value is not null && value.Length > 0) ModelParameters = value;
+            });
+            state.ReadOnlyFromLegacyPayloads(name);
         }
     }
     /// <summary>
@@ -381,6 +399,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// the recipe ingredients with specific measurements that the model has figured out work best.
     /// </para>
     /// </remarks>
+    // Not declared state: the parameter block of the payload carries these values (the registry, or this
+    // vector itself for a model that registers nothing). Declaring the property and its field as well
+    // wrote every weight twice more.
+    [AiDotNet.Attributes.Scratch]
     protected Vector<T> ModelParameters
     {
         get
@@ -395,7 +417,9 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         set { _modelParameters = value; _modelParametersDirty = false; }
     }
 
+    [AiDotNet.Attributes.Scratch]
     private Vector<T> _modelParameters = new(0);
+    [AiDotNet.Attributes.Scratch]
     private bool _modelParametersDirty;
 
     /// <summary>
@@ -731,8 +755,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
 
     // A negative, model-specific marker cannot be confused with a valid legacy LagOrder. Version 1
     // introduced the stable-ID checkpoint layout between the parameter values and metric records.
+    // Version 2 writes the parameter registry whenever its layout is resolved, trained or not, behind
+    // an explicit flag; before it, an untrained model's components travelled only as declared state.
     private const int SerializationMagic = unchecked((int)0xA1D07E51);
-    private const int CurrentSerializationVersion = 1;
+    private const int CurrentSerializationVersion = 2;
     private const int MaxCheckpointTensorRank = 32;
 
     /// <inheritdoc />
@@ -1593,14 +1619,20 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // Serialize trained state
         writer.Write(IsTrained);
 
-        // Serialize model parameters if trained
-        if (IsTrained)
-        {
-            // Nested network serializers materialize lazy weights. Do that before capturing this
-            // model's manifest so SerializeCore cannot grow the layout after the snapshot is saved.
-            if (Components.Count > 0)
-                _parameterRegistry.MaterializeCheckpointSources();
+        // Nested network serializers materialize lazy weights. Do that before capturing this
+        // model's manifest so SerializeCore cannot grow the layout after the snapshot is saved.
+        if (Components.Count > 0)
+            _parameterRegistry.MaterializeCheckpointSources();
 
+        // The registry is the one owner of the components' weights, so it is written whenever its
+        // layout is resolved -- not only once trained. An untrained model's layers used to travel
+        // only as declared state, and a trained one's travelled twice.
+        bool writeParameters = Components.Count > 0
+            ? IsTrained || _parameterRegistry.ParameterLayout.ParameterCount.HasValue
+            : IsTrained || ModelParameters.Length > 0;
+        writer.Write(writeParameters);
+        if (writeParameters)
+        {
             // The manifest-backed registry is the source of truth. ModelParameters remains the
             // fallback for legacy models that have not migrated a concrete storage surface yet.
             var parameterSnapshot = Components.Count > 0
@@ -1619,7 +1651,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                 writer.Write(value);
             }
             WriteParameterCheckpointLayout(writer, parameterLayout);
+        }
 
+        if (IsTrained)
+        {
             var metrics = LastEvaluationMetrics.ToArray();
             using var metricBuffer = Engine.TensorCast<T, double>(new Tensor<T>(
                 metrics.Select(metric => metric.Value).ToArray(), new[] { metrics.Length }));
@@ -1721,8 +1756,9 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
             AiDotNet.Models.Parameters.ParameterLayoutSnapshot? checkpointLayout = null;
             bool restoreParametersAfterCore = false;
 
-            // Deserialize model parameters if trained
-            if (IsTrained)
+            // Version 2 flags the parameter block; before it, the block was present exactly when trained.
+            bool hasParameters = serializationVersion >= 2 ? reader.ReadBoolean() : IsTrained;
+            if (hasParameters)
             {
                 int parameterCount = reader.ReadInt32();
                 long remainingValueBytes = reader.BaseStream.Length - reader.BaseStream.Position;
@@ -1738,6 +1774,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                 }
                 if (serializationVersion >= 1)
                     checkpointLayout = ReadParameterCheckpointLayout(reader, parameterCount);
+            }
+
+            if (IsTrained)
+            {
                 // Deserialize evaluation metrics
                 int metricsCount = reader.ReadInt32();
                 LastEvaluationMetrics.Clear();
@@ -1775,8 +1815,12 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                     // The compatibility tail, however, points AT ModelParameters; preloading that
                     // tail with the entire flat checkpoint would count every generated buffer a
                     // second time after DeserializeCore materializes it.
-                    if (!_legacyModelParametersRegistered)
+                    // An untrained model's ModelParameters is not a fitted vector; only the registry
+                    // slots are restored for it.
+                    if (!_legacyModelParametersRegistered && IsTrained)
                         ModelParameters = parameterSnapshot.Clone();
+                    else
+                        _modelParametersDirty = !_legacyModelParametersRegistered;
 
                     var currentLayout = _parameterRegistry.ParameterLayout;
                     if (checkpointLayout is null)

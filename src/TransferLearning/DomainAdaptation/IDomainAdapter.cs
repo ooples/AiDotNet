@@ -70,6 +70,23 @@ public interface IDomainAdapter<T>
     string AdaptationMethod { get; }
 
     /// <summary>
+    /// Gets whether adapted data stays in the original feature space.
+    /// </summary>
+    /// <remarks>
+    /// <para>When <c>true</c> (for example CORAL), <see cref="AdaptSource"/> and <see cref="AdaptTarget"/>
+    /// return rows with the same features as their input, so a model trained on the original
+    /// source features can consume the adapted target data directly.</para>
+    /// <para>When <c>false</c> (for example Transfer Component Analysis), both methods return an
+    /// embedding with different features. A model must then be trained on the adapted source data
+    /// and applied to the adapted target data; feeding the embedding to a model trained on the
+    /// original features is a feature-space mismatch.</para>
+    /// <para><b>For Beginners:</b> Some adapters just "re-shape" the numbers but keep their meaning
+    /// (column 1 is still column 1). Others turn the data into brand-new columns. A model only
+    /// understands the columns it was trained on, so this flag tells you which case you have.</para>
+    /// </remarks>
+    bool PreservesFeatureSpace { get; }
+
+    /// <summary>
     /// Determines if the adapter requires training before use.
     /// </summary>
     bool RequiresTraining { get; }

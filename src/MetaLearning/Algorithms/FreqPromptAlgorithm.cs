@@ -61,7 +61,8 @@ public partial class FreqPromptAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T
 {
 
     private readonly FreqPromptOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _numComponents;
 
     /// <summary>Prompt basis vectors: flat array of K * paramDim values.</summary>
@@ -94,17 +95,10 @@ public partial class FreqPromptAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T
             throw new ArgumentOutOfRangeException(nameof(options), "PromptInitScale must be positive.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _numComponents = options.NumFreqComponents;
 
-        // Initialize basis vectors using DCT-like cosine basis
-        // B[k, d] = scale * cos(pi * (k + 1) * (2d + 1) / (2D))
+        SizeForMetaModel();
         var engine = AiDotNetEngine.Current;
-        var frequencies = engine.TensorArange<T>(1, _numComponents + 1, 1);
-        var positions = engine.TensorArange<T>(1, 2.0 * _paramDim + 1, 2);
-        var phase = engine.TensorMultiplyScalar(engine.TensorOuter(frequencies, positions),
-            NumOps.FromDouble(Math.PI / (2.0 * _paramDim)));
-        _promptBasis = engine.TensorMultiplyScalar(engine.TensorCos(phase), NumOps.FromDouble(options.PromptInitScale)).ToVector();
 
         // Initialize prompt coefficients to small values
         _promptCoeffsInit = engine.Fill(_numComponents, NumOps.FromDouble(options.PromptInitScale * CoeffInitScaleFactor));
@@ -113,6 +107,32 @@ public partial class FreqPromptAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T
         _freqWeights = engine.TensorAddScalar(
             engine.TensorMultiplyScalar(engine.TensorArange<T>(0, _numComponents, 1), NumOps.FromDouble(options.HighFreqPenalty)),
             NumOps.One).ToVector();
+    }
+
+    /// <summary>
+    /// Derives the parameter dimension from the meta-model and builds the cosine prompt basis over it.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_promptBasis))]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
+
+        // Initialize basis vectors using DCT-like cosine basis
+        // B[k, d] = scale * cos(pi * (k + 1) * (2d + 1) / (2D))
+        var engine = AiDotNetEngine.Current;
+        var frequencies = engine.TensorArange<T>(1, _numComponents + 1, 1);
+        var positions = engine.TensorArange<T>(1, 2.0 * _paramDim + 1, 2);
+        var phase = engine.TensorMultiplyScalar(engine.TensorOuter(frequencies, positions),
+            NumOps.FromDouble(Math.PI / (2.0 * _paramDim)));
+        _promptBasis = engine.TensorMultiplyScalar(engine.TensorCos(phase), NumOps.FromDouble(_algoOptions.PromptInitScale)).ToVector();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

@@ -611,9 +611,16 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     }
 
     // ── Serialization ───────────────────────────────────────────────────────────────
+    // The base writes every trainable tensor through the parameter registry. This section used to write
+    // them again, so a saved model carried its weights twice. Payloads that start with this marker carry
+    // only the configuration and fitted series; an older payload starts with the (positive) lookback window
+    // and still carries the tensors, which are read and applied as before.
+    private const int RegistryOwnedWeightsMarker = unchecked((int)0xA1D07F72);
+
     /// <inheritdoc />
     protected override void SerializeCore(BinaryWriter writer)
     {
+        writer.Write(RegistryOwnedWeightsMarker);
         writer.Write(_options.LookbackWindow);
         writer.Write(_options.ForecastHorizon);
         writer.Write(_options.HiddenSize);
@@ -626,15 +633,14 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
 
         writer.Write(NumOps.ToDouble(_normMean));
         writer.Write(NumOps.ToDouble(_normStd));
-
-        foreach (var p in CollectAllTrainableParameters())
-            SerializeTensor(writer, p);
     }
 
     /// <inheritdoc />
     protected override void DeserializeCore(BinaryReader reader)
     {
-        _options.LookbackWindow = reader.ReadInt32();
+        int first = reader.ReadInt32();
+        bool legacyCarriesWeights = first != RegistryOwnedWeightsMarker;
+        _options.LookbackWindow = legacyCarriesWeights ? first : reader.ReadInt32();
         _options.ForecastHorizon = reader.ReadInt32();
         _options.HiddenSize = reader.ReadInt32();
         _options.NumAttentionHeads = reader.ReadInt32();
@@ -648,20 +654,14 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         _normMean = NumOps.FromDouble(reader.ReadDouble());
         _normStd = NumOps.FromDouble(reader.ReadDouble());
 
+        if (!legacyCarriesWeights) return;
+
         // Restore parameter values into the freshly-initialized tensors (shapes fixed by options).
         foreach (var p in CollectAllTrainableParameters())
         {
             var loaded = DeserializeTensor(reader);
             for (int k = 0; k < Math.Min(loaded.Length, p.Length); k++) p[k] = loaded[k];
         }
-    }
-
-    private void SerializeTensor(BinaryWriter writer, Tensor<T> tensor)
-    {
-        writer.Write(tensor._shape.Length);
-        foreach (var dim in tensor._shape) writer.Write(dim);
-        var span = tensor.Data.Span;
-        for (int i = 0; i < span.Length; i++) writer.Write(NumOps.ToDouble(span[i]));
     }
 
     private Tensor<T> DeserializeTensor(BinaryReader reader)

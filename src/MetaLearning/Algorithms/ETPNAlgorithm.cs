@@ -59,8 +59,10 @@ public partial class ETPNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
 {
 
     private readonly ETPNOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
-    private readonly int _compressedDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _compressedDim;
 
     /// <summary>Transform projection: compressedDim × transformDim.</summary>
     [AiDotNet.Attributes.TrainableParameter]
@@ -76,20 +78,59 @@ public partial class ETPNAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     {
         _algoOptions = options;
         RequirePlainSgdInnerSteps(options.TransductiveIterations > 0, "transductive steps scaled by its learned transform");
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
-        if (_paramDim == 0)
+        if (ParamModel.GetParameters().Length == 0)
             throw new ArgumentException("MetaModel has zero parameters. ETPN requires a model with at least one parameter.");
         if (options.TransformDim <= 0)
             throw new ArgumentException("TransformDim must be positive.", nameof(options));
         if (options.TransductiveIterations < 0)
             throw new ArgumentException("TransductiveIterations must be non-negative.", nameof(options));
 
+        SizeForMetaModel();
+    }
+
+    /// <summary>
+    /// Derives the parameter and compressed dimensions from the meta-model and allocates the transform projection.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_transformParams))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
         _compressedDim = Math.Min(_paramDim, 64);
 
-        _transformParams = new Vector<T>(_compressedDim * options.TransformDim);
-        double scale = 1.0 / Math.Sqrt(options.TransformDim);
+        _transformParams = new Vector<T>(_compressedDim * _algoOptions.TransformDim);
+        double scale = 1.0 / Math.Sqrt(_algoOptions.TransformDim);
         for (int i = 0; i < _transformParams.Length; i++)
             _transformParams[i] = NumOps.FromDouble(scale * (RandomGenerator.NextDouble() - 0.5));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The transform projection is sized by <c>TransformDim</c> as well as by the meta-model. The saved options are
+    /// installed with the generated state, after the meta-model layout step, so a checkpoint whose
+    /// <c>TransformDim</c> differs from this learner's is re-sized here, before its transform values are poured in.
+    /// The allocation's random draws are discarded with the generator's restored continuation put back.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareAfterRestore("ETPNAlgorithm.$transformLayout", () =>
+        {
+            int paramDim = ParamModel.GetParameters().Length;
+            if (_transformParams.Length == Math.Min(paramDim, 64) * _algoOptions.TransformDim) return;
+            var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(RandomGenerator);
+            SizeForMetaModel();
+            restoreContinuation();
+            InvalidateParameterComponents();
+        });
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

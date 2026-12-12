@@ -60,9 +60,11 @@ public partial class InContextRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
 {
 
     private readonly InContextRLOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _contextDim;
-    private readonly int _compressedDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _compressedDim;
 
     /// <summary>Context encoder parameters: gradient → context entry.</summary>
     [AiDotNet.Attributes.TrainableParameter]
@@ -85,8 +87,16 @@ public partial class InContextRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
             throw new ArgumentOutOfRangeException(nameof(options), "ContextEmbeddingDim must be positive.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _contextDim = options.ContextEmbeddingDim;
+        SizeForMetaModel();
+    }
+
+    /// <summary>Sizes the context encoder and modulation projection from the meta-model's parameter count.</summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_contextEncoderParams), nameof(_modulationParams))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
         _compressedDim = Math.Min(_paramDim, 64);
 
         // Context encoder: compressedDim → contextDim
@@ -98,6 +108,14 @@ public partial class InContextRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
         _modulationParams = new Vector<T>(_contextDim * _compressedDim);
         for (int i = 0; i < _modulationParams.Length; i++)
             _modulationParams[i] = NumOps.FromDouble(0.01 * (RandomGenerator.NextDouble() - 0.5));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

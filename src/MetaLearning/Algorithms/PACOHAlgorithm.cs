@@ -71,7 +71,8 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _priorLogVar;
 
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
 
     // Seed of the posterior draws shared by every loss evaluation of one SPSA step, so the paired losses differ by
     // the perturbation alone and not by Monte Carlo noise; null outside an SPSA step.
@@ -93,11 +94,28 @@ public partial class PACOHAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             throw new ArgumentOutOfRangeException(nameof(options), "Delta must lie in (0, 1).");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
+        SizeForMetaModel();
+    }
 
-        _priorMean = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters();
+    /// <summary>
+    /// Derives the parameter dimension from the meta-model and allocates the prior mean and log-variance.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_priorMean), nameof(_priorLogVar))]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
+
+        _priorMean = ParamModel.GetParameters();
         _priorLogVar = new Vector<T>(_paramDim);
-        _priorLogVar.Fill(NumOps.FromDouble(options.InitialLogVariance));
+        _priorLogVar.Fill(NumOps.FromDouble(_algoOptions.InitialLogVariance));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>
