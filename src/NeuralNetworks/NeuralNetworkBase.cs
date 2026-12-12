@@ -38,6 +38,7 @@ namespace AiDotNet.NeuralNetworks;
 /// </para>
 /// </remarks>
 public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IInterpretableModel<T>, IInputGradientComputable<T>, IConfigurableModel<T>, IModelShape, IDisposable,
+    IStreamingModelSerializer,
     IParameterizable<T, Tensor<T>, Tensor<T>>, IFeatureAware, IGradientComputable<T, Tensor<T>, Tensor<T>>,
     ISupportsLossFunction<T>, AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterLayoutSource,
@@ -22435,11 +22436,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         ModelPersistenceGuard.EnforceBeforeSave();
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] serializedData = Serialize();
-            byte[] envelopedData = ModelFileHeader.WrapWithHeader(
-                serializedData, this, GetInputShape(), GetOutputShape(), SerializationFormat.Binary,
-                GetDynamicShapeInfo());
-            File.WriteAllBytes(filePath, envelopedData);
+            // Streamed into the file: a network past ~2 GB cannot be held in the byte[] Serialize() returns,
+            // so routing the save through it made such a model impossible to save at all.
+            ModelPersistenceGuard.EnforceBeforeSerialize();
+            StreamingModelPersistence.SaveToFile(
+                filePath, this, GetInputShape(), GetOutputShape(), GetDynamicShapeInfo(), WriteSerializedPayload);
         }
     }
 
@@ -22471,9 +22472,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         ModelPersistenceGuard.EnforceBeforeLoad();
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] data = File.ReadAllBytes(filePath);
-
-            Deserialize(ModelFileHeader.ExtractPayload(data));
+            // Read from disk on demand rather than through one array holding the whole file.
+            StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false, Deserialize);
         }
     }
 
@@ -22510,20 +22510,60 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             ? NumOps.FromDouble(reader.ReadSingle())
             : NumOps.FromDouble(reader.ReadDouble());
 
-    // Mirrors System.Array.MaxLength (introduced in .NET 6). Hardcoded
-    // here so the check still compiles on net471, where Array.MaxLength
-    // is not defined. Value is the CLR's actual largest single-dimension
-    // byte array length (= int.MaxValue - 56).
-    private const int MaxArrayLength = 0X7FFFFFC7;
-
     /// <summary>
     /// Serializes the neural network to a byte array.
     /// </summary>
     /// <returns>A byte array representing the serialized neural network.</returns>
+    /// <remarks>
+    /// A network whose payload cannot fit in one byte array (more than ~2 GB) throws
+    /// <see cref="NotSupportedException"/>; save it with <see cref="SaveModel"/> or
+    /// <see cref="Serialize(Stream)"/>, which stream the same bytes.
+    /// </remarks>
     public virtual byte[] Serialize()
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
-        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
+        StreamingModelPersistence.ThrowIfTooLargeForArray(this, EstimateSerializedParameterBytes());
+        return StreamingModelPersistence.ToByteArray(this, WriteSerializedPayload);
+    }
+
+    /// <inheritdoc />
+    public virtual void Serialize(Stream destination)
+    {
+        StreamingModelPersistence.RequireWritable(destination, nameof(destination));
+        ModelPersistenceGuard.EnforceBeforeSerialize();
+        WriteSerializedPayload(destination);
+    }
+
+    /// <summary>The network payload followed by its declared-state trailer.</summary>
+    private void WriteSerializedPayload(Stream destination)
+    {
+        WriteNetworkPayloadUnchecked(destination);
+        AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
+    }
+
+    /// <summary>
+    /// A lower bound on the serialized parameter bytes, from counts alone, so <see cref="Serialize()"/> can refuse
+    /// a network that cannot fit in one array before it writes anything.
+    /// </summary>
+    private long EstimateSerializedParameterBytes()
+    {
+        int width = ParameterWidth(ParameterEncodingForT);
+        long paramBytes = 0;
+        foreach (var layer in Layers)
+        {
+            paramBytes += (long)layer.ParameterCount * width;
+            if (layer is AiDotNet.NeuralNetworks.Layers.ILayerSerializationExtras<T> extras)
+                paramBytes += (long)extras.ExtraParameterCount * width;
+        }
+        // Additional layers serialize through LayerBase.Serialize, which always writes 8-byte doubles.
+        foreach (var layer in GetExtraTrainableLayers())
+        {
+            if (layer is null) continue;
+            paramBytes += (long)layer.ParameterCount * sizeof(double);
+            if (layer is AiDotNet.NeuralNetworks.Layers.ILayerSerializationExtras<T> extras)
+                paramBytes += (long)extras.ExtraParameterCount * sizeof(double);
+        }
+        return paramBytes;
     }
 
     /// <summary>
@@ -22532,7 +22572,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// cannot override it, so a malicious/careless subclass override of
     /// <see cref="Serialize"/> cannot intercept this path.
     /// </summary>
-    private byte[] SerializeInternalUnchecked()
+    /// <remarks>
+    /// Writes straight to <paramref name="destination"/>. It used to fill a <see cref="MemoryStream"/>, whose
+    /// one backing array caps the payload at ~2 GB, so any larger network failed to serialize, save or clone.
+    /// </remarks>
+    private void WriteNetworkPayloadUnchecked(Stream destination)
     {
         // Record where layer-to-layer references point (a tied LM head's embedding) before this graph is copied.
         BindLayerGraphReferences();
@@ -22555,43 +22599,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         MaterializeParameters();
         ReconcileCanonicalNestedNetworkLayerViews();
 
-        // Pre-size the MemoryStream to avoid ensureCapacity doubling near the
-        // 2GB array cap on large models. ViLBERT (~174M params × 8 B = 1.4 GB)
-        // hits OutOfMemoryException during serialize because at ~1 GB filled
-        // the stream tries to double to 2 GB, which exceeds Array.MaxLength.
-        // Compute the parameter payload ahead of time; rough overhead for
-        // type-name strings, shape ints, metadata etc. is tiny vs the
-        // parameter doubles, but budget ~64 KB per layer just in case.
         var encoding = ParameterEncodingForT;
-        int width = ParameterWidth(encoding);
-        long paramBytes = 0;
-        foreach (var layer in Layers)
-        {
-            paramBytes += (long)layer.ParameterCount * width;
-            if (layer is AiDotNet.NeuralNetworks.Layers.ILayerSerializationExtras<T> extras)
-            {
-                paramBytes += (long)extras.ExtraParameterCount * width;
-            }
-        }
-        // Additional layers serialize through LayerBase.Serialize, which always writes
-        // 8-byte doubles, so their share is sized at that width rather than the encoding's.
-        foreach (var layer in GetExtraTrainableLayers())
-        {
-            if (layer is null) continue;
-            paramBytes += (long)layer.ParameterCount * sizeof(double);
-            if (layer is AiDotNet.NeuralNetworks.Layers.ILayerSerializationExtras<T> extras)
-                paramBytes += (long)extras.ExtraParameterCount * sizeof(double);
-        }
-        long estimatedTotal = paramBytes + (long)Layers.Count * 65536 + 1024;
-        // MemoryStream capacity is an int. Cap at MaxArrayLength so we never
-        // request a capacity that cannot be allocated as a single byte array.
-        // If the model is so large that even this cap won't hold it, the
-        // existing grow-on-write logic will still fail at the correct point,
-        // which is the right behavior (serialization of a >2 GB blob needs a
-        // file-backed stream, not an in-memory byte array).
-        int initialCapacity = (int)Math.Min(estimatedTotal, (long)MaxArrayLength);
-        using var ms = new MemoryStream(initialCapacity);
-        using var writer = new BinaryWriter(ms);
+        using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
 
         writer.Write(SerializationMagic);
         writer.Write(SerializationVersion);
@@ -22698,8 +22707,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         // Write network-specific data
         SerializeNetworkSpecificData(writer);
-
-        return ms.ToArray();
+        writer.Flush();
     }
 
     /// <summary>
@@ -22713,9 +22721,20 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (data.Length == 0)
             throw new ArgumentException("Serialized data cannot be empty.", nameof(data));
 
+        using var stream = new MemoryStream(data, writable: false);
+        Deserialize(stream);
+    }
+
+    /// <inheritdoc />
+    public virtual void Deserialize(Stream source)
+    {
+        StreamingModelPersistence.RequireReadableSeekable(source, nameof(source));
+        if (source.Length == 0)
+            throw new ArgumentException("Serialized data cannot be empty.", nameof(source));
+
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        DeserializeInternalUnchecked(data);
-        _ = ModelStateEnvelope.ExtractOwnedAfterParameters(DeclaredState, data);
+        DeserializeInternalUnchecked(source);
+        _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
         OnMutableConstructorConfigurationRestored();
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
     }
@@ -22725,18 +22744,29 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// framework call sites such as <see cref="DeepCopy"/>. Users cannot
     /// call this and cannot override it.
     /// </summary>
-    private void DeserializeInternalUnchecked(byte[] data)
+    private void DeserializeInternalUnchecked(Stream payload)
     {
         const int headerLength = 2 * sizeof(int);
-        if (data.Length < headerLength || System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data) != SerializationMagic)
+        var header = new byte[headerLength];
+        payload.Position = 0;
+        int headerRead = 0;
+        while (headerRead < headerLength)
+        {
+            int n = payload.Read(header, headerRead, headerLength - headerRead);
+            if (n == 0) break;
+            headerRead += n;
+        }
+        if (headerRead < headerLength || System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header) != SerializationMagic)
             throw new InvalidDataException("Expected a versioned AIDN neural-network payload.");
-        int version = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(sizeof(int)));
+        int version = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(sizeof(int)));
         if (version != SerializationVersion)
             throw new InvalidDataException($"Serialized network format version {version} is unsupported. Expected {SerializationVersion}.");
 
         // Declared state can change the live model. Check its payload version before installing any state.
-        byte[] inner = ModelStateEnvelope.ExtractOwnedBeforeParameters(DeclaredState, data);
-        using var ms = new MemoryStream(inner) { Position = headerLength };
+        long innerLength = ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: false);
+        // The body is read through a window that ends where the declared-state trailer begins, so a
+        // subclass reading optional trailing data still sees the payload end exactly where it did.
+        using var ms = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength) { Position = headerLength };
         using var reader = new BinaryReader(ms);
         var encoding = (SerializedParameterEncoding)reader.ReadByte();
         if (encoding != SerializedParameterEncoding.Float64 && encoding != SerializedParameterEncoding.Float32)
@@ -23902,7 +23932,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // of this method so any nested sub-model PUBLIC Serialize()/Deserialize() calls do NOT trip the
         // ModelPersistenceGuard license gate. Composite models copy their network-specific data by
         // recursing into child models' public Serialize/Deserialize (e.g. GAN Generator/Discriminator,
-        // BiLSTMCRF), and DeepCopy's own serialize side (SerializeInternalUnchecked) only bypasses the
+        // BiLSTMCRF), and DeepCopy's own serialize side (WriteNetworkPayloadUnchecked) only bypasses the
         // gate for the TOP model — the nested child calls still hit EnforceBeforeSerialize at depth 0.
         // Without this scope an internal clone counts as user persistence and throws
         // LicenseRequiredException whenever the license server is unreachable (ValidationPending — #1802)
@@ -23913,7 +23943,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         using var _persistenceGuardScope = ModelPersistenceGuard.InternalOperation();
 
         // DeepCopy is a training-internal in-memory clone, not a user-facing
-        // save/load. We route through the private SerializeInternalUnchecked /
+        // save/load. We route through the private WriteNetworkPayloadUnchecked /
         // DeserializeInternalUnchecked helpers rather than the public virtual
         // Serialize / Deserialize APIs. This has two consequences:
         //
@@ -23965,7 +23995,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 hasCustomLayer = true;
         }
 
-        if (paramBytes > (long)MaxArrayLength || hasCustomLayer)
+        if (paramBytes > StreamingModelPersistence.MaxByteArrayLength || hasCustomLayer)
         {
             var largeCopy = CreateNewInstance();
             if (largeCopy is NeuralNetworkBase<T> largeBase && largeBase._layers.Count == _layers.Count)
@@ -24089,11 +24119,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
 
         // Internal clones must carry the generated declared-state envelope too. Public Serialize
-        // appends it outside SerializeInternalUnchecked, while this trusted path deliberately calls
+        // appends it outside WriteNetworkPayloadUnchecked, while this trusted path deliberately calls
         // the non-virtual body directly. Omitting the envelope made models whose hand-written
         // serializers were replaced by RegisterGeneratedState lose runtime topology (for example
         // AutoDiffTabGenerator._dataWidth) even though every layer tensor restored successfully.
-        byte[] serialized = ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
+        // Chunked, not a MemoryStream or byte[]: a network past ~2 GB could not be cloned through one array.
+        using var serialized = new AiDotNet.Helpers.ChunkedMemoryStream();
+        WriteNetworkPayloadUnchecked(serialized);
+        ModelStateEnvelope.AppendOwned(DeclaredState, serialized);
         var copy = CreateNewInstance();
         if (copy is NeuralNetworkBase<T> copyBase)
         {
@@ -24113,7 +24146,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 copyBase._protectedCloneSourceLayers = null;
             }
             CopyGeneratedLayerAliasesTo(copyBase);
-            _ = ModelStateEnvelope.ExtractOwnedAfterParameters(copyBase.DeclaredState, serialized);
+            _ = ModelStateEnvelope.ReadOwned(copyBase.DeclaredState, serialized, restoreAfterParameters: true);
             copyBase.OnMutableConstructorConfigurationRestored();
             CopyGeneratedTrainableTensorsTo(copyBase);
             CopyRegisteredComponentValuesTo(copyBase);
@@ -24132,7 +24165,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // guard is suppressed (equivalent pattern to SaveModel/LoadModel).
             using (ModelPersistenceGuard.InternalOperation())
             {
-                copy.Deserialize(serialized);
+                serialized.Position = 0;
+                if (copy is IStreamingModelSerializer streamingCopy)
+                {
+                    streamingCopy.Deserialize(serialized);
+                }
+                else
+                {
+                    copy.Deserialize(StreamingModelPersistence.ToByteArray(copy, destination => serialized.CopyTo(destination)));
+                }
             }
         }
         return copy;
@@ -26955,8 +26996,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
         if (!stream.CanWrite) throw new ArgumentException("Stream must be writable.", nameof(stream));
-        var data = Serialize();
-        stream.Write(data, 0, data.Length);
+        Serialize(stream);
         stream.Flush();
     }
 
@@ -26968,11 +27008,23 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
         if (!stream.CanRead) throw new ArgumentException("Stream must be readable.", nameof(stream));
-        using var ms = new MemoryStream();
-        stream.CopyTo(ms);
-        var data = ms.ToArray();
-        if (data.Length == 0) throw new InvalidOperationException("Stream contains no data.");
-        Deserialize(data);
+        // The state runs from the current position to the end of the stream. A seekable stream is read in
+        // place; anything else is buffered in blocks, never in one array that caps the state at ~2 GB.
+        if (stream.CanSeek)
+        {
+            long start = stream.Position;
+            if (stream.Length - start == 0) throw new InvalidOperationException("Stream contains no data.");
+            using var window = new AiDotNet.Helpers.PayloadWindowStream(stream, start, stream.Length - start);
+            Deserialize(window);
+            stream.Position = stream.Length;
+            return;
+        }
+
+        using var buffered = new AiDotNet.Helpers.ChunkedMemoryStream();
+        stream.CopyTo(buffered);
+        if (buffered.Length == 0) throw new InvalidOperationException("Stream contains no data.");
+        buffered.Position = 0;
+        Deserialize(buffered);
     }
 
     /// <summary>

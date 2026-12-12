@@ -27717,3 +27717,19 @@ virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBas
 AiDotNet.TransferLearning.DomainAdaptation.IDomainAdapter<T>.PreservesFeatureSpace.get -> bool
 AiDotNet.TransferLearning.DomainAdaptation.CORALDomainAdapter<T>.PreservesFeatureSpace.get -> bool
 AiDotNet.TransferLearning.DomainAdaptation.MMDDomainAdapter<T>.PreservesFeatureSpace.get -> bool
+AiDotNet.Diffusion.ThreeD.DreamFusionModel<T>.DreamFusionModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.ThreeD.DreamFusionConfig? config = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? unet = null, int? seed = null) -> void
+AiDotNet.Interfaces.IStreamingModelSerializer
+AiDotNet.Interfaces.IStreamingModelSerializer.Deserialize(System.IO.Stream! source) -> void
+AiDotNet.Interfaces.IStreamingModelSerializer.Serialize(System.IO.Stream! destination) -> void
+virtual AiDotNet.Diffusion.DiffusionModelBase<T>.Deserialize(System.IO.Stream! source) -> void
+virtual AiDotNet.Diffusion.DiffusionModelBase<T>.Serialize(System.IO.Stream! destination) -> void
+virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.Deserialize(System.IO.Stream! source) -> void
+virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.Serialize(System.IO.Stream! destination) -> void
+virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.Deserialize(System.IO.Stream! source) -> void
+virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.Serialize(System.IO.Stream! destination) -> void
+virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.Deserialize(System.IO.Stream! source) -> void
+virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.Serialize(System.IO.Stream! destination) -> void
+*REMOVED*AiDotNet.Diffusion.ThreeD.DreamFusionModel<T>.DreamFusionModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Interfaces.IDiffusionModel<T>? diffusionPrior = null, AiDotNet.Diffusion.ThreeD.DreamFusionConfig? config = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? unet = null, int? seed = null) -> void
+*REMOVED*override AiDotNet.Diffusion.ThreeD.DreamFusionModel<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.Diffusion.NoisePredictors.FlagDiTPredictor<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

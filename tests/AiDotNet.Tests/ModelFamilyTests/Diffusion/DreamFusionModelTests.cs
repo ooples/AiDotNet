@@ -24,14 +24,12 @@ public class DreamFusionModelTests : DiffusionModelTestBase<float>
     protected override IDiffusionModel<float> CreateModel()
     {
         // DreamFusion uses a pretrained diffusion model as prior — 4-channel SD latent.
-        var prior = new DDPMModel<float>(
-            unet: new UNetNoisePredictor<float>(
-                inputChannels: 4, outputChannels: 4,
-                baseChannels: 64, channelMultipliers: [1, 2, 4],
-                numResBlocks: 1, attentionResolutions: [1, 2],
-                contextDim: 0, numHeads: 4, inputHeight: 32, seed: 42),
-            seed: 42);
+        var prior = new UNetNoisePredictor<float>(
+            inputChannels: 4, outputChannels: 4,
+            baseChannels: 64, channelMultipliers: [1, 2, 4],
+            numResBlocks: 1, attentionResolutions: [1, 2],
+            contextDim: 0, numHeads: 4, inputHeight: 32, seed: 42);
 
-        return new DreamFusionModel<float>(diffusionPrior: prior, seed: 42);
+        return new DreamFusionModel<float>(unet: prior, seed: 42);
     }
 }

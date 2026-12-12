@@ -168,6 +168,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// Tracks whether the U-Net layer graph has been built. Default paper-scale
     /// constructors defer this work so simple model construction stays cheap.
     /// </summary>
+    /// <remarks>A latch, not model state: the constructor rebuilds the graph and the payload carries its weights.</remarks>
+    [Scratch]
     private bool _layersInitialized;
 
     /// <inheritdoc />

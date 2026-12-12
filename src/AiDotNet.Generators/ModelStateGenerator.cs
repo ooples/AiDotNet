@@ -184,11 +184,18 @@ public class ModelStateGenerator : IIncrementalGenerator
 
         var numeric = registry.TypeArguments[0].ToDisplayString();
         bool onNeuralNetworkTrunk = InheritsNeuralNetworkBase(type);
+        // NoisePredictorBase persists every layer it can reach by reflection (ReflectInstanceLayers) in its
+        // parameter payload, so it owns its layer graph exactly as the neural-network trunk does.
+        bool ownsLayerGraph = onNeuralNetworkTrunk || InheritsNoisePredictorBase(type);
         // NeuralNetworkBase persists layer graphs, not the model-owned raw tensor/vector/
         // matrix fields exposed by its parameter registry. Those fields belong to this
         // named state envelope; the layer-bearing exclusion below prevents double ownership.
         bool persistsParametersSeparately = !onNeuralNetworkTrunk && PersistsParametersSeparately(type);
         bool emitSerializationSurface = NeedsGeneratedSerializationSurface(type);
+        // Bases whose payload writes the WHOLE parameter registry, unconditionally, ahead of the
+        // declared-state block. A component the registry holds is therefore already persisted.
+        bool payloadCarriesRegistry = persistsParametersSeparately
+            && PayloadCarriesParameterRegistry(type, emitSerializationSurface);
 
         // The type that DECLARES the hook cannot also override it. It gets a Core method instead,
         // which its own hand-written hook calls -- so the class holding the state finally gets
@@ -233,7 +240,11 @@ public class ModelStateGenerator : IIncrementalGenerator
             // DeclareLayerList restore it", so an ILayer<T>-typed alias counts too: MGTSD holds its
             // input projection as ILayer<T>, and declaring it restored a stale 256-value copy over a
             // 21,632-parameter layer.
-            if (onNeuralNetworkTrunk
+            //
+            // The noise-predictor trunk is the second graph owner. Its declared state carried UNet's
+            // input/output convolutions and time-embedding MLP as DeclareParameterSource entries, so every
+            // save wrote those weights twice and built a flat copy of each to do it.
+            if (ownsLayerGraph
                 && (IsLayerReference(memberType) || IsLayerReferenceCollection(memberType)))
             {
                 continue;
@@ -269,6 +280,31 @@ public class ModelStateGenerator : IIncrementalGenerator
             var classification = ParameterMemberSemanticModel.ClassifyWithRegistrations(
                 member, registrations);
             hasScratchState |= classification.Kind == ParameterMemberSemanticModel.Kind.Scratch;
+
+            // The same double ownership on the registry-owning bases. ModelParameterGenerator registers
+            // every parameter-source member (a layer, a sub-network, an encoder), and the base's payload
+            // writes the registry in full; declaring the member here as well wrote its weights a second
+            // time. SDXLVAEModel carried its five convolutions twice, ControlNetModel its control encoder,
+            // DuelingDQNAgent its target network.
+            //
+            // A time-series payload written before it carried the registry for untrained models holds
+            // these weights ONLY in the declared entry, so there the declaration stays as a read-only
+            // legacy entry: old files still restore it, and new files no longer write it.
+            bool readOnlyLegacyEntry = false;
+            if (payloadCarriesRegistry
+                && classification.Kind is not ParameterMemberSemanticModel.Kind.Scratch
+                    and not ParameterMemberSemanticModel.Kind.Alias
+                    and not ParameterMemberSemanticModel.Kind.External
+                    and not ParameterMemberSemanticModel.Kind.Conflicting
+                && !ParameterMemberSemanticModel.IsNumericStateStorage(memberType)
+                && !IsSerializableModel(memberType)
+                && (IsParameterSourceComponent(memberType)
+                    || IsLayerReference(memberType)
+                    || IsLayerReferenceCollection(memberType)))
+            {
+                if (!InheritsFrom(type, TimeSeriesModelBasePrefix)) continue;
+                readOnlyLegacyEntry = true;
+            }
 
             // Reported rather than resolved: inference keeps an UNCLASSIFIED dispose-assigned member out of the
             // payload, but it must not override a declaration. "This is torn down with the instance" and "this is
@@ -389,6 +425,13 @@ public class ModelStateGenerator : IIncrementalGenerator
                 restoreInPlace: member is IFieldSymbol { IsReadOnly: true },
                 exactPrecisionShadow: carryNativePrecisionShadow,
                 childFactory: ChildFactoryExpression(type, memberType));
+
+            if (readOnlyLegacyEntry)
+            {
+                if (call is not null)
+                    members.Add((member.Name, $"{call} state.ReadOnlyFromLegacyPayloads(\"{type.Name}.{member.Name}\");"));
+                continue;
+            }
 
             if (call is null)
             {
@@ -524,11 +567,32 @@ public class ModelStateGenerator : IIncrementalGenerator
 
     /// <summary>Whether the type inherits the canonical neural-network graph owner.</summary>
     private static bool InheritsNeuralNetworkBase(INamedTypeSymbol type)
+        => InheritsFrom(type, "AiDotNet.NeuralNetworks.NeuralNetworkBase<");
+
+    /// <summary>Whether the type inherits the noise-predictor base, which persists its reflected layer graph.</summary>
+    private static bool InheritsNoisePredictorBase(INamedTypeSymbol type)
+        => InheritsFrom(type, "AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<");
+
+    private const string TimeSeriesModelBasePrefix = "AiDotNet.TimeSeries.TimeSeriesModelBase<";
+
+    /// <summary>
+    /// Whether the type's payload writes its full parameter registry on every save: the diffusion and
+    /// VAE bases stream every registry chunk, the time-series base writes it whenever its layout is
+    /// resolved (trained or not), and the generated agent surface writes GetParameters().
+    /// </summary>
+    private static bool PayloadCarriesParameterRegistry(INamedTypeSymbol type, bool emitsGeneratedSurface)
+        => InheritsFrom(type, TimeSeriesModelBasePrefix)
+            || InheritsFrom(type, "AiDotNet.Diffusion.DiffusionModelBase<")
+            || InheritsFrom(type, "AiDotNet.Diffusion.VAE.VAEModelBase<")
+            || (emitsGeneratedSurface
+                && InheritsFrom(type, "AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<"));
+
+    private static bool InheritsFrom(INamedTypeSymbol type, string genericDefinitionPrefix)
     {
         for (var current = type; current is not null; current = current.BaseType)
         {
             if (current.OriginalDefinition.ToDisplayString()
-                .StartsWith("AiDotNet.NeuralNetworks.NeuralNetworkBase<", System.StringComparison.Ordinal))
+                .StartsWith(genericDefinitionPrefix, System.StringComparison.Ordinal))
             {
                 return true;
             }
