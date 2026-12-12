@@ -67,9 +67,9 @@ public partial class ContrastivePretraining<T>
     public ContrastivePretraining(
         int embeddingDim,
         int numFeatures,
-        int projectionDim,
-        double corruptionRate,
-        double temperature)
+        int projectionDim = 128,
+        double corruptionRate = 0.3,
+        double temperature = 0.1)
         : this(embeddingDim, numFeatures, projectionDim, corruptionRate, temperature, seed: null)
     {
     }
@@ -81,18 +81,18 @@ public partial class ContrastivePretraining<T>
     /// <param name="embeddingDim">Input embedding dimension.</param>
     /// <param name="numFeatures">Number of features.</param>
     /// <param name="projectionDim">Dimension of projection head output.</param>
-    /// <param name="corruptionRate">Rate of feature corruption (default 0.3).</param>
-    /// <param name="temperature">Temperature for contrastive loss (default 0.1).</param>
+    /// <param name="corruptionRate">Rate of feature corruption.</param>
+    /// <param name="temperature">Temperature for contrastive loss.</param>
     /// <param name="seed">
     /// The seed for every random draw, or null for the ambient test seed when one is set, else secure entropy.
     /// </param>
-    public ContrastivePretraining(
+    internal ContrastivePretraining(
         int embeddingDim,
         int numFeatures,
-        int projectionDim = 128,
-        double corruptionRate = 0.3,
-        double temperature = 0.1,
-        int? seed = null)
+        int projectionDim,
+        double corruptionRate,
+        double temperature,
+        int? seed)
     {
         if (temperature <= 0)
         {

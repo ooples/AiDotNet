@@ -51,7 +51,7 @@ public class InContextLearning<T>
     /// <param name="seed">
     /// The seed for the subsampling draws, or null for the ambient test seed when one is set, else secure entropy.
     /// </param>
-    public InContextLearning(int? seed)
+    internal InContextLearning(int? seed)
     {
         _random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(seed);
     }

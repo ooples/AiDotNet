@@ -220,7 +220,7 @@ public class ProfilerSession
     /// <summary>
     /// Attaches a reverse-attribution loss and weight-entropy diagnostic report to this profiling session.
     /// </summary>
-    public void SetLossAttribution(LossAttributionReport? report)
+    internal void SetLossAttribution(LossAttributionReport? report)
     {
         lock (_lock)
         {
