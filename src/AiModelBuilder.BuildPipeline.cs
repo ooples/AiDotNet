@@ -3116,6 +3116,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool streamingEarlyStopTriggered = false;
         string? streamingStopReason = null;
         IFullModel<T, TInput, TOutput> resultModel;
+        StreamingQatSession? streamingQat = null;
+        List<TInput>? streamingCalibrationSamples = null;
 
         try
         {
@@ -3389,9 +3391,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     streamingDistillationMetrics is not null ? () => streamingDistillationMetrics.TakeInterval() : null,
                     startEpoch,
                     cursorSamplesInEpoch);
+                streamingQat = CreateStreamingQatSession(epochs);
+                if (_quantizer is not null
+                    && _quantizer.Configuration.Mode != QuantizationMode.None
+                    && _quantizer.Configuration.Mode != QuantizationMode.Float32
+                    && _quantizer.Configuration.CalibrationMethod != CalibrationMethod.None)
+                {
+                    streamingCalibrationSamples = new List<TInput>();
+                }
+
                 // Train for the specified number of epochs
                 for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
                 {
+                    streamingQat?.OnEpochStart(epoch);
                     T epochLoss = numOps.Zero;
                     int epochBatches = 0;
                     int batchInEpoch = 0;
@@ -3505,6 +3517,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             }
                         }
 
+                        CollectStreamingCalibrationSamples(streamingCalibrationSamples, processedInputs);
+
                         // Neural network path: stack the batch into [B, …] tensors
                         // and dispatch through _model.Train (or TrainWithTapeAccumulated when
                         // GradientAccumulationSteps > 1 or when an uneven distributed tail step leaves
@@ -3530,6 +3544,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 "A rank received no samples this step; the data-parallel compiled update needs every rank to "
                                 + "have a batch (size the dataset to a multiple of the global batch, or turn the compiled "
                                 + "data-parallel update off).");
+                        var qatStepState = streamingQat?.BeginStep(_model);
+                        try
+                        {
                         if (rankInvariant)
                         {
                             if (distillationStep is not null)
@@ -3732,6 +3749,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             stepLoss = batchLoss;   // one update per batch, at the batch's mean loss
                             stepHasLoss = true;
                             epochBatches++;
+                        }
+                        }
+                        finally
+                        {
+                            streamingQat?.CommitStep(_model, qatStepState);
                         }
 
                         long stepBefore = globalStep;
@@ -4037,6 +4059,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             Iterations = totalBatches
         };
 
+        // Honor ConfigureQuantization on the streaming training & streaming distillation paths,
+        // mirroring BuildSupervisedInternalAsync.
+        QuantizationInfo? streamingQuantizationInfo = ApplyStreamingPostTrainingQuantization(
+            optimizationResult,
+            streamingCalibrationSamples,
+            skipPostTrainingQatSimulation: streamingQat is { AppliedStepCount: > 0 });
+
         // Create deployment configuration from individual configs
         var deploymentConfig = DeploymentConfiguration.Create(
             _quantizer?.Configuration,
@@ -4085,6 +4114,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             SegmentationVisualization = _segmentationVisualizationConfig,
             ReasoningConfig = _reasoningConfig,
             DeploymentConfiguration = deploymentConfig,
+            QuantizationInfo = streamingQuantizationInfo,
             BiasDetector = _biasDetector,
             FairnessEvaluator = _fairnessEvaluator,
             InterpretabilityOptions = _interpretabilityOptions,

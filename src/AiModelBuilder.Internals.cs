@@ -1807,11 +1807,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="model">The model to quantize.</param>
     /// <param name="quantizer">The configured quantizer (carries its own configuration).</param>
     /// <param name="calibrationData">Optional calibration data for advanced quantization strategies.</param>
+    /// <param name="skipPostTrainingQatSimulation">When true, skips the single-pass post-training QAT simulation because real per-step QAT already ran during training.</param>
     /// <returns>A tuple containing the quantized model and QuantizationInfo, or (null, null) if quantization was not configured.</returns>
     private (IFullModel<T, TInput, TOutput>? QuantizedModel, QuantizationInfo? Info) ApplyQuantizationIfConfigured(
         IFullModel<T, TInput, TOutput> model,
         Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>? quantizer,
-        IEnumerable<TInput>? calibrationData = null)
+        IEnumerable<TInput>? calibrationData = null,
+        bool skipPostTrainingQatSimulation = false)
     {
         if (quantizer == null)
         {
@@ -1878,7 +1880,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // allowing the model to learn under quantization constraints. This simulation provides
         // some benefit by conditioning parameters but won't achieve the full accuracy of true QAT.
         // For full QAT, use the training API with quantization hooks enabled during training.
-        if (internalConfig.UseQuantizationAwareTraining)
+        if (internalConfig.UseQuantizationAwareTraining && !skipPostTrainingQatSimulation)
         {
             try
             {

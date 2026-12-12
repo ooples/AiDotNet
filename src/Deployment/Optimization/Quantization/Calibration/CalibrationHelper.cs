@@ -1,6 +1,9 @@
+using System.Runtime.CompilerServices;
+using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.NeuralNetworks.Graph;
 
 namespace AiDotNet.Deployment.Optimization.Quantization.Calibration;
 
@@ -121,6 +124,7 @@ public class CalibrationHelper<T, TInput, TOutput>
     {
         int totalSamples = 0;
         int failedSamples = 0;
+        var layerToIndex = _config.Strategy == QuantizationStrategy.GPTQ ? BuildLayerIndexMap(model) : null;
 
         foreach (var sample in samples)
         {
@@ -135,8 +139,18 @@ public class CalibrationHelper<T, TInput, TOutput>
                     continue;
                 }
 
-                // Get activations from all layers
-                var layerActivations = model.GetNamedLayerActivations(inputTensor);
+                // Get activations from all layers (and stream per-layer input Gram matrices for GPTQ)
+                Dictionary<string, Tensor<T>> layerActivations;
+                if (layerToIndex is not null)
+                {
+                    using var observer = new LayerForwardObserver<T>();
+                    layerActivations = model.GetNamedLayerActivations(inputTensor);
+                    AccumulateObservedLayerGrams(observer, layerToIndex, stats);
+                }
+                else
+                {
+                    layerActivations = model.GetNamedLayerActivations(inputTensor);
+                }
 
                 foreach (var kvp in layerActivations)
                 {
@@ -183,6 +197,7 @@ public class CalibrationHelper<T, TInput, TOutput>
     {
         int totalSamples = 0;
         int failedSamples = 0;
+        var layerToIndex = _config.Strategy == QuantizationStrategy.GPTQ ? BuildLayerIndexMap(model) : null;
 
         // Set to inference mode for calibration, but restore afterwards
         model.SetTrainingMode(false);
@@ -194,7 +209,17 @@ public class CalibrationHelper<T, TInput, TOutput>
                 try
                 {
                     // Run forward pass with memory to capture intermediate activations
-                    var output = model.ForwardWithMemory(inputTensor);
+                    Tensor<T> output;
+                    if (layerToIndex is not null)
+                    {
+                        using var observer = new LayerForwardObserver<T>();
+                        output = model.ForwardWithMemory(inputTensor);
+                        AccumulateObservedLayerGrams(observer, layerToIndex, stats);
+                    }
+                    else
+                    {
+                        output = model.ForwardWithMemory(inputTensor);
+                    }
 
                     // Store output activation stats
                     if (!stats.LayerStats.TryGetValue("output", out var outputStats))
@@ -561,5 +586,67 @@ public class CalibrationHelper<T, TInput, TOutput>
         }
 
         return null;
+    }
+
+    private static Dictionary<ILayer<T>, int>? BuildLayerIndexMap(object model)
+    {
+        if (model is not ILayeredModel<T> layeredModel)
+        {
+            return null;
+        }
+
+        var map = new Dictionary<ILayer<T>, int>(LayerReferenceComparer.Instance);
+        foreach (var info in layeredModel.GetAllLayerInfo())
+        {
+            if (info.Layer is not null && !map.ContainsKey(info.Layer))
+            {
+                map[info.Layer] = info.Index;
+            }
+        }
+
+        return map.Count > 0 ? map : null;
+    }
+
+    private static void AccumulateObservedLayerGrams(
+        LayerForwardObserver<T> observer,
+        Dictionary<ILayer<T>, int> layerToIndex,
+        ActivationStatistics<T> stats)
+    {
+        var calls = observer.Calls;
+        for (int i = 0; i < calls.Count; i++)
+        {
+            var (layer, layerInput, _) = calls[i];
+            if (!layerToIndex.TryGetValue(layer, out int layerIndex))
+            {
+                continue;
+            }
+
+            var weights = layer.GetWeights();
+            if (weights is null || weights.Rank != 2)
+            {
+                continue;
+            }
+
+            if (!stats.LayerStatsByIndex.TryGetValue(layerIndex, out var indexedStats))
+            {
+                indexedStats = new LayerActivationStats<T>
+                {
+                    LayerIndex = layerIndex,
+                    LayerName = layer.LayerName
+                };
+                stats.LayerStatsByIndex[layerIndex] = indexedStats;
+            }
+
+            indexedStats.AccumulateInputGram(layerInput);
+        }
+    }
+
+    private sealed class LayerReferenceComparer : IEqualityComparer<ILayer<T>>
+    {
+        public static readonly LayerReferenceComparer Instance = new();
+
+        public bool Equals(ILayer<T>? x, ILayer<T>? y) => ReferenceEquals(x, y);
+
+        public int GetHashCode(ILayer<T> obj) => RuntimeHelpers.GetHashCode(obj);
     }
 }
