@@ -25,26 +25,6 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.AutoML.DiffusionAutoMLModel"] = "its sizes are the trial configuration the architecture search chose",
     };
 
-    /// <summary>
-    /// Namespaces whose models are not yet wired to the size settings; they land in the follow-up pull requests of this
-    /// series, which shrink this list until it is gone. Their default construction is still checked.
-    /// </summary>
-    internal static readonly IReadOnlyList<string> NotYetSizedNamespaces = new[]
-    {
-        "AiDotNet.Diffusion.TextToImage",
-        "AiDotNet.Diffusion.Video",
-    };
-
-    /// <summary>Models in a not-yet-sized namespace that this pull request already wires.</summary>
-    internal static readonly IReadOnlyList<string> SizedAhead = new[]
-    {
-        "AiDotNet.Diffusion.TextToImage.PixArtModel",
-    };
-
-    internal static bool NotYetSized(string name) =>
-        !SizedAhead.Contains(name, StringComparer.Ordinal)
-        && NotYetSizedNamespaces.Any(ns => name.StartsWith(ns + ".", StringComparison.Ordinal));
-
     /// <summary>Open generic definitions of every concrete diffusion model, by full name.</summary>
     internal static IReadOnlyList<Type> ModelTypes { get; } = typeof(DiffusionModelBase<>).Assembly.GetTypes()
         .Where(t => t.IsClass && !t.IsAbstract && t.IsGenericTypeDefinition && t.GetGenericArguments().Length == 1)

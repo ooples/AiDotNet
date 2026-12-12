@@ -50,8 +50,7 @@ public class DiffusionTestScaleSweepTests
     public static IEnumerable<object[]> Models =>
         DiffusionModelCatalog.ModelTypes
             .Select(DiffusionModelCatalog.NameOf)
-            .Where(name => !DiffusionModelCatalog.CannotBuild.ContainsKey(name) && !DiffusionModelCatalog.SizedElsewhere.ContainsKey(name)
-                && !DiffusionModelCatalog.NotYetSized(name))
+            .Where(name => !DiffusionModelCatalog.CannotBuild.ContainsKey(name) && !DiffusionModelCatalog.SizedElsewhere.ContainsKey(name))
             .Select(name => new object[] { name });
 
     [Theory]

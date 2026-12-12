@@ -235,12 +235,13 @@ public partial class DallE2Model<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: DALLE2_CLIP_DIM,
             outputChannels: DALLE2_CLIP_DIM,
-            baseChannels: 256,
+            baseChannels: PredictorSize.BaseChannels ?? 256,
             channelMultipliers: [1, 2, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [2, 1],
             contextDim: DALLE2_CLIP_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Decoder: Modified GLIDE U-Net (~3.5B parameters)
         // Generates 64x64 RGB images conditioned on CLIP image embeddings
@@ -248,20 +249,21 @@ public partial class DallE2Model<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: DALLE2_PIXEL_CHANNELS,
             outputChannels: DALLE2_PIXEL_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 3, 4],
-            numResBlocks: 3,
+            numResBlocks: PredictorSize.NumResBlocks ?? 3,
             attentionResolutions: [4, 2, 1],
             contextDim: DALLE2_CLIP_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Minimal pixel-space VAE
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: DALLE2_PIXEL_CHANNELS,
-            baseChannels: 64,
+            baseChannels: VaeSize.BaseChannels ?? 64,
             channelMultipliers: [1, 2, 4],
-            numResBlocksPerLevel: 1,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 1,
             latentScaleFactor: 1.0,
             seed: seed);
     }

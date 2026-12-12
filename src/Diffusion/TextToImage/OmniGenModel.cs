@@ -246,9 +246,9 @@ public partial class OmniGenModel<T> : LatentDiffusionModelBase<T>
         _dit = dit ?? new DiTNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 2048,
-            numLayers: 32,
-            numHeads: 16,
+            hiddenSize: PredictorSize.HiddenSize ?? 2048,
+            numLayers: PredictorSize.NumLayers ?? 32,
+            numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CROSS_ATTENTION_DIM,
             seed: seed);
@@ -256,9 +256,9 @@ public partial class OmniGenModel<T> : LatentDiffusionModelBase<T>
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215,
             seed: seed);
     }

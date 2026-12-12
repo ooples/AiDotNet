@@ -129,18 +129,18 @@ public partial class Kling26Model<T> : VideoDiffusionModelBase<T>
     {
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 3072,
-            numLayers: 36,
-            numHeads: 24,
+            hiddenSize: PredictorSize.HiddenSize ?? 3072,
+            numLayers: PredictorSize.NumLayers ?? 36,
+            numHeads: PredictorSize.NumHeads ?? 24,
             patchSize: 2,
             contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 3,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 3,
             temporalKernelSize: 3,
             causalMode: true,
             latentScaleFactor: 0.13025);

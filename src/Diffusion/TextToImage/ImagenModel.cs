@@ -254,12 +254,13 @@ public partial class ImagenModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: IMAGEN_PIXEL_CHANNELS,
             outputChannels: IMAGEN_PIXEL_CHANNELS,
-            baseChannels: 256,
+            baseChannels: PredictorSize.BaseChannels ?? 256,
             channelMultipliers: [1, 2, 4, 8],
-            numResBlocks: 3,
+            numResBlocks: PredictorSize.NumResBlocks ?? 3,
             attentionResolutions: [8, 4, 2],
             contextDim: IMAGEN_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Super-resolution 1: Efficient U-Net (~600M parameters)
         // Upscales 64x64 → 256x256 with noise conditioning augmentation
@@ -267,20 +268,21 @@ public partial class ImagenModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: IMAGEN_PIXEL_CHANNELS * 2,
             outputChannels: IMAGEN_PIXEL_CHANNELS,
-            baseChannels: 128,
+            baseChannels: PredictorSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2],
             contextDim: IMAGEN_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Minimal pixel-space VAE (identity-like)
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: IMAGEN_PIXEL_CHANNELS,
-            baseChannels: 64,
+            baseChannels: VaeSize.BaseChannels ?? 64,
             channelMultipliers: [1, 2, 4],
-            numResBlocksPerLevel: 1,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 1,
             latentScaleFactor: 1.0,
             seed: seed);
     }

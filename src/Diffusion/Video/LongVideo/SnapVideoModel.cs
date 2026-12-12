@@ -130,18 +130,18 @@ public partial class SnapVideoModel<T> : VideoDiffusionModelBase<T>
     {
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
-            hiddenSize: 2048,
-            numLayers: 28,
-            numHeads: 16,
+            hiddenSize: PredictorSize.HiddenSize ?? 2048,
+            numLayers: PredictorSize.NumLayers ?? 28,
+            numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numTemporalLayers: 3,
+            numTemporalLayers: VaeSize.NumTemporalLayers ?? 3,
             temporalKernelSize: 3,
             causalMode: true,
             latentScaleFactor: 0.13025);
