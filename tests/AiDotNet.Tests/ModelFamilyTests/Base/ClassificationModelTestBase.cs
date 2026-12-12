@@ -870,16 +870,16 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
         // A randomized reference: AiDotNet runs seeds 0..9, each measured against the fixture's anchor (the
         // reference's seed-0 output); the median must lie within the 5th..95th percentile of the reference's own
         // seeds 1..50 measured against the same anchor.
-        var runs = Enumerable.Range(0, SeedDistribution.SeedCount).Select(seed => RunReference(fixture, seed)).ToArray();
+        var runs = Enumerable.Range(0, SeedDistribution.AiDotNetSeedCount).Select(seed => RunReference(fixture, seed)).ToArray();
         var medianRun = runs.OrderBy(r => r.Disagreeing.Length).ElementAt(runs.Length / 2);
-        SeedDistribution.AssertMedianWithinReferenceRange(
+        SeedDistribution.AssertMedianWithinReferenceInterval(
             $"{GetType().Name}: held-out labels differing from the anchor of {fixture.Reference}",
             runs.Select(r => (double)r.Disagreeing.Length).ToArray(),
             fixture.ReferenceSeedDisagreements.Select(v => (double)v).ToArray(),
             $"({fixture.LabelReason}) Median-seed run: {medianRun.LabelMessage}");
 
         if (runs[0].Statistic is null) return;
-        SeedDistribution.AssertMedianWithinReferenceRange(
+        SeedDistribution.AssertMedianWithinReferenceInterval(
             $"{GetType().Name}: probability {fixture.ProbabilityStatistic} against the anchor of {fixture.Reference}",
             runs.Select(r => r.Statistic!.Value).ToArray(),
             fixture.ReferenceSeedProbabilityStatistics,
