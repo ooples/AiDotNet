@@ -1,7 +1,7 @@
 name: Ensure CI tools
 description: >-
-  Puts gh (and optionally jq) on PATH for the CI control jobs. Hosted runners already have both; the self-hosted
-  aidotnet-control runners may not. Each tool is installed only when missing, from a pinned release checked against
+  Puts gh (and optionally jq and yq) on PATH for the CI control jobs. Hosted runners already have all three; the
+  self-hosted aidotnet-control and aidotnet-cpu runners may not. Each tool is installed only when missing, from a pinned release checked against
   its sha256. The one place these versions and checksums live.
 
 inputs:
@@ -10,6 +10,9 @@ inputs:
     default: 'true'
   jq:
     description: Install jq when it is missing.
+    default: 'false'
+  yq:
+    description: Install yq (mikefarah, v4) when it is missing.
     default: 'false'
 
 runs:
@@ -20,6 +23,7 @@ runs:
       env:
         WANT_GH: ${{ inputs.gh }}
         WANT_JQ: ${{ inputs.jq }}
+        WANT_YQ: ${{ inputs.yq }}
       run: |
         set -euo pipefail
         # Pinned releases. gh matches the version sonarcloud.yml and copilot-review-gate.yml install.
@@ -27,16 +31,20 @@ runs:
         gh_sha256=98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e
         jq_version=1.7.1
         jq_sha256=5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
+        # yq_linux_amd64 of mikefarah/yq v4.54.3; the hash is the SHA-256 column of that release's checksums file.
+        yq_version=4.54.3
+        yq_sha256=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
 
         needs_install=false
         if [ "$WANT_GH" = "true" ] && ! command -v gh >/dev/null; then needs_install=true; fi
         if [ "$WANT_JQ" = "true" ] && ! command -v jq >/dev/null; then needs_install=true; fi
+        if [ "$WANT_YQ" = "true" ] && ! command -v yq >/dev/null; then needs_install=true; fi
         [ "$needs_install" = true ] || exit 0
 
         # The checksums are for linux/amd64 builds, the only platform the control runners use; any other platform
         # fails here, not at a checksum mismatch.
         if [ "$(uname -s)/$(uname -m)" != "Linux/x86_64" ]; then
-          echo "::error::ensure-ci-tools pins linux/amd64 builds only; this runner is $(uname -s)/$(uname -m). Install gh and jq on it."
+          echo "::error::ensure-ci-tools pins linux/amd64 builds only; this runner is $(uname -s)/$(uname -m). Install gh, jq and yq on it."
           exit 1
         fi
 
@@ -54,5 +62,14 @@ runs:
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "https://github.com/jqlang/jq/releases/download/jq-${jq_version}/jq-linux-amd64" -o "$dir/jq"
           echo "${jq_sha256}  $dir/jq" | sha256sum -c -
           chmod +x "$dir/jq"
+          echo "$dir" >> "$GITHUB_PATH"
+        fi
+
+        if [ "$WANT_YQ" = "true" ] && ! command -v yq >/dev/null; then
+          dir="$RUNNER_TEMP/yq-bin"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "https://github.com/mikefarah/yq/releases/download/v${yq_version}/yq_linux_amd64" -o "$dir/yq"
+          echo "${yq_sha256}  $dir/yq" | sha256sum -c -
+          chmod +x "$dir/yq"
           echo "$dir" >> "$GITHUB_PATH"
         fi
