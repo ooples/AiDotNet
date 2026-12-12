@@ -306,7 +306,7 @@ public sealed class RegressionReference
             actualRuns.Skip(1).Any(r => RootMeanSquareDistance(r, actualRuns[0]) > 0.0),
             $"{Model} gave the same predictions under every seed; the reference check needs the seed wired into the model.");
 
-        SeedDistribution.AssertMedianWithinReferenceRange(
+        SeedDistribution.AssertMedianWithinReferenceInterval(
             $"{Model} vs {Reference} (held-out MSE)",
             actualRuns.Select(r => MeanSquare(r, heldOutTargets)).ToArray(),
             ReferenceValues);
