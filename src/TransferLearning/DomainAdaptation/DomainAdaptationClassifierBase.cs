@@ -214,6 +214,15 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
     /// <returns>The learning rate. The default is the constant <see cref="DomainAdaptationClassifierOptions{T}.LearningRate"/>.</returns>
     protected virtual double LearningRateAt(double progress) => AdaptationOptions.LearningRate;
 
+    /// <summary>
+    /// The fewest rows a batch must hold for this method's alignment statistic to be computed.
+    /// </summary>
+    /// <remarks>
+    /// A covariance (Deep CORAL) or an unbiased MMD estimate (DAN) needs at least two rows; an adversarial
+    /// discriminator needs one. Training with adaptation refuses a configuration whose batches fall short.
+    /// </remarks>
+    protected virtual int MinimumAlignmentSamples => 1;
+
     /// <summary>Creates a Glorot-uniform initialized weight tensor.</summary>
     /// <param name="fanIn">Input width.</param>
     /// <param name="fanOut">Output width.</param>
@@ -269,7 +278,16 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         if (options.HiddenUnits <= 0) throw new InvalidOperationException("HiddenUnits must be positive.");
         if (options.Epochs <= 0) throw new InvalidOperationException("Epochs must be positive.");
         if (options.BatchSize <= 0) throw new InvalidOperationException("BatchSize must be positive.");
-        if (options.LearningRate <= 0) throw new InvalidOperationException("LearningRate must be positive.");
+        // Written as negated comparisons so NaN fails them too: a NaN rate or decay would otherwise flow into every
+        // parameter update and replace the learned state with NaN.
+        if (!(options.LearningRate > 0) || double.IsInfinity(options.LearningRate))
+            throw new InvalidOperationException("LearningRate must be a positive, finite number.");
+        if (!(options.WeightDecay >= 0) || double.IsInfinity(options.WeightDecay))
+            throw new InvalidOperationException("WeightDecay must be a non-negative, finite number.");
+        if (!(options.Momentum >= 0 && options.Momentum < 1))
+            throw new InvalidOperationException("Momentum must be in [0, 1).");
+        if (!(options.AdaptationWeight >= 0) || double.IsInfinity(options.AdaptationWeight))
+            throw new InvalidOperationException("AdaptationWeight must be a non-negative, finite number.");
 
         NumFeatures = x.Columns;
         ClassLabels = ExtractClassLabels(y);
@@ -287,6 +305,29 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         _outputBias = new Tensor<T>(new[] { NumClasses });
 
         bool adapt = target is not null && target.Rows > 0 && options.AdaptationWeight > 0;
+        if (adapt && target is not null)
+        {
+            // An alignment statistic that needs more rows than a batch holds is skipped on every batch, and the run
+            // would still report itself adapted. Refuse that configuration up front.
+            int minimum = MinimumAlignmentSamples;
+            int sourceBatch = Math.Min(options.BatchSize, x.Rows);
+            if (sourceBatch < minimum || target.Rows < minimum)
+                throw new ArgumentException(
+                    $"{AdaptationMethod} aligns batches of at least {minimum} rows, but the source batches hold " +
+                    $"{sourceBatch} and the target domain has {target.Rows}. Increase BatchSize or supply more rows.",
+                    target.Rows < minimum ? nameof(target) : nameof(x));
+        }
+
+        // Per-row source weights from ClassWeights / UseClassWeights. Null when every weight is 1, so an
+        // unweighted run performs exactly the update it always did.
+        var classWeights = ComputeClassWeights(y);
+        double[]? rowWeights = null;
+        if (classWeights.Any(w => w != 1.0))
+        {
+            var classIndex = GetClassIndexTensor(y).ToArray();
+            rowWeights = new double[classIndex.Length];
+            for (int i = 0; i < classIndex.Length; i++) rowWeights[i] = classIndex[i] >= 0 ? classWeights[classIndex[i]] : 0.0;
+        }
         if (adapt) InitializeAlignment(hiddenUnits, NumClasses, random);
 
         var engine = Engine;
@@ -325,6 +366,12 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
                 // Softmax cross-entropy averaged over the source batch: d/dlogits = (p - y) / n.
                 var sourceOutputGrad = engine.TensorDivideScalar(
                     engine.TensorSubtract(engine.Softmax(sourceOutput, 1), sourceTargets), NumOps.FromDouble(count));
+                if (rowWeights is not null)
+                {
+                    // Weighted cross-entropy: each source row's classification gradient scales by its class weight.
+                    // Alignment gradients are added afterwards and stay unweighted.
+                    sourceOutputGrad = ScaleRows(sourceOutputGrad, SelectWeights(rowWeights, rows));
+                }
                 Tensor<T>? sourceHiddenExtra = null;
                 Tensor<T>? targetInput = null, targetPre = null, targetHidden = null;
                 Tensor<T>? targetOutputGrad = null, targetHiddenGrad = null;
@@ -394,6 +441,20 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         }
 
         _isDomainAdapted = targetData is not null;
+    }
+
+    private static double[] SelectWeights(double[] rowWeights, int[] rows)
+    {
+        var selected = new double[rows.Length];
+        for (int r = 0; r < rows.Length; r++) selected[r] = rowWeights[rows[r]];
+        return selected;
+    }
+
+    // Multiplies row r of a [rows, columns] gradient by weights[r].
+    private Tensor<T> ScaleRows(Tensor<T> gradient, double[] weights)
+    {
+        var column = new Tensor<double>(new[] { weights.Length, 1 }, new Vector<double>(weights)).Cast<T>();
+        return Engine.TensorMultiply(gradient, Engine.TensorBroadcastTo(column, gradient.Shape.ToArray()));
     }
 
     // Heavy-ball momentum: v = momentum * v - rate * grad; w = w + v. With momentum 0 this is plain SGD.

@@ -161,6 +161,35 @@ public class TransferLearningAlgorithmsIntegrationTests
     #region TransferRandomForest Tests
 
     [Fact(Timeout = 120000)]
+    public async Task TransferRandomForest_SameDomainWithAdapter_RejectsATargetLabelCountMismatch()
+    {
+        await Task.Yield();
+        var transfer = new TransferRandomForest<double>(new RandomForestRegressionOptions
+        {
+            NumberOfTrees = 5,
+            MaxDepth = 3,
+            MinSamplesSplit = 2
+        });
+        transfer.SetDomainAdapter(new AiDotNet.TransferLearning.DomainAdaptation.CORALDomainAdapter<double>());
+        var sourceModel = new MockFullModel<double>(featureCount: 3);
+        var sourceData = new Matrix<double>(new double[,]
+        {
+            { 1.0, 2.0, 3.0 }, { 4.0, 5.0, 6.5 }, { 7.0, 8.5, 9.0 }, { 10.0, 11.0, 12.0 }, { 0.5, 1.5, 2.0 }
+        });
+        var targetData = new Matrix<double>(new double[,]
+        {
+            { 2.0, 3.0, 4.0 }, { 5.0, 6.0, 7.5 }, { 8.0, 9.5, 10.0 }, { 11.0, 12.0, 13.0 }, { 1.5, 2.5, 3.0 }
+        });
+
+        // Six labels for five target rows: the sixth used to be dropped without a word.
+        var tooMany = Vector<double>.FromArray(new double[] { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 });
+        Assert.Throws<ArgumentException>(() => transfer.Transfer(sourceModel, sourceData, targetData, tooMany));
+
+        var matching = Vector<double>.FromArray(new double[] { 1.0, 2.0, 3.0, 4.0, 5.0 });
+        Assert.NotNull(transfer.Transfer(sourceModel, sourceData, targetData, matching));
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task TransferRandomForest_Transfer_SameDomain_ReturnsTrainedModel()
     {
         // Arrange

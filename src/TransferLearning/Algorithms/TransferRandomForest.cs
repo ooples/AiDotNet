@@ -176,6 +176,15 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
         Matrix<T> targetData,
         Vector<T> targetLabels)
     {
+        if (targetData is null) throw new ArgumentNullException(nameof(targetData));
+        if (targetLabels is null) throw new ArgumentNullException(nameof(targetLabels));
+        // Checked before anything is trained: CombineLabels sizes its output from the pseudo-labels (one per target
+        // row), so a surplus label would be dropped silently and the forest would never see the mismatch.
+        if (targetLabels.Length != targetData.Rows)
+            throw new ArgumentException(
+                $"Number of target labels ({targetLabels.Length}) must match number of target samples ({targetData.Rows}).",
+                nameof(targetLabels));
+
         // Determine if cross-domain transfer is needed
         bool needsCrossDomain = RequiresCrossDomainTransfer(sourceModel, targetData);
 

@@ -53,7 +53,9 @@ public partial class DeepAdaptationNetwork<T> : DomainAdaptationClassifierBase<T
 {
     private const int AdaptedLayers = 2;
 
-    [Scratch]
+    // Learned by adaptation and read by GetKernelWeights, so it travels with the model; the bandwidths and moment
+    // accumulators below are rebuilt by every training run and stay scratch. Declared state, not a parameter
+    // component: the weights are solved from kernel moments, never updated by gradient descent.
     private double[][]? _kernelWeights;
 
     [Scratch]
@@ -76,6 +78,10 @@ public partial class DeepAdaptationNetwork<T> : DomainAdaptationClassifierBase<T
     }
 
     private DeepAdaptationNetworkOptions<T> DanOptions => (DeepAdaptationNetworkOptions<T>)Options;
+
+    /// <inheritdoc />
+    /// <remarks>The alignment statistic is computed over pairs of rows, so a batch needs at least two.</remarks>
+    protected override int MinimumAlignmentSamples => 2;
 
     /// <inheritdoc/>
     public override string AdaptationMethod => "DAN (multi-kernel maximum mean discrepancy)";
@@ -278,15 +284,17 @@ public partial class DeepAdaptationNetwork<T> : DomainAdaptationClassifierBase<T
 
     /// <summary>
     /// Solves min beta^T (Q + epsilon I) beta subject to d^T beta = 1, beta &gt;= 0 by projected gradient descent and
-    /// normalizes the result to sum to one. Kernels with a non-positive MMD estimate cannot help satisfy the equality
-    /// constraint and keep weight zero. Returns <c>null</c> when no kernel has a positive estimate.
+    /// normalizes the result to sum to one. Every kernel stays in the program: one with a non-positive MMD estimate
+    /// cannot satisfy the equality constraint on its own, but through its covariance with the others it can still
+    /// lower the objective. Returns <c>null</c> when no kernel has a positive estimate, since then no feasible
+    /// weighting exists.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("A dense quadratic program over the few dozen kernel weights, solved in double precision.")]
     internal static double[]? SolveKernelWeights(double[] mean, double[] secondMoment, double count, double epsilon)
     {
         int m = mean.Length;
-        var active = Enumerable.Range(0, m).Where(u => mean[u] > 0).ToArray();
-        if (active.Length == 0) return null;
+        if (!mean.Any(u => u > 0)) return null;
+        var active = Enumerable.Range(0, m).ToArray();
         int a = active.Length;
 
         // Q = E[g g^T] - E[g] E[g]^T (unbiased), restricted to the active kernels, plus the ridge.
@@ -333,8 +341,10 @@ public partial class DeepAdaptationNetwork<T> : DomainAdaptationClassifierBase<T
         return result;
     }
 
-    // Euclidean projection onto {beta >= 0, d^T beta = 1} for d > 0: beta_i = max(0, v_i - tau d_i), with tau found by
-    // bisection on the decreasing function sum_i d_i max(0, v_i - tau d_i) - 1.
+    // Euclidean projection onto {beta >= 0, d^T beta = 1}: beta_i = max(0, v_i - tau d_i), with tau found by bisection
+    // on h(tau) = sum_i d_i max(0, v_i - tau d_i) - 1. Every term is non-increasing in tau whatever the sign of d_i
+    // (a negative d_i term is zero for small tau and falls linearly after), so h is monotone; with at least one
+    // positive d_i it is positive for tau -> -inf and negative for tau -> +inf, so the bracket below always closes.
     [AiDotNet.Attributes.ScalarKernel("Projection of the few dozen kernel weights onto the quadratic program's feasible set.")]
     private static double[] ProjectOntoConstraint(double[] v, double[] d)
     {

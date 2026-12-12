@@ -76,6 +76,12 @@ public partial class DomainAdversarialNeuralNetwork<T> : DomainAdaptationClassif
     /// <exception cref="InvalidOperationException">The model was not trained with target-domain data.</exception>
     public Vector<T> PredictDomainProbabilities(Matrix<T> inputs)
     {
+        // A later source-only Train replaces the feature extractor but keeps the old discriminator, whose weights
+        // no longer describe these features (and may not even match their width).
+        if (!IsDomainAdapted)
+            throw new InvalidOperationException(
+                "The domain regressor is only defined after training with target-domain data; this model's last " +
+                "training run had none.");
         var hidden = Tensor<T>.FromMatrix(ExtractFeatures(inputs));
         return DomainProbabilities(hidden).ToVector();
     }

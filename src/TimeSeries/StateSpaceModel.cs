@@ -129,6 +129,17 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     private Matrix<T> _previousObservationMatrix;
 
     /// <summary>
+    /// The process and observation noise from the previous iteration. For a scalar model the observation matrix is
+    /// held fixed, so a transition that barely moves on one step would otherwise end EM while Q and R were still
+    /// changing.
+    /// </summary>
+    [Scratch]
+    private Matrix<T> _previousProcessNoise;
+
+    [Scratch]
+    private Matrix<T> _previousObservationNoise;
+
+    /// <summary>
     /// The threshold for determining when the parameter updates have converged.
     /// </summary>
     private double _convergenceThreshold = 1e-6;
@@ -162,6 +173,8 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         _initialState = new Vector<T>(_stateSize);
         _previousTransitionMatrix = Matrix<T>.CreateIdentity(_stateSize);
         _previousObservationMatrix = _observationMatrix.Clone();
+        _previousProcessNoise = _processNoise.Clone();
+        _previousObservationNoise = _observationNoise.Clone();
         _smoothedStates = new List<Vector<T>>();
     }
 
@@ -565,20 +578,30 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     private bool CheckConvergence()
     {
-        if (_previousTransitionMatrix == null || _previousObservationMatrix == null)
+        if (_previousTransitionMatrix == null || _previousObservationMatrix == null
+            || _previousProcessNoise == null || _previousObservationNoise == null)
         {
             _previousTransitionMatrix = _transitionMatrix.Clone();
             _previousObservationMatrix = _observationMatrix.Clone();
+            _previousProcessNoise = _processNoise.Clone();
+            _previousObservationNoise = _observationNoise.Clone();
             return false;
         }
 
+        // Every parameter the M-step estimates must have settled, not only F and H: a scalar model holds H fixed,
+        // and F can stall for a step while Q and R are still moving.
         double transitionDiff = CalculateMatrixDifference(_transitionMatrix, _previousTransitionMatrix);
         double observationDiff = CalculateMatrixDifference(_observationMatrix, _previousObservationMatrix);
+        double processNoiseDiff = CalculateMatrixDifference(_processNoise, _previousProcessNoise);
+        double observationNoiseDiff = CalculateMatrixDifference(_observationNoise, _previousObservationNoise);
 
         _previousTransitionMatrix = _transitionMatrix.Clone();
         _previousObservationMatrix = _observationMatrix.Clone();
+        _previousProcessNoise = _processNoise.Clone();
+        _previousObservationNoise = _observationNoise.Clone();
 
-        return transitionDiff < _convergenceThreshold && observationDiff < _convergenceThreshold;
+        return transitionDiff < _convergenceThreshold && observationDiff < _convergenceThreshold
+            && processNoiseDiff < _convergenceThreshold && observationNoiseDiff < _convergenceThreshold;
     }
 
     /// <summary>
@@ -705,6 +728,8 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         // Initialize parameters if needed
         _previousTransitionMatrix = _transitionMatrix.Clone();
         _previousObservationMatrix = _observationMatrix.Clone();
+        _previousProcessNoise = _processNoise.Clone();
+        _previousObservationNoise = _observationNoise.Clone();
 
         // Run the EM algorithm
         List<Vector<T>> lastSmoothedStates = new List<Vector<T>>();

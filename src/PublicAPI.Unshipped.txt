@@ -27758,3 +27758,14 @@ override AiDotNet.MetaLearning.Algorithms.MetaDDPMAlgorithm<T, TInput, TOutput>.
 override AiDotNet.MetaLearning.Algorithms.HyperNeRFMetaAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
 override AiDotNet.MetaLearning.Algorithms.DiscoRLAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
 override AiDotNet.MetaLearning.Algorithms.MetaLoRABankAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+AiDotNet.Models.ModelStateRegistry<T>.ReadOnlyFromLegacyPayloads(string! name) -> void
+override AiDotNet.MetaLearning.Algorithms.ETPNAlgorithm<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.Deserialize(byte[]! data) -> void
+AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>.DeepAdaptationNetworkOptions(AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>! other) -> void
+AiDotNet.Models.Options.DeepCoralClassifierOptions<T>.DeepCoralClassifierOptions(AiDotNet.Models.Options.DeepCoralClassifierOptions<T>! other) -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.DomainAdaptationClassifierOptions(AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>! other) -> void
+AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>.DomainAdversarialNeuralNetworkOptions(AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>! other) -> void
+override AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.MinimumAlignmentSamples.get -> int
+override AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier<T>.MinimumAlignmentSamples.get -> int
+virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.MinimumAlignmentSamples.get -> int
+override AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

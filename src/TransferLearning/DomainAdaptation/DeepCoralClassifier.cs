@@ -52,6 +52,10 @@ public partial class DeepCoralClassifier<T> : DomainAdaptationClassifierBase<T>
     {
     }
 
+    /// <inheritdoc />
+    /// <remarks>The alignment statistic is computed over pairs of rows, so a batch needs at least two.</remarks>
+    protected override int MinimumAlignmentSamples => 2;
+
     /// <inheritdoc/>
     public override string AdaptationMethod => "Deep CORAL (correlation alignment loss)";
 

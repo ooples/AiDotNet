@@ -284,8 +284,20 @@ public class LicenseKeyTests
             return null;
         }
 
-        return System.IO.File.ReadLines(path)
-            .Select(line => line.Trim())
-            .FirstOrDefault(line => line.Length > 0 && !line.StartsWith("#", StringComparison.Ordinal));
+        // Mirrors LicenseKeyResolver: an existing but unreadable file resolves to no key rather than failing.
+        try
+        {
+            return System.IO.File.ReadLines(path)
+                .Select(line => line.Trim())
+                .FirstOrDefault(line => line.Length > 0 && !line.StartsWith("#", StringComparison.Ordinal));
+        }
+        catch (System.IO.IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 }

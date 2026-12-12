@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Models.Options;
 using AiDotNet.TransferLearning.DomainAdaptation;
 using Xunit;
 
@@ -146,5 +147,137 @@ public class DeepAdaptationNetworkPaperTests
         {
             Assert.Equal(expected[u] / total, weights[u], 6);
         }
+    }
+}
+
+/// <summary>Training-contract checks shared by the domain-adaptation classifiers.</summary>
+public class DomainAdaptationTrainingContractTests
+{
+    private static (Matrix<double> X, Vector<double> Y, Matrix<double> Target) Data(int rows = 24)
+    {
+        var random = new Random(5);
+        var x = new Matrix<double>(rows, 2);
+        var y = new Vector<double>(rows);
+        var target = new Matrix<double>(rows, 2);
+        for (int i = 0; i < rows; i++)
+        {
+            y[i] = i % 2;
+            x[i, 0] = random.NextDouble() + y[i];
+            x[i, 1] = random.NextDouble() - y[i];
+            target[i, 0] = x[i, 0] * 1.5 + 0.2;
+            target[i, 1] = x[i, 1] * 0.7 - 0.1;
+        }
+
+        return (x, y, target);
+    }
+
+    [Theory]
+    [InlineData("LearningRate")]
+    [InlineData("WeightDecay")]
+    [InlineData("Momentum")]
+    [InlineData("AdaptationWeight")]
+    public void NonFiniteTrainingOptions_AreRejectedBeforeTraining(string option)
+    {
+        var options = new DeepCoralClassifierOptions<double> { Seed = 1, Epochs = 2 };
+        switch (option)
+        {
+            case "LearningRate": options.LearningRate = double.NaN; break;
+            case "WeightDecay": options.WeightDecay = double.NaN; break;
+            case "Momentum": options.Momentum = double.NaN; break;
+            default: options.AdaptationWeight = double.PositiveInfinity; break;
+        }
+
+        var (x, y, target) = Data();
+        var model = new DeepCoralClassifier<double>(options);
+        Assert.Throws<InvalidOperationException>(() => model.TrainWithTargetDomain(x, y, target));
+        Assert.False(model.IsDomainAdapted);
+    }
+
+    [Fact]
+    public void PairwiseAlignment_RejectsBatchesOfOneRow()
+    {
+        var (x, y, target) = Data();
+        Assert.Throws<ArgumentException>(() => new DeepCoralClassifier<double>(
+            new DeepCoralClassifierOptions<double> { Seed = 1, Epochs = 2, BatchSize = 1 }).TrainWithTargetDomain(x, y, target));
+        Assert.Throws<ArgumentException>(() => new DeepAdaptationNetwork<double>(
+            new DeepAdaptationNetworkOptions<double> { Seed = 1, Epochs = 2, BatchSize = 1 }).TrainWithTargetDomain(x, y, target));
+
+        // An adversarial discriminator scores single rows, so DANN still trains.
+        var dann = new DomainAdversarialNeuralNetwork<double>(
+            new DomainAdversarialNeuralNetworkOptions<double> { Seed = 1, Epochs = 2, BatchSize = 1 });
+        dann.TrainWithTargetDomain(x, y, target);
+        Assert.True(dann.IsDomainAdapted);
+    }
+
+    [Fact]
+    public void ClassWeights_ChangeTheSourceObjective_AndUniformWeightsDoNot()
+    {
+        var (x, y, target) = Data();
+        for (int i = 0; i < y.Length; i++) y[i] = i % 4 == 3 ? 1 : 0;
+        Matrix<double> Train(double[]? weights)
+        {
+            var model = new DeepCoralClassifier<double>(
+                new DeepCoralClassifierOptions<double> { Seed = 3, Epochs = 5, BatchSize = 8, ClassWeights = weights });
+            model.TrainWithTargetDomain(x, y, target);
+            return model.PredictProbabilities(x);
+        }
+
+        var unweighted = Train(null);
+        var uniform = Train(new[] { 1.0, 1.0 });
+        var weighted = Train(new[] { 1.0, 3.0 });
+
+        Assert.Equal(Flatten(unweighted), Flatten(uniform));
+        Assert.True(Enumerable.Range(0, x.Rows).Average(r => weighted[r, 1]) > Enumerable.Range(0, x.Rows).Average(r => unweighted[r, 1]),
+            "Up-weighting class 1 must raise its predicted probability.");
+    }
+
+    private static double[] Flatten(Matrix<double> m)
+        => Enumerable.Range(0, m.Rows * m.Columns).Select(i => m[i / m.Columns, i % m.Columns]).ToArray();
+
+    [Fact]
+    public void Dann_DomainProbabilities_AreRefusedAfterASourceOnlyRetrain()
+    {
+        var (x, y, target) = Data();
+        var model = new DomainAdversarialNeuralNetwork<double>(new DomainAdversarialNeuralNetworkOptions<double> { Seed = 1, Epochs = 2 });
+        model.TrainWithTargetDomain(x, y, target);
+        Assert.Equal(x.Rows, model.PredictDomainProbabilities(x).Length);
+
+        model.Train(x, y);
+
+        Assert.Throws<InvalidOperationException>(() => model.PredictDomainProbabilities(x));
+    }
+
+    [Fact]
+    public void Dan_KernelWeights_SurviveLoadingIntoAFreshInstance()
+    {
+        var (x, y, target) = Data();
+        var trained = new DeepAdaptationNetwork<double>(new DeepAdaptationNetworkOptions<double> { Seed = 1, Epochs = 3, BatchSize = 8 });
+        trained.TrainWithTargetDomain(x, y, target);
+        var expected = trained.GetKernelWeights(0);
+
+        var fresh = new DeepAdaptationNetwork<double>(new DeepAdaptationNetworkOptions<double> { Seed = 1, Epochs = 3, BatchSize = 8 });
+        fresh.Deserialize(trained.Serialize());
+
+        Assert.Equal(expected.ToArray(), fresh.GetKernelWeights(0).ToArray());
+    }
+
+    [Fact]
+    public void KernelWeights_KeepANegativeMeanKernelThatLowersTheObjective()
+    {
+        // Means and ridge covariance from two Gaussian kernels in which the second has a negative MMD estimate; its
+        // covariance with the first still lowers beta^T Q beta, so the optimum uses both (beta proportional to Q^-1 d).
+        double[] d = { 0.9128474320, -0.0206736996 };
+        double[,] q = { { 0.0017056637, -0.0043551876 }, { -0.0043551876, 0.0278791774 } };
+        const double count = 2;
+        var second = new double[4];
+        for (int u = 0; u < 2; u++)
+            for (int v = 0; v < 2; v++)
+                second[u * 2 + v] = q[u, v] * (count - 1) + count * d[u] * d[v];
+
+        var beta = DeepAdaptationNetwork<double>.SolveKernelWeights(d, second, count, 0.0)
+            ?? throw new Xunit.Sdk.XunitException("The program reported no feasible kernel weights.");
+
+        Assert.Equal(0.865516, beta[0], 4);
+        Assert.Equal(0.134484, beta[1], 4);
     }
 }

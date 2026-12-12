@@ -1,3 +1,4 @@
+using System;
 using AiDotNet.Attributes;
 
 namespace AiDotNet.Models.Options;
@@ -18,6 +19,32 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class DomainAdaptationClassifierOptions<T> : ClassifierOptions<T>
 {
+    /// <summary>Creates options with the default settings.</summary>
+    public DomainAdaptationClassifierOptions()
+    {
+    }
+
+    /// <summary>Creates options that copy every setting of <paramref name="other"/>, inherited ones included.</summary>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    public DomainAdaptationClassifierOptions(DomainAdaptationClassifierOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+
+        Seed = other.Seed;
+        TaskType = other.TaskType;
+        DecisionThreshold = other.DecisionThreshold;
+        UseClassWeights = other.UseClassWeights;
+        ClassWeights = other.ClassWeights is null ? null : (double[])other.ClassWeights.Clone();
+        HiddenUnits = other.HiddenUnits;
+        Epochs = other.Epochs;
+        BatchSize = other.BatchSize;
+        LearningRate = other.LearningRate;
+        Momentum = other.Momentum;
+        WeightDecay = other.WeightDecay;
+        AdaptationWeight = other.AdaptationWeight;
+    }
+
     /// <summary>Gets or sets the number of hidden units in the feature extractor.</summary>
     /// <value>Defaults to 32.</value>
     public int HiddenUnits { get; set; } = 32;
@@ -69,6 +96,17 @@ public class DomainAdversarialNeuralNetworkOptions<T> : DomainAdaptationClassifi
         WeightDecay = 0.0;
     }
 
+    /// <summary>Creates options that copy every setting of <paramref name="other"/>, inherited ones included.</summary>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    public DomainAdversarialNeuralNetworkOptions(DomainAdversarialNeuralNetworkOptions<T> other)
+        : base(other ?? throw new ArgumentNullException(nameof(other)))
+    {
+        LambdaScheduleGamma = other.LambdaScheduleGamma;
+        LearningRateDecayAlpha = other.LearningRateDecayAlpha;
+        LearningRateDecayBeta = other.LearningRateDecayBeta;
+    }
+
     /// <summary>Gets or sets gamma in the adaptation factor schedule lambda_p = 2 / (1 + exp(-gamma p)) - 1.</summary>
     /// <value>Defaults to 10.</value>
     [PaperDefault(10.0, Source = "Ganin et al. 2016, Sec. 5.2.2: lambda_p = 2 / (1 + exp(-gamma p)) - 1 with gamma = 10")]
@@ -97,6 +135,18 @@ public class DomainAdversarialNeuralNetworkOptions<T> : DomainAdaptationClassifi
 [PaperDefault(nameof(WeightDecay), 5e-4, Source = "Sun and Saenko 2016, Sec. 4.1: weight decay 5 x 10^-4")]
 public class DeepCoralClassifierOptions<T> : DomainAdaptationClassifierOptions<T>
 {
+    /// <summary>Creates options with the paper's default settings.</summary>
+    public DeepCoralClassifierOptions()
+    {
+    }
+
+    /// <summary>Creates options that copy every setting of <paramref name="other"/>, inherited ones included.</summary>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    public DeepCoralClassifierOptions(DeepCoralClassifierOptions<T> other)
+        : base(other ?? throw new ArgumentNullException(nameof(other)))
+    {
+    }
 }
 
 /// <summary>
@@ -126,4 +176,20 @@ public class DeepAdaptationNetworkOptions<T> : DomainAdaptationClassifierOptions
     /// <summary>Gets or sets the ridge epsilon added to the kernel-weight quadratic program's covariance.</summary>
     /// <value>Defaults to 0.001.</value>
     public double KernelWeightRegularization { get; set; } = 1e-3;
+
+    /// <summary>Creates options with the paper's default settings.</summary>
+    public DeepAdaptationNetworkOptions()
+    {
+    }
+
+    /// <summary>Creates options that copy every setting of <paramref name="other"/>, inherited ones included.</summary>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    public DeepAdaptationNetworkOptions(DeepAdaptationNetworkOptions<T> other)
+        : base(other ?? throw new ArgumentNullException(nameof(other)))
+    {
+        BandwidthLog2Range = other.BandwidthLog2Range;
+        BandwidthLog2Step = other.BandwidthLog2Step;
+        KernelWeightRegularization = other.KernelWeightRegularization;
+    }
 }

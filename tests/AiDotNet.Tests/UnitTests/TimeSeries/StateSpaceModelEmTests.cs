@@ -67,4 +67,36 @@ public class StateSpaceModelEmTests
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20),
             $"Training took {watch.Elapsed.TotalSeconds:F1} s; it took over 40 s before the EM and inverse fixes.");
     }
+
+    [Fact]
+    public void Em_KeepsIteratingWhileTheNoiseEstimatesAreStillMoving()
+    {
+        // On this series the first M-step leaves F at 0.9999999975 (barely moved from the identity it started at) and a
+        // scalar model holds H fixed, while Q moves from 1 to about 0.745 and R from 1 to about 0.557. A convergence
+        // check over F and H alone stopped EM right there; the second step moves F to about 1.115.
+        var x = new Matrix<double>(4, 1);
+        for (int t = 0; t < 4; t++) x[t, 0] = t;
+        var y = new Vector<double>(new[] { 0.0, 0.60755865, 1.21511730, 1.82267595 });
+
+        Matrix<double> Field(StateSpaceModel<double> model, string name)
+            => (Matrix<double>)(typeof(StateSpaceModel<double>)
+                .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(model)
+                ?? throw new InvalidOperationException($"StateSpaceModel no longer has {name}."));
+        StateSpaceModel<double> Train(int maxIterations)
+        {
+            var model = new StateSpaceModel<double>(new StateSpaceModelOptions<double>
+            {
+                Trend = AiDotNet.Enums.AutoRegressiveTrend.None,
+                MaxIterations = maxIterations
+            });
+            model.Train(x, y);
+            return model;
+        }
+
+        var oneStep = Train(1);
+        var full = Train(1000);
+
+        Assert.NotEqual(Field(oneStep, "_transitionMatrix")[0, 0], Field(full, "_transitionMatrix")[0, 0]);
+        Assert.NotEqual(Field(oneStep, "_processNoise")[0, 0], Field(full, "_processNoise")[0, 0]);
+    }
 }
