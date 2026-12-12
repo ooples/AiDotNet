@@ -100,14 +100,18 @@ public partial class YourTTS<T> : StochasticDurationVitsBase<T>
     {
         get
         {
-            if (_speakerEncoder is null)
-            {
-                _speakerEncoder = new HaspSpeakerEncoder<T>(Engine, PaperOptions.SpeakerEncoderDim, PaperOptions.SpeakerEncoderFilters);
-                // Frozen and pretrained: persisted with the model, never selected for training.
-                ComponentLayers.AddRange(_speakerEncoder.Layers);
-            }
-            return _speakerEncoder;
+            // Built on first use: its layers draw seeds from this model's own construction sequence
+            if (_speakerEncoder is null) BuildFromConstructionSequence(BuildSpeakerEncoder);
+            return _speakerEncoder!;
         }
+    }
+
+    private void BuildSpeakerEncoder()
+    {
+        if (_speakerEncoder is not null) return;
+        _speakerEncoder = new HaspSpeakerEncoder<T>(Engine, PaperOptions.SpeakerEncoderDim, PaperOptions.SpeakerEncoderFilters);
+        // Frozen and pretrained: persisted with the model, never selected for training.
+        ComponentLayers.AddRange(_speakerEncoder.Layers);
     }
 
     /// <inheritdoc />

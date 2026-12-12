@@ -11,20 +11,31 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 
 /// <summary>
 /// Reads the IL of an assembly to find where layers are built relative to
-/// <see cref="LayerInitializationSeedScope"/>: which types build a layer before arming the scope ("builders"), which
-/// methods run while a model's own sequence is armed, and whether every place a builder is constructed is one of them.
+/// <see cref="LayerInitializationSeedScope"/>: which types build a layer before arming the scope ("builders"), and
+/// whether every call path that constructs a builder reaches it while a model's own sequence is armed.
 /// </summary>
 /// <remarks>
-/// A method runs armed when it is reached from the constructor of a type that arms the scope (a
-/// <see cref="NeuralNetworkBase{T}"/>, or any type whose constructor resets the scope before its first layer), from a
-/// method that resets or resumes the scope, or from a delegate handed to a method that resumes it (the
-/// <c>BuildFromConstructionSequence</c> pattern). Calls are followed in IL order through the type's own chain (virtual
-/// calls dispatched to the analysed type's override), statics, constructors and lambdas of the analysed assembly.
+/// Each method's IL is walked along its branches (exception handlers and finally blocks included), so a reset or a
+/// resume counts only on the paths that run it. A call path is armed from the point a method resets or resumes the
+/// scope until it restores it, through the rest of a constructor once a base constructor that resets on every path has
+/// run (a <see cref="NeuralNetworkBase{T}"/>), and inside a delegate handed to a method that invokes it only while its
+/// resumed sequence is armed (the <c>BuildFromConstructionSequence</c> pattern). Calls are followed through the type's
+/// own chain (virtual calls dispatched to the analysed type's override), statics, constructors and lambdas of the
+/// analysed assembly. A walk cut off deeper than <see cref="MaxDepth"/> calls reports itself incomplete, never safe.
 /// </remarks>
 internal sealed class SeedScopeAnalysis
 {
-    private const int MaxDepth = 12;
-    private const string ResetMarker = "\0reset";
+    // Deep enough for the library's reflection cloner (options copy constructors run through it); a walk cut off
+    // deeper is reported incomplete, never safe
+    public const int MaxDepth = 24;
+
+    public static readonly string IncompleteMessage =
+        $"an unexplored call chain deeper than {MaxDepth} calls (the analysis is incomplete)";
+
+    private const int Unarmed = 0;
+    private const int Armed = 1;
+    private const int StopPath = -1;
+    private const int StopWalk = -2;
     private const BindingFlags All =
         BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
 
@@ -37,13 +48,14 @@ internal sealed class SeedScopeAnalysis
     private readonly Type _layerInterface = typeof(ILayer<>);
     private readonly Type _networkBase = typeof(NeuralNetworkBase<>);
     private readonly Type _scope = typeof(LayerInitializationSeedScope);
-    private readonly Dictionary<(Module, int), (OpCode OpCode, int Token)[]> _instructions = new();
+    private readonly Dictionary<(Module, int), Body> _bodies = new();
     private readonly Dictionary<((Module, int), int), MethodBase?> _resolved = new();
     private readonly Dictionary<Type, bool> _isLayer = new();
-    private readonly Dictionary<((Module, int), Type), string?> _firstEvents = new();
-    private readonly Dictionary<Type, bool> _arms = new();
+    private readonly Dictionary<((Module, int), Type), Summary> _summaries = new();
+    private readonly Dictionary<((Module, int), bool), bool[]> _armedAt = new();
+    private readonly Dictionary<(Module, int), string?> _firstLayers = new();
+    private readonly Dictionary<(Module, int), bool> _resumeWrappers = new();
     private readonly Dictionary<(Module, int), List<MethodBase>> _callers = new();
-    private readonly HashSet<(Module, int)> _armed = new();
     private readonly HashSet<(Module, int)> _delegatesRunArmed = new();
     private readonly Dictionary<Type, List<MethodBase>> _sites = new();
     private readonly Type[] _concrete;
@@ -55,13 +67,13 @@ internal sealed class SeedScopeAnalysis
         _concrete = Types.Where(t => t.IsClass && !IsGenerated(t)).ToArray();
         Builders = new HashSet<Type>(_concrete.Where(IsBuilder));
         IndexCalls();
-        MarkArmed();
         foreach (var builder in Builders) _sites[builder] = new List<MethodBase>();
         foreach (var method in Types.SelectMany(Methods))
         {
-            foreach (var (opCode, token) in Instructions(method))
+            foreach (var instruction in BodyOf(method).Code)
             {
-                if (opCode != OpCodes.Newobj || Resolve(method, token) is not { DeclaringType: { } built }) continue;
+                if (instruction.OpCode != OpCodes.Newobj || Resolve(method, instruction.Token) is not { DeclaringType: { } built })
+                    continue;
                 if (_sites.TryGetValue(Definition(built), out var sites)
                     && (Owner(method.DeclaringType!) != Definition(built) || method.IsStatic))
                     sites.Add(method);
@@ -74,47 +86,83 @@ internal sealed class SeedScopeAnalysis
     /// <summary>Concrete non-layer, non-network classes some constructor of which builds a layer before arming the scope.</summary>
     public HashSet<Type> Builders { get; }
 
-    /// <summary>The first layer <paramref name="constructor"/> builds before a reset, or null when it resets first.</summary>
+    /// <summary>
+    /// The first layer <paramref name="constructor"/> builds on a path that has not reset the scope,
+    /// <see cref="IncompleteMessage"/> when the walk was cut off before it could tell, or null when every path resets
+    /// before its first layer.
+    /// </summary>
     public string? FirstLayerBeforeScopeReset(ConstructorInfo constructor)
     {
-        var first = FirstEvent(constructor, constructor.DeclaringType!);
-        return first == ResetMarker ? null : first;
+        // Kept, so the answer does not depend on what later walks have cached
+        if (_firstLayers.TryGetValue(Key(constructor), out var cached)) return cached;
+        var summary = SummaryOf(constructor, constructor.DeclaringType!, 0, new HashSet<(Module, int)>());
+        var result = summary.Layer ?? (summary.Incomplete ? IncompleteMessage : null);
+        _firstLayers[Key(constructor)] = result;
+        return result;
     }
 
     /// <summary>
-    /// Every place <paramref name="builder"/> is constructed that does not run armed, named by the entry point that
-    /// reaches it; "never constructed" when nothing in the assembly builds it.
+    /// Every place <paramref name="builder"/> is constructed that some call path reaches unarmed (or too deep to
+    /// tell), named by the entry point that reaches it; "never constructed" when nothing in the assembly builds it.
     /// </summary>
     public IReadOnlyList<string> UnarmedConstructionSites(Type builder)
     {
         var problems = new List<string>();
-        var sites = _sites[Definition(builder)];
+        var definition = Definition(builder);
+        var sites = _sites[definition];
         if (sites.Count == 0) problems.Add("never constructed in the assembly");
+        var constructors = new HashSet<(Module, int)>(definition.GetConstructors(All).Select(Key));
         foreach (var site in sites)
         {
-            string? problem = SiteProblem(site, 0, new HashSet<(Module, int)>());
+            string? problem = SiteProblem(site, Owner(site.DeclaringType!), constructors, 0, new HashSet<((Module, int), Type)>());
             if (problem is not null) problems.Add($"built in {Name(site)}, {problem}");
         }
 
         return problems.Distinct().ToList();
     }
 
-    private string? SiteProblem(MethodBase method, int depth, HashSet<(Module, int)> path)
+    // Null when every call path into method's calls to calleeKeys runs armed, else the first that does not (or that
+    // runs deeper than the walk goes). receiver is the type method runs on, which decides where a virtual call lands.
+    private string? SiteProblem(MethodBase method, Type receiver, HashSet<(Module, int)> calleeKeys, int depth,
+        HashSet<((Module, int), Type)> visited)
     {
-        var key = Key(method);
-        if (_armed.Contains(key) || _delegatesRunArmed.Contains(key)) return null;
         if (IsLayer(Owner(method.DeclaringType!))) return null; // a layer's children take the seeds the layer takes
         if (IsLayerFactory(method)) return null;
-        if (depth > MaxDepth || !path.Add(key)) return null;
-        var callers = CallersOf(method);
-        if (callers.Count == 0) return $"reached from {Name(method)}, which no armed construction calls";
-        foreach (var caller in callers)
+
+        // Armed inside this method on every path to every such call: whoever calls the method does not matter
+        var code = BodyOf(method).Code;
+        var armed = ArmedAt(method, _delegatesRunArmed.Contains(Key(method)));
+        bool calls = false, allArmed = true;
+        for (int i = 0; i < code.Length; i++)
         {
-            string? problem = SiteProblem(caller, depth + 1, path);
+            if (!IsCallTo(method, code[i], calleeKeys)) continue;
+            calls = true;
+            allArmed &= armed[i];
+        }
+
+        if (calls && allArmed) return null;
+
+        // Otherwise a call runs in whatever scope the method was entered with, so every caller has to be armed. A
+        // method already visited for this site either proved armed or is on the path being checked further up.
+        if (!visited.Add((Key(method), receiver))) return null;
+        if (depth > MaxDepth) return $"reached through {Name(method)} from {IncompleteMessage}";
+        var (callers, keys) = CallersOf(method, receiver);
+        if (callers.Count == 0) return $"reached from {Name(method)}, which no armed construction calls";
+        foreach (var (caller, callerReceiver) in callers)
+        {
+            string? problem = SiteProblem(caller, callerReceiver, keys, depth + 1, visited);
             if (problem is not null) return problem;
         }
 
         return null;
+    }
+
+    private bool IsCallTo(MethodBase method, Instruction instruction, HashSet<(Module, int)> calleeKeys)
+    {
+        var op = instruction.OpCode;
+        if (op != OpCodes.Call && op != OpCodes.Callvirt && op != OpCodes.Newobj && op != OpCodes.Ldftn && op != OpCodes.Ldvirtftn)
+            return false;
+        return Resolve(method, instruction.Token) is { } callee && calleeKeys.Contains(Key(callee));
     }
 
     // A public static method returning layers: every layer it builds goes to the caller, and the network the caller
@@ -125,28 +173,51 @@ internal sealed class SeedScopeAnalysis
         && info.ReturnType.GetGenericArguments()[0] is { } element
         && (element.IsGenericType && element.GetGenericTypeDefinition() == _layerInterface || IsLayer(element));
 
-    private List<MethodBase> CallersOf(MethodBase method)
+    // The methods that reach method running on receiver, each with the type it runs on, and the keys their calls to
+    // method resolve to. A call through an overridden or interface method reaches this override only from receiver's
+    // own chain (a call on this): the same call elsewhere lands on the override of whatever object it is made on.
+    private (List<(MethodBase Caller, Type Receiver)> Callers, HashSet<(Module, int)> Keys) CallersOf(MethodBase method, Type receiver)
     {
-        var keys = new List<(Module, int)> { Key(method) };
+        var exact = Key(method);
+        var keys = new HashSet<(Module, int)> { exact };
         var declaring = method.DeclaringType!;
         bool iterator = IsGenerated(declaring) && method.Name == "MoveNext";
-        if (iterator) keys.AddRange(declaring.GetConstructors(All).Select(Key));
+        if (iterator) keys.UnionWith(declaring.GetConstructors(All).Select(Key));
+        var dispatchKeys = new HashSet<(Module, int)>();
         if (method is MethodInfo { IsVirtual: true } virtualMethod)
         {
-            keys.Add(Key(virtualMethod.GetBaseDefinition()));
+            dispatchKeys.Add(Key(virtualMethod.GetBaseDefinition()));
             foreach (var contract in declaring.GetInterfaces())
             {
                 InterfaceMapping map;
                 try { map = declaring.GetInterfaceMap(contract); }
                 catch (ArgumentException) { continue; }
                 for (int i = 0; i < map.TargetMethods.Length; i++)
-                    if (Key(map.TargetMethods[i]) == Key(virtualMethod)) keys.Add(Key(map.InterfaceMethods[i]));
+                    if (Key(map.TargetMethods[i]) == Key(virtualMethod)) dispatchKeys.Add(Key(map.InterfaceMethods[i]));
             }
+
+            dispatchKeys.Remove(exact);
+            keys.UnionWith(dispatchKeys);
         }
 
         // An iterator's GetEnumerator re-creates it; only the method that started it is a real caller
-        return keys.SelectMany(k => _callers.TryGetValue(k, out var list) ? list : new List<MethodBase>())
-            .Where(c => !(iterator && c.DeclaringType == declaring)).Distinct().ToList();
+        var callers = new List<(MethodBase, Type)>();
+        foreach (var key in keys)
+        {
+            if (!_callers.TryGetValue(key, out var list)) continue;
+            bool dispatched = dispatchKeys.Contains(key);
+            foreach (var caller in list.Distinct())
+            {
+                if (iterator && caller.DeclaringType == declaring) continue;
+                var owner = Owner(caller.DeclaringType!);
+                bool onThis = !caller.IsStatic && InChain(receiver, owner);
+                if (dispatched && !onThis) continue;
+                var entry = (caller, onThis ? receiver : owner);
+                if (!callers.Contains(entry)) callers.Add(entry);
+            }
+        }
+
+        return (callers, keys);
     }
 
     private void IndexCalls()
@@ -154,11 +225,12 @@ internal sealed class SeedScopeAnalysis
         foreach (var method in Types.SelectMany(Methods))
         {
             var pendingDelegates = new List<MethodBase>();
-            foreach (var (opCode, token) in Instructions(method))
+            foreach (var instruction in BodyOf(method).Code)
             {
+                var opCode = instruction.OpCode;
                 bool loadsFunction = opCode == OpCodes.Ldftn || opCode == OpCodes.Ldvirtftn;
                 if (!loadsFunction && opCode != OpCodes.Call && opCode != OpCodes.Callvirt && opCode != OpCodes.Newobj) continue;
-                var callee = Resolve(method, token);
+                var callee = Resolve(method, instruction.Token);
                 if (callee?.DeclaringType is null || callee.Module != _module) continue;
                 if (!_callers.TryGetValue(Key(callee), out var list)) _callers[Key(callee)] = list = new List<MethodBase>();
                 list.Add(method);
@@ -168,98 +240,239 @@ internal sealed class SeedScopeAnalysis
                 }
                 else if (opCode != OpCodes.Newobj && pendingDelegates.Count > 0)
                 {
-                    // A delegate handed to a method that resumes the scope runs armed (BuildFromConstructionSequence)
-                    if (CallsScope(callee, "ResumeSequence")) foreach (var d in pendingDelegates) _delegatesRunArmed.Add(Key(d));
+                    // A delegate handed to a method that invokes it only inside a resumed sequence runs armed
+                    if (IsResumeWrapper(callee)) foreach (var d in pendingDelegates) _delegatesRunArmed.Add(Key(d));
                     pendingDelegates.Clear();
                 }
             }
         }
     }
 
-    private void MarkArmed()
+    // Resumes a sequence, and invokes its delegates only after the resume and before any restore, on every path
+    private bool IsResumeWrapper(MethodBase method)
     {
-        foreach (var type in _concrete.Where(t => !t.IsAbstract && !IsLayer(t) && Arms(t)))
-            ReachFrom(type.GetConstructors(All), type);
-        foreach (var method in Types.SelectMany(Methods))
-        {
-            bool armsItself = CallsScope(method, "ResumeSequence") || CallsScope(method, "ResetForModelConstruction");
-            if (!armsItself && !_delegatesRunArmed.Contains(Key(method))) continue;
-            var owner = Owner(method.DeclaringType!);
-            foreach (var root in owner.IsAbstract ? _concrete.Where(t => !t.IsAbstract && Derives(t, owner)) : new[] { owner })
-                ReachFrom(new[] { method }, root);
-        }
+        var key = Key(method);
+        if (_resumeWrappers.TryGetValue(key, out bool wrapper)) return wrapper;
+        var code = BodyOf(method).Code;
+        var armed = ArmedAt(method, entryArmed: false);
+        var invocations = Enumerable.Range(0, code.Length)
+            .Where(i => (code[i].OpCode == OpCodes.Callvirt || code[i].OpCode == OpCodes.Call)
+                        && Resolve(method, code[i].Token) is { Name: "Invoke", DeclaringType: { } d }
+                        && typeof(Delegate).IsAssignableFrom(d))
+            .ToList();
+        wrapper = CallsScope(method, "ResumeSequence") && invocations.Count > 0 && invocations.All(i => armed[i]);
+        _resumeWrappers[key] = wrapper;
+        return wrapper;
     }
 
-    private void ReachFrom(IEnumerable<MethodBase> starts, Type root)
+    // For each instruction, whether the scope is armed on every path that reaches it: reset or resumed in this method
+    // and not restored since, armed by a base constructor that resets on every path, or entered armed
+    private bool[] ArmedAt(MethodBase method, bool entryArmed)
     {
-        var seen = new HashSet<(Module, int)>();
-        var queue = new Queue<(MethodBase Method, int Depth)>(starts.Select(s => (s, 0)));
-        while (queue.Count > 0)
+        var memo = (Key(method), entryArmed);
+        if (_armedAt.TryGetValue(memo, out var cached)) return cached;
+        var body = BodyOf(method);
+        var seen = new int[body.Code.Length];
+        var root = Owner(method.DeclaringType!);
+        Walk(body, 0, entryArmed ? Armed : Unarmed, (i, state) =>
         {
-            var (method, depth) = queue.Dequeue();
-            if (depth > MaxDepth || !seen.Add(Key(method))) continue;
-            _armed.Add(Key(method));
-            foreach (var (opCode, token) in Instructions(method))
+            seen[i] |= 1 << state;
+            var instruction = body.Code[i];
+            var op = instruction.OpCode;
+            if (op != OpCodes.Call && op != OpCodes.Callvirt) return state;
+            var callee = Resolve(method, instruction.Token);
+            if (callee?.DeclaringType is null) return state;
+            if (callee.DeclaringType == _scope)
             {
-                var callee = Followed(method, opCode, token, root, includeFunctions: true);
-                if (callee is null) continue;
-                // A component built here runs its own constructor armed as well
-                queue.Enqueue((callee, depth + 1));
+                if (callee.Name is "ResetForModelConstruction" or "ResumeSequence") return Armed;
+                return callee.Name == "RestoreScope" ? Unarmed : state;
             }
-        }
+
+            // base(...) or this(...) into a NeuralNetworkBase constructor (which resets first thing), or into one that
+            // resets on every path it returns from
+            if (method.IsConstructor && callee.IsConstructor && op == OpCodes.Call && InChain(root, callee.DeclaringType)
+                && (Derives(callee.DeclaringType, _networkBase)
+                    || SummaryOf(callee, root, 1, new HashSet<(Module, int)>()) is { MustReset: true, Incomplete: false }))
+                return Armed;
+            return state;
+        });
+
+        var result = seen.Select(s => s == 1 << Armed).ToArray();
+        _armedAt[memo] = result;
+        return result;
     }
 
     private bool IsBuilder(Type type) =>
         !type.IsAbstract && !IsLayer(type) && !Derives(type, _networkBase)
         && type.GetConstructors(All).Any(c => FirstLayerBeforeScopeReset(c) is not null);
 
-    private bool Arms(Type type)
+    // What a call into a method does before the scope is reset: the first layer a path that has not reset builds,
+    // whether every path that returns has reset, and whether the walk was cut short by depth or by recursion
+    private sealed class Summary
     {
-        if (_arms.TryGetValue(type, out bool arms)) return arms;
-        arms = Derives(type, _networkBase) || IsLayer(type)
-               || (!Builders.Contains(type) && type.GetConstructors(All).Any(c => FirstEvent(c, type) == ResetMarker));
-        _arms[type] = arms;
-        return arms;
+        public string? Layer;
+        public bool MustReset;
+        public bool Incomplete;
+        public bool CutByRecursion;
     }
 
-    // ResetMarker when a reset comes first, a layer type name when a layer does, null when neither is reached
-    private string? FirstEvent(MethodBase method, Type root)
+    private Summary SummaryOf(MethodBase method, Type root, int depth, HashSet<(Module, int)> onPath)
     {
         var memo = (Key(method), Definition(root));
-        if (_firstEvents.TryGetValue(memo, out var cached)) return cached;
-        var result = FirstEvent(method, root, 0, new HashSet<(Module, int)>());
-        _firstEvents[memo] = result;
-        return result;
-    }
-
-    private string? FirstEvent(MethodBase method, Type root, int depth, HashSet<(Module, int)> onPath)
-    {
-        if (depth > MaxDepth || !onPath.Add(Key(method))) return null;
+        if (_summaries.TryGetValue(memo, out var cached)) return cached;
+        // A call back into a method already on the path adds nothing new: checked before the depth limit
+        if (onPath.Contains(Key(method))) return new Summary { CutByRecursion = true };
+        if (depth > MaxDepth) return new Summary { Incomplete = true };
+        onPath.Add(Key(method));
         try
         {
-            foreach (var (opCode, token) in Instructions(method))
+            var body = BodyOf(method);
+            // A body whose every path throws never returns to its caller: vacuously reset
+            var summary = new Summary { MustReset = body.Code.Length > 0 };
+            Walk(body, 0, Unarmed, (i, state) =>
             {
-                if (opCode == OpCodes.Call || opCode == OpCodes.Newobj || opCode == OpCodes.Callvirt)
+                if (state == Armed) return Armed;
+                var instruction = body.Code[i];
+                var op = instruction.OpCode;
+                if (op == OpCodes.Ret)
                 {
-                    var callee = Resolve(method, token);
-                    if (callee?.DeclaringType is null) continue;
-                    if (callee.DeclaringType == _scope && callee.Name == "ResetForModelConstruction") return ResetMarker;
-                    if (opCode == OpCodes.Newobj && IsLayer(callee.DeclaringType)) return Definition(callee.DeclaringType).Name;
+                    summary.MustReset = false;
+                    return StopPath;
                 }
 
-                var followed = Followed(method, opCode, token, root, includeFunctions: true);
-                if (followed is null) continue;
-                var nested = FirstEvent(followed, root, depth + 1, onPath);
-                if (nested is not null) return nested;
-            }
+                if (op == OpCodes.Call || op == OpCodes.Newobj || op == OpCodes.Callvirt)
+                {
+                    var callee = Resolve(method, instruction.Token);
+                    if (callee?.DeclaringType == _scope && callee.Name == "ResetForModelConstruction") return Armed;
+                    if (op == OpCodes.Newobj && callee?.DeclaringType is { } built && IsLayer(built))
+                    {
+                        summary.Layer = Definition(built).Name;
+                        return StopWalk;
+                    }
+                }
 
-            return null;
+                var followed = Followed(method, op, instruction.Token, root, includeFunctions: true);
+                if (followed is null) return state;
+                var nested = SummaryOf(followed, root, depth + 1, onPath);
+                summary.Incomplete |= nested.Incomplete;
+                summary.CutByRecursion |= nested.CutByRecursion;
+                if (nested.Layer is not null)
+                {
+                    summary.Layer = nested.Layer;
+                    return StopWalk;
+                }
+
+                return nested.MustReset && !nested.Incomplete ? Armed : state;
+            });
+
+            if (summary.Layer is not null || summary.Incomplete) summary.MustReset = false;
+            // A result cut short by depth or recursion holds only where it was reached; complete ones are reused
+            if (!summary.Incomplete && !summary.CutByRecursion) _summaries[memo] = summary;
+            return summary;
         }
         finally
         {
             onPath.Remove(Key(method));
         }
     }
+
+    // Visits every reachable (instruction, state) pair once. step returns the state after the instruction, StopPath to
+    // end this path or StopWalk to end the whole walk. A leave runs the finally blocks it exits before its target; a
+    // handler is entered with any state its try block holds. When region is a finally block, returns the states its
+    // endfinally is reached with.
+    private static HashSet<int> Walk(Body body, int start, int state, Func<int, int, int> step,
+        ExceptionHandlingClause? region = null, WalkControl? control = null)
+    {
+        control ??= new WalkControl();
+        var exits = new HashSet<int>();
+        var seen = new HashSet<(int, int)>();
+        var work = new Stack<(int Index, int State)>();
+        work.Push((start, state));
+        while (!control.Stopped)
+        {
+            // A handler entered from inside a finally being walked for a leave can lie outside it: the walk whose code
+            // holds it goes on from there, so a handler that loops back to the same leave cannot re-enter that finally
+            // forever
+            for (int e = control.Escapes.Count - 1; e >= 0; e--)
+            {
+                var escaped = control.Escapes[e];
+                if (region is not null && (escaped.Index < 0
+                        || !Within(body.Code[escaped.Index].Offset, region.HandlerOffset, region.HandlerLength)))
+                    continue;
+                work.Push(escaped);
+                control.Escapes.RemoveAt(e);
+            }
+
+            if (work.Count == 0) break;
+            var (index, current) = work.Pop();
+            if (index < 0 || index >= body.Code.Length || !seen.Add((index, current))) continue;
+            var instruction = body.Code[index];
+            foreach (var clause in body.Clauses)
+            {
+                if (!Within(instruction.Offset, clause.TryOffset, clause.TryLength)) continue;
+                Enter(clause.HandlerOffset);
+                if (clause.Flags == ExceptionHandlingClauseOptions.Filter) Enter(clause.FilterOffset);
+            }
+
+            void Enter(int offset)
+            {
+                var entry = (body.IndexAt(offset), current);
+                if (region is null || Within(offset, region.HandlerOffset, region.HandlerLength)) work.Push(entry);
+                else control.Escapes.Add(entry);
+            }
+
+            int next = step(index, current);
+            if (next == StopWalk)
+            {
+                control.Stopped = true;
+                break;
+            }
+
+            if (next == StopPath) continue;
+            var op = instruction.OpCode;
+            if (op == OpCodes.Ret || op == OpCodes.Throw || op == OpCodes.Rethrow || op == OpCodes.Endfilter || op == OpCodes.Jmp)
+                continue;
+            if (op == OpCodes.Endfinally)
+            {
+                if (region is not null && body.InnermostHandler(instruction.Offset) == region) exits.Add(next);
+                continue;
+            }
+
+            if (op == OpCodes.Leave || op == OpCodes.Leave_S)
+            {
+                int target = instruction.Targets[0];
+                var states = new HashSet<int> { next };
+                foreach (var exited in body.Clauses
+                             .Where(c => c.Flags == ExceptionHandlingClauseOptions.Finally
+                                         && Within(instruction.Offset, c.TryOffset, c.TryLength)
+                                         && !Within(target, c.TryOffset, c.TryLength))
+                             .OrderBy(c => c.TryLength))
+                {
+                    var after = new HashSet<int>();
+                    foreach (var s in states)
+                        after.UnionWith(Walk(body, body.IndexAt(exited.HandlerOffset), s, step, exited, control));
+                    states = after;
+                }
+
+                foreach (var s in states) work.Push((body.IndexAt(target), s));
+                continue;
+            }
+
+            foreach (var target in instruction.Targets) work.Push((body.IndexAt(target), next));
+            if (op.FlowControl != FlowControl.Branch) work.Push((index + 1, next));
+        }
+
+        return exits;
+    }
+
+    private sealed class WalkControl
+    {
+        public bool Stopped;
+
+        public List<(int Index, int State)> Escapes { get; } = new();
+    }
+
+    private static bool Within(int offset, int start, int length) => offset >= start && offset < start + length;
 
     // The callee construction runs into, if any: constructors (own chain or a component being built), statics, the
     // root's own instance methods (virtual calls dispatched to the root's override) and lambdas loaded as delegates.
@@ -296,8 +509,8 @@ internal sealed class SeedScopeAnalysis
     }
 
     private bool CallsScope(MethodBase method, string name) =>
-        Instructions(method).Any(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt)
-                                      && Resolve(method, i.Token) is { } c && c.DeclaringType == _scope && c.Name == name);
+        BodyOf(method).Code.Any(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt)
+                                     && Resolve(method, i.Token) is { } c && c.DeclaringType == _scope && c.Name == name);
 
     private bool IsLayer(Type type)
     {
@@ -330,18 +543,68 @@ internal sealed class SeedScopeAnalysis
         return resolved;
     }
 
-    private (OpCode OpCode, int Token)[] Instructions(MethodBase method)
+    private readonly struct Instruction
+    {
+        public Instruction(int offset, OpCode opCode, int token, int[] targets)
+        {
+            Offset = offset;
+            OpCode = opCode;
+            Token = token;
+            Targets = targets;
+        }
+
+        public int Offset { get; }
+        public OpCode OpCode { get; }
+        public int Token { get; }
+        public int[] Targets { get; }
+    }
+
+    private sealed class Body
+    {
+        private readonly Dictionary<int, int> _indexByOffset = new();
+
+        public Body(Instruction[] code, ExceptionHandlingClause[] clauses)
+        {
+            Code = code;
+            Clauses = clauses;
+            for (int i = 0; i < code.Length; i++) _indexByOffset[code[i].Offset] = i;
+        }
+
+        public Instruction[] Code { get; }
+
+        public ExceptionHandlingClause[] Clauses { get; }
+
+        public int IndexAt(int offset) => _indexByOffset.TryGetValue(offset, out int index) ? index : -1;
+
+        public ExceptionHandlingClause? InnermostHandler(int offset) => Clauses
+            .Where(c => Within(offset, c.HandlerOffset, c.HandlerLength))
+            .OrderBy(c => c.HandlerLength)
+            .FirstOrDefault();
+    }
+
+    private Body BodyOf(MethodBase method)
     {
         var key = Key(method);
-        if (_instructions.TryGetValue(key, out var cached)) return cached;
-        var list = new List<(OpCode, int)>();
+        if (_bodies.TryGetValue(key, out var cached)) return cached;
+        var list = new List<Instruction>();
         byte[]? il;
-        try { il = method.GetMethodBody()?.GetILAsByteArray(); }
-        catch (Exception e) when (e is InvalidOperationException or BadImageFormatException) { il = null; }
+        ExceptionHandlingClause[] clauses;
+        try
+        {
+            var body = method.GetMethodBody();
+            il = body?.GetILAsByteArray();
+            clauses = body?.ExceptionHandlingClauses.ToArray() ?? Array.Empty<ExceptionHandlingClause>();
+        }
+        catch (Exception e) when (e is InvalidOperationException or BadImageFormatException)
+        {
+            il = null;
+            clauses = Array.Empty<ExceptionHandlingClause>();
+        }
 
         int i = 0;
         while (il is not null && i < il.Length)
         {
+            int offset = i;
             short value = il[i++];
             if (value == 0xFE) value = (short)(0xFE00 | il[i++]);
             if (!OpCodesByValue.TryGetValue(value, out var opCode)) break;
@@ -354,13 +617,23 @@ internal sealed class SeedScopeAnalysis
                 OperandType.InlineSwitch => 4 + 4 * BitConverter.ToInt32(il, i),
                 _ => 4
             };
+            int end = i + size;
+            int operand = i;
             int token = size == 4 && opCode.OperandType != OperandType.InlineSwitch ? BitConverter.ToInt32(il, i) : 0;
-            i += size;
-            list.Add((opCode, token));
+            int[] targets = opCode.OperandType switch
+            {
+                OperandType.ShortInlineBrTarget => new[] { end + (sbyte)il[operand] },
+                OperandType.InlineBrTarget => new[] { end + BitConverter.ToInt32(il, operand) },
+                OperandType.InlineSwitch => Enumerable.Range(0, BitConverter.ToInt32(il, operand))
+                    .Select(n => end + BitConverter.ToInt32(il, operand + 4 + 4 * n)).ToArray(),
+                _ => Array.Empty<int>()
+            };
+            i = end;
+            list.Add(new Instruction(offset, opCode, token, targets));
         }
 
-        var result = list.ToArray();
-        _instructions[key] = result;
+        var result = new Body(list.ToArray(), clauses);
+        _bodies[key] = result;
         return result;
     }
 

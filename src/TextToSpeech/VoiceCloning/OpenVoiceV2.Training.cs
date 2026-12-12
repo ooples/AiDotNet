@@ -17,7 +17,12 @@ public partial class OpenVoiceV2<T>
         ThrowIfDisposed();
         if (_native is null) throw new NotSupportedException("OpenVoiceV2 training requires the native converter.");
         if (_training is not null) return _training;
-        var graph = new OpenVoiceTrainingGraph<T>(Engine, _native, _options.Training, _options.HiddenDim, SampleRate);
+        // Built after construction: its layers draw seeds from this model's own construction sequence
+        OpenVoiceTrainingGraph<T>? graph = null;
+        var native = _native;
+        BuildFromConstructionSequence(() =>
+            graph = new OpenVoiceTrainingGraph<T>(Engine, native, _options.Training, _options.HiddenDim, SampleRate));
+        if (graph is null) throw new InvalidOperationException("The OpenVoice training graph was not built.");
         if (ComponentLayers.Count != 0) graph.RestoreAuxiliaryParameters(ComponentLayers);
         ComponentLayers.Clear();
         ComponentLayers.AddRange(graph.AdditionalLayers); _options.Training.IncludeTrainingComponents = true;

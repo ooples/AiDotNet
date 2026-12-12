@@ -349,7 +349,10 @@ public partial class SparkTTS<T> : TtsModelBase<T>, ICodecTts<T>
         _speakerEncoderInitialized = true;
     }
 
-    private void EnsureCodecTraining()
+    // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+    private void EnsureCodecTraining() => BuildFromConstructionSequence(EnsureCodecTrainingCore);
+
+    private void EnsureCodecTrainingCore()
     {
         if (_codecTraining is not null) return;
         _codecTraining = new CodecWaveformGan<T>(Engine, _options.SampleRate, _options.TrainingMelWindows, _options.TrainingMelBins,

@@ -114,6 +114,55 @@ public class LayerSeedScopeRootModelTests
     }
 
     [Fact]
+    public void TheAnalysisFollowsEachCallPathToAComponent()
+    {
+        var analysis = FixtureAnalysis();
+
+        // One static helper builds the component for an armed constructor and for a lazy method: the armed caller does
+        // not hide the lazy one
+        var shared = analysis.UnarmedConstructionSites(typeof(SharedComponent));
+        Assert.Single(shared);
+        Assert.Contains("SharedLazyModel.BuildLater", shared[0]);
+        Assert.DoesNotContain("SharedArmedModel", shared[0]);
+
+        // A wrapper that restores the enclosing scope before invoking its callback does not arm it
+        var afterRestore = analysis.UnarmedConstructionSites(typeof(AfterRestoreComponent));
+        Assert.Single(afterRestore);
+        Assert.Contains("RestoresBeforeBuildModel", afterRestore[0]);
+    }
+
+    [Fact]
+    public void TheAnalysisReportsAPathThatSkipsTheReset()
+    {
+        var analysis = FixtureAnalysis();
+
+        // A reset only some paths run (no seed, no reset) leaves the layer after it unarmed on the others
+        Assert.Equal("DenseLayer`1", analysis.FirstLayerBeforeScopeReset(typeof(ResetsOnlyWhenSeeded).GetConstructors().Single()));
+        Assert.Contains(typeof(ResetsOnlyWhenSeeded), analysis.Builders);
+        Assert.Null(analysis.FirstLayerBeforeScopeReset(typeof(ResetsFirst).GetConstructors().Single()));
+    }
+
+    [Fact]
+    public void TheAnalysisReportsACallChainTooDeepToFollow_RatherThanPassingIt()
+    {
+        var analysis = FixtureAnalysis();
+
+        // The chain before the layer runs one call past MaxDepth: the reset comes later, but the walk cannot tell
+        Assert.Equal(SeedScopeAnalysis.IncompleteMessage,
+            analysis.FirstLayerBeforeScopeReset(typeof(BuildsBeyondTheWalk).GetConstructors().Single()));
+        Assert.Contains(typeof(BuildsBeyondTheWalk), analysis.Builders);
+
+        // One caller past MaxDepth above the construction site: the armed constructor at the top is out of reach
+        var deep = analysis.UnarmedConstructionSites(typeof(DeepComponent));
+        Assert.Single(deep);
+        Assert.Contains(SeedScopeAnalysis.IncompleteMessage, deep[0]);
+    }
+
+    private static SeedScopeAnalysis FixtureAnalysis() =>
+        new(typeof(LayerSeedScopeRootModelTests).Assembly,
+            t => t.DeclaringType == typeof(LayerSeedScopeRootModelTests) || t.DeclaringType?.DeclaringType == typeof(LayerSeedScopeRootModelTests));
+
+    [Fact]
     public void ContrastivePretraining_SameSeed_ReproducesItsTrajectory_AndAnotherSeedChangesIt()
     {
         static double[] Trajectory(int seed)
@@ -180,6 +229,15 @@ public class LayerSeedScopeRootModelTests
         yield return Family("TabPFN", seed => new TabPFNRegression<double>(3, options: new TabPFNOptions<double> { Seed = seed }).GetParameters());
         yield return Family("TabTransformer",
             seed => new TabTransformerRegression<double>(3, options: new TabTransformerOptions<double> { Seed = seed }).GetParameters());
+        yield return Family("TabTransformer categorical", seed =>
+        {
+            // Only categorical features create the categorical and column embeddings, which lead the parameter vector
+            var options = new TabTransformerOptions<double> { Seed = seed, CategoricalCardinalities = new[] { 5, 3 } };
+            var parameters = new TabTransformerRegression<double>(3, options: options).GetParameters().ToArray();
+            int categorical = (5 + 3 + 2) * options.EmbeddingDimension;
+            Assert.True(parameters.Length > categorical, "TabTransformer: the categorical embeddings are missing.");
+            return new Vector<double>(parameters.Take(categorical).ToArray());
+        });
         yield return Family("TabR", seed => new TabRRegression<double>(3, options: new TabROptions<double> { Seed = seed }).GetParameters());
     }
 
@@ -275,5 +333,123 @@ public class LayerSeedScopeRootModelTests
             try { build(); }
             finally { LayerInitializationSeedScope.RestoreScope(enclosing); }
         }
+    }
+
+    private sealed class SharedComponent
+    {
+        public SharedComponent() => _ = new DenseLayer<double>(2);
+    }
+
+    private static class SharedFactory
+    {
+        public static object BuildComponent() => new SharedComponent();
+    }
+
+    private sealed class SharedArmedModel
+    {
+        public SharedArmedModel()
+        {
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+            _ = SharedFactory.BuildComponent();
+        }
+    }
+
+    private sealed class SharedLazyModel
+    {
+        public SharedLazyModel() => LayerInitializationSeedScope.ResetForModelConstruction(1);
+
+        public void BuildLater() => _ = SharedFactory.BuildComponent();
+    }
+
+    private sealed class AfterRestoreComponent
+    {
+        public AfterRestoreComponent() => _ = new DenseLayer<double>(2);
+    }
+
+    // Resumes its sequence, but invokes the callback only after the finally has put the enclosing scope back
+    private sealed class RestoresBeforeBuildModel
+    {
+        private readonly Random? _sequence;
+        private int _resumes;
+
+        public RestoresBeforeBuildModel()
+        {
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+            _sequence = LayerInitializationSeedScope.CurrentSequence;
+        }
+
+        public void BuildLater() => Resume(() => _ = new AfterRestoreComponent());
+
+        private void Resume(Action build)
+        {
+            var enclosing = LayerInitializationSeedScope.CaptureScope();
+            LayerInitializationSeedScope.ResumeSequence(_sequence);
+            try { _resumes++; }
+            finally { LayerInitializationSeedScope.RestoreScope(enclosing); }
+            build();
+        }
+    }
+
+    private sealed class ResetsOnlyWhenSeeded
+    {
+        public ResetsOnlyWhenSeeded(int? seed)
+        {
+            if (seed.HasValue) LayerInitializationSeedScope.ResetForModelConstruction(seed);
+            _ = new DenseLayer<double>(2);
+        }
+    }
+
+    private sealed class BuildsBeyondTheWalk
+    {
+        public BuildsBeyondTheWalk()
+        {
+            DeepChain.Level0();
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+        }
+    }
+
+    private sealed class DeepComponent
+    {
+        public DeepComponent() => _ = new DenseLayer<double>(2);
+    }
+
+    private sealed class DeepArmedModel
+    {
+        public DeepArmedModel()
+        {
+            LayerInitializationSeedScope.ResetForModelConstruction(1);
+            DeepChain.Level0();
+        }
+    }
+
+    // Called from a constructor, Level24 runs at depth MaxDepth + 1; Level0 is MaxDepth + 1 callers above Level25's site
+    private static class DeepChain
+    {
+        public static void Level0() => Level1();
+        public static void Level1() => Level2();
+        public static void Level2() => Level3();
+        public static void Level3() => Level4();
+        public static void Level4() => Level5();
+        public static void Level5() => Level6();
+        public static void Level6() => Level7();
+        public static void Level7() => Level8();
+        public static void Level8() => Level9();
+        public static void Level9() => Level10();
+        public static void Level10() => Level11();
+        public static void Level11() => Level12();
+        public static void Level12() => Level13();
+        public static void Level13() => Level14();
+        public static void Level14() => Level15();
+        public static void Level15() => Level16();
+        public static void Level16() => Level17();
+        public static void Level17() => Level18();
+        public static void Level18() => Level19();
+        public static void Level19() => Level20();
+        public static void Level20() => Level21();
+        public static void Level21() => Level22();
+        public static void Level22() => Level23();
+        public static void Level23() => Level24();
+        public static void Level24() => Level25();
+        public static void Level25() => _ = new DeepComponent();
     }
 }
