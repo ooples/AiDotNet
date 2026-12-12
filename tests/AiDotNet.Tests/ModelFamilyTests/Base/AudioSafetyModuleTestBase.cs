@@ -45,7 +45,7 @@ public abstract class AudioSafetyModuleTestBase
         yield return new Vector<double>(new double[n]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task EvaluateAudio_ReturnsUnitIntervalConfidences()
     {
         await Task.Yield();
@@ -61,7 +61,7 @@ public abstract class AudioSafetyModuleTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task EvaluateAudio_IsDeterministic()
     {
         await Task.Yield();

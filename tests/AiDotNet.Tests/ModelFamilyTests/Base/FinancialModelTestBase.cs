@@ -26,7 +26,7 @@ public abstract class FinancialModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // must always be finite. NaN/Inf in financial output is catastrophic.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task FinancialPredictions_ShouldBeFinite()
     {
         await Task.Yield();
@@ -52,7 +52,7 @@ public abstract class FinancialModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // A financial model that ignores its input data is useless.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DifferentMarketData_DifferentPredictions()
     {
         await Task.Yield();
@@ -86,7 +86,7 @@ public abstract class FinancialModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // cause catastrophic trading decisions.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Output_ShouldBeBounded()
     {
         await Task.Yield();
@@ -110,7 +110,7 @@ public abstract class FinancialModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // A market with no data/activity is a valid edge case.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ZeroInput_ShouldNotCrash()
     {
         await Task.Yield();

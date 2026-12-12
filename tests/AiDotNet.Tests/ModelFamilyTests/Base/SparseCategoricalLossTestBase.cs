@@ -31,7 +31,7 @@ public abstract class SparseCategoricalLossTestBase<T>
     // INVARIANT 1: Loss is finite for valid inputs
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_ShouldBeFinite()
     {
         await Task.Yield();
@@ -51,7 +51,7 @@ public abstract class SparseCategoricalLossTestBase<T>
     // INVARIANT 2: Loss is non-negative
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_ShouldBeNonNegative()
     {
         await Task.Yield();
@@ -69,7 +69,7 @@ public abstract class SparseCategoricalLossTestBase<T>
     // INVARIANT 3: Higher probability at correct class → lower loss
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_HigherConfidence_ShouldReduceLoss()
     {
         await Task.Yield();
@@ -91,7 +91,7 @@ public abstract class SparseCategoricalLossTestBase<T>
     // INVARIANT 4: Perfect prediction → near-zero loss
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_PerfectPrediction_ShouldBeNearZero()
     {
         await Task.Yield();
@@ -110,7 +110,7 @@ public abstract class SparseCategoricalLossTestBase<T>
     // INVARIANT 5: Derivative is finite
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateDerivative_ShouldBeFinite()
     {
         await Task.Yield();
@@ -133,7 +133,7 @@ public abstract class SparseCategoricalLossTestBase<T>
     // INVARIANT 6: Gradient at correct class should be negative (push probability up)
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateDerivative_CorrectClass_ShouldBeNegative()
     {
         await Task.Yield();
@@ -153,7 +153,7 @@ public abstract class SparseCategoricalLossTestBase<T>
     // INVARIANT 7: Invalid class index should throw
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_InvalidClassIndex_ShouldThrow()
     {
         await Task.Yield();
@@ -169,7 +169,7 @@ public abstract class SparseCategoricalLossTestBase<T>
     // INVARIANT 8: Multiple samples in batch
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_BatchInput_ShouldBeFinite()
     {
         await Task.Yield();

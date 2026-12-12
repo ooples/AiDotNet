@@ -76,7 +76,7 @@ public abstract class ObjectDetectorTestBase<T>
         return tensor;
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Construction_ProducesAUsableDetector()
     {
         await Task.Yield();
@@ -86,7 +86,7 @@ public abstract class ObjectDetectorTestBase<T>
         Assert.NotNull(model);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Predict_ReturnsFiniteValues()
     {
         await Task.Yield();
@@ -104,7 +104,7 @@ public abstract class ObjectDetectorTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Predict_IsDeterministic()
     {
         await Task.Yield();
@@ -125,7 +125,7 @@ public abstract class ObjectDetectorTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ProducesWellFormedDetections()
     {
         await Task.Yield();
@@ -152,7 +152,7 @@ public abstract class ObjectDetectorTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ParameterCount_IsPositive()
     {
         await Task.Yield();
@@ -169,7 +169,7 @@ public abstract class ObjectDetectorTestBase<T>
                 + "downstream — optimisation, serialization, clone fidelity — can see its weights.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task WithParameters_RoundTripsTheParameterVector()
     {
         await Task.Yield();
@@ -190,7 +190,7 @@ public abstract class ObjectDetectorTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DeepCopy_PredictsIdenticallyAndIsIndependent()
     {
         await Task.Yield();

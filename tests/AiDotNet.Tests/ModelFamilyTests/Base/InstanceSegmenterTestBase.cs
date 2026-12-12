@@ -66,7 +66,7 @@ public abstract class InstanceSegmenterTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Predict_ShouldProduceFiniteOutput()
     {
         await Task.Yield();
@@ -79,7 +79,7 @@ public abstract class InstanceSegmenterTestBase<T>
         AssertFinite(output, "Predict output");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Predict_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -96,7 +96,7 @@ public abstract class InstanceSegmenterTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Parameters_ShouldBeNonEmptyAndMatchTheCount()
     {
         await Task.Yield();
@@ -109,7 +109,7 @@ public abstract class InstanceSegmenterTestBase<T>
         Assert.Equal(model.ParameterCount, parameters.Length);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SetParameters_ShouldRoundTripTheVector()
     {
         await Task.Yield();
@@ -132,7 +132,7 @@ public abstract class InstanceSegmenterTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Clone_ShouldPredictIdentically()
     {
         await Task.Yield();
@@ -150,7 +150,7 @@ public abstract class InstanceSegmenterTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Segment_ShouldReturnWellFormedInstances()
     {
         await Task.Yield();
@@ -169,7 +169,7 @@ public abstract class InstanceSegmenterTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Train_ShouldChangeParameters()
     {
         await Task.Yield();

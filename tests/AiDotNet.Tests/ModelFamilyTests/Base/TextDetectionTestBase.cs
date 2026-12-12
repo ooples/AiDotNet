@@ -53,7 +53,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
     /// Exercises actual neural forwards and decoders using live trainable heads with analytically
     /// known outputs. This is a numerical pipeline fixture, not a trained text-recognition claim.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ControlledPositiveHead_ShouldProduceScorableRegions()
     {
         await Task.Yield();
@@ -182,7 +182,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
     /// update never reaches cannot pass this. A loss that only shrinks also cannot pass, because H-mean is
     /// measured on the decoded detections at the model's configured threshold, not on the loss.
     /// </summary>
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task TrainTextDetections_OverfitsOneImage_ToFullHMean()
     {
         await Task.Yield();
@@ -238,7 +238,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         Assert.True(final >= OverfitHMeanFloor,
             $"After {OverfitStepBudget} steps H-mean is {final:F3}, below {OverfitHMeanFloor}. " + string.Join("; ", trajectory));
     }
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DetectBatch_EqualsDetectingEachImageAlone()
     {
         await Task.Yield();
@@ -369,7 +369,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_PolygonsShouldEncloseArea()
     {
         await Task.Yield();
@@ -387,7 +387,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_BoxesShouldBeGeometricallyValid()
     {
         await Task.Yield();
@@ -403,7 +403,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_BoxShouldBoundItsPolygon()
     {
         await Task.Yield();
@@ -421,7 +421,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ConfidencesShouldBeInUnitRange()
     {
         await Task.Yield();
@@ -437,7 +437,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ShouldRespectMaxDetections()
     {
         await Task.Yield();
@@ -453,7 +453,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
             + $"of {detector.MaxDetections}.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_RaisingTheConfidenceThresholdCannotAddRegions()
     {
         await Task.Yield();
@@ -471,7 +471,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
             + $"{strict} at 0.9.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ShouldReportTheSourceImageDimensions()
     {
         await Task.Yield();
@@ -486,7 +486,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         Assert.Equal(image.Shape[2], result.ImageHeight);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ShouldBeDeterministic()
     {
         await Task.Yield();

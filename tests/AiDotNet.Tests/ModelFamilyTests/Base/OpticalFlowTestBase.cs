@@ -23,7 +23,7 @@ public abstract class OpticalFlowTestBase<T> : VideoNNModelTestBase<T>
     protected override int[] InputShape => [1, 6, 256, 256];
     protected override int[] OutputShape => [1, 2, 256, 256];
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task IdenticalFrames_NearZeroFlow()
     {
         await Task.Yield();
@@ -45,7 +45,7 @@ public abstract class OpticalFlowTestBase<T> : VideoNNModelTestBase<T>
             $"Optical flow RMS = {rms:F4} for constant input - expected near-zero flow for no motion.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task FlowVectors_ShouldBeBounded()
     {
         await Task.Yield();
