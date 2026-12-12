@@ -25,6 +25,10 @@ $expected = @(
     'AiDotNet.Tests.Concurrency.ThreadSafetyTests.Pooling_ConcurrentThreads_MatchIndependentReference'
     'AiDotNet.Tests.Concurrency.ThreadSafetyTests.CapabilityReads_ConcurrentWithOperations_RemainConsistent'
     'AiDotNet.Tests.Concurrency.ThreadSafetyTests.RepeatedMixedLoad_CompletesEveryOperationWithoutDeadlock'
+    'AiDotNet.Tests.IntegrationTests.DistributedTraining.StreamingDistributedGpuResidentTests.GpuResidentOptimizer_Ddp_SynchronizesBeforeGlobalNormClipping'
+    'AiDotNet.Tests.IntegrationTests.DistributedTraining.StreamingDistributedGpuResidentTests.GpuResidentOptimizer_ZeRO1_SynchronizesBeforeGlobalNormClipping'
+    'AiDotNet.Tests.IntegrationTests.DistributedTraining.StreamingDistributedGpuResidentTests.GpuResidentOptimizer_ZeRO2_SynchronizesBeforeGlobalNormClipping'
+    'AiDotNet.Tests.IntegrationTests.DistributedTraining.StreamingDistributedGpuResidentTests.GpuResidentOptimizer_Fsdp_SynchronizesBeforeGlobalNormClipping'
 )
 if ($ExpectedSha -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid expected source SHA.' }
 if ($ExpectedArtifactDigest -cnotmatch '^sha256:[0-9a-f]{64}$') { throw 'Invalid expected artifact digest.' }

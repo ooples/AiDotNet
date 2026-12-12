@@ -27600,6 +27600,130 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequa
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequantizeInterval.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.get -> double
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.set -> void
+AiDotNet.Interfaces.IDistillationTaskLoss<T>
+AiDotNet.Interfaces.IDistillationTaskLoss<T>.ComputePerSample(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentLogits, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! taskTargets) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IImitationGapProbe<T>
+AiDotNet.Interfaces.IImitationGapProbe<T>.EstimateGap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherLogits) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IImitationGapProbe<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherLogits) -> T
+AiDotNet.Interfaces.IImitationGapWeightedDistillationStrategy<T>
+AiDotNet.Interfaces.IImitationGapWeightedDistillationStrategy<T>.ComputeImitationWeights(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherLogits) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IImitationGapWeightedDistillationStrategy<T>.ComputeWeightedLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentLogits, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherLogits, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? taskTargets = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IImitationGapWeightedDistillationStrategy<T>.FitProbe(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherLogits) -> T
+AiDotNet.Interfaces.IImitationGapWeightedDistillationStrategy<T>.Probe.get -> AiDotNet.Interfaces.IImitationGapProbe<T>!
+AiDotNet.Interfaces.IImitationGapWeightedDistillationStrategy<T>.TaskLoss.get -> AiDotNet.Interfaces.IDistillationTaskLoss<T>!
+AiDotNet.Interfaces.IPrivilegedTeacherModel<T>
+AiDotNet.Interfaces.IPrivilegedTeacherModel<T>.GetObservableLogits(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observable) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IPrivilegedTeacherModel<T>.GetPrivilegedLogits(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observable, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! privileged) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IPrivilegedTeacherModel<T>.ObservableInputSize.get -> int
+AiDotNet.Interfaces.IPrivilegedTeacherModel<T>.PrivilegedInputSize.get -> int
+AiDotNet.Interfaces.IPrivilegedTeacherModel<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observable, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! privileged, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+AiDotNet.Interfaces.IStatePotential<T>
+AiDotNet.Interfaces.IStatePotential<T>.Evaluate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observations, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? privileged = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.BatchSize.get -> int
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.BatchSize.set -> void
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.PrivilegedDistillationOptions() -> void
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.ProbeStepsPerBatch.get -> int
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.ProbeStepsPerBatch.set -> void
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.ProbeWarmupEpochs.get -> int
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.ProbeWarmupEpochs.set -> void
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.Seed.get -> int?
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.Seed.set -> void
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.StudentEpochs.get -> int
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.StudentEpochs.set -> void
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.TeacherEpochs.get -> int
+AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions.TeacherEpochs.set -> void
+AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>
+AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.AdvisorDistillationStrategy(double imitationAlpha = 20, double weightBound = 0, double temperature = 1, double alpha = 0, AiDotNet.Interfaces.IImitationGapProbe<T>? probe = null, AiDotNet.Interfaces.IDistillationTaskLoss<T>? taskLoss = null) -> void
+AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.ComputeImitationWeights(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherLogits) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.ComputeWeightedLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentLogits, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherLogits, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? taskTargets = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.FitProbe(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherLogits) -> T
+AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.ImitationAlpha.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.LastImitationWeights.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.Probe.get -> AiDotNet.Interfaces.IImitationGapProbe<T>!
+AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.TaskLoss.get -> AiDotNet.Interfaces.IDistillationTaskLoss<T>!
+AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.WeightBound.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.ExpectedRewardTaskLoss<T>
+AiDotNet.KnowledgeDistillation.Strategies.ExpectedRewardTaskLoss<T>.ComputePerSample(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentLogits, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! taskTargets) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.KnowledgeDistillation.Strategies.ExpectedRewardTaskLoss<T>.ExpectedRewardTaskLoss() -> void
+AiDotNet.KnowledgeDistillation.Strategies.HardLabelTaskLoss<T>
+AiDotNet.KnowledgeDistillation.Strategies.HardLabelTaskLoss<T>.ComputePerSample(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentLogits, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! taskTargets) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.KnowledgeDistillation.Strategies.HardLabelTaskLoss<T>.HardLabelTaskLoss() -> void
+AiDotNet.KnowledgeDistillation.Strategies.ImitationGapProbeBase<T>
+AiDotNet.KnowledgeDistillation.Strategies.ImitationGapProbeBase<T>.EstimateGap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherLogits) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.KnowledgeDistillation.Strategies.ImitationGapProbeBase<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherLogits) -> T
+AiDotNet.KnowledgeDistillation.Strategies.ImitationGapProbeBase<T>.ImitationGapProbeBase() -> void
+AiDotNet.KnowledgeDistillation.Strategies.MlpImitationGapProbe<T>
+AiDotNet.KnowledgeDistillation.Strategies.MlpImitationGapProbe<T>.HiddenWidths.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.KnowledgeDistillation.Strategies.MlpImitationGapProbe<T>.LearningRate.get -> double
+AiDotNet.KnowledgeDistillation.Strategies.MlpImitationGapProbe<T>.MlpImitationGapProbe(int[]? hiddenWidths = null, double learningRate = 0.001, int? seed = null) -> void
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualTeacherModel<T>
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualTeacherModel<T>.PrivilegedResidualTeacherModel(int observableInputSize, int privilegedInputSize, int outputDimension, int[]? trunkHiddenWidths = null, int residualHiddenWidth = 16, double residualOutputBound = 4, double observableLossWeight = 1, double learningRate = 0.001, int? seed = null) -> void
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualTeacherModel<T>.ResidualHiddenWidth.get -> int
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualValueTeacherModel<T>
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualValueTeacherModel<T>.PrivilegedResidualValueTeacherModel(int observableInputSize, int privilegedInputSize, int[]? trunkHiddenWidths = null, int residualHiddenWidth = 16, double residualOutputBound = Infinity, double observableLossWeight = 1, double learningRate = 0.001, int? seed = null) -> void
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.GetObservableLogits(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observable) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.GetPrivilegedLogits(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observable, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! privileged) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.GetPrivilegedResidual(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observable, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! privileged) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.ObservableLossWeight.get -> double
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.PrivilegedTeacherModelBase(double residualOutputBound, double observableLossWeight, double learningRate) -> void
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.ResidualOutputBound.get -> double
+AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observable, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! privileged, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+abstract AiDotNet.KnowledgeDistillation.Strategies.ImitationGapProbeBase<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, int classes) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+abstract AiDotNet.KnowledgeDistillation.Strategies.ImitationGapProbeBase<T>.Step(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, int classes, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! loss) -> T
+abstract AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.ObservableForward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observable) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+abstract AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.ObservableInputSize.get -> int
+abstract AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.PrivilegedInputSize.get -> int
+abstract AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.ResidualForward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observable, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! privileged) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+abstract AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.TrainableParameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.ComputeGradient(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? trueLabelsBatch = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.ComputeLoss(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? trueLabelsBatch = null) -> T
+override AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.ComputeLossTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! teacherBatchOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? trueLabelsBatch = null, AiDotNet.Tensors.LinearAlgebra.Tensor<int>? trueLabelIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.SupportsCompiledTrainingPlan.get -> bool
+override AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy<T>.SupportsTensorExecution.get -> bool
+override AiDotNet.KnowledgeDistillation.Strategies.MlpImitationGapProbe<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, int classes) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.KnowledgeDistillation.Strategies.MlpImitationGapProbe<T>.Step(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentFeatures, int classes, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! loss) -> T
+override AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualTeacherModel<T>.ObservableForward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observable) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualTeacherModel<T>.ObservableInputSize.get -> int
+override AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualTeacherModel<T>.OutputDimension.get -> int
+override AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualTeacherModel<T>.PrivilegedInputSize.get -> int
+override AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualTeacherModel<T>.ResidualForward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! observable, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! privileged) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualTeacherModel<T>.TrainableParameters.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.KnowledgeDistillation.Teachers.PrivilegedResidualValueTeacherModel<T>.PerSampleTaskLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! outputs, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.GetLogits(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+static AiDotNet.KnowledgeDistillation.Strategies.ImitationGapProbeBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
+static AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
+static readonly AiDotNet.KnowledgeDistillation.Strategies.ImitationGapProbeBase<T>.NumOps -> AiDotNet.Tensors.Interfaces.INumericOperations<T>!
+virtual AiDotNet.KnowledgeDistillation.Teachers.PrivilegedTeacherModelBase<T>.PerSampleTaskLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! outputs, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.KNearestNeighborsOptions.Weights.get -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.KNearestNeighborsOptions.Weights.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.AttentionLayer<T>.AttentionLayer(int attentionSize, AiDotNet.Interfaces.IVectorActivationFunction<T>? activation = null) -> void
+AiDotNet.NeuralNetworks.Layers.AttentionLayer<T>.AttentionLayer(int attentionSize, AiDotNet.Interfaces.IVectorActivationFunction<T>? activation) -> void
+AiDotNet.Training.Memory.GradientCheckpointingMode
+AiDotNet.Training.Memory.GradientCheckpointingMode.Always = 1 -> AiDotNet.Training.Memory.GradientCheckpointingMode
+AiDotNet.Training.Memory.GradientCheckpointingMode.Automatic = 0 -> AiDotNet.Training.Memory.GradientCheckpointingMode
+AiDotNet.Training.Memory.GradientCheckpointingMode.Never = 2 -> AiDotNet.Training.Memory.GradientCheckpointingMode
+AiDotNet.Training.Memory.TrainingMemoryConfig.CheckpointingMode.get -> AiDotNet.Training.Memory.GradientCheckpointingMode
+AiDotNet.Training.Memory.TrainingMemoryConfig.CheckpointingMode.set -> void
+*REMOVED*AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int horizon, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! exogenousVariables) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! historyExogenous, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! futureExogenous) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.ARIMAModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+override AiDotNet.TimeSeries.ARIMAModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+override AiDotNet.TimeSeries.SARIMAModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+override AiDotNet.TimeSeries.SARIMAModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingDiscount.get -> double
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingDiscount.set -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingPotential.get -> AiDotNet.Interfaces.IStatePotential<T>?
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingPotential.set -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingTeacher.get -> AiDotNet.Interfaces.ITeacherModel<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingTeacher.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedDistillation.get -> AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions?
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedDistillation.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedFeatureCount.get -> int
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedFeatureCount.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedTeacher.get -> AiDotNet.Interfaces.IPrivilegedTeacherModel<T>?
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.PrivilegedTeacher.set -> void
 AiDotNet.Diffusion.VAE.TemporalVAE<T>.GetLatentFrameCount(int frames) -> int
 AiDotNet.Diffusion.VAE.TemporalVAE<T>.TemporalCompression.get -> int
 AiDotNet.Diffusion.Video.CogVideoModel<T>.CogVideoModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor<T>? videoUnet = null, AiDotNet.Diffusion.VAE.Causal3DVAE<T>? temporalVae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, string! variant = "5B", int defaultNumFrames = 49, int defaultFPS = 8, int? seed = null) -> void

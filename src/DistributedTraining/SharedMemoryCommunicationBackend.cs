@@ -210,6 +210,14 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
     /// </summary>
     public string SessionName => _sessionName;
 
+    /// <summary>Bytes a session of <paramref name="worldSize"/> ranks maps for a given per-rank slot capacity.</summary>
+    internal static long SessionCapacityBytes(int worldSize, long slotCapacityBytes)
+    {
+        long pairCount = (long)worldSize * worldSize;
+        long p2pSlotStride = P2PHeaderStride + P2PChunkCapacityBytes;
+        return checked(CollectiveRegionOffset + ((long)worldSize * AlignUp(slotCapacityBytes, 64)) + (pairCount * p2pSlotStride));
+    }
+
     /// <inheritdoc/>
     protected override void OnInitialize()
     {
@@ -222,7 +230,7 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
         long pairCount = (long)_worldSize * _worldSize;
         long p2pSlotStride = P2PHeaderStride + P2PChunkCapacityBytes;
         _p2pBaseOffset = checked(CollectiveRegionOffset + ((long)_worldSize * _slotCapacityBytes));
-        long totalCapacityBytes = checked(_p2pBaseOffset + (pairCount * p2pSlotStride));
+        long totalCapacityBytes = SessionCapacityBytes(_worldSize, _slotCapacityBytes);
 
         _backingFileUnlinked = false;
 
@@ -1531,6 +1539,12 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
         Thread.MemoryBarrier();
     }
 
+    /// <summary>
+    /// Invoked when this rank, failing to open a smaller existing Windows mapping, reads the session header before rank 0
+    /// has published it and starts waiting to deliver its abort (tests use it to start rank 0 only after that point).
+    /// </summary>
+    internal Action? UnpublishedSessionObserved { get; set; }
+
     /// <summary>How a peer's exit is queried (tests substitute a query that fails as a restricted handle does).</summary>
     internal Func<Process, bool> HasExitedQuery { get; set; } = static p => p.HasExited;
 
@@ -1869,7 +1883,7 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
         }
         catch (UnauthorizedAccessException ex)
         {
-            TrySignalExistingWindowsSessionAbort(mapName, eventName);
+            TrySignalExistingWindowsSessionAbort(mapName, eventName, _timeoutMilliseconds, UnpublishedSessionObserved);
             throw new InvalidOperationException(
                 $"Failed to open Windows shared-memory session '{_sessionName}' with requested capacity {totalCapacityBytes} bytes. " +
                 "Another rank may have created the session with a smaller slotCapacityBytes or worldSize, or with incompatible access permissions.",
@@ -1880,13 +1894,21 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
 #if !AIDN_LEGACY_TFM
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 #endif
-    private static void TrySignalExistingWindowsSessionAbort(string mapName, string eventName)
+    private static void TrySignalExistingWindowsSessionAbort(string mapName, string eventName, int timeoutMilliseconds, Action? onUnpublishedObserved)
     {
         try
         {
             using var existing = MemoryMappedFile.OpenExisting(mapName);
             using var headerView = existing.CreateViewAccessor(0, GlobalHeaderSize, MemoryMappedFileAccess.ReadWrite);
             int expectedHeader = (ProtocolVersion << 16) ^ MagicValue;
+            // The mapping can exist before rank 0 publishes the session: rank 0 clears the abort flag while it scrubs and
+            // only then writes the magic. A flag set before the magic is wiped, and one not set at all leaves rank 0 waiting
+            // its whole timeout for this rank. Wait (within this rank's own timeout) for the magic, then signal.
+            var wait = Stopwatch.StartNew();
+            if (headerView.ReadInt32(GlobalMagicOffset) != expectedHeader)
+                onUnpublishedObserved?.Invoke();
+            while (headerView.ReadInt32(GlobalMagicOffset) != expectedHeader && wait.ElapsedMilliseconds < timeoutMilliseconds)
+                Thread.Sleep(1);
             if (headerView.ReadInt32(GlobalMagicOffset) == expectedHeader)
             {
                 headerView.Write(GlobalAbortFlagOffset, 1);

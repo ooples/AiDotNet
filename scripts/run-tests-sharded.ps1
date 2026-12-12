@@ -32,6 +32,9 @@ Build the test projects before running tests.
 
 .PARAMETER UseRunSettings
 Use `tests/local.runsettings` (MaxCpuCount) to increase in-process parallelism.
+
+.PARAMETER ListShards
+Print each shard's name and test filter (tab-separated) and exit without running tests.
 #>
 
 [CmdletBinding()]
@@ -43,7 +46,8 @@ param(
   [switch]$IncludeGpu,
   [switch]$IncludeStress,
   [switch]$Build,
-  [switch]$UseRunSettings
+  [switch]$UseRunSettings,
+  [switch]$ListShards
 )
 
 $ErrorActionPreference = "Stop"
@@ -257,7 +261,10 @@ try {
   $shards.Add((New-TestShard -Name "AiDotNet.Tests - Other - 21 EndToEndTests" -Project "tests\AiDotNet.Tests\AiDotNetTests.csproj" -Filter (New-NamespaceFilter -CategoryFilter $categoryFilter -Namespaces @("AiDotNet.Tests.EndToEndTests"))))
 
   if ($IncludeIntegration) {
-    $shards.Add((New-TestShard -Name "AiDotNet.Tests - Integration" -Project "tests\AiDotNet.Tests\AiDotNetTests.csproj" -Filter "FullyQualifiedName~AiDotNet.Tests.IntegrationTests"))
+    # Integration tests that need a GPU carry Category=GPU and belong to the GPU shard (-IncludeGpu); a CPU-only
+    # host running -IncludeIntegration must not pick up the required-GPU contracts, which fail without a device.
+    $integrationFilter = Join-FilterParts -Parts @(@($categoryFilter -split "&") + "Category!=GPU" + "FullyQualifiedName~AiDotNet.Tests.IntegrationTests" | Select-Object -Unique)
+    $shards.Add((New-TestShard -Name "AiDotNet.Tests - Integration" -Project "tests\AiDotNet.Tests\AiDotNetTests.csproj" -Filter $integrationFilter))
   }
 
   if ($IncludeGpu) {
@@ -285,6 +292,13 @@ try {
         $s.Filter = $null
       }
     }
+  }
+
+  if ($ListShards) {
+    foreach ($s in $shards) {
+      Write-Output "$($s.Name)`t$($s.Filter)"
+    }
+    return
   }
 
   Write-Host "Running $($shards.Count) shard(s) with MaxParallel=$MaxParallel ..."
