@@ -19,6 +19,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.238.0](https://github.com/ooples/AiDotNet/compare/v0.237.0...v0.238.0) (2026-12-12)
+
+
+### Features
+
+* bump tensors to 0.156.0 and fold in [#2771](https://github.com/ooples/AiDotNet/issues/2771), [#2772](https://github.com/ooples/AiDotNet/issues/2772), [#2781](https://github.com/ooples/AiDotNet/issues/2781) and [#2782](https://github.com/ooples/AiDotNet/issues/2782) ([#2780](https://github.com/ooples/AiDotNet/issues/2780)) ([45218dd](https://github.com/ooples/AiDotNet/commit/45218dd4caeea192a76be2ccc58922718f76af2b))
+* muon optimizer, taid/skd distillation, mtp, quantization strategies, and layers ([1ba3aa7](https://github.com/ooples/AiDotNet/commit/1ba3aa7bdcf86e1c807387ce4a0b8295f19cede4))
+
+
+### Bug Fixes
+
+* **classification:** support multi-class data in RidgeClassifier ([#2767](https://github.com/ooples/AiDotNet/issues/2767)) ([d78ca68](https://github.com/ooples/AiDotNet/commit/d78ca68ef802d2371685b2bf32c7845c4371ecc0))
+* **deps:** pin System.Text.Json 10.0.16 for the advisory that breaks restore ([#2810](https://github.com/ooples/AiDotNet/issues/2810)) ([7262db6](https://github.com/ooples/AiDotNet/commit/7262db622f5643686f01bc7d7693525c111254a4))
+* export, boosting, ridge, direct fit, saved data and time-series forecast issues ([#2764](https://github.com/ooples/AiDotNet/issues/2764)) ([2a4aec1](https://github.com/ooples/AiDotNet/commit/2a4aec1884bddcb5cc00df7544675f47dc03d6b5))
+* follow-ups 2026-12-02 (gradient residency, distillation hooks, aux-layer restore, CI, license) ([15cd383](https://github.com/ooples/AiDotNet/commit/15cd3839baf3cebc92534c91dab66e1ce119b1eb))
+* **release:** give the NuGet push enough time for the core package ([#2784](https://github.com/ooples/AiDotNet/issues/2784)) ([304113b](https://github.com/ooples/AiDotNet/commit/304113b83d1ae2b4bedb4e439c52255a567b6f81))
+* scope internal analyzers, video frame counts and T5 pretrained tokenizer ([#2790](https://github.com/ooples/AiDotNet/issues/2790)) ([57f2abe](https://github.com/ooples/AiDotNet/commit/57f2abe86142a36f8766164f2d9b5ee19f19c327))
+* **serving:** serve with metrics off, count only leased seats, validate options at startup, patch remaining advisories ([#2811](https://github.com/ooples/AiDotNet/issues/2811)) ([b158d8d](https://github.com/ooples/AiDotNet/commit/b158d8d72a528f8c81f8930258e516ad8432abd7))
+
+
+### Documentation
+
+* use int8quantizer in the quantization examples ([#2787](https://github.com/ooples/AiDotNet/issues/2787)) ([6554611](https://github.com/ooples/AiDotNet/commit/6554611a32e1cc891c5186a3b7e801fe60db5b72))
+
 ## [0.237.0](https://github.com/ooples/AiDotNet/compare/v0.236.1...v0.237.0) (2026-12-03)
 
 
