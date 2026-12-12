@@ -722,6 +722,20 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         DiffusionModelOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
         NeuralNetworkArchitecture<T>? architecture = null)
+        : this(options, scheduler, architecture, constructionSeed: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a diffusion model whose layer-seed scope falls back to <paramref name="constructionSeed"/> (a derived
+    /// model's own <c>seed</c> parameter) when neither the architecture nor the options name a seed, so the layers it
+    /// builds after construction resume a seeded sequence.
+    /// </summary>
+    private protected DiffusionModelBase(
+        DiffusionModelOptions<T>? options,
+        INoiseScheduler<T>? scheduler,
+        NeuralNetworkArchitecture<T>? architecture,
+        int? constructionSeed)
     {
         _architecture = architecture;
         _options = options ?? new DiffusionModelOptions<T>();
@@ -730,7 +744,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         // same deterministic per-layer initialization scope before the derived constructor creates
         // any model-owned layers; an architecture seed is the most specific initialization choice.
         LayerInitializationSeedScope.ResetForModelConstruction(
-            architecture?.RandomSeed ?? _options.Seed);
+            architecture?.RandomSeed ?? _options.Seed ?? constructionSeed);
         _constructionSequence = LayerInitializationSeedScope.CurrentSequence;
 
         // Create scheduler from options if not provided
