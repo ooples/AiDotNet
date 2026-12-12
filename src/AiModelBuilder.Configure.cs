@@ -1381,7 +1381,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private (NeuralNetworks.NeuralNetworkBase<T> Model, NeuralNetworks.NeuralNetworkBase<T>.MemorySettingsSnapshot Settings)?
         _memorySettingsBeforeBuilder;
 
-    private void ApplyGradientCheckpointingFromMemoryConfig()
+    internal void ApplyGradientCheckpointingFromMemoryConfig()
     {
         if (_model is not NeuralNetworks.NeuralNetworkBase<T> checkpointingTarget)
             return;
@@ -1400,7 +1400,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Smart default: enable O(sqrt(L)) activation gradient checkpointing automatically for deep/large
             // networks or teacher+student knowledge distillation so default AiModelBuilder runs avoid GPU VRAM
             // thrashing. Users can explicitly opt out via ConfigureGradientCheckpointing(new() { Enabled = false }).
+            // A model whose fused training already committed keeps its segmentation: its compiled plan was traced with
+            // it and owns the optimizer moments, so changing it now would make the next step throw (or, to avoid that,
+            // discard the moments). Graphs checkpointing cannot replay (noise, running statistics, carried recurrent
+            // state) are left alone too, since the default would not apply to them.
             bool shouldAutoCheckpoint = !checkpointingTarget.IsGradientCheckpointingEnabled
+                && !checkpointingTarget.HasCommittedFusedTraining
+                && checkpointingTarget.CanCheckpointCurrentLayerGraph
                 && (checkpointingTarget.Layers.Count >= 8
                     || _knowledgeDistillationOptions is not null
                     || _configuredDistillationStrategy is not null

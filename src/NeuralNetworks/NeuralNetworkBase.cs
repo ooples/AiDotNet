@@ -11354,6 +11354,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (layer is Layers.GaussianNoiseLayer<T> or Layers.DropoutLayer<T> or Layers.BatchNormalizationLayer<T>)
             return true;
 
+        // A stateful recurrent layer starts each forward from the hidden state the previous call left: the replay would
+        // start from the state the segment's own forward just wrote (wrong gradients) and advance it a second time.
+        if (layer is Layers.GRULayer<T> { CarriesStateAcrossCalls: true })
+            return true;
+
         var typeName = layer.GetType().Name;
         if (typeName.Contains("Dropout", StringComparison.OrdinalIgnoreCase)
             || typeName.Contains("BatchNormalization", StringComparison.OrdinalIgnoreCase)
@@ -19174,6 +19179,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     private Training.FusedTrainingSession<T>? _fusedSession;
+
+    /// <summary>True once a fused step has trained this model, without creating a session for a model that has none.</summary>
+    internal bool HasCommittedFusedTraining => _fusedSession?.IsCommitted == true;
+
+    /// <summary>Whether gradient checkpointing can replay this model's current layer graph.</summary>
+    internal bool CanCheckpointCurrentLayerGraph => CanUseGradientCheckpointingForCurrentLayerGraph();
 
     /// <summary>
     /// Reason string set by <see cref="EmitFusedMissAndFallback"/> when
