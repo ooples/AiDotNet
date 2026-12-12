@@ -61,7 +61,7 @@ public abstract class KeyedWatermarkTestBase
 
     private const string OtherKey = "another-application-secret-key";
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Embed_ThenDetect_IsConfident()
     {
         await Task.Yield();
@@ -73,7 +73,7 @@ public abstract class KeyedWatermarkTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task UnmarkedImages_AreNotDetected()
     {
         await Task.Yield();
@@ -86,7 +86,7 @@ public abstract class KeyedWatermarkTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task OtherKey_DoesNotDetectTheMark()
     {
         await Task.Yield();
@@ -102,7 +102,7 @@ public abstract class KeyedWatermarkTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Mark_SurvivesNoiseAndQuantization()
     {
         await Task.Yield();
@@ -125,7 +125,7 @@ public abstract class KeyedWatermarkTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Mark_StaysInRange_LeavesTheInputUntouched_AndIsDeterministic()
     {
         await Task.Yield();
@@ -144,7 +144,7 @@ public abstract class KeyedWatermarkTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Mark_IsInvisible()
     {
         await Task.Yield();
@@ -159,7 +159,7 @@ public abstract class KeyedWatermarkTestBase
         Assert.True(psnr >= 38, $"{module.ModuleName}: PSNR {psnr:F1} dB on the natural image; a visible mark (expected >= 38 dB).");
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DominantFrequencyImage_IsRefusedOrMarkedDetectably()
     {
         await Task.Yield();
@@ -190,7 +190,7 @@ public abstract class KeyedWatermarkTestBase
         Assert.True(score >= 0.9, $"{module.ModuleName}: embedding succeeded on a dominant-frequency image but its mark scores {score:F3}.");
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task TooSmallImage_CannotBeMarked_AndScoresZero()
     {
         await Task.Yield();
@@ -200,7 +200,7 @@ public abstract class KeyedWatermarkTestBase
         Assert.Equal(0.0, module.DetectWatermark(tiny));
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task TiledImage_RoundTrips_AndRejectsAForeignKey()
     {
         await Task.Yield();

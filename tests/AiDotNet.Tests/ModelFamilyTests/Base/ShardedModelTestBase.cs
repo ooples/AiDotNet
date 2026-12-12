@@ -66,7 +66,7 @@ public abstract class ShardedModelTestBase
         return t;
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predict_AtWorldSizeOne_IsTheWrappedModels()
     {
         await Task.Yield();
@@ -81,7 +81,7 @@ public abstract class ShardedModelTestBase
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Train_AtWorldSizeOne_IsOneSgdStepAtTheConfiguredRate()
     {
         await Task.Yield();

@@ -42,7 +42,7 @@ public abstract class OCRTestBase<T> : DetectionModelTestBase<T>
     /// teacher-forcing shift that is wrong, or labels mapped through the wrong character table, leaves CER above
     /// zero however long it trains. CER is measured on the decoded text, not on the loss.
     /// </summary>
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task TrainRecognition_OverfitsOneWord_ToZeroCharacterErrorRate()
     {
         await Task.Yield();
@@ -86,7 +86,7 @@ public abstract class OCRTestBase<T> : DetectionModelTestBase<T>
     /// exactly as <c>Recognize</c> and training do. A recogniser that encoded the raw pixels instead read images
     /// unlike any it was trained on.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task RecognizeText_PreparesTheCropAsRecognizeDoes()
     {
         await Task.Yield();
@@ -105,7 +105,7 @@ public abstract class OCRTestBase<T> : DetectionModelTestBase<T>
             Assert.Equal(ToD(Assert.Single(whole.TextRegions).Confidence), ToD(confidence), 10);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Recognize_ShouldReturnAWellFormedResult()
     {
         await Task.Yield();
@@ -124,7 +124,7 @@ public abstract class OCRTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Recognize_ShouldOnlyEmitCharactersFromItsCharacterSet()
     {
         await Task.Yield();
@@ -149,7 +149,7 @@ public abstract class OCRTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Recognize_ShouldRespectMaxSequenceLength()
     {
         await Task.Yield();
@@ -168,7 +168,7 @@ public abstract class OCRTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Recognize_ConfidencesShouldBeInUnitRange()
     {
         await Task.Yield();
@@ -189,7 +189,7 @@ public abstract class OCRTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Recognize_CharacterConfidencesShouldAlignWithTheText()
     {
         await Task.Yield();
@@ -212,7 +212,7 @@ public abstract class OCRTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Recognize_FullTextShouldAccountForEveryRegion()
     {
         await Task.Yield();
@@ -236,7 +236,7 @@ public abstract class OCRTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Recognize_ShouldReportTheSourceImageDimensions()
     {
         await Task.Yield();
@@ -251,7 +251,7 @@ public abstract class OCRTestBase<T> : DetectionModelTestBase<T>
         Assert.Equal(image.Shape[2], result.ImageHeight);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Recognize_ShouldBeDeterministic()
     {
         await Task.Yield();

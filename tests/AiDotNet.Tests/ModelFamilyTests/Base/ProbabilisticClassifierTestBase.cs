@@ -19,7 +19,7 @@ public abstract class ProbabilisticClassifierTestBase : ClassificationModelTestB
     // Violating this means the probability model is broken.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Probabilities_SumToOne()
     {
         await Task.Yield();
@@ -52,7 +52,7 @@ public abstract class ProbabilisticClassifierTestBase : ClassificationModelTestB
     // predictions (most predictions should be correct).
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task HighConfidence_OnSeparableData()
     {
         await Task.Yield();
@@ -96,7 +96,7 @@ public abstract class ProbabilisticClassifierTestBase : ClassificationModelTestB
     // Predictions outside this range indicate a broken decision function.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predictions_AreValidClassIndices()
     {
         await Task.Yield();

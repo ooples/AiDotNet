@@ -73,6 +73,14 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     /// maintaining consistency across time. It's better than processing each frame
     /// independently because it avoids flickering.
     /// </para>
+    /// <para>
+    /// A temporal VAE takes and returns [batch, channels, frames, height, width], the layout of a 3D convolution,
+    /// while this class's videos and latents are [batch, frames, channels, height, width].
+    /// <see cref="EncodeVideoToLatent"/> and <see cref="DecodeVideoLatents"/> convert between the two. When the VAE
+    /// also compresses time (an <see cref="IVideoVAEModel{T}"/> whose <see cref="IVideoVAEModel{T}.TemporalCompression"/>
+    /// is above one), generation samples <see cref="IVideoVAEModel{T}.GetLatentFrameCount"/> latent frames, so the
+    /// decoded clip has the requested number of frames.
+    /// </para>
     /// </remarks>
     public virtual IVAEModel<T>? TemporalVAE => null;
 
@@ -139,7 +147,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Calculate video latent dimensions
         var latentHeight = height / VAE.DownsampleFactor;
         var latentWidth = width / VAE.DownsampleFactor;
-        var videoLatentShape = new[] { 1, effectiveNumFrames, LatentChannels, latentHeight, latentWidth };
+        var videoLatentShape = new[] { 1, GetLatentFrameCount(effectiveNumFrames), LatentChannels, latentHeight, latentWidth };
 
         // Generate initial noise for all frames
         var rng = CreateInferenceRng(seed);
@@ -147,6 +155,14 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
 
         // Set up scheduler
         Scheduler.SetTimesteps(numInferenceSteps);
+        if (ConditionsOnFirstLatentFrame && Scheduler.Timesteps.Length > 0)
+        {
+            // A predictor that denoises frames separately cannot carry the image from the first frame to the others,
+            // so every frame starts from the image latent noised to the first timestep (ConsistI2V's image-derived
+            // noise initialization, Ren et al. 2024) and the first frame is held at the image itself.
+            latents = NoiseImageLatentIntoEveryFrame(latents, imageEmbedding, Scheduler.Timesteps[0]);
+            latents = ReplaceFirstLatentFrame(latents, imageEmbedding);
+        }
 
         // Denoising loop with temporal conditioning
         foreach (var timestep in Scheduler.Timesteps)
@@ -160,6 +176,8 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
 
             // Scheduler step for each frame
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);
+            if (ConditionsOnFirstLatentFrame)
+                latents = ReplaceFirstLatentFrame(latents, imageEmbedding);
         }
 
         // Decode video latents to frames
@@ -208,7 +226,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         // Calculate video latent dimensions
         var latentHeight = height / VAE.DownsampleFactor;
         var latentWidth = width / VAE.DownsampleFactor;
-        var videoLatentShape = new[] { 1, effectiveNumFrames, LatentChannels, latentHeight, latentWidth };
+        var videoLatentShape = new[] { 1, GetLatentFrameCount(effectiveNumFrames), LatentChannels, latentHeight, latentWidth };
 
         // Generate initial noise for all frames
         var rng = CreateInferenceRng(seed);
@@ -460,18 +478,86 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     }
 
     /// <summary>
+    /// Gets whether image-to-video conditions on the image by holding the first latent frame at the image's latent.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A model whose noise predictor denoises single frames (a DiT or 2D U-Net) has no input for an image condition, so
+    /// <see cref="GenerateFromImage"/> conditions it the way Open-Sora 1.2's mask strategy and LTX-Video's first-frame
+    /// conditioning do: the first latent frame is the encoded image, written back after every denoising step, and the
+    /// other frames are denoised around it. A model whose predictor takes the image itself (Stable Video Diffusion's
+    /// 3D U-Net, which adds or concatenates the image latent to every frame) returns <c>false</c> and conditions through
+    /// <see cref="PredictVideoNoise"/> instead.
+    /// </para>
+    /// </remarks>
+    protected virtual bool ConditionsOnFirstLatentFrame => true;
+
+    /// <summary>
     /// Predicts noise for video frames conditioned on image and motion.
     /// </summary>
-    /// <param name="latents">Current video latents.</param>
+    /// <param name="latents">Current video latents, frames-first: [batch, frames, channels, height, width].</param>
     /// <param name="timestep">Current timestep.</param>
-    /// <param name="imageEmbedding">Conditioning image embedding.</param>
+    /// <param name="imageEmbedding">The conditioning image's latent [batch, channels, height, width].</param>
     /// <param name="motionEmbedding">Motion embedding.</param>
-    /// <returns>Predicted noise for all frames.</returns>
-    protected abstract Tensor<T> PredictVideoNoise(
+    /// <returns>Predicted noise for all frames, frames-first like <paramref name="latents"/>.</returns>
+    /// <remarks>
+    /// The default runs <see cref="DiffusionModelBase{T}.NoisePredictor"/> on every frame as one batch
+    /// (<see cref="PredictNoisePerFrame"/>); the image enters through the first latent frame
+    /// (<see cref="ConditionsOnFirstLatentFrame"/>). A model with a video predictor that takes the image overrides this,
+    /// converting to the predictor's layout (a 3D U-Net reads [batch, channels, frames, height, width]).
+    /// </remarks>
+    protected virtual Tensor<T> PredictVideoNoise(
         Tensor<T> latents,
         int timestep,
         Tensor<T> imageEmbedding,
-        Tensor<T> motionEmbedding);
+        Tensor<T> motionEmbedding)
+        => PredictNoisePerFrame(NoisePredictor, latents, timestep, conditioning: null);
+
+    /// <summary>
+    /// Returns every frame of the clip as <paramref name="imageLatent"/> noised with that frame's
+    /// <paramref name="noise"/> to <paramref name="timestep"/>, the scheduler's forward process.
+    /// </summary>
+    /// <param name="noise">Frames-first Gaussian noise [batch, frames, channels, height, width].</param>
+    /// <param name="imageLatent">The image's latent [batch, channels, height, width].</param>
+    /// <param name="timestep">The timestep denoising starts from.</param>
+    /// <returns>The initial latents, each frame depending on the image.</returns>
+    /// <remarks>
+    /// The start of image-to-video for a predictor that denoises frames separately (see
+    /// <see cref="ConditionsOnFirstLatentFrame"/>): with pure noise only the first frame would depend on the image.
+    /// Starting every frame from the noised image latent, as ConsistI2V's noise initialization does, gives every frame
+    /// the image's layout and colour to denoise toward.
+    /// </remarks>
+    protected Tensor<T> NoiseImageLatentIntoEveryFrame(Tensor<T> noise, Tensor<T> imageLatent, int timestep)
+    {
+        var shape = noise._shape;
+        if (imageLatent.Length != shape[0] * shape[2] * shape[3] * shape[4])
+            throw new ArgumentException(
+                $"The image latent [{string.Join(", ", imageLatent._shape)}] does not match a frame of the video " +
+                $"latents [{string.Join(", ", shape)}].", nameof(imageLatent));
+        var image = Engine.TensorBroadcastTo(
+            Engine.Reshape(imageLatent.Contiguous(), new[] { shape[0], 1, shape[2], shape[3], shape[4] }), shape).Contiguous();
+        return new Tensor<T>(shape, Scheduler.AddNoise(image.ToVector(), noise.Contiguous().ToVector(), timestep));
+    }
+
+    /// <summary>
+    /// Returns the clip with its first latent frame replaced by <paramref name="imageLatent"/>.
+    /// </summary>
+    /// <param name="latents">Frames-first video latents [batch, frames, channels, height, width].</param>
+    /// <param name="imageLatent">The image's latent [batch, channels, height, width].</param>
+    /// <returns>The conditioned clip.</returns>
+    protected Tensor<T> ReplaceFirstLatentFrame(Tensor<T> latents, Tensor<T> imageLatent)
+    {
+        var shape = latents._shape;
+        var frameShape = new[] { shape[0], 1, shape[2], shape[3], shape[4] };
+        if (imageLatent.Length != shape[0] * shape[2] * shape[3] * shape[4])
+            throw new ArgumentException(
+                $"The image latent [{string.Join(", ", imageLatent._shape)}] does not match a frame of the video " +
+                $"latents [{string.Join(", ", shape)}].", nameof(imageLatent));
+        var first = Engine.Reshape(imageLatent.Contiguous(), frameShape);
+        if (shape[1] == 1)
+            return first;
+        return Engine.TensorConcatenate(new[] { first, Engine.TensorNarrow(latents, 1, 1, shape[1] - 1) }, 1).Contiguous();
+    }
 
     /// <summary>
     /// Predicts noise for video frames conditioned on text.
@@ -501,6 +587,118 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     }
 
     /// <summary>
+    /// Gets the number of latent frames that decode to a clip of <paramref name="frames"/> frames.
+    /// </summary>
+    /// <param name="frames">The requested clip length.</param>
+    /// <returns>
+    /// <paramref name="frames"/> when there is no temporal VAE or it keeps every frame; otherwise the temporal VAE's
+    /// <see cref="IVideoVAEModel{T}.GetLatentFrameCount"/>.
+    /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="frames"/> is not positive, or the temporal VAE compresses time and its latent length for
+    /// <paramref name="frames"/> does not decode back to exactly that many frames (CogVideoX's causal VAE decodes
+    /// 8k or 8k + 1 frames: 49 from 13 latent frames, but not 5).
+    /// </exception>
+    protected virtual int GetLatentFrameCount(int frames)
+    {
+        if (frames <= 0)
+            throw new ArgumentOutOfRangeException(nameof(frames), frames, "The number of frames must be positive.");
+        if (TemporalVAE is not IVideoVAEModel<T> videoVae || videoVae.TemporalCompression <= 1)
+            return frames;
+
+        int latentFrames = videoVae.GetLatentFrameCount(frames);
+        if (videoVae.GetDecodedFrameCount(latentFrames) == frames)
+            return latentFrames;
+
+        bool RoundTrips(int length) => videoVae.GetDecodedFrameCount(videoVae.GetLatentFrameCount(length)) == length;
+
+        int below = frames - 1;
+        while (below > 0 && !RoundTrips(below)) below--;
+        // Valid lengths of a temporal VAE recur within a few multiples of its compression; a VAE that caps its decoded
+        // length may have none above the request, so the search upward is bounded.
+        int searchLimit = (int)Math.Min(int.MaxValue, (long)frames + 4L * videoVae.TemporalCompression);
+        long above = (long)frames + 1;
+        while (above <= searchLimit && !RoundTrips((int)above)) above++;
+        var valid = new List<string>(2);
+        if (below > 0) valid.Add(below.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if (above <= searchLimit) valid.Add(above.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        throw new ArgumentOutOfRangeException(nameof(frames), frames,
+            $"This model's VAE compresses time {videoVae.TemporalCompression}x and cannot decode a clip of {frames} " +
+            (valid.Count > 0 ? $"frames; request {string.Join(" or ", valid)}." : "frames."));
+    }
+
+    /// <summary>
+    /// Exchanges axes 1 and 2 of a 5D video tensor: [batch, frames, channels, height, width] to and from
+    /// [batch, channels, frames, height, width], the layout a temporal VAE and 3D convolutions use.
+    /// </summary>
+    /// <param name="video">A rank-5 video or video-latent tensor.</param>
+    /// <returns>A contiguous tensor with axes 1 and 2 exchanged.</returns>
+    protected Tensor<T> SwapFrameAndChannelAxes(Tensor<T> video)
+    {
+        if (video.Rank != 5)
+            throw new ArgumentException(
+                $"Expected a rank-5 video tensor; got [{string.Join(", ", video._shape)}].", nameof(video));
+        return Engine.TensorPermute(video, new[] { 0, 2, 1, 3, 4 }).Contiguous();
+    }
+
+    /// <summary>
+    /// Predicts the noise of every frame of a clip with a predictor that denoises single frames (a DiT or 2D U-Net):
+    /// the frames fold into the batch, [batch, frames, channels, height, width] to [batch * frames, channels, height,
+    /// width], so the whole clip runs as one batched call, and the prediction unfolds back to the clip's layout.
+    /// </summary>
+    /// <param name="predictor">The per-frame noise predictor.</param>
+    /// <param name="latents">Frames-first video latents [batch, frames, channels, height, width].</param>
+    /// <param name="timestep">The diffusion timestep.</param>
+    /// <param name="conditioning">
+    /// Optional conditioning shared by every frame of a sample, [batch, ...]; it is repeated once per frame.
+    /// </param>
+    /// <returns>The predicted noise, frames-first like <paramref name="latents"/>.</returns>
+    protected Tensor<T> PredictNoisePerFrame(
+        INoisePredictor<T> predictor,
+        Tensor<T> latents,
+        int timestep,
+        Tensor<T>? conditioning)
+    {
+        if (latents.Rank != 5)
+            throw new ArgumentException(
+                $"Expected frames-first video latents [batch, frames, channels, height, width]; got [{string.Join(", ", latents._shape)}].",
+                nameof(latents));
+        var shape = latents._shape;
+        int batch = shape[0];
+        int frames = shape[1];
+        var frameBatch = Engine.Reshape(latents.Contiguous(), new[] { batch * frames, shape[2], shape[3], shape[4] });
+
+        Tensor<T>? frameConditioning = null;
+        if (conditioning is not null)
+        {
+            var condShape = conditioning._shape;
+            if (condShape.Length < 2 || condShape[0] != batch)
+                throw new ArgumentException(
+                    $"Conditioning must be [batch = {batch}, ...]; got [{string.Join(", ", condShape)}].",
+                    nameof(conditioning));
+            var expanded = new int[condShape.Length + 1];
+            var repeated = new int[condShape.Length + 1];
+            var folded = new int[condShape.Length];
+            expanded[0] = batch;
+            expanded[1] = 1;
+            repeated[0] = batch;
+            repeated[1] = frames;
+            folded[0] = batch * frames;
+            for (int i = 1; i < condShape.Length; i++)
+            {
+                expanded[i + 1] = condShape[i];
+                repeated[i + 1] = condShape[i];
+                folded[i] = condShape[i];
+            }
+            frameConditioning = Engine.Reshape(
+                Engine.TensorBroadcastTo(Engine.Reshape(conditioning, expanded), repeated).Contiguous(), folded);
+        }
+
+        var noise = predictor.PredictNoise(frameBatch, timestep, frameConditioning);
+        return Engine.Reshape(noise.Contiguous(), new[] { batch, frames, shape[2], shape[3], shape[4] });
+    }
+
+    /// <summary>
     /// Encodes a video to latent space.
     /// </summary>
     /// <param name="video">The video tensor [batch, numFrames, channels, height, width].</param>
@@ -510,10 +708,10 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         var videoShape = video._shape;
         var numFrames = videoShape[1];
 
-        // Use temporal VAE if available, otherwise encode per-frame
+        // Use temporal VAE if available, otherwise encode per-frame. The temporal VAE works channels-first.
         if (TemporalVAE != null)
         {
-            return TemporalVAE.Encode(video, sampleMode: true);
+            return SwapFrameAndChannelAxes(TemporalVAE.Encode(SwapFrameAndChannelAxes(video), sampleMode: true));
         }
 
         // Encode each frame independently
@@ -546,10 +744,12 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         var latentShape = latents._shape;
         var numFrames = latentShape[1];
 
-        // Use temporal VAE if available
+        // Use temporal VAE if available. It reads [batch, channels, frames, height, width]; handing it this class's
+        // frames-first latents made it treat the latent channels as frames, so every clip came back with
+        // LatentChannels frames whatever was requested.
         if (TemporalVAE != null)
         {
-            return TemporalVAE.Decode(latents);
+            return SwapFrameAndChannelAxes(TemporalVAE.Decode(SwapFrameAndChannelAxes(latents)));
         }
 
         // Decode each frame independently

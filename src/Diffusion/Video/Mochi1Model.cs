@@ -277,7 +277,6 @@ public partial class Mochi1Model<T> : VideoDiffusionModelBase<T>
             InitializeLayers(null, null, _seed);
     }
 
-
     /// <summary>
     /// Initializes the AsymmDiT and asymmetric VAE layers using custom or default configurations.
     /// </summary>
@@ -328,16 +327,6 @@ public partial class Mochi1Model<T> : VideoDiffusionModelBase<T>
 
     #region Generation Methods
 
-    /// <inheritdoc />
-    protected override Tensor<T> PredictVideoNoise(
-        Tensor<T> latents,
-        int timestep,
-        Tensor<T> imageEmbedding,
-        Tensor<T> motionEmbedding)
-    {
-        EnsureInitialized();
-        return _dit.PredictNoise(latents, timestep, imageEmbedding);
-    }
 
     #endregion
 

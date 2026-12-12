@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class NaiveBayesTestBase : ProbabilisticClassifierTestBase
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ZeroVarianceFeature_ShouldNotCrash()
     {
         await Task.Yield();
@@ -50,7 +50,7 @@ public abstract class NaiveBayesTestBase : ProbabilisticClassifierTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predictions_ShouldBeValidLabels()
     {
         await Task.Yield();

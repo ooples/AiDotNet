@@ -72,7 +72,7 @@ public abstract class MultiInputLayerTestBase<T>
     // INVARIANT 1: Forward produces finite output
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Forward_ShouldProduceFiniteOutput()
     {
         await Task.Yield();
@@ -94,7 +94,7 @@ public abstract class MultiInputLayerTestBase<T>
     // INVARIANT 2: Forward is deterministic
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Forward_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -116,7 +116,7 @@ public abstract class MultiInputLayerTestBase<T>
     // INVARIANT 3: Different inputs produce different outputs
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Forward_DifferentInputs_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -154,7 +154,7 @@ public abstract class MultiInputLayerTestBase<T>
     // INVARIANT 5: Parameter count consistency
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Parameters_CountShouldMatchVector()
     {
         await Task.Yield();
@@ -171,7 +171,7 @@ public abstract class MultiInputLayerTestBase<T>
     // INVARIANT 6: ResetState doesn't break the layer
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task ResetState_ShouldNotBreakForward()
     {
         await Task.Yield();
@@ -192,7 +192,7 @@ public abstract class MultiInputLayerTestBase<T>
     // INVARIANT 7: Serialize/Deserialize preserves behavior
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Serialize_Deserialize_ShouldPreserveBehavior()
     {
         await Task.Yield();
@@ -231,7 +231,7 @@ public abstract class MultiInputLayerTestBase<T>
     // For merge layers, the output must depend on ALL inputs, not just one.
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Forward_OutputShouldDependOnAllInputs()
     {
         await Task.Yield();

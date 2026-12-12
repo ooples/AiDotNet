@@ -4237,6 +4237,24 @@ jobs:
     env:
       AIDOTNET_DIRECTGPU_BACKENDS: cuda
     steps:
+      # A job killed at its time limit leaves its test host running on this self-hosted runner, holding the
+      # test DLLs open, and the next checkout fails on "failed to remove ... Invalid argument". Stop only
+      # processes whose command line points into this runner's own workspace (other runners on the machine
+      # have their own), then let the checkout clean the tree.
+      - name: Stop test hosts left in this workspace by a killed job
+        shell: pwsh
+        run: |
+          $workspace = [IO.Path]::GetFullPath('${{ github.workspace }}').TrimEnd('\')
+          $self = $PID
+          $stale = @(Get-CimInstance Win32_Process | Where-Object {
+              $_.ProcessId -ne $self -and $_.CommandLine -and
+              $_.CommandLine.IndexOf($workspace, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+          foreach ($p in $stale) {
+            Write-Host "Stopping $($p.Name) ($($p.ProcessId)): $($p.CommandLine)"
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+          }
+          foreach ($p in $stale) { Wait-Process -Id $p.ProcessId -Timeout 30 -ErrorAction SilentlyContinue }
+          Write-Host "Stopped $($stale.Count) process(es) left in $workspace."
       - name: Checkout tested tree
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -4271,15 +4289,19 @@ jobs:
           [ordered]@{ sha = '${{ github.sha }}'; runId = '${{ github.run_id }}'; runAttempt = '${{ github.run_attempt }}'
             artifactId = '${{ needs.build.outputs.artifact_id }}'; artifactDigest = '${{ needs.build.outputs.artifact_digest }}'
             assemblies = @($assemblies) } | ConvertTo-Json -Depth 5 | Set-Content required-gpu-results/binding.json
+      # A hung GPU case fails after 15 minutes with the hanging test named in the blame sequence (uploaded with the
+      # evidence), instead of running into the 60-minute job limit, which kills the runner and loses the log.
       - name: Execute required GPU contracts without rebuilding
         id: gpu-tests
+        timeout-minutes: 40
         shell: pwsh
         env:
           AIDOTNET_LICENSE_KEY: ${{ secrets.AIDOTNET_LICENSE_KEY }}
         run: |
           dotnet vstest tests/AiDotNet.Tests/bin/Release/net10.0/AiDotNetTests.dll `
             '--TestCaseFilter:GpuContract=Required' `
-            '--logger:trx;LogFileName=required-gpu.trx' '--ResultsDirectory:required-gpu-results'
+            '--logger:trx;LogFileName=required-gpu.trx' '--ResultsDirectory:required-gpu-results' `
+            '--Blame:CollectHangDump;HangDumpType=None;TestTimeout=15m'
           if ($LASTEXITCODE -ne 0) { throw 'Required GPU tests failed.' }
       # Native-ownership GPU cases need the per-allocation tracker, which is fixed at process start and too
       # slow suite-wide, so they run in their own process. REQUIRE_GPU_TESTS turns any skip into a failure.
@@ -4293,7 +4315,8 @@ jobs:
         run: |
           dotnet vstest tests/AiDotNet.Tests/bin/Release/net10.0/AiDotNetTests.dll `
             '--TestCaseFilter:FullyQualifiedName~AiDotNet.Tests.UnitTests.Training.FusedPersistenceOwnershipTests' `
-            '--logger:trx;LogFileName=fused-ownership-gpu.trx' '--ResultsDirectory:required-gpu-results'
+            '--logger:trx;LogFileName=fused-ownership-gpu.trx' '--ResultsDirectory:required-gpu-results' `
+            '--Blame:CollectHangDump;HangDumpType=None;TestTimeout=15m'
           if ($LASTEXITCODE -ne 0) { throw 'Fused persistence ownership GPU tests failed.' }
       - name: Verify fused persistence ownership GPU cases executed
         if: always()
@@ -4309,7 +4332,8 @@ jobs:
         run: |
           dotnet vstest tests/AiDotNet.Tests/bin/Release/net10.0/AiDotNetTests.dll `
             '--TestCaseFilter:FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.GatedDeltaNetGpuResidencyTests' `
-            '--logger:trx;LogFileName=gdn-residency-gpu.trx' '--ResultsDirectory:required-gpu-results'
+            '--logger:trx;LogFileName=gdn-residency-gpu.trx' '--ResultsDirectory:required-gpu-results' `
+            '--Blame:CollectHangDump;HangDumpType=None;TestTimeout=15m'
           if ($LASTEXITCODE -ne 0) { throw 'GatedDeltaNet GPU residency test failed.' }
           [xml] $trx = Get-Content -LiteralPath required-gpu-results/gdn-residency-gpu.trx -Raw
           $counters = $trx.TestRun.ResultSummary.Counters
