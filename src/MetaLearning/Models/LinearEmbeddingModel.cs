@@ -52,9 +52,12 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
     /// <summary>W (embeddingDim x inputDim, row-major) followed by b (embeddingDim).</summary>
     [FittedParameter]
     private Vector<double> _parameters;
-    private readonly int _inputDim;
-    private readonly int _embeddingDim;
-    private readonly double _learningRate;
+    // Not readonly: the width and step size are configuration a saved model carries. Generated declared state
+    // restores them, so a model loads into an instance constructed with a different width and takes the saved one;
+    // as readonly fields the constructed width survived the load beside the saved weights.
+    private int _inputDim;
+    private int _embeddingDim;
+    private double _learningRate;
 
     /// <summary>
     /// Creates a linear embedding model.
@@ -287,13 +290,16 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
         }
 
         var parts = content.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
-        int expectedCount = CheckedParameterCount(_inputDim, _embeddingDim);
-        if (parts.Length != expectedCount)
+
+        // The text form holds the embeddingDim x inputDim weights and then embeddingDim biases, so with the
+        // embedding width fixed the value count determines the input width: count = embeddingDim (inputDim + 1).
+        if (parts.Length % _embeddingDim != 0 || parts.Length / _embeddingDim < 2)
         {
             throw new InvalidDataException(
-                $"Parameter count mismatch: expected {expectedCount}, got {parts.Length}");
+                $"Parameter count {parts.Length} is not embeddingDim ({_embeddingDim}) x (inputDim + 1) for any input width.");
         }
 
         _parameters = new Vector<double>(parts.Select(part => double.Parse(part, CultureInfo.InvariantCulture)));
+        _inputDim = parts.Length / _embeddingDim - 1;
     }
 }

@@ -117,10 +117,13 @@ public partial class ICMFusionAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
     [Buffer]
     private Vector<T> _fusionCursor;
 
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _latentDim;
-    private readonly int _compressedDim;
-    private readonly int _stride;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _compressedDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _stride;
 
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.ICMFusion;
@@ -140,11 +143,24 @@ public partial class ICMFusionAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
 
         _algoOptions = options;
         RequirePlainSgdInnerSteps(!options.UseFirstOrder, "second-order meta-gradients through the inner trajectory");
-        _pretrainedParams = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Clone();
+        _latentDim = options.LatentDim;
+        SizeForMetaModel();
+
+        _fusionLatents = new Vector<T>(options.NumFusionComponents * _latentDim);
+        _fusionCursor = new Vector<T>(2);
+    }
+
+    /// <summary>
+    /// Captures theta_pt and sizes the encoder, decoder and task-vector history from the meta-model's parameter count.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_pretrainedParams), nameof(_encoderParams), nameof(_decoderParams), nameof(_fusionTaskVectors))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        _pretrainedParams = ParamModel.GetParameters().Clone();
         _paramDim = _pretrainedParams.Length;
         if (_paramDim == 0)
-            throw new ArgumentException("MetaModel has zero parameters.", nameof(options));
-        _latentDim = options.LatentDim;
+            throw new ArgumentException("MetaModel has zero parameters.");
         _compressedDim = Math.Min(_paramDim, MaxCompressedDim);
         _stride = _paramDim / _compressedDim;
 
@@ -157,9 +173,15 @@ public partial class ICMFusionAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         // Zero decoder: an untrained adapter is the identity, so the fused model starts at theta_pt.
         _decoderParams = new Vector<T>(c * (d + c) + c);
 
-        _fusionLatents = new Vector<T>(options.NumFusionComponents * d);
-        _fusionTaskVectors = new Vector<T>(options.NumFusionComponents * c);
-        _fusionCursor = new Vector<T>(2);
+        _fusionTaskVectors = new Vector<T>(_algoOptions.NumFusionComponents * c);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

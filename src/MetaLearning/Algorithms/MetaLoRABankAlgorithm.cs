@@ -77,11 +77,13 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _gatingParams;
 
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _bankSize;
     private readonly int _rank;
     private readonly int _topK;
-    private readonly int _embeddingDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _embeddingDim;
 
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.MetaLoRABank;
@@ -93,10 +95,21 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
                optimizerUse: MetaLearnerOptimizerUse.InnerAndOuter)
     {
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _bankSize = Math.Max(1, options.BankSize);
         _rank = Math.Max(1, options.Rank);
         _topK = Math.Max(1, Math.Min(options.TopK, _bankSize));
+        SizeForMetaModel();
+    }
+
+    /// <summary>
+    /// Derives the parameter and embedding widths from the meta-model and allocates the module bank and
+    /// gating network sized by them.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_moduleBank), nameof(_gatingParams))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
         _embeddingDim = Math.Min(_paramDim, 64);
 
         // Initialize module bank: each module has rank basis vectors of length paramDim
@@ -112,6 +125,14 @@ public partial class MetaLoRABankAlgorithm<T, TInput, TOutput> : MetaLearnerBase
         double gateScale = 1.0 / Math.Sqrt(_embeddingDim);
         for (int i = 0; i < gatingSize; i++)
             _gatingParams[i] = NumOps.FromDouble(SampleNormal() * gateScale);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

@@ -57,9 +57,11 @@ public partial class PEARLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
 {
 
     private readonly PEARLOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _latentDim;
-    private readonly int _compressedDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _compressedDim;
 
     private const double SpsaLearningRateMultiplier = 0.1;
 
@@ -87,9 +89,19 @@ public partial class PEARLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
             throw new ArgumentOutOfRangeException(nameof(options), "NumPosteriorSamples must be positive.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _latentDim = options.LatentDim;
-        _compressedDim = Math.Min(_paramDim, options.EncoderHiddenDim);
+        SizeForMetaModel();
+    }
+
+    /// <summary>
+    /// Derives the parameter and compressed widths from the meta-model and allocates the encoder and
+    /// projection parameters sized by them.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_encoderParams), nameof(_projectionParams))]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
+        _compressedDim = Math.Min(_paramDim, _algoOptions.EncoderHiddenDim);
 
         // Encoder: compressed context → hidden → (μ, log_σ²)
         // N(0, 0.01^2) draws: one SampleNormal per weight, in order; the loops only store the draws.
@@ -106,6 +118,14 @@ public partial class PEARLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
         for (int i = 0; i < projectionDraws.Length; i++)
             projectionDraws[i] = SampleNormal();
         _projectionParams = ScaledDraws(projectionDraws, 0.01);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <summary><paramref name="scale"/> times each double draw, rounded to T once.</summary>

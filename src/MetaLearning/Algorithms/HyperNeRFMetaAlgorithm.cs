@@ -59,17 +59,21 @@ public partial class HyperNeRFMetaAlgorithm<T, TInput, TOutput> : MetaLearnerBas
 {
 
     private readonly HyperNeRFMetaOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _peDim;
-    private readonly int _numGroups;
-    private readonly int _groupSize;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _numGroups;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _groupSize;
 
     /// <summary>Conditioning MLP weights: (peDim + latentDim) × numGroups.</summary>
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _conditioningWeights;
 
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
     /// <summary>Pre-computed positional encodings per group, [numGroups, peDim].</summary>
-    private readonly Tensor<T> _positionalEncodings;
+    private Tensor<T> _positionalEncodings;
 
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.HyperNeRFMeta;
@@ -81,14 +85,27 @@ public partial class HyperNeRFMetaAlgorithm<T, TInput, TOutput> : MetaLearnerBas
                optimizerUse: MetaLearnerOptimizerUse.Outer)
     {
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
-        if (_paramDim == 0)
+        if (ParamModel.GetParameters().Length == 0)
             throw new ArgumentException("MetaModel has zero parameters. HyperNeRF requires a model with at least one parameter.");
         if (options.NumFrequencyBands <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "NumFrequencyBands must be positive.");
         if (options.LatentDim <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "LatentDim must be positive.");
         _peDim = 2 * options.NumFrequencyBands + 1;
+
+        SizeForMetaModel();
+    }
+
+    /// <summary>
+    /// Derives the parameter width and grouping from the meta-model and allocates the conditioning weights
+    /// and positional encodings sized by them.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_conditioningWeights), nameof(_positionalEncodings))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        var options = _algoOptions;
+        _paramDim = ParamModel.GetParameters().Length;
 
         // Group parameters to reduce conditioning MLP calls
         _numGroups = Math.Min(_paramDim, 64);
@@ -115,6 +132,14 @@ public partial class HyperNeRFMetaAlgorithm<T, TInput, TOutput> : MetaLearnerBas
             Engine.TensorStack(new[] { Engine.TensorSin(angles), Engine.TensorCos(angles) }, 2), new[] { _numGroups, 2 * numBands });
         _positionalEncodings = Engine.TensorConcatenate(
             new[] { Engine.Reshape(positions, new[] { _numGroups, 1 }), sinCos }, 1);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

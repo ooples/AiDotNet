@@ -85,9 +85,11 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     /// <summary>Task encoder parameters.</summary>
     private Vector<T> _taskEncoderParams;
 
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _condDim;
-    private readonly int _compressedDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _compressedDim;
     private readonly int _numTimesteps;
 
     private const int MaxCompressedDim = 128;
@@ -109,9 +111,7 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             throw new ArgumentOutOfRangeException(nameof(options), "BetaStart and BetaEnd must be positive with BetaStart < BetaEnd.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _condDim = options.TaskConditionDim;
-        _compressedDim = Math.Min(_paramDim, MaxCompressedDim);
         _numTimesteps = options.NumTimesteps;
 
         // Precompute DDPM noise schedule quantities
@@ -139,6 +139,19 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             Engine.Multiply(_betas, oneMinusPrevious),
             Engine.Add(oneMinusCumprod.ToVector(), Engine.Fill(_numTimesteps, NumOps.FromDouble(1e-10))));
 
+        SizeForMetaModel();
+    }
+
+    /// <summary>
+    /// Derives the parameter and compressed widths from the meta-model and allocates the task encoder,
+    /// denoiser and its EMA sized by them.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_taskEncoderParams), nameof(_denoiserParams), nameof(_denoiserEma))]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
+        _compressedDim = Math.Min(_paramDim, MaxCompressedDim);
+
         // Task encoder: featureDim → condDim
         int featureDim = Math.Min(_paramDim, MaxFeatureDim);
         int encoderSize = featureDim * _condDim + _condDim;
@@ -154,6 +167,14 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 
         // Initialize EMA as copy of denoiser
         _denoiserEma = _denoiserParams.Clone();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

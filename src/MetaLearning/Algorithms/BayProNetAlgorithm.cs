@@ -61,7 +61,8 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
 {
 
     private readonly BayProNetOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
 
     private const double SpsaLearningRateMultiplier = 0.1;
 
@@ -78,12 +79,30 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
                options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer)
     {
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
-        if (_paramDim == 0)
+        if (ParamModel.GetParameters().Length == 0)
             throw new ArgumentException("MetaModel has zero parameters.", nameof(options));
 
+        SizeForMetaModel();
+    }
+
+    /// <summary>
+    /// Derives the parameter dimension from the meta-model and allocates the per-parameter log-variance.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_posteriorLogVar))]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
+
         // Initialize per-parameter log-variance
-        _posteriorLogVar = Engine.Fill(_paramDim, NumOps.FromDouble(options.InitialPrototypeLogVar));
+        _posteriorLogVar = Engine.Fill(_paramDim, NumOps.FromDouble(_algoOptions.InitialPrototypeLogVar));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

@@ -27733,3 +27733,28 @@ virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.Serialize(System.IO.Stream!
 *REMOVED*override AiDotNet.Diffusion.ThreeD.DreamFusionModel<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*override AiDotNet.Diffusion.NoisePredictors.FlagDiTPredictor<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*override AiDotNet.Diffusion.VAE.SDXLVAEModel<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.RegisterLayoutState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+virtual AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.RebuildForMetaModel() -> void
+virtual AiDotNet.Models.ModelBase<T, TInput, TOutput>.RegisterLayoutState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.MetaLearning.Algorithms.SDCLAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.ContextMetaRLAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.MetaDiffAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.MetaCollaborativeAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.AutoLoRAAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.ICMFusionAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.InContextRLAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.BayProNetAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.PACOHAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.HyperNetMetaRLAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.OpenMAMLPlusAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.FreqPromptAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.MetaSGDAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.ETPNAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.PEARLAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.MetaLoRAAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.BayTransProtoAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.LoRARecycleAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.MetaDDPMAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.HyperNeRFMetaAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.DiscoRLAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
+override AiDotNet.MetaLearning.Algorithms.MetaLoRABankAlgorithm<T, TInput, TOutput>.RebuildForMetaModel() -> void
