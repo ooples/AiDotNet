@@ -103,9 +103,14 @@ public partial class CATDMModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "CATDM", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "CATDM",
+            Version = "1.0",
             Description = "Controllable appearance transfer for virtual try-on with fine-grained attributes",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "appearance-transfer-attention-tryon");
         m.SetProperty("base_model", "Stable Diffusion 1.5");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");

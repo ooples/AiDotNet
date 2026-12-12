@@ -166,75 +166,75 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 : null;
             try
             {
-            long subBatches = 0;
-            for (int start = 0; start < inputs.Length && subBatches < maxSubBatches; start += maxSubBatchSize, subBatches++)
-            {
-                int count = Math.Min(maxSubBatchSize, inputs.Length - start);
-                var sampleInputs = new Tensor<T>[count];
-                var sampleTargets = new Tensor<T>[count];
-                for (int j = 0; j < count; j++)
+                long subBatches = 0;
+                for (int start = 0; start < inputs.Length && subBatches < maxSubBatches; start += maxSubBatchSize, subBatches++)
                 {
-                    if (inputs[start + j] is not Tensor<T> si || targets[start + j] is not Tensor<T> st)
+                    int count = Math.Min(maxSubBatchSize, inputs.Length - start);
+                    var sampleInputs = new Tensor<T>[count];
+                    var sampleTargets = new Tensor<T>[count];
+                    for (int j = 0; j < count; j++)
                     {
-                        throw new NotSupportedException(
-                            "Knowledge distillation requires tensor-shaped training data (Tensor<T> inputs and " +
-                            $"targets); this build supplied {typeof(TInput).Name}/{typeof(TOutput).Name}.");
-                    }
-                    sampleInputs[j] = si;
-                    sampleTargets[j] = st;
-                }
-
-                Tensor<T> inputBatch = TryStackTensorBatch(sampleInputs, out var stackedInputs) && stackedInputs is not null
-                    ? stackedInputs
-                    : sampleInputs[0];
-                Tensor<T>? targetBatch = TryStackTensorBatch(sampleTargets, out var stackedTargets) && stackedTargets is not null
-                    ? stackedTargets
-                    : (count == 1 ? sampleTargets[0] : null);
-                bool onPolicy = rollout?.NextBatchIsRollout() == true;
-                if (onPolicy)
-                {
-                    inputBatch = rollout!.RollOut(x => PredictTensor(model, x), inputBatch);
-                    targetBatch = null;   // the student's own text has no ground-truth labels
-                }
-
-                var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) = layerMajor is { } lm && !onPolicy
-                    ? SliceLayerMajorTargets(lm, start, count)
-                    : sparseTeacherForward is not null
-                    ? ExecuteSparseTeacherForward(sparseTeacherForward, AdapterForClasses, inputBatch, StudentOutputClasses(nnStudent))
-                    : ExecuteTeacherForDistillationBatch(
-                    teacherForward,
-                    scopedTeacherForward,
-                    teacherUsesCompiledPlan,
-                    AdapterForClasses,
-                    inputBatch,
-                    kd.FreezeTeacher,
-                    allowSparsePreExtraction,
-                    ref teacherWarmedUp,
-                    StudentOutputClasses(nnStudent));
-
-                try
-                {
-                    lossAdapter.CurrentTrueLabel = null;
-                    lossAdapter.CurrentTrueLabelIndices = null;
-                    lossAdapter.CurrentTrueLabelBatch = targetBatch;
-                    var lossTeacherTarget = AsConstantSparseTeacherTargets(effectiveTeacherOutput, lossAdapter);
-
-                    consume(inputBatch, lossTeacherTarget, lossAdapter);
-                }
-                finally
-                {
-                    if (disposableTopIndices is not null)
-                    {
-                        lossAdapter.ClearPreExtractedSparseTeacherTargets();
-                        disposableTopIndices.Dispose();
+                        if (inputs[start + j] is not Tensor<T> si || targets[start + j] is not Tensor<T> st)
+                        {
+                            throw new NotSupportedException(
+                                "Knowledge distillation requires tensor-shaped training data (Tensor<T> inputs and " +
+                                $"targets); this build supplied {typeof(TInput).Name}/{typeof(TOutput).Name}.");
+                        }
+                        sampleInputs[j] = si;
+                        sampleTargets[j] = st;
                     }
 
-                    if (disposeEffectiveTarget && !ReferenceEquals(effectiveTeacherOutput, inputBatch))
+                    Tensor<T> inputBatch = TryStackTensorBatch(sampleInputs, out var stackedInputs) && stackedInputs is not null
+                        ? stackedInputs
+                        : sampleInputs[0];
+                    Tensor<T>? targetBatch = TryStackTensorBatch(sampleTargets, out var stackedTargets) && stackedTargets is not null
+                        ? stackedTargets
+                        : (count == 1 ? sampleTargets[0] : null);
+                    bool onPolicy = rollout?.NextBatchIsRollout() == true;
+                    if (onPolicy)
                     {
-                        effectiveTeacherOutput.Dispose();
+                        inputBatch = rollout!.RollOut(x => PredictTensor(model, x), inputBatch);
+                        targetBatch = null;   // the student's own text has no ground-truth labels
+                    }
+
+                    var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) = layerMajor is { } lm && !onPolicy
+                        ? SliceLayerMajorTargets(lm, start, count)
+                        : sparseTeacherForward is not null
+                        ? ExecuteSparseTeacherForward(sparseTeacherForward, AdapterForClasses, inputBatch, StudentOutputClasses(nnStudent))
+                        : ExecuteTeacherForDistillationBatch(
+                        teacherForward,
+                        scopedTeacherForward,
+                        teacherUsesCompiledPlan,
+                        AdapterForClasses,
+                        inputBatch,
+                        kd.FreezeTeacher,
+                        allowSparsePreExtraction,
+                        ref teacherWarmedUp,
+                        StudentOutputClasses(nnStudent));
+
+                    try
+                    {
+                        lossAdapter.CurrentTrueLabel = null;
+                        lossAdapter.CurrentTrueLabelIndices = null;
+                        lossAdapter.CurrentTrueLabelBatch = targetBatch;
+                        var lossTeacherTarget = AsConstantSparseTeacherTargets(effectiveTeacherOutput, lossAdapter);
+
+                        consume(inputBatch, lossTeacherTarget, lossAdapter);
+                    }
+                    finally
+                    {
+                        if (disposableTopIndices is not null)
+                        {
+                            lossAdapter.ClearPreExtractedSparseTeacherTargets();
+                            disposableTopIndices.Dispose();
+                        }
+
+                        if (disposeEffectiveTarget && !ReferenceEquals(effectiveTeacherOutput, inputBatch))
+                        {
+                            effectiveTeacherOutput.Dispose();
+                        }
                     }
                 }
-            }
 
             }
             finally

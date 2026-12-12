@@ -102,9 +102,14 @@ public partial class FashionVDMModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "FashionVDM", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "FashionVDM",
+            Version = "1.0",
             Description = "Video-based virtual try-on with temporal garment consistency",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "video-diffusion-tryon");
         m.SetProperty("base_model", "Stable Diffusion 1.5");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");

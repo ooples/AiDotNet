@@ -693,125 +693,125 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 int layerMajorStart = 0, layerMajorRows = 0;
                 try
                 {
-                for (int start = 0; start < rows; start += batchSize)
-                {
-                    int count = Math.Min(batchSize, rows - start);
-                    Tensor<T> inputBatch = SliceLeadingBatch(engine, studentInputs, start, count);
-                    bool onPolicy = rollout?.NextBatchIsRollout() == true;
-                    if (onPolicy)
-                        inputBatch = rollout!.RollOut(x => PredictTensor(fullStudent!, x), inputBatch);
-                    if (validatedKd.TeacherForward is null && sparseTeacherForward is null
-                        && start >= layerMajorStart + layerMajorRows)
+                    for (int start = 0; start < rows; start += batchSize)
                     {
-                        if (layerMajor is { } spent)
+                        int count = Math.Min(batchSize, rows - start);
+                        Tensor<T> inputBatch = SliceLeadingBatch(engine, studentInputs, start, count);
+                        bool onPolicy = rollout?.NextBatchIsRollout() == true;
+                        if (onPolicy)
+                            inputBatch = rollout!.RollOut(x => PredictTensor(fullStudent!, x), inputBatch);
+                        if (validatedKd.TeacherForward is null && sparseTeacherForward is null
+                            && start >= layerMajorStart + layerMajorRows)
                         {
-                            spent.TopProbs.Dispose();
-                            spent.TopIndices.Dispose();
-                            layerMajor = null;
-                        }
-                        int groupRows = Math.Min(rows - start, LayerMajorGroupBatches * batchSize);
-                        int groupStart = start;
-                        layerMajor = TryLayerMajorTeacherTargets(
-                            validatedKd.TeacherModel, validatedKd.FreezeTeacher, allowSparsePreExtraction, AdapterForClasses,
-                            () => SliceLeadingBatch(engine, studentInputs, groupStart, groupRows),
-                            batchSize, StudentOutputClasses(nnStudent));
-                        layerMajorStart = start;
-                        layerMajorRows = layerMajor is null ? rows - start : groupRows;
-                    }
-                    var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) =
-                        layerMajor is { } lm && !onPolicy
-                        ? SliceLayerMajorTargets(lm, start - layerMajorStart, count)
-                        : sparseTeacherForward is not null
-                        ? ExecuteSparseTeacherForward(sparseTeacherForward, AdapterForClasses, inputBatch, StudentOutputClasses(nnStudent))
-                        : ExecuteTeacherForDistillationBatch(
-                            teacherForward,
-                            scopedTeacherForward,
-                            teacherUsesCompiledPlan,
-                            AdapterForClasses,
-                            inputBatch,
-                            validatedKd.FreezeTeacher,
-                            allowSparsePreExtraction,
-                            ref teacherWarmedUp,
-                            StudentOutputClasses(nnStudent));
-
-                    try
-                    {
-                        lossAdapter.CurrentTrueLabel = null;
-                        lossAdapter.CurrentTrueLabelIndices = null;
-                        // A rollout batch is the student's own text: it has no ground-truth labels.
-                        lossAdapter.CurrentTrueLabelBatch = targetRows == rows && !onPolicy
-                            ? SliceLeadingBatch(engine, studentTargets, start, count)
-                            : null;
-                        var lossTeacherTarget = AsConstantSparseTeacherTargets(effectiveTeacherOutput, lossAdapter);
-
-                        if (nnStudent is not null && tensorGradOptimizer is not null)
-                        {
-                            if (multiTokenObjective is not null)
+                            if (layerMajor is { } spent)
                             {
-                                multiTokenObjective.BeginStep(inputBatch);
-                                lossAdapter.AuxiliaryObjective = multiTokenObjective;
+                                spent.TopProbs.Dispose();
+                                spent.TopIndices.Dispose();
+                                layerMajor = null;
                             }
-
-                            T stepLoss = nnStudent.TrainDistillationBatch(
+                            int groupRows = Math.Min(rows - start, LayerMajorGroupBatches * batchSize);
+                            int groupStart = start;
+                            layerMajor = TryLayerMajorTeacherTargets(
+                                validatedKd.TeacherModel, validatedKd.FreezeTeacher, allowSparsePreExtraction, AdapterForClasses,
+                                () => SliceLeadingBatch(engine, studentInputs, groupStart, groupRows),
+                                batchSize, StudentOutputClasses(nnStudent));
+                            layerMajorStart = start;
+                            layerMajorRows = layerMajor is null ? rows - start : groupRows;
+                        }
+                        var (effectiveTeacherOutput, lossAdapter, disposeEffectiveTarget, disposableTopIndices) =
+                            layerMajor is { } lm && !onPolicy
+                            ? SliceLayerMajorTargets(lm, start - layerMajorStart, count)
+                            : sparseTeacherForward is not null
+                            ? ExecuteSparseTeacherForward(sparseTeacherForward, AdapterForClasses, inputBatch, StudentOutputClasses(nnStudent))
+                            : ExecuteTeacherForDistillationBatch(
+                                teacherForward,
+                                scopedTeacherForward,
+                                teacherUsesCompiledPlan,
+                                AdapterForClasses,
                                 inputBatch,
-                                lossTeacherTarget,
-                                lossAdapter,
-                                tensorGradOptimizer);
-                            lastStepLoss = stepLoss;
-                            if (reportEpochLoss)
-                            {
-                                epochLossSum = AddLossScalars(epochLossSum, stepLoss);
-                                batchCount++;
-                            }
-                            if (monitorEveryNSteps > 0)
-                            {
-                                intervalLossSum += numOps.ToDouble(stepLoss);
-                                intervalLossCount++;
-                            }
-                        }
-                        else
+                                validatedKd.FreezeTeacher,
+                                allowSparsePreExtraction,
+                                ref teacherWarmedUp,
+                                StudentOutputClasses(nnStudent));
+
+                        try
                         {
-                            if (reportEpochLoss && fullStudent is not null)
+                            lossAdapter.CurrentTrueLabel = null;
+                            lossAdapter.CurrentTrueLabelIndices = null;
+                            // A rollout batch is the student's own text: it has no ground-truth labels.
+                            lossAdapter.CurrentTrueLabelBatch = targetRows == rows && !onPolicy
+                                ? SliceLeadingBatch(engine, studentTargets, start, count)
+                                : null;
+                            var lossTeacherTarget = AsConstantSparseTeacherTargets(effectiveTeacherOutput, lossAdapter);
+
+                            if (nnStudent is not null && tensorGradOptimizer is not null)
                             {
-                                if (fullStudent.Predict((TInput)(object)inputBatch) is Tensor<T> predTensor)
+                                if (multiTokenObjective is not null)
                                 {
-                                    lastStepLoss = lossAdapter.CalculateBatchLoss(predTensor, lossTeacherTarget);
-                                    epochLossSum = AddLossScalars(epochLossSum, lastStepLoss);
+                                    multiTokenObjective.BeginStep(inputBatch);
+                                    lossAdapter.AuxiliaryObjective = multiTokenObjective;
+                                }
+
+                                T stepLoss = nnStudent.TrainDistillationBatch(
+                                    inputBatch,
+                                    lossTeacherTarget,
+                                    lossAdapter,
+                                    tensorGradOptimizer);
+                                lastStepLoss = stepLoss;
+                                if (reportEpochLoss)
+                                {
+                                    epochLossSum = AddLossScalars(epochLossSum, stepLoss);
                                     batchCount++;
                                 }
-                            }
-
-                            var gradients = student.ComputeGradients(
-                                (TInput)(object)inputBatch, (TOutput)(object)lossTeacherTarget, lossAdapter);
-                            if (typedGradOptimizer is not null && fullStudent is not null)
-                            {
-                                typedGradOptimizer.ApplyGradients(gradients, fullStudent);
+                                if (monitorEveryNSteps > 0)
+                                {
+                                    intervalLossSum += numOps.ToDouble(stepLoss);
+                                    intervalLossCount++;
+                                }
                             }
                             else
                             {
-                                student.ApplyGradients(gradients, lr);
+                                if (reportEpochLoss && fullStudent is not null)
+                                {
+                                    if (fullStudent.Predict((TInput)(object)inputBatch) is Tensor<T> predTensor)
+                                    {
+                                        lastStepLoss = lossAdapter.CalculateBatchLoss(predTensor, lossTeacherTarget);
+                                        epochLossSum = AddLossScalars(epochLossSum, lastStepLoss);
+                                        batchCount++;
+                                    }
+                                }
+
+                                var gradients = student.ComputeGradients(
+                                    (TInput)(object)inputBatch, (TOutput)(object)lossTeacherTarget, lossAdapter);
+                                if (typedGradOptimizer is not null && fullStudent is not null)
+                                {
+                                    typedGradOptimizer.ApplyGradients(gradients, fullStudent);
+                                }
+                                else
+                                {
+                                    student.ApplyGradients(gradients, lr);
+                                }
                             }
                         }
-                    }
-                    finally
-                    {
-                        if (disposableTopIndices is not null)
+                        finally
                         {
-                            lossAdapter.ClearPreExtractedSparseTeacherTargets();
-                            disposableTopIndices.Dispose();
+                            if (disposableTopIndices is not null)
+                            {
+                                lossAdapter.ClearPreExtractedSparseTeacherTargets();
+                                disposableTopIndices.Dispose();
+                            }
+
+                            if (disposeEffectiveTarget && !ReferenceEquals(effectiveTeacherOutput, inputBatch))
+                            {
+                                effectiveTeacherOutput.Dispose();
+                            }
                         }
 
-                        if (disposeEffectiveTarget && !ReferenceEquals(effectiveTeacherOutput, inputBatch))
-                        {
-                            effectiveTeacherOutput.Dispose();
-                        }
+                        optimizerSteps++;
+                        if (monitorEveryNSteps > 0 && optimizerSteps % monitorEveryNSteps == 0)
+                            ReportInterval(epoch);
+                        AutoSaveDistillationCheckpoint(optimizer, epoch, optimizerSteps, lastStepLoss);
                     }
-
-                    optimizerSteps++;
-                    if (monitorEveryNSteps > 0 && optimizerSteps % monitorEveryNSteps == 0)
-                        ReportInterval(epoch);
-                    AutoSaveDistillationCheckpoint(optimizer, epoch, optimizerSteps, lastStepLoss);
-                }
                 }
                 finally
                 {
