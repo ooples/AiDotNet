@@ -108,15 +108,17 @@ public static class ModelLoader
         }
 
         var instance = ModelTypeRegistry.CreateInstance<T>(openGenericType);
-        var streaming = instance as IStreamingModelSerializer
-            ?? throw new InvalidOperationException(
-                $"{instance.GetType().Name} was registered as a streaming model but its instance does not stream.");
+        // Chosen from the instance the registered factory returned, not from the registered type: a factory may
+        // hand back a byte-only serializer (or a subclass that overrides Deserialize(byte[])), and that instance
+        // receives the payload as one array, under the same scopes and without running the factory or gate again.
+        var readPayload = StreamingModelPersistence.SelectReader(
+            instance, instance is IStreamingModelSerializer streaming ? (Action<Stream>)streaming.Deserialize : null);
 
         using (var payload = new PayloadWindowStream(file, info.HeaderLength, info.PayloadLength))
         using (ModelPersistenceGuard.InternalOperation())
         using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
         {
-            streaming.Deserialize(payload);
+            readPayload(payload);
         }
 
         if (instance is IModelShape shapeModel)

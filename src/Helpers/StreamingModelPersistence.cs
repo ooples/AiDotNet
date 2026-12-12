@@ -95,43 +95,55 @@ internal static class StreamingModelPersistence
         if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
             Directory.CreateDirectory(directory);
 
-        bool completed = false;
+        // Written beside the destination and published only once complete, so a failure part-way through (a
+        // disk-space check, a serializer throwing) leaves the previous checkpoint exactly as it was.
+        string tempPath = Path.Combine(
+            string.IsNullOrEmpty(directory) ? "." : directory!,
+            "." + Path.GetFileName(fullPath) + "." + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
-            using var file = new FileStream(fullPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None, FileBufferSize);
-            long lengthOffset = ModelFileHeader.WriteStreamingHeader(
-                file, model, inputShape, outputShape, SerializationFormat.Binary, dynamicShapeInfo);
-            long payloadStart = file.Position;
-            writePayload(file);
-            long payloadEnd = file.Position;
-
-            file.Position = lengthOffset;
-            using (var writer = new BinaryWriter(file, System.Text.Encoding.UTF8, leaveOpen: true))
+            using (var file = new FileStream(tempPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, FileBufferSize))
             {
-                writer.Write(payloadEnd - payloadStart);
-                writer.Flush();
+                long lengthOffset = ModelFileHeader.WriteStreamingHeader(
+                    file, model, inputShape, outputShape, SerializationFormat.Binary, dynamicShapeInfo);
+                long payloadStart = file.Position;
+                using (var payload = PayloadWindowStream.ForWriting(file))
+                {
+                    writePayload(payload);
+                    payload.Flush();
+                }
+
+                long payloadLength = file.Length - payloadStart;
+                file.Position = lengthOffset;
+                using (var writer = new BinaryWriter(file, System.Text.Encoding.UTF8, leaveOpen: true))
+                {
+                    writer.Write(payloadLength);
+                    writer.Flush();
+                }
+
+                file.Flush(flushToDisk: true);
             }
 
-            file.Position = payloadEnd;
-            file.Flush();
-            completed = true;
+            Publish(tempPath, fullPath);
         }
         finally
         {
-            if (!completed && File.Exists(fullPath)) File.Delete(fullPath);
+            if (File.Exists(tempPath)) File.Delete(tempPath);
         }
     }
 
-    /// <summary>
-    /// Opens an AIMF model file and hands <paramref name="readPayload"/> a read-only window over exactly its
-    /// payload, read from disk on demand.
-    /// </summary>
-    /// <param name="filePath">The model file.</param>
-    /// <param name="allowHeaderless">
-    /// True for model families that also accept a legacy file with no AIMF header, whose whole content is the
-    /// payload.
-    /// </param>
-    /// <param name="readPayload">Reads the payload from the window it is given.</param>
+    private static void Publish(string tempPath, string destinationPath)
+    {
+        if (File.Exists(destinationPath))
+        {
+            File.Replace(tempPath, destinationPath, destinationBackupFileName: null);
+        }
+        else
+        {
+            File.Move(tempPath, destinationPath);
+        }
+    }
+
     internal static void LoadFromFile(string filePath, bool allowHeaderless, Action<Stream> readPayload)
     {
         if (string.IsNullOrWhiteSpace(filePath))
@@ -188,6 +200,89 @@ internal static class StreamingModelPersistence
     /// <summary>
     /// Validates a stream handed to a public <c>Deserialize(Stream)</c>.
     /// </summary>
+    /// <summary>
+    /// Returns the writer a file save must use for <paramref name="model"/>: the streaming writer, unless the model's
+    /// type overrides <see cref="IModelSerializer.Serialize()"/> below the type that supplies its streaming
+    /// <c>Serialize(Stream)</c>. Such an override (a subclass written against the byte-array surface, adding a format
+    /// prefix or a field the base does not know about) is what a file save called before streaming existed, so it
+    /// keeps being called.
+    /// </summary>
+    internal static Action<Stream> SelectWriter(IModelSerializer model, Action<Stream> streamingWriter)
+    {
+        if (model is null) throw new ArgumentNullException(nameof(model));
+        if (streamingWriter is null) throw new ArgumentNullException(nameof(streamingWriter));
+        if (!ByteArrayOverrideIsMoreDerived(model.GetType(), nameof(IModelSerializer.Serialize), Type.EmptyTypes))
+            return streamingWriter;
+
+        return destination =>
+        {
+            byte[] bytes;
+            // The caller has already run the save gate; the override's own call into the base must not run it again.
+            using (ModelPersistenceGuard.InternalOperation())
+            {
+                bytes = model.Serialize();
+            }
+
+            destination.Write(bytes, 0, bytes.Length);
+        };
+    }
+
+    /// <summary>
+    /// Returns the reader a file load must use for <paramref name="model"/>: the streaming reader, unless the model is
+    /// not a streaming serializer at all or its type overrides <c>Deserialize(byte[])</c> below the type that supplies
+    /// its streaming <c>Deserialize(Stream)</c>. Those models receive the payload as one array, as they always did.
+    /// </summary>
+    internal static Action<Stream> SelectReader(IModelSerializer model, Action<Stream>? streamingReader)
+    {
+        if (model is null) throw new ArgumentNullException(nameof(model));
+        if (streamingReader is not null
+            && !ByteArrayOverrideIsMoreDerived(model.GetType(), nameof(IModelSerializer.Deserialize), new[] { typeof(byte[]) }))
+            return streamingReader;
+
+        return source =>
+        {
+            var bytes = ReadToArray(model, source);
+            using (ModelPersistenceGuard.InternalOperation())
+            {
+                model.Deserialize(bytes);
+            }
+        };
+    }
+
+    private static bool ByteArrayOverrideIsMoreDerived(Type runtimeType, string methodName, Type[] arraySignature)
+    {
+        const System.Reflection.BindingFlags flags =
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+        var arrayMethod = runtimeType.GetMethod(methodName, flags, binder: null, arraySignature, modifiers: null);
+        var streamMethod = runtimeType.GetMethod(methodName, flags, binder: null, new[] { typeof(Stream) }, modifiers: null);
+        if (arrayMethod?.DeclaringType is not { } arrayOwner) return false;
+        if (streamMethod?.DeclaringType is not { } streamOwner) return true;
+        return arrayOwner != streamOwner && arrayOwner.IsSubclassOf(streamOwner);
+    }
+
+    private static byte[] ReadToArray(IModelSerializer model, Stream source)
+    {
+        long remaining = source.CanSeek ? source.Length - source.Position : -1;
+        if (remaining > MaxByteArrayLength) throw TooLargeForArray(model, remaining);
+        if (remaining >= 0)
+        {
+            var result = new byte[remaining];
+            int read = 0;
+            while (read < result.Length)
+            {
+                int n = source.Read(result, read, result.Length - read);
+                if (n == 0) throw new EndOfStreamException("The model payload ended before its recorded length.");
+                read += n;
+            }
+
+            return result;
+        }
+
+        using var copy = new MemoryStream();
+        source.CopyTo(copy);
+        return copy.ToArray();
+    }
+
     internal static void RequireReadableSeekable(Stream source, string parameterName)
     {
         if (source is null) throw new ArgumentNullException(parameterName);

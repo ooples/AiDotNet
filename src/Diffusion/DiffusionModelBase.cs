@@ -1840,7 +1840,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         // Fail before writing anything when the resolved size already rules the array out. Describe-only, so
         // this never allocates the weights it is measuring.
         if (ParameterLayout.ParameterCount is long scalars)
-            AiDotNet.Helpers.StreamingModelPersistence.ThrowIfTooLargeForArray(this, scalars * sizeof(double));
+            AiDotNet.Helpers.StreamingModelPersistence.ThrowIfTooLargeForArray(
+                this, scalars * AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.WriteWidth);
         return AiDotNet.Helpers.StreamingModelPersistence.ToByteArray(this, WriteSerializedPayload);
     }
 
@@ -1909,7 +1910,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
         AiDotNet.Helpers.StreamingModelPersistence.SaveToFile(
-            filePath, this, GetInputShape(), GetOutputShape(), dynamicShapeInfo: null, WriteSerializedPayload);
+            filePath, this, GetInputShape(), GetOutputShape(), dynamicShapeInfo: null,
+            AiDotNet.Helpers.StreamingModelPersistence.SelectWriter(this, WriteSerializedPayload));
     }
 
     /// <inheritdoc />
@@ -1917,7 +1919,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     public virtual void LoadModel(string filePath)
     {
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        AiDotNet.Helpers.StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false, ReadSerializedPayload);
+        AiDotNet.Helpers.StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false,
+            AiDotNet.Helpers.StreamingModelPersistence.SelectReader(this, ReadSerializedPayload));
     }
 
     #endregion

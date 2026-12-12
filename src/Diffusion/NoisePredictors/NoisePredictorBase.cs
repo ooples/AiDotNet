@@ -1126,6 +1126,32 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         // mis-framed chunk stream fail loudly instead of silently corrupting weights.
         if (TryCollectReflectedParameterSlots(out var slots))
         {
+            // A block streamed from a seekable payload already knows every chunk length. Check them all against
+            // the destination first, then decode and copy one tensor at a time, so a restore never holds a decoded
+            // copy of the whole predictor next to the weights it is filling.
+            if (chunks is AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.StreamedChunks streamed)
+            {
+                var lengths = streamed.Lengths;
+                if (lengths.Count != slots.Count)
+                    throw new ArgumentException(
+                        $"SetParameterChunks received {lengths.Count} chunks but the predictor has {slots.Count} parameter tensors.",
+                        nameof(chunks));
+                for (int chunkIndex = 0; chunkIndex < slots.Count; chunkIndex++)
+                {
+                    if (lengths[chunkIndex] != slots[chunkIndex].ScalarCount)
+                        throw new ArgumentException(
+                            $"SetParameterChunks chunk {chunkIndex} length {lengths[chunkIndex]} does not match " +
+                            $"parameter length {slots[chunkIndex].ScalarCount}.",
+                            nameof(chunks));
+                }
+
+                int next = 0;
+                foreach (var src in streamed)
+                    slots[next++].CopyFrom(src);
+                InvalidateCompiledPlans();
+                return;
+            }
+
             using var e = chunks.GetEnumerator();
             // Validate the ENTIRE stream (count, null, per-tensor length) into a src/dst pair list
             // BEFORE mutating any weights, so a scrambled or mis-framed chunk stream fails atomically
@@ -2605,7 +2631,8 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
 
         ModelPersistenceGuard.EnforceBeforeSerialize();
         AiDotNet.Helpers.StreamingModelPersistence.SaveToFile(
-            filePath, this, GetInputShape(), GetOutputShape(), dynamicShapeInfo: null, WriteSerializedPayload);
+            filePath, this, GetInputShape(), GetOutputShape(), dynamicShapeInfo: null,
+            AiDotNet.Helpers.StreamingModelPersistence.SelectWriter(this, WriteSerializedPayload));
     }
 
     /// <inheritdoc />
@@ -2616,7 +2643,8 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
             throw new ArgumentException("File path cannot be null or whitespace.", nameof(filePath));
 
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        AiDotNet.Helpers.StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false, ReadSerializedPayload);
+        AiDotNet.Helpers.StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false,
+            AiDotNet.Helpers.StreamingModelPersistence.SelectReader(this, ReadSerializedPayload));
     }
 
     #endregion

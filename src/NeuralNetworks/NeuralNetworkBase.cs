@@ -22439,8 +22439,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // Streamed into the file: a network past ~2 GB cannot be held in the byte[] Serialize() returns,
             // so routing the save through it made such a model impossible to save at all.
             ModelPersistenceGuard.EnforceBeforeSerialize();
+            // The header's shapes are captured before the payload is written, so resolve lazy layer shapes now,
+            // exactly as the payload writer would: otherwise the first save of a fresh network records [-1].
+            BindLayerGraphReferences();
+            MaterializeParameters();
             StreamingModelPersistence.SaveToFile(
-                filePath, this, GetInputShape(), GetOutputShape(), GetDynamicShapeInfo(), WriteSerializedPayload);
+                filePath, this, GetInputShape(), GetOutputShape(), GetDynamicShapeInfo(),
+                StreamingModelPersistence.SelectWriter(this, WriteSerializedPayload));
         }
     }
 
@@ -22473,7 +22478,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         using (ModelPersistenceGuard.InternalOperation())
         {
             // Read from disk on demand rather than through one array holding the whole file.
-            StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false, Deserialize);
+            StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false,
+                StreamingModelPersistence.SelectReader(this, Deserialize));
         }
     }
 

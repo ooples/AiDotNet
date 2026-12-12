@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using AiDotNet.Diffusion.FastGeneration;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.StyleTransfer;
@@ -245,6 +246,187 @@ public class StreamingModelSerializationTests
         }
     }
 
+    [Fact]
+    public void PayloadWindow_RejectsARangeWhoseEndOverflows()
+    {
+        using var source = new MemoryStream(new byte[100]);
+        Assert.Throws<InvalidDataException>(() => new PayloadWindowStream(source, 1, long.MaxValue));
+        Assert.Throws<InvalidDataException>(() => new PayloadWindowStream(source, 101, 0));
+        Assert.Equal(99, new PayloadWindowStream(source, 1, 99).Length);
+    }
+
+    [Fact]
+    public void SaveToFile_AFailedSaveLeavesThePreviousCheckpointIntact()
+    {
+        var stub = new StreamingStub { Payload = new byte[] { 1, 2, 3 } };
+        string directory = Path.Combine(Path.GetTempPath(), $"aimf_atomic_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "model.aimf");
+        try
+        {
+            stub.SaveModel(path);
+            var before = File.ReadAllBytes(path);
+
+            Assert.Throws<IOException>(() => StreamingModelPersistence.SaveToFile(
+                path, stub, new[] { 3 }, new[] { 1 }, null, destination =>
+                {
+                    destination.Write(new byte[] { 9, 9 }, 0, 2);
+                    throw new IOException("Simulated disk-space failure part-way through the payload.");
+                }));
+
+            Assert.Equal(before, File.ReadAllBytes(path));
+            Assert.Equal(new[] { path }, Directory.GetFiles(directory));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SaveToFile_PayloadWriterThatSeeksToZeroCannotReachTheHeader()
+    {
+        // A SaveState written against an empty stream fills its own length prefix by seeking back to zero.
+        var body = new byte[] { 5, 6, 7, 8, 9 };
+        var stub = new StreamingStub();
+        string path = Path.Combine(Path.GetTempPath(), $"aimf_window_{Guid.NewGuid():N}.bin");
+        try
+        {
+            StreamingModelPersistence.SaveToFile(path, stub, new[] { 1 }, new[] { 1 }, null, destination =>
+            {
+                var writer = new BinaryWriter(destination);
+                writer.Write(0);
+                writer.Write(body);
+                long end = destination.Position;
+                destination.Position = 0;
+                writer.Write(body.Length);
+                destination.Position = end;
+                writer.Flush();
+            });
+
+            var payload = ModelFileHeader.ExtractPayload(File.ReadAllBytes(path));
+            Assert.Equal(4 + body.Length, payload.Length);
+            Assert.Equal(body.Length, BitConverter.ToInt32(payload, 0));
+            Assert.Equal(body, payload.AsSpan(4).ToArray());
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ModelLoader_UsesTheByteArrayReaderOfAByteOnlyInstanceFromARegisteredFactory()
+    {
+        string name = typeof(StreamingStub).Name;
+        ModelTypeRegistry.Register(name, typeof(StreamingStub));
+        ModelTypeRegistry.RegisterFactory(name, _ => new ByteOnlyStub());
+        var payload = new byte[] { 4, 3, 2, 1 };
+        string path = Path.Combine(Path.GetTempPath(), $"aimf_factory_{Guid.NewGuid():N}.bin");
+        try
+        {
+            new StreamingStub { Payload = payload }.SaveModel(path);
+
+            var loaded = Assert.IsType<ByteOnlyStub>(ModelLoader.Load<double>(path));
+
+            Assert.Equal(payload, loaded.Payload);
+        }
+        finally
+        {
+            ModelTypeRegistry.RegisterFactory(name, null);
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void NeuralNetwork_FileSaveAndLoadStillRunByteArrayOverrides()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 6, outputSize: 3);
+        var source = new PrefixedNetwork(architecture) { Tag = 42.5 };
+        var target = new PrefixedNetwork(architecture);
+        string path = Path.Combine(Path.GetTempPath(), $"aimf_prefixed_{Guid.NewGuid():N}.bin");
+        try
+        {
+            source.SaveModel(path);
+            Assert.Equal(source.Serialize(), ModelFileHeader.ExtractPayload(File.ReadAllBytes(path)));
+
+            target.LoadModel(path);
+
+            Assert.Equal(42.5, target.Tag);
+            Assert.Equal(source.GetParameters().ToArray(), target.GetParameters().ToArray());
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void NeuralNetwork_FirstSaveOfALazyNetworkRecordsTheResolvedInputShape()
+    {
+        var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: 6, outputSize: 3,
+            layers: new System.Collections.Generic.List<ILayer<double>> { new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(3) }));
+        string first = Path.Combine(Path.GetTempPath(), $"aimf_lazy1_{Guid.NewGuid():N}.bin");
+        string second = Path.Combine(Path.GetTempPath(), $"aimf_lazy2_{Guid.NewGuid():N}.bin");
+        try
+        {
+            network.SaveModel(first);
+            network.SaveModel(second);
+
+            var firstShape = ModelLoader.Inspect(first).InputShape;
+            Assert.DoesNotContain(-1, firstShape);
+            Assert.Equal(ModelLoader.Inspect(second).InputShape, firstShape);
+        }
+        finally
+        {
+            if (File.Exists(first)) File.Delete(first);
+            if (File.Exists(second)) File.Delete(second);
+        }
+    }
+
+    [Fact]
+    public void ChunkedPayload_FloatModelsWriteFourBytesPerValue()
+    {
+        var chunks = new[] { new Tensor<float>(new[] { 1.5f, -2.25f, 3f }, new[] { 3 }), new Tensor<float>(new[] { 7f }, new[] { 1 }) };
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            AiDotNet.Models.Parameters.ChunkedParameterPayload<float>.Write(writer, chunks);
+        }
+
+        // marker, width, count, then (length + values) per chunk.
+        Assert.Equal(3 * sizeof(int) + 2 * sizeof(int) + 4 * sizeof(float), stream.Length);
+
+        stream.Position = 0;
+        using var reader = new BinaryReader(stream);
+        Assert.Equal(AiDotNet.Models.Parameters.ChunkedParameterPayload<float>.Marker, reader.ReadInt32());
+        var restored = AiDotNet.Models.Parameters.ChunkedParameterPayload<double>.ReadAfterMarker(reader).ToArray();
+        Assert.Equal(new[] { 1.5, -2.25, 3.0 }, restored[0].ToArray());
+        Assert.Equal(new[] { 7.0 }, restored[1].ToArray());
+        Assert.Equal(stream.Length, stream.Position);
+    }
+
+    [Theory]
+    [InlineData(int.MaxValue, 0)]
+    [InlineData(1, int.MaxValue)]
+    public void ChunkedPayload_RejectsForgedSizesBeforeAllocating(int chunkCount, int firstLength)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(sizeof(double));
+            writer.Write(chunkCount);
+            writer.Write(firstLength);
+        }
+
+        stream.Position = 0;
+        using var reader = new BinaryReader(stream);
+        Assert.Throws<InvalidDataException>(
+            () => AiDotNet.Models.Parameters.ChunkedParameterPayload<double>.ReadAfterMarker(reader));
+    }
+
     private static void AssertFileRoundTrip<TModel>(TModel source, TModel target, Func<TModel, double[]> values)
         where TModel : IModelSerializer
     {
@@ -299,6 +481,39 @@ public class StreamingModelSerializationTests
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    /// <summary>A serializer with only the byte-array surface, as a registered factory may return.</summary>
+    public sealed class ByteOnlyStub : IModelSerializer
+    {
+        public byte[] Payload { get; private set; } = Array.Empty<byte>();
+        public byte[] Serialize() => (byte[])Payload.Clone();
+        public void Deserialize(byte[] data) => Payload = (byte[])data.Clone();
+        public void SaveModel(string filePath) => throw new NotSupportedException();
+        public void LoadModel(string filePath) => throw new NotSupportedException();
+    }
+
+    /// <summary>A network written against the byte-array surface: it prefixes its payload with a value of its own.</summary>
+    public sealed class PrefixedNetwork : FeedForwardNeuralNetwork<double>
+    {
+        public PrefixedNetwork(NeuralNetworkArchitecture<double> architecture) : base(architecture) { }
+
+        public double Tag { get; set; }
+
+        public override byte[] Serialize()
+        {
+            var body = base.Serialize();
+            var result = new byte[sizeof(double) + body.Length];
+            BitConverter.GetBytes(Tag).CopyTo(result, 0);
+            body.CopyTo(result, sizeof(double));
+            return result;
+        }
+
+        public override void Deserialize(byte[] data)
+        {
+            Tag = BitConverter.ToDouble(data, 0);
+            base.Deserialize(data.AsSpan(sizeof(double)).ToArray());
+        }
     }
 
     /// <summary>A streaming model that records which load path it was restored through.</summary>

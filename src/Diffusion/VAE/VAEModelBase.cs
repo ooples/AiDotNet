@@ -669,7 +669,8 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
         ModelPersistenceGuard.EnforceBeforeSerialize();
         // Describe-only, so measuring the size never allocates the weights being measured.
         if (ParameterLayout.ParameterCount is long scalars)
-            AiDotNet.Helpers.StreamingModelPersistence.ThrowIfTooLargeForArray(this, scalars * sizeof(double));
+            AiDotNet.Helpers.StreamingModelPersistence.ThrowIfTooLargeForArray(
+                this, scalars * AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.WriteWidth);
         return AiDotNet.Helpers.StreamingModelPersistence.ToByteArray(this, WriteSerializedPayload);
     }
 
@@ -753,7 +754,8 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
 
         ModelPersistenceGuard.EnforceBeforeSerialize();
         AiDotNet.Helpers.StreamingModelPersistence.SaveToFile(
-            filePath, this, GetInputShape(), GetOutputShape(), GetDynamicShapeInfo(), WriteSerializedPayload);
+            filePath, this, GetInputShape(), GetOutputShape(), GetDynamicShapeInfo(),
+            AiDotNet.Helpers.StreamingModelPersistence.SelectWriter(this, WriteSerializedPayload));
     }
 
     /// <inheritdoc />
@@ -767,7 +769,8 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
 
         // A legacy file without an AIMF header is all payload.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        AiDotNet.Helpers.StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: true, ReadSerializedPayload);
+        AiDotNet.Helpers.StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: true,
+            AiDotNet.Helpers.StreamingModelPersistence.SelectReader(this, ReadSerializedPayload));
     }
 
     #endregion
