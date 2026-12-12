@@ -362,11 +362,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     // The seed sequence this model's construction armed; layers it builds on first use continue it.
     private Random? _constructionSequence;
 
+    // The seed the construction scope was armed with (the architecture seed, else the ambient fallback), or null when
+    // construction armed no sequence; components built on first use derive their own sequences from it.
+    private int? _componentSeedBase;
+
     private void RecordConstructionScope(int? constructionSeed)
     {
         _constructionSeed = constructionSeed;
         _constructionScopePosition = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.Position;
         _constructionSequence = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CurrentSequence;
+        _componentSeedBase = _constructionSequence is null
+            ? null
+            : constructionSeed ?? AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed;
     }
 
     /// <summary>
@@ -408,6 +415,38 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         var enclosing = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CaptureScope();
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResumeSequence(_constructionSequence);
+        try
+        {
+            build();
+        }
+        finally
+        {
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(enclosing);
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="build"/> with a layer-seed sequence of its own for the named component, derived from this
+    /// model's construction seed, so the component's seeds do not depend on which other components were built first.
+    /// An unseeded model resumes no sequence, so the component's layers stay unseeded.
+    /// </summary>
+    /// <param name="component">A stable name for the component, unique within the model.</param>
+    /// <param name="build">The code that constructs the component's layers.</param>
+    private protected void BuildFromConstructionSequence(string component, Action build)
+    {
+        if (component is null)
+        {
+            throw new ArgumentNullException(nameof(component));
+        }
+
+        if (build is null)
+        {
+            throw new ArgumentNullException(nameof(build));
+        }
+
+        var sequence = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ComponentSequence(_componentSeedBase, component);
+        var enclosing = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CaptureScope();
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResumeSequence(sequence);
         try
         {
             build();
