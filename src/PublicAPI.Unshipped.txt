@@ -27600,6 +27600,21 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequa
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequantizeInterval.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.get -> double
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.set -> void
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetworkOptions.DropoutRate.get -> double
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetworkOptions.DropoutRate.set -> void
+override AiDotNet.Audio.Classification.CRNNEventDetector<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Classification.CRNNEventDetector<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T>.InitializeLayers() -> void
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T>.MaxGradNormValue.get -> double
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Classification.CRNNEventDetector<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.MaxGradNormValue.get -> double
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.SetTrainingMode(bool isTraining) -> void
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetworkOptions.TrainingSetSize.get -> int?
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetworkOptions.TrainingSetSize.set -> void
 AiDotNet.Diffusion.VAE.TemporalVAE<T>.GetLatentFrameCount(int frames) -> int
 AiDotNet.Diffusion.VAE.TemporalVAE<T>.TemporalCompression.get -> int
 AiDotNet.Diffusion.Video.CogVideoModel<T>.CogVideoModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.VideoUNetPredictor<T>? videoUnet = null, AiDotNet.Diffusion.VAE.Causal3DVAE<T>? temporalVae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, string! variant = "5B", int defaultNumFrames = 49, int defaultFPS = 8, int? seed = null) -> void

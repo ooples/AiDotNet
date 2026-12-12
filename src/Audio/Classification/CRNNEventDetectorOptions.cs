@@ -63,10 +63,12 @@ public class CRNNEventDetectorOptions : ModelOptions
     /// </remarks>
     public int[] CNNChannels { get; set; } = [64, 128, 256];
 
-    /// <summary>Gets or sets the CNN kernel size.</summary>
+    /// <summary>Gets or sets the side of each block's square convolution kernel; a positive odd number, so "same"
+    /// padding keeps every frame and bin.</summary>
     public int CNNKernelSize { get; set; } = 3;
 
-    /// <summary>Gets or sets the CNN pooling size for frequency dimension.</summary>
+    /// <summary>Gets or sets the max-pooling factor each convolutional block applies to the frequency axis only
+    /// (frames are kept, so detection stays frame-level). NumMels / PoolSize^blocks must be at least one.</summary>
     public int PoolSize { get; set; } = 2;
 
     #endregion
@@ -126,7 +128,7 @@ public class CRNNEventDetectorOptions : ModelOptions
     /// <summary>Gets or sets the dropout rate.</summary>
     public double DropoutRate { get; set; } = 0.2;
 
-    /// <summary>Gets or sets the label smoothing factor.</summary>
+    /// <summary>Gets or sets the label smoothing factor e in [0, 1): training targets y become y (1 - e) + e / 2.</summary>
     public double LabelSmoothing { get; set; } = 0.0;
 
     #endregion

@@ -21963,43 +21963,65 @@ public static partial class LayerHelper<T>
     #region SED Batch 27
 
     /// <summary>
-    /// Creates default layers for the CRNN Sound Event Detector.
-    /// Architecture: CNN feature extraction blocks -> Bidirectional GRU -> Frame-level classifier.
+    /// Creates default layers for the CRNN Sound Event Detector with 3 x 3 kernels, frequency pooling of 2 and
+    /// bidirectional recurrent layers.
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateDefaultCRNNEventDetectorLayers(
         int[]? cnnChannels = null, int rnnHiddenSize = 128,
         int numRNNLayers = 2, int numClasses = 527,
         int numMels = 64, double dropoutRate = 0.2)
+        => CreateDefaultCRNNEventDetectorLayers(cnnChannels, rnnHiddenSize, numRNNLayers, numClasses,
+            dropoutRate, cnnKernelSize: 3, poolSize: 2, bidirectional: true);
+
+    /// <summary>
+    /// Creates default layers for the CRNN Sound Event Detector (Cakir et al. 2017, section 3): convolutional blocks
+    /// over the log mel spectrogram, recurrent layers over the frames, and a frame-wise classifier.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Per convolutional block, in order: a <paramref name="cnnKernelSize"/> x <paramref name="cnnKernelSize"/>
+    /// convolution with "same" padding, batch normalization, ReLU, and (when <paramref name="dropoutRate"/> is
+    /// positive) dropout. The model max-pools the frequency axis by <paramref name="poolSize"/> after each block's
+    /// ReLU, keeping every frame, so the output stays frame-level. Per recurrent layer: a GRU over the frames, a
+    /// second GRU the model runs over the reversed frames when <paramref name="bidirectional"/> (their outputs are
+    /// concatenated), then dropout. Last, a frame-wise linear layer with one logit per class (sigmoid applied by
+    /// the model).
+    /// </para>
+    /// <para>
+    /// Every layer is sized from its input on first use; the recurrent input width is
+    /// <c>lastChannels * (mel bins / poolSize^blocks)</c>.
+    /// </para>
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultCRNNEventDetectorLayers(
+        int[]? cnnChannels, int rnnHiddenSize,
+        int numRNNLayers, int numClasses, double dropoutRate,
+        int cnnKernelSize, int poolSize, bool bidirectional)
     {
         cnnChannels ??= [64, 128, 256];
-        var reluActivation = (IActivationFunction<T>)new ReLUActivation<T>();
-
-        // CNN feature extraction blocks
-        int currentDim = numMels;
+        if (cnnKernelSize <= 0 || cnnKernelSize % 2 == 0)
+            throw new ArgumentOutOfRangeException(nameof(cnnKernelSize), cnnKernelSize,
+                "The kernel size must be a positive odd number, so \"same\" padding keeps every frame.");
+        if (poolSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(poolSize), poolSize, "The pool size must be positive.");
+        var tanh = (IActivationFunction<T>)new TanhActivation<T>();
+        var sigmoid = (IActivationFunction<T>)new SigmoidActivation<T>();
         foreach (int ch in cnnChannels)
         {
-            yield return new FullyConnectedLayer<T>(ch, reluActivation);
-            // Size the normalization explicitly from the projection width. These blocks emit a
-            // BATCHED SEQUENCE, [batch, frames, ch], and BatchNormalizationLayer's lazy resolver
-            // reads rank 3 as an UNBATCHED [C, H, W], so it would take the batch axis as the
-            // channel count and allocate a single gamma/beta for the whole feature map instead of
-            // one per feature -- a parameter count that also moves with the batch size.
+            yield return new ConvolutionalLayer<T>(ch, kernelSize: cnnKernelSize, stride: 1, padding: cnnKernelSize / 2,
+                activationFunction: new IdentityActivation<T>());
             yield return new BatchNormalizationLayer<T>(numFeatures: ch);
+            yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
             if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            currentDim = ch;
         }
 
-        // Bidirectional GRU layers (simulated via FC)
-        int rnnOutputDim = rnnHiddenSize * 2; // bidirectional doubles output
         for (int i = 0; i < numRNNLayers; i++)
         {
-            int inputDim = i == 0 ? currentDim : rnnOutputDim;
-            yield return new FullyConnectedLayer<T>(rnnOutputDim, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new GRULayer<T>(rnnHiddenSize, returnSequences: true, tanh, sigmoid);
+            if (bidirectional) yield return new GRULayer<T>(rnnHiddenSize, returnSequences: true, tanh, sigmoid);
             if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
 
-        // Frame-level classifier (sigmoid applied in post-processing)
+        // Frame-level classifier (sigmoid applied by the model)
         yield return new FullyConnectedLayer<T>(numClasses, (IActivationFunction<T>?)null);
     }
 

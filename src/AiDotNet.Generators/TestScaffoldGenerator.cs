@@ -8259,6 +8259,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions { NumClasses = 4 })";
             }
+            else if (model.ClassName == "CRNNEventDetector" && model.TypeParameterCount == 1)
+            {
+                // Cakir et al.'s CRNN (convolutional blocks with frequency-only pooling, bidirectional GRUs, a frame-wise
+                // sigmoid classifier) at 4 and 8 channels and one 8-unit recurrent layer over 32 frames of 16 mel bins,
+                // four labels, and two-second detection windows. Production defaults are 64/128/256 channels, two
+                // 128-unit layers, 64 bins, the 527 AudioSet labels and ten-second windows.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
+                    "inputHeight: 32, inputWidth: 16, outputSize: 4), " +
+                    "new AiDotNet.Audio.Classification.CRNNEventDetectorOptions { NumMels = 16, CNNChannels = new[] { 4, 8 }, " +
+                    "RNNHiddenSize = 8, NumRNNLayers = 1, DetectionWindowSize = 2.0, " +
+                    "CustomLabels = new[] { \"Speech\", \"Music\", \"Dog\", \"Siren\" }, Seed = 5 })";
+            }
             else if (model.ClassName == "AudioEventDetector" && model.TypeParameterCount == 1)
             {
                 // Hershey et al.'s audio ResNet (stride-1 7x7 stem, padded 3x3 max pooling, bottleneck stages, global
@@ -10738,6 +10752,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "VocabSize = 15, MaxTextLength = 8, DecoderDim = 16, AttentionDim = 16, AttentionConvChannels = 2, " +
                     "AttentionConvFilters = 3, Seed = 5 })";
             }
+            else if (model.ClassName == "FDYSED" && model.TypeParameterCount == 1)
+            {
+                // The generic 64 x 32 spectrogram fixture with 32 mel bins, the width the architecture sizes the
+                // per-frame layers for, so a recording's spectrogram fits the network the fixture input does. The
+                // other options keep the paper's values (128 bins in production).
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
+                    "new AiDotNet.Audio.Classification.FDYSEDOptions { NumMels = 32 })";
+            }
             else if (model.ClassName == "AudioSep" && model.TypeParameterCount == 1)
             {
                 // 56 s of training probes, again with repetition already at the audio branch's
@@ -10747,8 +10772,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
+                    // 32 mel bins, the width the architecture sizes the per-frame layers for, so a recording's
+                    // spectrogram fits the network the fixture input does.
                     "new AiDotNet.Audio.Classification.AudioSepOptions { SampleRate = 16000, " +
-                    "FftSize = 128, HopLength = 64, NumMels = 64, FMin = 0, FMax = 8000, " +
+                    "FftSize = 128, HopLength = 64, NumMels = 32, FMin = 0, FMax = 8000, " +
                     "CLAPEmbeddingDim = 32, SeparationDim = 32, NumSeparationLayers = 1, " +
                     "NumHeads = 2 })";
             }
@@ -17326,6 +17353,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 30 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 10 };");
                 sb.AppendLine("    protected override int VariableLengthAxis => 0;");
+            }
+            else if (model.ClassName == "CRNNEventDetector")
+            {
+                // A batch of one 32-frame, 16-bin log-mel spectrogram in, a presence probability per frame and label out.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 32, 16 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32, 4 };");
+                // Recordings vary in length, so the frames vary; the mel bins are fixed by NumMels.
+                sb.AppendLine("    protected override int VariableLengthAxis => 1;");
             }
             else if (model.ClassName == "AudioEventDetector")
             {

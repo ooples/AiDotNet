@@ -3922,7 +3922,7 @@
 4	ADNELEM002|AiDotNet.NeuralNetworks.LLaVANeuralNetwork<T>.SampleToken(AiDotNet.Tensors.LinearAlgebra.Vector<T>, double)
 1	ADNELEM002|AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.ApplyGradientClipping(System.Collections.Generic.Dictionary<AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>>, double, System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>>)
 2	ADNELEM002|AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.EvaluateTrainingObjectiveForNumericalGradient(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Interfaces.ILossFunction<T>?)
-1	ADNELEM002|AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TrainWithTape(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>>?)
+1	ADNELEM002|AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TrainWithTapeCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>>?)
 1	ADNELEM002|AiDotNet.NeuralNetworks.NeuralTuringMachine<T>.InitializeMemory()
 1	ADNELEM002|AiDotNet.NeuralNetworks.NonNegativeTensorDomain.Provider.CreateValid<T>(int[], System.Random)
 1	ADNELEM002|AiDotNet.NeuralNetworks.RestrictedBoltzmannMachine<T>.GenerateSamples(int, int)

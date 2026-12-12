@@ -443,6 +443,26 @@ internal static class OptionSensitivityFixtureSetup
             }
             return OptionSensitivityHarness.Fingerprint(values);
         }
+        if (network is AiDotNet.Interfaces.IAudioEventDetector<T> detector
+            && option is "SampleRate" or "FftSize" or "HopLength" or "NumMels" or "FMin" or "FMax"
+                or "WindowSize" or "DetectionWindowSize" or "WindowOverlap" or "Threshold")
+        {
+            // These options act on a recording, which the fixture's ready-made log mel input bypasses: the mel front
+            // end (rate, window, hop, band count and band edges), the detection windows the recording is cut into, and
+            // the presence threshold a window's probability must reach to report an event. Detect on ten seconds of
+            // audio reports all of them; the per-window probabilities are observed beside the events.
+            var eventOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var recording = LongWaveform<T>();
+            var values = detector.GetEventProbabilities(recording).ToArray().Select(eventOps.ToDouble).ToList();
+            foreach (var detected in detector.Detect(recording).Events)
+            {
+                values.Add(detector.SupportedEvents.ToList().IndexOf(detected.EventType));
+                values.Add(eventOps.ToDouble(detected.Confidence));
+                values.Add(detected.StartTime);
+                values.Add(detected.EndTime);
+            }
+            return OptionSensitivityHarness.Fingerprint(values);
+        }
         if (network is AiDotNet.Audio.Classification.AudioEventDetector<T> events && option == "PatchFrames")
             // A recording becomes one PatchFrames-frame log-mel patch (Hershey et al.'s 960 ms window); the fixture
             // feeds ready-made patches. The ResNet's global average pooling takes any patch length.
