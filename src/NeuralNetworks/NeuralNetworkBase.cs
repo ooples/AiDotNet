@@ -7294,6 +7294,30 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     internal int? AccumulationLogicalBatchExamples { get; private set; }
 
+    [ThreadStatic]
+    private static int? s_trainingSetExamples;
+
+    /// <summary>
+    /// The size of the training set the current fit draws its batches from, set by the optimizer around each batch
+    /// step; null outside such a fit. A per-dataset term such as a weight prior's KL divergence is spread over it.
+    /// </summary>
+    internal static int? TrainingSetExamples => s_trainingSetExamples;
+
+    /// <summary>Sets <see cref="TrainingSetExamples"/> until the returned scope is disposed.</summary>
+    internal static IDisposable ScopeTrainingSetExamples(int? examples)
+    {
+        var previous = s_trainingSetExamples;
+        s_trainingSetExamples = examples is > 0 ? examples : previous;
+        return new TrainingSetExamplesScope(previous);
+    }
+
+    private sealed class TrainingSetExamplesScope : IDisposable
+    {
+        private readonly int? _previous;
+        public TrainingSetExamplesScope(int? previous) => _previous = previous;
+        public void Dispose() => s_trainingSetExamples = _previous;
+    }
+
     /// <summary>The examples a training input holds on its leading axis (one for an unbatched input).</summary>
     private static int LeadingAxisExamples(Tensor<T> input)
         => input.Length == 0 ? 0 : input.Shape.Length > 1 ? input.Shape[0] : 1;

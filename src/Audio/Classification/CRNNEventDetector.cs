@@ -60,6 +60,9 @@ namespace AiDotNet.Audio.Classification;
 [ModelCategory(ModelCategory.RecurrentNetwork)]
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.Medium)]
+[PreprocessesInput("Logits lays the [frames, mels] or [batch, frames, mels] log mel spectrogram out as a "
+    + "one-channel [batch, 1, frames, mels] image before the convolutional blocks run, so Layers[0] sees rank 4.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 // Title corrected to the published plural form ("Networks"). The arXiv id was already correct — this
 // entry surfaced in the citation audit only because the recorded title did not match arXiv's exactly.

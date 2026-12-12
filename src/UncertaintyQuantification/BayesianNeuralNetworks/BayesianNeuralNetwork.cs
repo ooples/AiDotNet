@@ -96,7 +96,10 @@ public partial class BayesianNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEs
     protected override Tensor<T>? ConsumeAuxiliaryTapeLoss()
     {
         Tensor<T>? total = null;
-        int? logicalExamples = AccumulationLogicalBatchExamples;
+        // KL/N per example (Blundell et al. 2015, eq. 8: KL/M on each of M minibatches of a training set of N), so
+        // every epoch carries the KL once whatever the batch size. N is the option, else the training set the fitting
+        // optimizer batches, else the logical batch (each Train call then is the training set).
+        int? logicalExamples = _options?.TrainingSetSize ?? TrainingSetExamples ?? AccumulationLogicalBatchExamples;
         foreach (var layer in Layers)
         {
             if (layer is not BayesianDenseLayer<T> bayesian

@@ -27613,3 +27613,5 @@ override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeura
 override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.SetTrainingMode(bool isTraining) -> void
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetworkOptions.TrainingSetSize.get -> int?
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetworkOptions.TrainingSetSize.set -> void

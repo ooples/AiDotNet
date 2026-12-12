@@ -1519,6 +1519,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     #region DataLoader Integration
 
+    // The row count of the training set the latest batcher was built over; null before any.
+    private int? _fitTrainingSetExamples;
+
     /// <summary>
     /// Creates a data batcher for the given optimization input data using configured sampling options.
     /// </summary>
@@ -1549,7 +1552,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         int batchSize,
         int epoch = 0)
     {
-        return new OptimizationDataBatcher<T, TInput, TOutput>(
+        var batcher = new OptimizationDataBatcher<T, TInput, TOutput>(
             inputData,
             batchSize,
             shuffle: GradientOptions.ShuffleData,
@@ -1557,6 +1560,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             seed: GradientOptions.Seed,
             sampler: GradientOptions.DataSampler,
             epoch: epoch);
+        // The training set the batches come from, for a model whose objective spreads a per-dataset term over it.
+        _fitTrainingSetExamples = batcher.DataSize;
+        return batcher;
     }
 
     /// <summary>
@@ -2013,6 +2019,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         TInput X,
         TOutput y)
     {
+        using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples);
         string cacheKey = GenerateGradientCacheKey(solution, X, y);
         var cachedGradient = GradientCache.GetCachedGradient(cacheKey);
         if (cachedGradient != null)
@@ -2791,6 +2798,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             GradientOptions.EnableGradientClipping = effectiveClip > 0.0;
             if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
+            using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples);
             if (!network.TryTrainStepWithOptimizer(xTensor, yTensor, self, out string? networkDeclineReason))
                 return Decline(networkDeclineReason ?? "network " + network.GetType().Name + " declined the model step");
         }

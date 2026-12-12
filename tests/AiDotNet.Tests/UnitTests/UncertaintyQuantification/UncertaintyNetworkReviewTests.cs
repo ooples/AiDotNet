@@ -175,4 +175,48 @@ public class UncertaintyNetworkReviewTests
         Assert.NotEmpty(model.Counts);
         Assert.All(model.Counts, c => Assert.Equal(5, c));
     }
+
+    private sealed class KlProbeNetwork : BayesianNeuralNetwork<double>
+    {
+        public KlProbeNetwork(int? trainingSetSize)
+            : base(new NeuralNetworkArchitecture<double>(inputFeatures: 4, outputSize: 2),
+                new BayesianNeuralNetworkOptions { Seed = 9, TrainingSetSize = trainingSetSize })
+        {
+        }
+
+        public double Complexity() => base.ConsumeAuxiliaryTapeLoss()!.ToArray()[0];
+
+        // The KL one training-mode forward of a batch with this many rows contributes, scaled back to the epoch's
+        // summed objective (the training loss is a per-example mean, so a batch carries its cost times its rows).
+        public double EpochShare(int rows)
+        {
+            var x = new Tensor<double>(new[] { rows, 4 });
+            for (int i = 0; i < x.Length; i++) x[i] = 0.05 * (i % 9) - 0.2;
+            ForwardForTraining(x);
+            return rows * Complexity();
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Bayesian_MinibatchAndFullBatchEpochs_CarryTheSameKl(bool fromOptions)
+    {
+        // A training set of 8: four minibatches of 2 against one full batch. Blundell et al. (2015, eq. 8) weight each
+        // of M minibatches by KL/M, so an epoch carries the KL exactly once either way. N comes from the option, or
+        // from the fitting optimizer's training set (the scope it sets around each batch step).
+        double Epoch(int batch)
+        {
+            var model = new KlProbeNetwork(fromOptions ? 8 : null);
+            model.SetTrainingMode(true);
+            using var trainingSet = NeuralNetworkBase<double>.ScopeTrainingSetExamples(fromOptions ? null : 8);
+            double total = 0.0;
+            for (int seen = 0; seen < 8; seen += batch) total += model.EpochShare(batch);
+            return total;
+        }
+
+        double minibatch = Epoch(2), fullBatch = Epoch(8);
+        Assert.True(fullBatch > 0.0);
+        Assert.Equal(fullBatch, minibatch, 9);
+    }
 }
