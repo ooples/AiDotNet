@@ -104,7 +104,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // no out-of-range. This catches silent type coercion bugs.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predictions_ShouldBeValidClassLabels()
     {
         await Task.Yield();
@@ -136,7 +136,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // Failing this means the model isn't learning at all.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Accuracy_ShouldBeatChance_OnSeparableData()
     {
         await Task.Yield();
@@ -161,7 +161,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // With center spacing >> cluster std (4.0 vs 0.5), accuracy should be > 80%.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Accuracy_ShouldBeHigh_OnPerfectlySeparableData()
     {
         await Task.Yield();
@@ -185,7 +185,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // The model should fit training data at least as well as test data.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task TrainingAccuracy_ShouldBeAtLeastAsGood_AsTestAccuracy()
     {
         await Task.Yield();
@@ -212,7 +212,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // MATHEMATICAL INVARIANT: More Data → Better or Equal Accuracy
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task MoreData_ShouldNotDegrade_Accuracy()
     {
         await Task.Yield();
@@ -246,7 +246,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // MATHEMATICAL INVARIANT: Irrelevant Feature Should Not Help
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task IrrelevantFeature_ShouldNotImprove_Accuracy()
     {
         await Task.Yield();
@@ -287,7 +287,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // to always predicting one class (a common bug).
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task AllClasses_ShouldBePredicted_OnBalancedData()
     {
         await Task.Yield();
@@ -315,7 +315,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // Most predictions for class c should actually be class c.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ConfusionMatrix_ShouldBeDiagonalDominant()
     {
         await Task.Yield();
@@ -359,7 +359,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // DETERMINISM + OUTPUT SHAPE + CLONE + METADATA (basic contracts)
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predict_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -377,7 +377,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
             Assert.Equal(pred1[i], pred2[i]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task OutputDimension_ShouldMatchInputRows()
     {
         await Task.Yield();
@@ -391,7 +391,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
         Assert.Equal(TestSamples, model.Predict(ToT(testX)).Length);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Clone_ShouldProduceIdenticalPredictions()
     {
         await Task.Yield();
@@ -410,7 +410,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
             Assert.Equal(pred1[i], pred2[i]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Metadata_ShouldExistAfterTraining()
     {
         await Task.Yield();
@@ -423,7 +423,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
         Assert.NotNull(model.GetModelMetadata());
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Parameters_ShouldBeNonEmpty_AfterTraining()
     {
         await Task.Yield();
@@ -458,7 +458,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // predictions regardless of data variation has a degenerate decision function.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task BinaryThreshold_Sensitivity()
     {
         await Task.Yield();
@@ -492,7 +492,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // predictions than training on balanced data (50/50).
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ClassPrior_Sensitivity()
     {
         await Task.Yield();
@@ -548,7 +548,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // INTEGRATION: Builder Pipeline
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Builder_ShouldProduceResult()
     {
         await Task.Yield();
@@ -567,7 +567,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
         Assert.NotNull(result);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Builder_AccuracyShouldBeatChance()
     {
         await Task.Yield();
@@ -642,7 +642,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
         return (x, y);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ThreeClasses_ShouldAllBeLearned_OrRefusedClearly()
     {
         await Task.Yield();
@@ -682,7 +682,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     /// <summary>Accuracy a classifier must reach on the separable-blobs toy task.</summary>
     protected virtual double ToyTaskAccuracyFloor => 0.9;
 
-    [SkippableFact(Timeout = 60000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 60000)]
     [Trait("Category", "PaperFidelity")]
     public async Task LearnsToyTask_SeparableBlobs()
     {

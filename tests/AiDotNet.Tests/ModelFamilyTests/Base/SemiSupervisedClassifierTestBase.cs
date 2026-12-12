@@ -13,7 +13,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class SemiSupervisedClassifierTestBase : ClassificationModelTestBase
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SemiSupervisedPredictions_ShouldBeValid()
     {
         await Task.Yield();
@@ -33,7 +33,7 @@ public abstract class SemiSupervisedClassifierTestBase : ClassificationModelTest
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SemiSupervised_OutputDimMatchesInput()
     {
         await Task.Yield();

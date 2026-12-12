@@ -389,7 +389,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
     // noise-prediction WORSE — a real gradient-sign / divergence bug.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task Training_ShouldReducePredictionError()
     {
         await Task.Yield();
@@ -474,7 +474,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
     // ignores its input is fundamentally broken.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DifferentInputs_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -506,7 +506,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
     // f(x) ≠ f(10x) — the model should be sensitive to magnitude.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ScaledInput_ShouldChangeOutput()
     {
         await Task.Yield();
@@ -542,7 +542,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
     // (denoising maps noisy input → clean output of same dimensions).
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task OutputShape_ShouldMatchInputShape()
     {
         await Task.Yield();
@@ -559,7 +559,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
     // MATHEMATICAL INVARIANT: Finite Output Before and After Training
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ForwardPass_ShouldProduceFiniteOutput()
     {
         await Task.Yield();
@@ -578,7 +578,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ForwardPass_ShouldBeFinite_AfterTraining()
     {
         await Task.Yield();
@@ -609,7 +609,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
     // This verifies the noise schedule is properly configured.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task NoiseSchedule_ShouldBeMonotonic()
     {
         await Task.Yield();
@@ -654,7 +654,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
     // Generated output should be bounded — no exploding values.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OutputRange_ShouldBeValid()
     {
         await Task.Yield();
@@ -678,7 +678,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
     // BASIC CONTRACTS: Determinism, Clone, Metadata, Parameters, Scheduler
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Predict_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -694,7 +694,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
             Assert.Equal(ToDouble(out1[i]), ToDouble(out2[i]), 12); // Tensors 0.16.0 deterministic BLAS — exact match expected
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Clone_ShouldProduceIdenticalOutput()
     {
         await Task.Yield();
@@ -956,7 +956,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
         return worst;
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Metadata_ShouldExist()
     {
         await Task.Yield();
@@ -1015,7 +1015,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
                 + "than a rounding difference to accommodate.");
         }
     }
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Parameters_ShouldBeNonEmpty()
     {
         await Task.Yield();
@@ -1030,7 +1030,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
             "Diffusion model should have learnable parameters.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Scheduler_ShouldBeNonNull()
     {
         await Task.Yield();

@@ -106,7 +106,7 @@ public abstract class VisionLanguageTestBase<T> : NeuralNetworkModelTestBase<T>
     // The model should produce finite output from image-only input.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ImageOnly_ShouldProduceOutput()
     {
         await Task.Yield();
@@ -131,7 +131,7 @@ public abstract class VisionLanguageTestBase<T> : NeuralNetworkModelTestBase<T>
     // A model mapping everything to the same embedding is collapsed.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DifferentImages_DifferentEmbeddings()
     {
         await Task.Yield();
@@ -164,7 +164,7 @@ public abstract class VisionLanguageTestBase<T> : NeuralNetworkModelTestBase<T>
     // indicate numerical instability or unbounded growth.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OutputNorm_ShouldBeBounded()
     {
         await Task.Yield();
@@ -193,7 +193,7 @@ public abstract class VisionLanguageTestBase<T> : NeuralNetworkModelTestBase<T>
     // All-black image is a valid edge case.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ZeroImage_ShouldNotCrash()
     {
         await Task.Yield();

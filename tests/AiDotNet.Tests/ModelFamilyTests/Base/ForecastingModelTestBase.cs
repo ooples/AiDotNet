@@ -13,7 +13,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class ForecastingModelTestBase<T> : FinancialModelTestBase<T>
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ForecastHorizon_ShouldProduceOutput()
     {
         await Task.Yield();
@@ -25,7 +25,7 @@ public abstract class ForecastingModelTestBase<T> : FinancialModelTestBase<T>
         Assert.True(output.Length > 0, "Forecasting model produced empty forecast.");
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DifferentHistories_DifferentForecasts()
     {
         await Task.Yield();

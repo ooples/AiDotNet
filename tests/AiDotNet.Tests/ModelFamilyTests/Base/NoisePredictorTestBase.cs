@@ -59,7 +59,7 @@ public abstract class NoisePredictorTestBase
         return max;
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task PredictNoise_KeepsTheSampleLayoutAndIsFinite()
     {
         await Task.Yield();
@@ -75,7 +75,7 @@ public abstract class NoisePredictorTestBase
             Assert.False(double.IsNaN(noise[i]) || double.IsInfinity(noise[i]), $"noise[{i}] is {noise[i]}.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task PredictNoise_IsDeterministic()
     {
         await Task.Yield();
@@ -92,7 +92,7 @@ public abstract class NoisePredictorTestBase
         Assert.Equal(0.0, MaxDifference(first, second));
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task PredictNoise_DependsOnTheTimestep()
     {
         await Task.Yield();
@@ -106,7 +106,7 @@ public abstract class NoisePredictorTestBase
         Assert.True(difference > 0, "The predicted noise is the same at timesteps 10 and 500: the timestep is not wired in.");
     }
 
-    [SkippableFact(Timeout = 120000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 120000)]
     public async Task PredictNoise_DependsOnTheConditioning_WhenCrossAttentionIsSupported()
     {
         await Task.Yield();

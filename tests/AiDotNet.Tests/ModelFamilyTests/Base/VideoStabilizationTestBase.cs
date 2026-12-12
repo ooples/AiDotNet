@@ -18,7 +18,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </remarks>
 public abstract class VideoStabilizationTestBase<T> : VideoNNModelTestBase<T>
 {
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task StabilizedOutput_PreservesLength()
     {
         await Task.Yield();
@@ -32,7 +32,7 @@ public abstract class VideoStabilizationTestBase<T> : VideoNNModelTestBase<T>
             $"Stabilized output ({output.Length}) much shorter than input ({input.Length}).");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task StabilizedValues_ShouldBeFinite()
     {
         await Task.Yield();

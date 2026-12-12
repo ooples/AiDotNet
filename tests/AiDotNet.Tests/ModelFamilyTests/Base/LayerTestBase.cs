@@ -383,7 +383,7 @@ public abstract class LayerTestBase<T>
     // If the forward pass returns NaN/Inf/empty, the layer is numerically broken.
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Forward_ShouldProduceFiniteOutput()
     {
         await Task.Yield();
@@ -435,7 +435,7 @@ public abstract class LayerTestBase<T>
     /// actually do to the shapes it accepted" is the first question after such a crash.
     /// </para>
     /// </remarks>
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Forward_NearbyShapes_AreHandledOrDeliberatelyRejected()
     {
         await Task.Yield();
@@ -629,7 +629,7 @@ public abstract class LayerTestBase<T>
     // same input must produce bit-identical output.
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Forward_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -655,7 +655,7 @@ public abstract class LayerTestBase<T>
     // dead neurons, or input-ignoring forward pass).
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Forward_DifferentInputs_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -713,7 +713,7 @@ public abstract class LayerTestBase<T>
     // GetOutputShape() must match the actual shape produced by Forward.
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Forward_OutputShape_ShouldMatchGetOutputShape()
     {
         await Task.Yield();
@@ -747,7 +747,7 @@ public abstract class LayerTestBase<T>
     // ParameterCount must equal GetParameters().Length for trainable layers.
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Parameters_CountShouldMatchVector()
     {
         await Task.Yield();
@@ -810,7 +810,7 @@ public abstract class LayerTestBase<T>
     // Setting parameters and getting them back should return the same values.
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Parameters_SetGet_Roundtrip()
     {
         await Task.Yield();
@@ -852,7 +852,7 @@ public abstract class LayerTestBase<T>
     // Serialize -> Deserialize should produce a layer with identical Forward output.
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Serialize_Deserialize_ShouldPreserveBehavior()
     {
         await Task.Yield();
@@ -1026,7 +1026,7 @@ public abstract class LayerTestBase<T>
     // After ResetState, Forward should still produce valid (finite) output.
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task ResetState_ShouldNotBreakForward()
     {
         await Task.Yield();
@@ -1062,7 +1062,7 @@ public abstract class LayerTestBase<T>
     // sub-layers).
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task TapeGradient_ShouldReachAtLeastOneTrainableParameter()
     {
         await Task.Yield();
@@ -1251,7 +1251,7 @@ public abstract class LayerTestBase<T>
             jitterGpu.InvalidateAllWeightCaches();
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task TapeGradient_ShouldMatchNumericalGradient()
     {
         await Task.Yield();

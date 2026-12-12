@@ -47,7 +47,7 @@ public abstract class SurvivalModelTestBase<T>
         return (x, y);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predictions_ShouldBeFinite()
     {
         await Task.Yield();
@@ -66,7 +66,7 @@ public abstract class SurvivalModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predict_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -81,7 +81,7 @@ public abstract class SurvivalModelTestBase<T>
             Assert.Equal(pred1[i], pred2[i]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Clone_ShouldProduceSamePredictions()
     {
         await Task.Yield();
@@ -97,7 +97,7 @@ public abstract class SurvivalModelTestBase<T>
             Assert.Equal(pred1[i], pred2[i]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task OutputDimension_ShouldMatchInputRows()
     {
         await Task.Yield();
@@ -109,7 +109,7 @@ public abstract class SurvivalModelTestBase<T>
         Assert.Equal(TrainSamples, model.Predict(trainX).Length);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Metadata_ShouldExistAfterTraining()
     {
         await Task.Yield();
@@ -121,7 +121,7 @@ public abstract class SurvivalModelTestBase<T>
         Assert.NotNull(model.GetModelMetadata());
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Parameters_ShouldBeNonEmpty()
     {
         await Task.Yield();

@@ -13,7 +13,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class SequenceLabelingNERTestBase<T> : NERModelTestBase<T>
 {
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SequenceLabels_ShouldMatchInputLength()
     {
         await Task.Yield();
@@ -27,7 +27,7 @@ public abstract class SequenceLabelingNERTestBase<T> : NERModelTestBase<T>
         Assert.True(output.Length > 0, "Sequence labeling produced empty output.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SequenceLabeling_ShouldBeDeterministic()
     {
         await Task.Yield();

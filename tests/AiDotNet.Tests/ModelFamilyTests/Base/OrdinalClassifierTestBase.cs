@@ -13,7 +13,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class OrdinalClassifierTestBase : ClassificationModelTestBase
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task OrdinalPredictions_ShouldBeValidIndices()
     {
         await Task.Yield();
@@ -32,7 +32,7 @@ public abstract class OrdinalClassifierTestBase : ClassificationModelTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task OrdinalPredictions_ShouldBeFinite()
     {
         await Task.Yield();
