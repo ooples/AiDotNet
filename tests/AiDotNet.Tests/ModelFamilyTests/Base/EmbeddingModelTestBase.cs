@@ -19,7 +19,7 @@ public abstract class EmbeddingModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // This tests the local Lipschitz continuity of the embedding function.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SimilarInputs_ProduceSimilarEmbeddings()
     {
         await Task.Yield();
@@ -62,7 +62,7 @@ public abstract class EmbeddingModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // extreme values are numerically unstable and unusable downstream.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Embeddings_ShouldBeFiniteAndBounded()
     {
         await Task.Yield();
@@ -92,7 +92,7 @@ public abstract class EmbeddingModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // those axes describe how many embeddings were produced, not their dimensionality.
     // =====================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task OutputDimensionality_MatchesEmbeddingDim()
     {
         await Task.Yield();

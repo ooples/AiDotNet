@@ -48,7 +48,7 @@ public abstract class SegmentationTestBase<T> : NeuralNetworkModelTestBase<T>
     // the input (every pixel gets a classification).
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OutputSpatialDims_MatchInput()
     {
         await Task.Yield();
@@ -83,7 +83,7 @@ public abstract class SegmentationTestBase<T> : NeuralNetworkModelTestBase<T>
     // every value is finite. NaN / ±Inf would indicate a broken head.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task MaskValues_AreFinite()
     {
         await Task.Yield();
@@ -113,7 +113,7 @@ public abstract class SegmentationTestBase<T> : NeuralNetworkModelTestBase<T>
     /// Verifies that a texture-free input still produces a usable, repeatable mask tensor.
     /// The historical method name is retained so CI and external test filters keep the same identity.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task UniformInput_UniformMask()
     {
         await Task.Yield();
@@ -158,7 +158,7 @@ public abstract class SegmentationTestBase<T> : NeuralNetworkModelTestBase<T>
     // Total mask area/probability mass must be finite.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OutputSum_IsFinite()
     {
         await Task.Yield();

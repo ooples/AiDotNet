@@ -103,7 +103,7 @@ public abstract class MetaLearnerTestBase
     private static void AssertFinite(double value, string what)
         => Assert.False(double.IsNaN(value) || double.IsInfinity(value), $"{what} is {value}.");
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task MetaTrain_ReturnsAFiniteLoss()
     {
         await Task.Yield();
@@ -119,7 +119,7 @@ public abstract class MetaLearnerTestBase
     /// </summary>
     protected virtual bool MetaModelFrozenByDesign => false;
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task MetaTrain_MovesTheMetaModel()
     {
         await Task.Yield();
@@ -144,7 +144,7 @@ public abstract class MetaLearnerTestBase
             "Two meta-training steps left every meta-model parameter where it was.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Adapt_PredictsOneValuePerQueryRow()
     {
         await Task.Yield();
@@ -158,7 +158,7 @@ public abstract class MetaLearnerTestBase
         for (int i = 0; i < predictions.Length; i++) AssertFinite(predictions[i], $"Query prediction {i}");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Adapt_LeavesTheMetaModelUnchanged()
     {
         await Task.Yield();
@@ -171,7 +171,7 @@ public abstract class MetaLearnerTestBase
         Assert.Equal(before, MetaParameters(learner));
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task PredictingWithAnAdaptedModel_LeavesTheMetaModelUnchanged()
     {
         // Adaptation is per task (Finn et al. 2017: theta'_i is computed from theta), so using the adapted model must
@@ -199,7 +199,7 @@ public abstract class MetaLearnerTestBase
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Clone_IsIndependentAndEquivalent()
     {
         // A copy starts where the original is and shares nothing with it: meta-training the copy must leave the
@@ -223,7 +223,7 @@ public abstract class MetaLearnerTestBase
         Assert.Equal(state, LearnedState(learner));
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Evaluate_ReturnsAFiniteLoss()
     {
         await Task.Yield();

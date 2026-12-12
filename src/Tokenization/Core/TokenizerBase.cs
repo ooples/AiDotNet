@@ -43,10 +43,10 @@ namespace AiDotNet.Tokenization.Core
         /// </summary>
         public virtual TokenizationResult Encode(string text, EncodingOptions? options = null)
         {
-            if (string.IsNullOrEmpty(text))
-                return new TokenizationResult();
-
             options ??= new EncodingOptions();
+
+            if (text is null || (text.Length == 0 && !(EncodesEmptyText && options.AddSpecialTokens)))
+                return new TokenizationResult();
 
             // Tokenize the text
             var tokens = Tokenize(text);
@@ -55,7 +55,7 @@ namespace AiDotNet.Tokenization.Core
             if (options.Truncation && options.MaxLength.HasValue)
             {
                 // Reserve space for special tokens if they will be added
-                var reservedSpace = options.AddSpecialTokens ? 2 : 0; // [CLS] and [SEP]
+                var reservedSpace = options.AddSpecialTokens ? SpecialTokensAddedCount : 0;
                 var maxContentLength = options.MaxLength.Value - reservedSpace;
 
                 if (tokens.Count > maxContentLength)
@@ -128,6 +128,20 @@ namespace AiDotNet.Tokenization.Core
         {
             return texts.Select(text => Encode(text, options)).ToList();
         }
+
+        /// <summary>
+        /// Gets the number of positions <see cref="AddSpecialTokensToSequence"/> adds, which truncation reserves so the
+        /// complete sequence fits <see cref="EncodingOptions.MaxLength"/>. The default is two (<c>[CLS]</c> and
+        /// <c>[SEP]</c>).
+        /// </summary>
+        protected virtual int SpecialTokensAddedCount => 2;
+
+        /// <summary>
+        /// Gets whether empty text is encoded with its special tokens (and padding) when
+        /// <see cref="EncodingOptions.AddSpecialTokens"/> is set, as a tokenizer whose empty prompt is a real input
+        /// (T5's <c>&lt;/s&gt;</c>) needs. The default returns an empty result for empty text.
+        /// </summary>
+        protected virtual bool EncodesEmptyText => false;
 
         /// <summary>
         /// Decodes token IDs back into text.

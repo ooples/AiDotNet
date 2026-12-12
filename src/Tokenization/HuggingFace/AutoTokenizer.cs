@@ -115,7 +115,8 @@ namespace AiDotNet.Tokenization.HuggingFace
             var configPath = Path.Combine(modelCacheDir, "tokenizer_config.json");
 
             return File.Exists(tokenizerJsonPath) ||
-                   (File.Exists(vocabPath) && File.Exists(configPath));
+                   (File.Exists(vocabPath) && File.Exists(configPath)) ||
+                   HuggingFaceTokenizerLoader.HasCompleteTokenizer(modelCacheDir);
         }
 
         /// <summary>

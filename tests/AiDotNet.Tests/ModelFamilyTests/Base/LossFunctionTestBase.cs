@@ -98,7 +98,7 @@ public abstract class LossFunctionTestBase<T>
     // INVARIANT 1: Loss is finite for normal inputs
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_ShouldBeFinite()
     {
         await Task.Yield();
@@ -117,7 +117,7 @@ public abstract class LossFunctionTestBase<T>
     // INVARIANT 2: Loss is non-negative (for standard losses)
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_ShouldBeNonNegative()
     {
         await Task.Yield();
@@ -136,7 +136,7 @@ public abstract class LossFunctionTestBase<T>
     // INVARIANT 3: Identical inputs → zero loss
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_IdenticalInputs_ShouldBeZero()
     {
         await Task.Yield();
@@ -155,7 +155,7 @@ public abstract class LossFunctionTestBase<T>
     // INVARIANT 4: Larger errors produce larger loss
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_LargerError_ShouldProduceLargerLoss()
     {
         await Task.Yield();
@@ -180,7 +180,7 @@ public abstract class LossFunctionTestBase<T>
     // INVARIANT 5: Derivative is finite
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateDerivative_ShouldBeFinite()
     {
         await Task.Yield();
@@ -205,7 +205,7 @@ public abstract class LossFunctionTestBase<T>
     // INVARIANT 6: Derivative is zero for identical inputs
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateDerivative_IdenticalInputs_ShouldBeZero()
     {
         await Task.Yield();
@@ -230,7 +230,7 @@ public abstract class LossFunctionTestBase<T>
     // This is the gold standard for gradient correctness.
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateDerivative_ShouldMatchNumericalGradient()
     {
         await Task.Yield();
@@ -280,7 +280,7 @@ public abstract class LossFunctionTestBase<T>
     // If predicted < actual, derivative should be negative (push predicted up).
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateDerivative_SignShouldMatchErrorDirection()
     {
         await Task.Yield();
@@ -304,7 +304,7 @@ public abstract class LossFunctionTestBase<T>
     // |L(a+δ, a)| ≈ |L(a-δ, a)| for MSE, MAE, Huber
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_ShouldBeSymmetricInErrorMagnitude()
     {
         await Task.Yield();

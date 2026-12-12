@@ -62,7 +62,7 @@ public abstract class PolicyTestBase
             Assert.False(double.IsNaN(v[i]) || double.IsInfinity(v[i]), $"{what}[{i}] is {v[i]}.");
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predict_IsTheInferenceActionAndDeterministic()
     {
         await Task.Yield();
@@ -77,7 +77,7 @@ public abstract class PolicyTestBase
         Assert.Equal(policy.SelectAction(State, training: false).ToArray(), first.ToArray());
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SampledActions_AreFiniteAndAsLongAsInferenceActions()
     {
         await Task.Yield();
@@ -89,7 +89,7 @@ public abstract class PolicyTestBase
         Assert.Equal(policy.Predict(State).Length, sampled.Length);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Sampling_FromASeededGenerator_IsReproducible()
     {
         await Task.Yield();
@@ -100,7 +100,7 @@ public abstract class PolicyTestBase
             Assert.Equal(a.SelectAction(State, training: true).ToArray(), b.SelectAction(State, training: true).ToArray());
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task LogProbability_IsFinite_AndNormalizedForADiscretePolicy()
     {
         await Task.Yield();

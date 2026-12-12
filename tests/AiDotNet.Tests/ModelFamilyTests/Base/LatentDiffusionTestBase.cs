@@ -97,7 +97,7 @@ public abstract class LatentDiffusionTestBase : DiffusionModelTestBase
     // noise, the denoising network is inverted.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DenoisingProgress_Monotonic()
     {
         await Task.Yield();
@@ -145,7 +145,7 @@ public abstract class LatentDiffusionTestBase : DiffusionModelTestBase
     // Discontinuous output indicates unstable generation.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task LatentSpace_IsContinuous()
     {
         await Task.Yield();
@@ -200,7 +200,7 @@ public abstract class LatentDiffusionTestBase : DiffusionModelTestBase
     // cause artifacts when decoded back to pixel/audio space.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OutputBounded_AfterDenoising()
     {
         await Task.Yield();

@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class SpanBasedNERTestBase<T> : NERModelTestBase<T>
 {
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SpanScores_ShouldBeBounded()
     {
         await Task.Yield();
@@ -30,7 +30,7 @@ public abstract class SpanBasedNERTestBase<T> : NERModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SpanOutput_ShouldBeNonEmpty()
     {
         await Task.Yield();

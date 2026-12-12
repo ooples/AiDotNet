@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class AudioDiffusionTestBase : LatentDiffusionTestBase
 {
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task AudioLength_ShouldBeReasonable()
     {
         await Task.Yield();
@@ -26,7 +26,7 @@ public abstract class AudioDiffusionTestBase : LatentDiffusionTestBase
             $"Audio output length ({output.Length}) is unreasonably large relative to input ({input.Length}).");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SpectralEnergy_ShouldBeFinite()
     {
         await Task.Yield();

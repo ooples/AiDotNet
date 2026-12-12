@@ -614,7 +614,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
     }
 
     /// <summary>Checks real forward, decode, confidence ordering, and suppression with known live heads.</summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ControlledPositiveHead_ShouldDecodeRankAndSuppressKnownCandidates()
     {
         await Task.Yield();
@@ -642,7 +642,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         return tensor;
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ShouldProduceGeometricallyValidBoxes()
     {
         await Task.Yield();
@@ -671,7 +671,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ScoresShouldBeInUnitRange()
     {
         await Task.Yield();
@@ -688,7 +688,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ScoresShouldBeDescending()
     {
         await Task.Yield();
@@ -711,7 +711,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ScoresShouldClearTheRequestedThreshold()
     {
         await Task.Yield();
@@ -733,7 +733,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ClassIdsShouldIndexTheLabelSet()
     {
         await Task.Yield();
@@ -752,7 +752,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ShouldRespectMaxDetections()
     {
         await Task.Yield();
@@ -770,7 +770,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
             + $"of {detector.MaxDetections}.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_RaisingTheConfidenceThresholdCannotAddDetections()
     {
         await Task.Yield();
@@ -790,7 +790,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
             + $"{strict} at 0.9.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_SurvivorsShouldNotOverlapAboveTheNmsThreshold()
     {
         await Task.Yield();
@@ -824,7 +824,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ShouldReportTheSourceImageDimensions()
     {
         await Task.Yield();
@@ -840,7 +840,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         Assert.True(result.ImageHeight > 0, "DetectionResult.ImageHeight was not populated.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Detect_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -861,7 +861,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task DetectBatch_ShouldAgreeWithPerImageDetect()
     {
         await Task.Yield();
@@ -920,7 +920,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         return image;
     }
 
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task Detect_BoxesShouldLieInsideASourceImageOfAnotherSize()
     {
         await Task.Yield();
