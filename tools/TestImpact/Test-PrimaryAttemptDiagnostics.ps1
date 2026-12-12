@@ -201,3 +201,7 @@ finally {
     if (-not $absolute.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Refusing fixture cleanup outside the temporary directory.' }
     Remove-Item -LiteralPath $absolute -Recurse -Force
 }
+# Every failure above throws (ErrorAction Stop), which exits non-zero. Reaching here is a pass; the explicit exit
+# keeps a native call's leftover $LASTEXITCODE (the fixtures run failing child processes on purpose) from
+# reporting it as a failure.
+exit 0
