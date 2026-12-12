@@ -120,9 +120,10 @@ public partial class GroupedQueryAttentionLayer<T>
             softcap: _attnLogitSoftcap);
 
         var flat = Engine.Reshape(Engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { b * s, _numHeads * _headDimension });
-        var projected = Engine.TensorAdd(
-            Engine.Reshape(Engine.TensorMatMul(flat, _outputWeights), new[] { b, s, d }),
-            Engine.Reshape(_outputBias, new[] { 1, 1, d }));
+        var projectedNoBias = Engine.Reshape(Engine.TensorMatMul(flat, _outputWeights), new[] { b, s, d });
+        var projected = _useOutputBias
+            ? Engine.TensorAdd(projectedNoBias, Engine.Reshape(_outputBias, new[] { 1, 1, d }))
+            : projectedNoBias;
         var output = StepActivation(projected);
 
         state.Keys = allKeys;

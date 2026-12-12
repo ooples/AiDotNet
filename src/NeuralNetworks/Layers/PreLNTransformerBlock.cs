@@ -72,6 +72,9 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
     private readonly IActivationFunction<T> _ffnActivation;
     private readonly bool _gated;
 
+    /// <summary>Construction state: whether the FFN projections add a bias.</summary>
+    private readonly BiasMode _ffnBiasMode;
+
     /// <summary>Construction state: the 'normEpsilon' the layer was built with.</summary>
     private readonly double _normEpsilon;
     private readonly int _hiddenSize;
@@ -116,6 +119,9 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
     /// </summary>
     public bool IsGated => _gated;
 
+    /// <summary>Whether the FFN projections add a bias, as requested at construction.</summary>
+    internal BiasMode FfnBiasMode => _ffnBiasMode;
+
     /// <summary>The FFN up-projection DenseLayer (hidden -&gt; ffnDim). In gated mode this is the
     /// linear value path (no activation); in classic mode it carries the FFN activation.</summary>
     public DenseLayer<T> FfnUp => _ffnUp;
@@ -146,13 +152,18 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
     /// <param name="ffnActivation">FFN activation function. Paper canonical:
     /// <see cref="GELUActivation{T}"/> for T5/DistilledT5,
     /// <see cref="SiLUActivation{T}"/> for Gemma/Qwen2/ChatGLM3.</param>
+    /// <param name="gated">Whether the FFN is gated (SwiGLU/GeGLU).</param>
+    /// <param name="ffnBiasMode">Whether the FFN projections add a bias. <see cref="BiasMode.Auto"/> (the default) keeps
+    /// the biases this block has always had; <see cref="BiasMode.Never"/> builds the bias-free FFN of LLaMA, Qwen2,
+    /// Mistral and T5, whose parameter count then matches those checkpoints exactly.</param>
     public PreLNTransformerBlock(
         int hiddenSize,
         int ffnDim,
         LayerBase<T> attention,
         IActivationFunction<T>? ffnActivation = null,
-        bool gated = false)
-        : this(hiddenSize, ffnDim, attention, ffnActivation, gated, DefaultNormEpsilon)
+        bool gated = false,
+        BiasMode ffnBiasMode = BiasMode.Auto)
+        : this(hiddenSize, ffnDim, attention, ffnActivation, gated, DefaultNormEpsilon, ffnBiasMode)
     {
     }
 
@@ -166,13 +177,15 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
     /// <param name="ffnActivation">FFN activation function.</param>
     /// <param name="gated">Whether the FFN is gated (SwiGLU/GeGLU).</param>
     /// <param name="normEpsilon">The epsilon added to the mean square inside each RMSNorm.</param>
+    /// <param name="ffnBiasMode">Whether the FFN projections add a bias.</param>
     internal PreLNTransformerBlock(
         int hiddenSize,
         int ffnDim,
         LayerBase<T> attention,
         IActivationFunction<T>? ffnActivation,
         bool gated,
-        double normEpsilon)
+        double normEpsilon,
+        BiasMode ffnBiasMode = BiasMode.Auto)
         : base(new[] { -1, hiddenSize }, new[] { -1, hiddenSize })
     {
         if (!(normEpsilon > 0.0) || double.IsInfinity(normEpsilon))
@@ -189,6 +202,7 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         _attention = attention;
         _ffnActivation = ffnActivation ?? new GELUActivation<T>();
         _gated = gated;
+        _ffnBiasMode = ffnBiasMode;
 
         // hiddenSize is known here, so these parameters must exist before the
         // first GetParameters()/serialization call. Leaving them lazy made a
@@ -204,16 +218,16 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         {
             // Gated SwiGLU (LLaMA/Mistral/Qwen2, Shazeer 2020): down( act(gate(x)) * up(x) ).
             // The activation sits on the gate path; the up (value) path stays linear.
-            _ffnGate = new DenseLayer<T>(outputSize: ffnDim, activationFunction: _ffnActivation);
-            _ffnUp = new DenseLayer<T>(outputSize: ffnDim, activationFunction: new IdentityActivation<T>());
+            _ffnGate = new DenseLayer<T>(outputSize: ffnDim, activationFunction: _ffnActivation, biasMode: ffnBiasMode);
+            _ffnUp = new DenseLayer<T>(outputSize: ffnDim, activationFunction: new IdentityActivation<T>(), biasMode: ffnBiasMode);
         }
         else
         {
             // Classic two-matrix FFN (T5/Gemma-style): linear → activation → linear.
-            _ffnUp = new DenseLayer<T>(outputSize: ffnDim, activationFunction: _ffnActivation);
+            _ffnUp = new DenseLayer<T>(outputSize: ffnDim, activationFunction: _ffnActivation, biasMode: ffnBiasMode);
         }
 
-        _ffnDown = new DenseLayer<T>(outputSize: hiddenSize, activationFunction: new IdentityActivation<T>());
+        _ffnDown = new DenseLayer<T>(outputSize: hiddenSize, activationFunction: new IdentityActivation<T>(), biasMode: ffnBiasMode);
 
         // The FFN input widths are also constructor-known. Resolve only the
         // sublayers—not this block's sequence dimension—so sequence length stays
@@ -366,6 +380,7 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         metadata["HiddenSize"] = _hiddenSize.ToString(ci);
         metadata["FfnDim"] = _ffnDim.ToString(ci);
         metadata["Gated"] = _gated.ToString();
+        metadata["FfnBiasMode"] = _ffnBiasMode.ToString();
         metadata["NormEpsilon"] = _normEpsilon.ToString("R", ci);
         var ffnActivationType = _ffnActivation.GetType();
         string? qualifiedName = ffnActivationType.AssemblyQualifiedName;

@@ -612,6 +612,33 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private int _embeddingHeadStructureVersion = -1;
     private int _embeddingHeadSurfaceEpoch = -1;
     private HashSet<Tensor<T>>? _embeddingHeadParameters;
+    private HashSet<Tensor<T>>? _positionalTableParameters;
+
+    // The trainable tensors of a layer and of every layer under it, without materializing lazy weights.
+    private static void AddLayerTreeParameters(LayerBase<T> root, HashSet<Tensor<T>> into)
+    {
+        var pending = new Stack<LayerBase<T>>();
+        var seen = new HashSet<LayerBase<T>>(ReferenceEqualityComparer<LayerBase<T>>.Instance);
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var layer = pending.Pop();
+            if (!seen.Add(layer)) continue;
+            foreach (var tensor in layer.GetTrainableParametersWithoutMaterialization()) into.Add(tensor);
+            var subLayers = layer.GetSubLayers();
+            if (subLayers is null) continue;
+            for (int i = 0; i < subLayers.Count; i++)
+                if (subLayers[i] is LayerBase<T> sub) pending.Push(sub);
+        }
+    }
+
+    /// <summary>
+    /// The live parameter tensors of the bound network's learned positional tables (layers whose type name contains
+    /// "Positional"), compared by reference: a subset of <see cref="GetEmbeddingAndOutputHeadParameters"/>. <c>null</c>
+    /// when no neural network is bound.
+    /// </summary>
+    internal HashSet<Tensor<T>>? GetPositionalTableParameters()
+        => GetEmbeddingAndOutputHeadParameters() is null ? null : _positionalTableParameters;
 
     /// <summary>
     /// The live parameter tensors of the bound network's embedding layers (every layer whose type name contains
@@ -637,6 +664,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         var result = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+        var positional = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
         var pending = new Stack<ILayer<T>>();
         for (int i = network.Layers.Count - 1; i >= 0; i--) pending.Push(network.Layers[i]);
         var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
@@ -644,9 +672,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             var layer = pending.Pop();
             if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.GetType().Name.IndexOf("Embedding", StringComparison.Ordinal) >= 0)
+            string typeName = owner.GetType().Name;
+            bool isPositional = typeName.IndexOf("Positional", StringComparison.Ordinal) >= 0;
+            if (isPositional) AddLayerTreeParameters(owner, positional);
+
+            // A composite embedding (a learned positional table holding its own EmbeddingLayer) keeps its tables in its
+            // sublayers, so the whole subtree is collected: the layer's own list alone left them to the hidden-matrix step.
+            if (typeName.IndexOf("Embedding", StringComparison.Ordinal) >= 0)
             {
-                foreach (var tensor in owner.GetTrainableParametersWithoutMaterialization()) result.Add(tensor);
+                AddLayerTreeParameters(owner, result);
                 continue;
             }
 
@@ -668,6 +702,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _embeddingHeadStructureVersion = structureVersion;
         _embeddingHeadSurfaceEpoch = surfaceEpoch;
         _embeddingHeadParameters = result;
+        _positionalTableParameters = positional;
         return result;
     }
 
@@ -4311,6 +4346,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _clippedAheadPreClipNormSq = null;
         _lastStepGradientNormSq = null;
         context = WithSparseLeavesAsValueViews(context);
+        if (RequiresLayerStatistics) AttachLayerStatistics(context);
         var learningRateGroups = CaptureLearningRateGroups(context);
         _stepNoGrad = new NoGradScope<T>();
         // GPU setup (batch scope, scalar upload) runs inside the protected region: if it throws, the finally still
@@ -4375,12 +4411,100 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 GradientsClippedAhead = false;
                 _stepNoGrad?.Dispose();
                 _stepNoGrad = null;
+                if (_layerStatistics is not null)
+                {
+                    // Close this step's capture and open the next one (fresh row samples, per-step requests).
+                    _layerStatistics.EndStep();
+                    _layerStatistics.BeginStep();
+                    OnLayerStatisticsStepBegin(_layerStatistics);
+                }
             }
         }
         finally
         {
             gpuStepBatch.Dispose();
         }
+    }
+
+    private LayerStatisticsCapture<T>? _layerStatistics;
+    private readonly HashSet<Tensor<T>> _layerStatisticsCandidates = new(TensorReferenceComparer<Tensor<T>>.Instance);
+
+    /// <summary>
+    /// Whether this optimizer reads per-layer statistics (sampled layer inputs, pre-activations and pre-activation
+    /// gradients of every linear map) from <see cref="TapeStepContext{T}.LayerStatistics"/>. Off by default: when false
+    /// nothing is captured and backward pays a single counter check per linear op.
+    /// </summary>
+    /// <remarks>
+    /// The capture is attached in <see cref="Step(TapeStepContext{T})"/>, the one entry point of the in-memory, streaming,
+    /// accumulation and distributed training loops, so every loop delivers statistics without wiring of its own. The
+    /// statistics describe the backward that produced the step's gradients; the first step, which runs before any weight
+    /// is watched, has none.
+    /// </remarks>
+    protected virtual bool RequiresLayerStatistics => false;
+
+    /// <summary>Creates the capture used when <see cref="RequiresLayerStatistics"/> is true (called once).</summary>
+    protected virtual LayerStatisticsCapture<T> CreateLayerStatisticsCapture() => new(0.125, 1, 12345);
+
+    /// <summary>
+    /// Called after each step once the capture for the next step is open: request per-step extras here, such as
+    /// <see cref="LayerStatisticsCapture{T}.RequestOutputGram"/>.
+    /// </summary>
+    /// <param name="capture">The capture that will record the next step.</param>
+    protected virtual void OnLayerStatisticsStepBegin(LayerStatisticsCapture<T> capture)
+    {
+    }
+
+    private void AttachLayerStatistics(TapeStepContext<T> context)
+    {
+        var capture = _layerStatistics ??= CreateLayerStatisticsCapture();
+        WatchLayerStatisticsCandidates(capture, context.Parameters);
+        context.LayerStatistics ??= capture;
+    }
+
+    /// <summary>Whether this optimizer needs layer statistics for the matrix parameter <paramref name="weight"/>. A weight it
+    /// declines is never captured (no capture cost) and takes the optimizer's fallback step.</summary>
+    private protected virtual bool WantsLayerStatistics(Tensor<T> weight) => true;
+
+    private void WatchLayerStatisticsCandidates(LayerStatisticsCapture<T> capture, IReadOnlyList<Tensor<T>> parameters)
+    {
+        foreach (var p in parameters)
+        {
+            // Matrix parameters are the candidate linear-map weights; one no linear op consumes is simply never captured.
+            if (p.Rank != 2 || !WantsLayerStatistics(p) || !_layerStatisticsCandidates.Add(p)) continue;
+            // Another optimizer's capture can own the weight (two optimizers over shared weights): that one keeps it,
+            // and this optimizer steps the weight without statistics.
+            if (!capture.TryWatch(p))
+                System.Diagnostics.Trace.TraceWarning(
+                    $"{GetType().Name}: a [{p.Shape[0]}, {p.Shape[1]}] weight is already watched by another optimizer's " +
+                    "layer-statistics capture, so this optimizer takes its fallback step for it.");
+        }
+    }
+
+    /// <summary>
+    /// Watches <paramref name="parameters"/> before a compiled training plan is built over them. A plan compiled while a
+    /// capture watches its weights keeps the backward functions that feed the capture; one compiled without it bypasses
+    /// them for its whole life. Opens the first step's capture when it creates it. No-op unless
+    /// <see cref="RequiresLayerStatistics"/>.
+    /// </summary>
+    internal void PrepareLayerStatistics(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (!RequiresLayerStatistics) return;
+        bool created = _layerStatistics is null;
+        var capture = _layerStatistics ??= CreateLayerStatisticsCapture();
+        WatchLayerStatisticsCandidates(capture, parameters);
+        if (created)
+        {
+            capture.BeginStep();
+            OnLayerStatisticsStepBegin(capture);
+        }
+    }
+
+    /// <summary>Stops capturing layer statistics and forgets the watched weights.</summary>
+    protected void ResetLayerStatistics()
+    {
+        _layerStatistics?.Dispose();
+        _layerStatistics = null;
+        _layerStatisticsCandidates.Clear();
     }
 
     /// <summary>Whether this optimizer explicitly reports every accepted or rejected native update for output handoffs.</summary>
@@ -6458,6 +6582,223 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         return allocated;
     }
 
+    // ---- Device step graphs -------------------------------------------------------------------------------------------
+    // An optimizer whose device work is a fixed op sequence for a given set of host decisions (its plan key) records that
+    // work once as a device graph and replays it as one launch: the per-op host cost (launch, allocation, bookkeeping) of
+    // an unfused update is paid once per plan instead of once per step.
+    private const int MaxStepGraphs = 16;
+    private readonly Dictionary<string, StepGraph> _stepGraphs = new(StringComparer.Ordinal);
+    private bool _stepGraphsDisabled;
+
+    /// <summary>When false, <see cref="RunDeviceStep"/> always runs its work eagerly (tests compare the two).</summary>
+    internal bool StepGraphsEnabled { get; set; } = true;
+
+    /// <summary>Plans recorded as device graphs and graph replays so far (diagnostics).</summary>
+    internal int StepGraphCount => _stepGraphs.Values.Count(g => g.Exec != IntPtr.Zero);
+
+    /// <summary>Device step graph replays so far (diagnostics).</summary>
+    internal long StepGraphReplays { get; private set; }
+
+    private sealed class StepGraph
+    {
+        public IntPtr Exec;
+        public int EagerRuns;
+        public Tensor<T>[] Bound = Array.Empty<Tensor<T>>();
+    }
+
+
+    private readonly Dictionary<string, Tensor<T>> _stepStaging = new(StringComparer.Ordinal);
+    private int _stepStagingCursor;
+
+    /// <summary>Starts a step's input staging (see <see cref="StageStepInput"/>).</summary>
+    private protected void BeginStepStaging() => _stepStagingCursor = 0;
+
+    /// <summary>
+    /// The tensor a step's device work should read for <paramref name="input"/> (a gradient, a captured statistic): when the
+    /// work may run as a recorded device graph, a copy in a buffer the optimizer owns, refreshed on the device each step,
+    /// so the graph always reads a fixed address that holds this step's value whoever produced it; otherwise the input.
+    /// </summary>
+    private protected Tensor<T> StageStepInput(Tensor<T> input)
+    {
+        if (!StepGraphsEnabled || _stepGraphsDisabled || typeof(T) != typeof(float)
+            || Engine is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine)
+            return input;
+        // One slot per (position in the step, shape): steps of different batch sizes each keep their own fixed buffers.
+        string key = (_stepStagingCursor++).ToString(System.Globalization.CultureInfo.InvariantCulture) + ":"
+            + string.Join("x", input._shape);
+        if (!_stepStaging.TryGetValue(key, out var slot))
+            _stepStaging[key] = slot = CreateOptimizerStateTensor((int[])input._shape.Clone(), true);
+        Engine.TensorCopy(input.IsContiguous ? input : input.Contiguous(), slot);
+        return slot;
+    }
+
+    /// <summary>
+    /// Runs one step's device work. On a CUDA engine the work for a plan key seen before is recorded as a device graph (on
+    /// a step that applies it, so the update still happens exactly once) and replayed as a single launch afterwards.
+    /// </summary>
+    /// <param name="planKey">Identifies the host decisions the work encodes: equal keys must issue the same op sequence.
+    /// Values that change from step to step must reach the work through tensors set with <see cref="SetStepScalar"/>.</param>
+    /// <param name="bound">Every input tensor the work reads (staged inputs, step scalars); a different tensor object in
+    /// any slot re-records.</param>
+    /// <param name="parameters">The parameters the work updates in place.</param>
+    /// <param name="state">The optimizer state the work writes.</param>
+    /// <param name="work">The device work: engine ops only, no host reads or host-side decisions.</param>
+    private protected void RunDeviceStep(string planKey, IReadOnlyList<Tensor<T>> bound, IReadOnlyList<Tensor<T>> parameters,
+        IReadOnlyList<Tensor<T>> state, Action work)
+    {
+        if (!StepGraphsEnabled || _stepGraphsDisabled || typeof(T) != typeof(float)
+            || Engine is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine
+            || !gpuEngine.SupportsInferenceGraphCapture || gpuEngine.GetBackend() is not { } gpuBackend)
+        {
+            work();
+            return;
+        }
+
+        if (!_stepGraphs.TryGetValue(planKey, out var graph))
+        {
+            if (_stepGraphs.Count >= MaxStepGraphs)
+            {
+                using (GradientBasedOptimizerGpuStepBatch.Begin(gpuEngine)) work();
+                return;
+            }
+            _stepGraphs[planKey] = graph = new StepGraph();
+        }
+        if (graph.Exec != IntPtr.Zero && !SameTensors(graph.Bound, bound))
+            DestroyStepGraph(gpuEngine, graph);
+
+        if (graph.Exec != IntPtr.Zero)
+        {
+            using (GradientBasedOptimizerGpuStepBatch.Begin(gpuEngine))
+            {
+                gpuEngine.LaunchGpuGraph(graph.Exec);
+                foreach (var p in parameters)
+                {
+                    var pf = (Tensor<float>)(object)p;
+                    if (pf.TryGetGpuBuffer() is { } buffer) CommitGpuParameterUpdated(gpuEngine, gpuBackend, pf, buffer);
+                }
+                foreach (var t in state) MarkGpuTensorUpdated(gpuBackend, (Tensor<float>)(object)t);
+            }
+            StepGraphReplays++;
+            return;
+        }
+
+        // First sight of a plan: lazily created state and constants settle on an ordinary eager run.
+        if (graph.EagerRuns++ == 0)
+        {
+            using (GradientBasedOptimizerGpuStepBatch.Begin(gpuEngine)) work();
+            return;
+        }
+
+        // Second sight: this step's update runs on the capture path (binding the buffers the graph will name), then the
+        // same work is recorded without executing.
+        gpuEngine.BeginGraphLifetime();
+        IntPtr exec = IntPtr.Zero;
+        try
+        {
+            using (GradientBasedOptimizerGpuStepBatch.Begin(gpuEngine))
+            using (gpuEngine.EnterCompiledCapturePath())
+            {
+                gpuEngine.BeginInferenceCapture();
+                try
+                {
+                    work();
+                    exec = gpuEngine.CaptureGpuGraph(work);
+                }
+                finally
+                {
+                    gpuEngine.EndInferenceCapture();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException)
+        {
+            exec = IntPtr.Zero;
+        }
+        if (exec == IntPtr.Zero)
+        {
+            // The work is not capturable on this engine: every step runs it eagerly from here.
+            gpuEngine.EndGraphLifetime();
+            _stepGraphsDisabled = true;
+            ReleaseStepGraphs();
+            return;
+        }
+        graph.Exec = exec;
+        graph.Bound = bound.ToArray();
+    }
+
+    /// <summary>Frees every recorded device step graph (on a reset, or when the options the work bakes in change).</summary>
+    private protected void ReleaseStepGraphs()
+    {
+        if (Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine)
+            foreach (var graph in _stepGraphs.Values) DestroyStepGraph(gpuEngine, graph);
+        _stepGraphs.Clear();
+    }
+
+    private static void DestroyStepGraph(AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine, StepGraph graph)
+    {
+        if (graph.Exec == IntPtr.Zero) return;
+        gpuEngine.DestroyGpuGraph(graph.Exec);
+        gpuEngine.EndGraphLifetime();
+        graph.Exec = IntPtr.Zero;
+        graph.EagerRuns = 0;
+        graph.Bound = Array.Empty<Tensor<T>>();
+    }
+
+    private static bool SameTensors(Tensor<T>[] recorded, IReadOnlyList<Tensor<T>> current)
+    {
+        if (recorded.Length != current.Count) return false;
+        for (int i = 0; i < recorded.Length; i++)
+            if (!ReferenceEquals(recorded[i], current[i])) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// Sets a per-step scalar that device ops read (a learning-rate multiplier, a step-dependent coefficient). The value lives
+    /// in a tensor rather than in an op's scalar argument, and a device copy already bound is rewritten in place, so a step
+    /// recorded once as a device graph reads the current value on every replay.
+    /// </summary>
+    private protected void SetStepScalar(Tensor<T> scalar, double value)
+    {
+        scalar.AsWritableSpan()[0] = NumOps.FromDouble(value);
+        scalar.MarkModified();
+        // Bound to a stable device buffer and rewritten in place: an upload inside a graph capture would abort it.
+        if (typeof(T) == typeof(float) && Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine)
+            gpuEngine.EnsureResidentInput((Tensor<float>)(object)scalar);
+    }
+
+    /// <summary>
+    /// <paramref name="parameter"/> −= <paramref name="delta"/> on the device, for an optimizer whose update is a
+    /// computed step rather than a fused kernel: the parameter's device buffer is written in place and its host copy
+    /// marked stale, so the step result is never pulled back to the host (a stream synchronization that stalls the
+    /// training step behind all queued work). False when the engine or parameter has no device buffer; the caller then
+    /// updates on the host.
+    /// </summary>
+    private protected bool TrySubtractFromParameterOnDevice(Tensor<T> parameter, Tensor<T> delta)
+    {
+        if (typeof(T) != typeof(float) || parameter.Length != delta.Length
+            || Engine is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine
+            || gpuEngine.GetBackend() is not { } gpuBackend)
+            return false;
+        var pf = (Tensor<float>)(object)parameter;
+        var df = (Tensor<float>)(object)delta;
+        if (!df.IsContiguous) df = df.Contiguous();
+        try
+        {
+            var pBuf = gpuEngine.AcquireParameterBuffer(pf, out _);
+            if (pBuf is null && (pf.OffloadDevicePointer != IntPtr.Zero || pf.HasPendingGpuData || pf._gpuBufferVersion == pf.GpuCacheVersion))
+                pBuf = pf.TryGetGpuBuffer();
+            if (pBuf is null) return false;
+            var dBuf = ResolveOrUploadGpuGradientBuffer(gpuBackend, parameter, df);
+            gpuBackend.Subtract(pBuf, dBuf, pBuf, pf.Length);
+            CommitGpuParameterUpdated(gpuEngine, gpuBackend, pf, pBuf);
+            return true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     private protected IGpuBuffer ResolveOrUploadGpuGradientBuffer(
         IDirectGpuBackend gpuBackend,
         Tensor<T> paramKey,
@@ -6601,6 +6942,110 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             MarkGpuTensorUpdated(gpuBackend, vf);
             CommitGpuParameterUpdated(gpuEngine, gpuBackend, pf, pBuf);
             if (decoupledWeightDecay) GpuLaunchProbe.OnAdamWDispatch();
+            return true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Applies <c>param := decay * param + scale * update</c> to a parameter in place, on the device when the
+    /// parameter and the update live there, and through engine operations otherwise.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For optimizers whose update direction comes from engine operations rather than one fused kernel (Muon's
+    /// Newton-Schulz orthogonalization, for example). The direction is then already a device result, but a parameter
+    /// is not resident in its own right, so <c>TensorSubtractInPlace(param, delta)</c> took the engine's host path:
+    /// it downloaded the delta and synchronized the stream for every matrix on every step. Writing the parameter's
+    /// device buffer the way the fused Adam step does keeps the whole update on the device.
+    /// </para>
+    /// <para>
+    /// <paramref name="decay"/> carries decoupled weight decay (<c>1 - lr * wd</c>); pass 1 for none.
+    /// </para>
+    /// </remarks>
+    /// <param name="param">The live parameter tensor.</param>
+    /// <param name="update">The update direction, the same length as <paramref name="param"/>.</param>
+    /// <param name="decay">The factor the parameter is multiplied by before the update is added.</param>
+    /// <param name="scale">The factor the update is multiplied by (negative for a descent step).</param>
+    /// <param name="liveParameter">Whether <paramref name="param"/> is a live model parameter. A scratch tensor (a
+    /// standalone vector or matrix update) takes the engine path, so it never claims a persistent device buffer.</param>
+    private protected void ApplyScaledParameterUpdateInPlace(
+        Tensor<T> param, Tensor<T> update, double decay, double scale, bool liveParameter = true)
+    {
+        if (param.Length != update.Length)
+            throw new ArgumentException(
+                $"The update has {update.Length} values but the parameter has {param.Length}.", nameof(update));
+        if (param.Length == 0) return;
+
+        if (liveParameter && TryApplyScaledParameterUpdateOnGpu(param, update, (float)decay, (float)scale)) return;
+
+        var engine = Engine;
+        if (decay != 1.0)
+            engine.TensorSubtractInPlace(param, engine.TensorMultiplyScalar(param, NumOps.FromDouble(1.0 - decay)));
+        engine.TensorSubtractInPlace(param, engine.TensorMultiplyScalar(update, NumOps.FromDouble(-scale)));
+    }
+
+    private bool TryApplyScaledParameterUpdateOnGpu(Tensor<T> param, Tensor<T> update, float decay, float scale)
+    {
+        if (typeof(T) != typeof(float)
+            || AiDotNetEngine.Current is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine gpuEngine
+            || gpuEngine.GetBackend() is not { } gpuBackend
+            || param is not Tensor<float> pf
+            || update is not Tensor<float> uf
+            || !uf.IsContiguous
+            || float.IsNaN(decay) || float.IsInfinity(decay) || float.IsNaN(scale) || float.IsInfinity(scale))
+        {
+            return false;
+        }
+
+        using var __gpuOp = gpuEngine.EnterGpuOp();
+        try
+        {
+            // Keyed by the parameter: a host-only update is uploaded into the per-parameter staging buffer, which
+            // the gradient no longer needs once the update direction has been computed from it.
+            var uBuf = ResolveOrUploadGpuGradientBuffer(gpuBackend, param, uf);
+
+            pf.EnsureOwnedForDeviceWrite();
+            if (AiDotNet.Tensors.Engines.DirectGpuTensorEngine.IsFlatParameterView(pf))
+            {
+                var flatViewBuf = gpuEngine.AcquireParameterBuffer(pf, out _);
+                if (flatViewBuf is not null)
+                {
+                    gpuBackend.AddScaled(flatViewBuf, uBuf, flatViewBuf, decay, scale, pf.Length);
+                    CommitGpuParameterUpdated(gpuEngine, gpuBackend, pf, flatViewBuf);
+                    return true;
+                }
+
+                if (gpuEngine.TryStageFlatParameter(pf) is { } staged)
+                {
+                    using (staged)
+                    {
+                        gpuBackend.AddScaled(staged.Staged, uBuf, staged.Staged, decay, scale, pf.Length);
+                        gpuBackend.Copy(staged.Staged, 0, staged.FlatBuffer, staged.Offset, pf.Length);
+                    }
+                    CommitGpuParameterUpdated(gpuEngine, gpuBackend, pf, staged.FlatBuffer);
+                    return true;
+                }
+
+                return false;
+            }
+
+            var pBuf = gpuEngine.AcquireParameterBuffer(pf, out _);
+            if (pBuf is null && (pf.OffloadDevicePointer != IntPtr.Zero || pf.HasPendingGpuData || pf._gpuBufferVersion == pf.GpuCacheVersion))
+            {
+                pBuf = pf.TryGetGpuBuffer();
+            }
+
+            if (pBuf is null)
+            {
+                return false;
+            }
+
+            gpuBackend.AddScaled(pBuf, uBuf, pBuf, decay, scale, pf.Length);
+            CommitGpuParameterUpdated(gpuEngine, gpuBackend, pf, pBuf);
             return true;
         }
         catch (NotSupportedException)

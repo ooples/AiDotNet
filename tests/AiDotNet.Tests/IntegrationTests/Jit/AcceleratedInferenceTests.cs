@@ -160,6 +160,66 @@ public class AcceleratedInferenceTests : IDisposable
     }
 
     [Fact]
+    public void SetParameters_DropsTheValueMemo_SoTheNextPredictionUsesTheNewWeights()
+    {
+        var net = BuildMlp();
+        var input = MakeInput(7);
+        net.ForceAutoCompiledInferenceForTesting(true);
+
+        var first = net.PredictAccelerated(input);
+        _ = net.PredictAccelerated(input);
+        Assert.Equal(1, net.AcceleratedMemoHits); // the memo is live for this input
+
+        var p = net.GetParameters().ToArray();
+        for (int i = 0; i < p.Length; i++) p[i] = p[i] * -0.5f + 0.01f;
+        net.SetParameters(new Vector<float>(p));
+        var afterSet = net.PredictAccelerated(input);
+
+        Assert.Equal(1, net.AcceleratedMemoHits); // no stale memo hit after the weight write
+        Assert.True(MaxAbsDiff(first, afterSet) > 1e-3, "The prediction after SetParameters still equals the old one.");
+        AssertParity(Eager(net, input), afterSet, "accelerated after SetParameters");
+    }
+
+    [Fact]
+    public void LossAttribution_WithAccelerationEngaged_AblationReachesTheForward()
+    {
+        // A dropout layer keeps Predict off the fused dense-stack kernel, so it runs through the accelerated gate.
+        var layers = new List<ILayer<float>>
+        {
+            new DenseLayer<float>(16, (IActivationFunction<float>)new TanhActivation<float>()),
+            new DropoutLayer<float>(0.1),
+            new DenseLayer<float>(OutputDim, activationFunction: (IActivationFunction<float>?)null),
+        };
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: InputDim,
+            outputSize: OutputDim,
+            layers: layers);
+        var net = new FeedForwardNeuralNetwork<float>(arch, lossFunction: new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<float>());
+        net.EnableInferenceAcceleration(true);
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3);
+        var x = new Tensor<float>(new[] { 16, InputDim });
+        for (int i = 0; i < x.Length; i++) x[i] = (float)(rng.NextDouble() - 0.5);
+        var y = new Tensor<float>(new[] { 16 });
+        for (int i = 0; i < 16; i++) y[i] = i % OutputDim;
+
+        var report = net.ComputeLossAttribution(x, y, new AiDotNet.Diagnostics.LossAttributionRequest
+        {
+            TokenMetrics = true,
+            MaxEvalSamples = 16,
+            MaxLayers = 8,
+        });
+
+        Assert.True(net.AcceleratedVerifyCount > 0, "The accelerated gate was not engaged.");
+        Assert.Null(report.Error);
+        var output = Assert.Single(report.LayerAblations ?? Array.Empty<AiDotNet.Diagnostics.LayerAblationEntry>(), a => a.LayerIndex == 2);
+        // Output layer zeroed: every logit is 0, so the NLL must be ln V exactly, not the baseline's.
+        Assert.Equal(Math.Log(OutputDim), output.AblatedNllNats, 5);
+        Assert.NotEqual(output.BaselineNllNats, output.AblatedNllNats);
+    }
+
+    [Fact]
     public void Predict_TrustedReplayRetainsEarlierResultWithArenaDisabled()
     {
         var previousArena = InferenceArenaSettings.Enabled;

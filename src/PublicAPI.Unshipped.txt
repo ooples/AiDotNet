@@ -175,6 +175,8 @@ override AiDotNet.TextToSpeech.FlowDiffusion.E3TTSOptions.NumHeads.set -> void
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.NumEncoderLayers.set -> void
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.NumHeads.get -> int
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.NumHeads.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.GroupedQueryAttentionLayer(int sequenceLength, int embeddingDimension, int numHeads, int numKVHeads, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, bool deferAllocation = false, int? headDimension = null, bool useProjectionBias = false, double attnLogitSoftcap = 0, bool useCausalMask = false) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>.PreLNTransformerBlock(int hiddenSize, int ffnDim, AiDotNet.NeuralNetworks.Layers.LayerBase<T>! attention, AiDotNet.Interfaces.IActivationFunction<T>? ffnActivation = null, bool gated = false) -> void
 virtual AiDotNet.TextToSpeech.TtsModelOptions.DropoutRate.get -> double
 virtual AiDotNet.TextToSpeech.TtsModelOptions.DropoutRate.set -> void
 virtual AiDotNet.TextToSpeech.TtsModelOptions.MelChannels.get -> int
@@ -27244,6 +27246,10 @@ AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Epsilon.get -> 
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Epsilon.set -> void
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.MaxOrthogonalizedVocabDim.get -> int
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.MaxOrthogonalizedVocabDim.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.OrthogonalizeEmbeddingAndHead.get -> bool
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.OrthogonalizeEmbeddingAndHead.set -> void
+AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.GroupedQueryAttentionLayer(int sequenceLength, int embeddingDimension, int numHeads, int numKVHeads, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, bool deferAllocation = false, int? headDimension = null, bool useProjectionBias = false, double attnLogitSoftcap = 0, bool useCausalMask = false, bool useOutputBias = true) -> void
+AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>.PreLNTransformerBlock(int hiddenSize, int ffnDim, AiDotNet.NeuralNetworks.Layers.LayerBase<T>! attention, AiDotNet.Interfaces.IActivationFunction<T>? ffnActivation = null, bool gated = false, AiDotNet.Enums.BiasMode ffnBiasMode = AiDotNet.Enums.BiasMode.Auto) -> void
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Momentum.get -> double
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.Momentum.set -> void
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.MuonOptimizerOptions() -> void
@@ -27600,3 +27606,111 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequa
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteRequantizeInterval.set -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.get -> double
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.SteTrustRegionRadius.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.Eta.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.Eta.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.ExactWriteOptimizerOptions() -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.ExactWriteOptimizerOptions(AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>! other) -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.FactorRefreshEvery.get -> int
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.FactorRefreshEvery.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.PriorSteps.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.PriorSteps.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.StatSubsample.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.StatSubsample.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TransportEvery.get -> int
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TransportEvery.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TrustRegion.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TrustRegion.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.Validate() -> void
+AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>
+AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.ExactWriteOptimizer(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>? model = null, AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>? options = null) -> void
+AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ResetLayerStatistics() -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.CreateLayerStatisticsCapture() -> AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>!
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.OnLayerStatisticsStepBegin(AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>! capture) -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.RequiresLayerStatistics.get -> bool
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.Reset() -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.StepCore(AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<T>! context) -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.UpdateOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.CreateLayerStatisticsCapture() -> AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>!
+virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.OnLayerStatisticsStepBegin(AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>! capture) -> void
+virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.RequiresLayerStatistics.get -> bool
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableLossAttribution.get -> bool
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableLossAttribution.set -> void
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableWeightBitEntropy.get -> bool
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableWeightBitEntropy.set -> void
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableBitPlaneSensitivity.get -> bool
+AiDotNet.Deployment.Configuration.ProfilingConfig.EnableBitPlaneSensitivity.set -> void
+AiDotNet.Deployment.Configuration.ProfilingConfig.LossAttributionMaxLayers.get -> int
+AiDotNet.Deployment.Configuration.ProfilingConfig.LossAttributionMaxLayers.set -> void
+AiDotNet.Deployment.Configuration.ProfilingConfig.LossAttributionMaxEvalSamples.get -> int
+AiDotNet.Deployment.Configuration.ProfilingConfig.LossAttributionMaxEvalSamples.set -> void
+AiDotNet.Diagnostics.ProfileReport.LossAttribution.get -> AiDotNet.Diagnostics.LossAttributionReport?
+AiDotNet.Diagnostics.LossAttributionReport
+AiDotNet.Diagnostics.LossAttributionReport.ModelName.get -> string!
+AiDotNet.Diagnostics.LossAttributionReport.EvaluatedSamples.get -> int?
+AiDotNet.Diagnostics.LossAttributionReport.EvaluationSplit.get -> string?
+AiDotNet.Diagnostics.LossAttributionReport.Error.get -> string?
+AiDotNet.Diagnostics.LossAttributionReport.Notes.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.Diagnostics.LossAttributionReport.TokenNll.get -> AiDotNet.Diagnostics.TokenNllSummary?
+AiDotNet.Diagnostics.LossAttributionReport.WeightBitEntropies.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.WeightBitEntropy!>?
+AiDotNet.Diagnostics.LossAttributionReport.LayerAblations.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.LayerAblationEntry!>?
+AiDotNet.Diagnostics.LossAttributionReport.BitPlaneSensitivities.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.LayerBitPlaneSensitivity!>?
+AiDotNet.Diagnostics.LossAttributionReport.TokenFrequencyBuckets.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.TokenStratificationEntry!>?
+AiDotNet.Diagnostics.LossAttributionReport.ContextPositionBuckets.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.TokenStratificationEntry!>?
+AiDotNet.Diagnostics.LossAttributionReport.FormatSummary() -> string!
+AiDotNet.Diagnostics.TokenNllSummary
+AiDotNet.Diagnostics.TokenNllSummary.ScoredTokens.get -> long
+AiDotNet.Diagnostics.TokenNllSummary.IgnoredTokens.get -> long
+AiDotNet.Diagnostics.TokenNllSummary.VocabularySize.get -> int
+AiDotNet.Diagnostics.TokenNllSummary.TotalNllNats.get -> double
+AiDotNet.Diagnostics.TokenNllSummary.MeanNllNats.get -> double
+AiDotNet.Diagnostics.TokenNllSummary.UniformBitsPerToken.get -> double
+AiDotNet.Diagnostics.TokenNllSummary.StoredInformationBits.get -> double
+AiDotNet.Diagnostics.TokenNllSummary.StoredInformationBitsPerToken.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy
+AiDotNet.Diagnostics.WeightBitEntropy.Name.get -> string!
+AiDotNet.Diagnostics.WeightBitEntropy.ParameterCount.get -> long
+AiDotNet.Diagnostics.WeightBitEntropy.DistinctPatterns.get -> int
+AiDotNet.Diagnostics.WeightBitEntropy.PlugInEntropyBits.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy.MillerMadowEntropyBits.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy.SampleSizeBoundBits.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy.SignEntropyBits.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy.ExponentEntropyBits.get -> double
+AiDotNet.Diagnostics.WeightBitEntropy.MantissaEntropyBits.get -> double
+AiDotNet.Diagnostics.LayerAblationEntry
+AiDotNet.Diagnostics.LayerAblationEntry.LayerIndex.get -> int
+AiDotNet.Diagnostics.LayerAblationEntry.LayerName.get -> string!
+AiDotNet.Diagnostics.LayerAblationEntry.ParameterCount.get -> long
+AiDotNet.Diagnostics.LayerAblationEntry.BaselineNllNats.get -> double
+AiDotNet.Diagnostics.LayerAblationEntry.AblatedNllNats.get -> double
+AiDotNet.Diagnostics.LayerAblationEntry.DeltaNllNats.get -> double
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.LayerIndex.get -> int
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.LayerName.get -> string!
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.ParameterCount.get -> long
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.Fp16BaselineNllNats.get -> double
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.Fp16BaselineRefitNllNats.get -> double
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.Fp16BaselineInverseTemperature.get -> double
+AiDotNet.Diagnostics.LayerBitPlaneSensitivity.Bits.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.BitPlaneSensitivityEntry!>!
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.BitIndex.get -> int
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.Field.get -> string!
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.ProbedNllNats.get -> double
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.DeltaNllNats.get -> double
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.RefitNllNats.get -> double
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.RefitInverseTemperature.get -> double
+AiDotNet.Diagnostics.BitPlaneSensitivityEntry.BoundedDeltaNllNats.get -> double
+AiDotNet.Diagnostics.TokenStratificationEntry
+AiDotNet.Diagnostics.TokenStratificationEntry.BucketLabel.get -> string!
+AiDotNet.Diagnostics.TokenStratificationEntry.TokenCount.get -> long
+AiDotNet.Diagnostics.TokenStratificationEntry.MeanNll.get -> double
+AiDotNet.Diagnostics.TokenStratificationEntry.LossShare.get -> double
+AiDotNet.Diagnostics.LossAttributionAnalyzer
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.ComputeWeightBitEntropy(string! name, System.ReadOnlySpan<float> weights) -> AiDotNet.Diagnostics.WeightBitEntropy!
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.ComputeHalfBitEntropy(string! name, System.ReadOnlySpan<ushort> halfBits) -> AiDotNet.Diagnostics.WeightBitEntropy!
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.ComputeTokenNll(System.ReadOnlySpan<float> logits, int vocabularySize, System.ReadOnlySpan<int> targets) -> double[]!
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.SummarizeTokenNll(System.ReadOnlySpan<double> tokenNllNats, int vocabularySize) -> AiDotNet.Diagnostics.TokenNllSummary!
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.FitInverseTemperature(System.ReadOnlySpan<float> logits, int vocabularySize, System.ReadOnlySpan<int> targets, out double refitMeanNllNats) -> double
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.MeasureBitPlaneSensitivity(int layerIndex, string! layerName, float[]! weights, System.Action<float[]!>! applyWeights, System.Func<float[]!>! evaluateLogits, int[]! targets, int vocabularySize, int seed) -> AiDotNet.Diagnostics.LayerBitPlaneSensitivity!
+static AiDotNet.Diagnostics.LossAttributionAnalyzer.StratifyByBounds(System.ReadOnlySpan<double> tokenNlls, System.ReadOnlySpan<int> keys, System.ReadOnlySpan<int> upperBounds, System.Collections.Generic.IReadOnlyList<string!>! labels) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.TokenStratificationEntry!>!

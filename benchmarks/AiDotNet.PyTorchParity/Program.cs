@@ -729,15 +729,34 @@ internal abstract class AiDotNetBenchmarkModel : IBenchmarkModel
         Network = BuildNetwork();
         // Same optimizer as the PyTorch twin (torch.optim.AdamW defaults, lr 1e-3). Families differ in which
         // constructor parameter takes an optimizer (LSTM takes none), so it is pinned uniformly here.
-        Network.SetBaseTrainOptimizer(new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(null,
-            new AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>>
-            {
-                InitialLearningRate = 1e-3,
-                Beta1 = 0.9,
-                Beta2 = 0.999,
-                Epsilon = 1e-8,
-                WeightDecay = 0.01,
-            }));
+        // AIDOTNET_PARITY_OPTIMIZER (run_matrix.py --optimizer) selects the optimizer row; the default is the AdamW twin.
+        // AIDOTNET_PARITY_LR overrides the row's learning rate (tuning sweeps); AIDOTNET_PARITY_EW_NS=1 selects the
+        // exact-write Newton-Schulz inverse-refresh arm; AIDOTNET_PARITY_EW_ETA overrides exact-write's write strength.
+        double? lrOverride = double.TryParse(Environment.GetEnvironmentVariable("AIDOTNET_PARITY_LR"),
+            System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var lrValue) ? lrValue : null;
+        Network.SetBaseTrainOptimizer(Environment.GetEnvironmentVariable("AIDOTNET_PARITY_OPTIMIZER") switch
+        {
+            "exactwrite" => new ExactWriteOptimizer<float, Tensor<float>, Tensor<float>>(null,
+                new ExactWriteOptimizerOptions<float, Tensor<float>, Tensor<float>>
+                {
+                    InitialLearningRate = lrOverride ?? 1e-3,
+                    WeightDecay = 0.01,
+                    UseNewtonSchulzRefresh = Environment.GetEnvironmentVariable("AIDOTNET_PARITY_EW_NS") == "1",
+                    Eta = double.TryParse(Environment.GetEnvironmentVariable("AIDOTNET_PARITY_EW_ETA"),
+                        System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var eta) ? eta : 0.3,
+                }) { StepGraphsEnabled = Environment.GetEnvironmentVariable("AIDOTNET_PARITY_STEP_GRAPHS") != "0" },
+            "muon" => new MuonOptimizer<float, Tensor<float>, Tensor<float>>(null,
+                new MuonOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = lrOverride ?? 0.02, WeightDecay = 0.01 }),
+            _ => new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(null,
+                new AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>>
+                {
+                    InitialLearningRate = lrOverride ?? 1e-3,
+                    Beta1 = 0.9,
+                    Beta2 = 0.999,
+                    Epsilon = 1e-8,
+                    WeightDecay = 0.01,
+                }),
+        });
 
         // Materialize lazy layers BEFORE counting parameters (issue #1566 item 1).
         // Some layers — notably MultiHeadAttentionLayer — allocate their weight

@@ -35,6 +35,12 @@ internal sealed class StreamingStepMonitorReporter<T>
     private long _windowStartSamples;
     private double _windowLossSum;
     private long _windowLossCount;
+
+    // Step losses still on the device (a compiled step's loss, copied so the next step cannot overwrite it), with the
+    // update count each stands for. Read when the window reports: reading each step's loss as it ran made the host wait
+    // for the device on every step, so it could not prepare the next step while the device ran this one.
+    private Tensor<T>? _windowDeferredLossSum;   // sum over the window's deferred steps of loss * updates
+    private Tensor<T>? _lastDeferredLoss;        // the latest deferred step's loss
     // Optimizer updates since the last report: step_ms is per update, and a step trained one sample at a time is several.
     private long _windowUpdates;
     // The global step of the previous OnStep: a step that advanced several global steps (a distillation batch whose
@@ -109,6 +115,8 @@ internal sealed class StreamingStepMonitorReporter<T>
     /// update; more when a batch that could not be stacked was trained one sample at a time. <c>step_ms</c> and
     /// <c>train_loss_avg</c> are in update units, so <paramref name="stepLoss"/> is then the mean of those updates' losses
     /// and counts once per update.</param>
+    /// <param name="deferredStepLoss">The step's loss as an owned one-element tensor not yet read from the device, or
+    /// <c>null</c> when <paramref name="stepLoss"/> holds it. Read only when this step reports; the reporter disposes it.</param>
     public void OnStep(
         long globalStep,
         bool hasLoss,
@@ -118,13 +126,17 @@ internal sealed class StreamingStepMonitorReporter<T>
         long totalSteps,
         int currentEpoch,
         int totalEpochs,
-        int optimizerUpdates = 1)
+        int optimizerUpdates = 1,
+        Tensor<T>? deferredStepLoss = null)
     {
         if (optimizerUpdates <= 0) throw new ArgumentOutOfRangeException(nameof(optimizerUpdates));
         _windowUpdates += optimizerUpdates;
         if (hasLoss)
         {
-            _windowLossSum += _numOps.ToDouble(stepLoss) * optimizerUpdates;
+            if (deferredStepLoss is not null)
+                AddDeferredLoss(deferredStepLoss, optimizerUpdates);
+            else
+                _windowLossSum += _numOps.ToDouble(stepLoss) * optimizerUpdates;
             _windowLossCount += optimizerUpdates;
         }
 
@@ -132,6 +144,21 @@ internal sealed class StreamingStepMonitorReporter<T>
         _lastGlobalStep = globalStep;
         if (globalStep / _everyNSteps == previousStep / _everyNSteps)
             return;
+
+        // The window reports: its device-held losses are read now, once per report rather than once per step.
+        if (_windowDeferredLossSum is { } deferredSum)
+        {
+            _windowLossSum += _numOps.ToDouble(deferredSum.GetFlat(0));
+            deferredSum.Dispose();
+            _windowDeferredLossSum = null;
+        }
+
+        if (_lastDeferredLoss is { } lastDeferred)
+        {
+            if (ReferenceEquals(lastDeferred, deferredStepLoss)) stepLoss = lastDeferred.GetFlat(0);
+            lastDeferred.Dispose();
+            _lastDeferredLoss = null;
+        }
 
         long now = Stopwatch.GetTimestamp();
         long updates = _windowUpdates;
@@ -193,6 +220,29 @@ internal sealed class StreamingStepMonitorReporter<T>
         _windowLossSum = 0.0;
         _windowLossCount = 0;
         _windowUpdates = 0;
+    }
+
+    // Adds a deferred step loss to the window on the device: one small kernel, no read.
+    private void AddDeferredLoss(Tensor<T> loss, int optimizerUpdates)
+    {
+        using var noScope = AiDotNet.Tensors.Engines.TensorScope.Suspend();
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var weighted = optimizerUpdates == 1 ? loss : engine.TensorMultiplyScalar(loss, _numOps.FromDouble(optimizerUpdates));
+        if (_windowDeferredLossSum is { } previous)
+        {
+            _windowDeferredLossSum = engine.TensorAdd(previous, weighted);
+            previous.Dispose();
+        }
+        else
+        {
+            _windowDeferredLossSum = ReferenceEquals(weighted, loss) ? engine.TensorAddScalar(loss, _numOps.Zero) : weighted;
+        }
+
+        if (!ReferenceEquals(weighted, loss) && !ReferenceEquals(weighted, _windowDeferredLossSum)) weighted.Dispose();
+        _lastDeferredLoss?.Dispose();
+        _lastDeferredLoss = loss;
     }
 
     /// <summary>

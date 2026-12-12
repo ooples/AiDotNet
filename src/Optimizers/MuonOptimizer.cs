@@ -229,9 +229,15 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
         // Embedding tables and the output head take the AdamW step (Jordan et al.; Liu et al. section 2): their rows
         // are looked up or read out one at a time, which the whole-matrix orthogonalization does not suit.
-        var adamOnly = GetEmbeddingAndOutputHeadParameters();
+        // OrthogonalizeEmbeddingAndHead keeps only the learned positional tables on AdamW.
+        var adamOnly = _options.OrthogonalizeEmbeddingAndHead
+            ? GetPositionalTableParameters()
+            : GetEmbeddingAndOutputHeadParameters();
 
         using var gpuOp = gpuEngine?.EnterGpuOp();
+        // The orthogonalized matrices of this step, orthogonalized together below: one batched Newton-Schulz per
+        // matrix shape instead of one per matrix, which on a GPU launched ~20 small kernels per matrix.
+        var muonMatrices = new List<(Tensor<T> Param, Tensor<T> Grad, Tensor<T> Momentum)>();
 
         foreach (var param in context.Parameters)
         {
@@ -244,9 +250,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
             if ((adamOnly is null || !adamOnly.Contains(param)) && ShouldOrthogonalizeShape(param.Shape))
             {
                 var mom = _tapeMuonMomentum.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
-                using var scope = TensorScope.Begin();
-                var g = grad._shape.SequenceEqual(param._shape) ? grad : Engine.Reshape(grad, param._shape);
-                ApplyMuonMatrixUpdateInPlace(param, g, mom, lr, wd, hasWd);
+                muonMatrices.Add((param, grad, mom));
             }
             else
             {
@@ -276,6 +280,123 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
                 ApplyAuxiliaryAdamWUpdateInPlace(param, g, m1, m2, _tapeStep, lr, wd, hasWd);
             }
         }
+
+        if (muonMatrices.Count > 0)
+        {
+            using var scope = TensorScope.Begin();
+            var directions = new List<(Tensor<T> Param, Tensor<T> Direction)>(muonMatrices.Count);
+            foreach (var (param, grad, mom) in muonMatrices)
+            {
+                var g = grad._shape.SequenceEqual(param._shape) ? grad : Engine.Reshape(grad, param._shape);
+                directions.Add((param, ComputeMuonDirection(g, mom)));
+            }
+
+            ApplyMuonMatrixUpdatesBatched(directions, lr, wd, hasWd);
+        }
+    }
+
+    /// <summary>
+    /// Advances a matrix's momentum, <c>M_t = mu M_{t-1} + G_t</c>, and returns the direction to orthogonalize: the
+    /// Nesterov lookahead <c>G_t + mu M_t</c>, or <c>M_t</c>, as an <c>[m, n]</c> matrix.
+    /// </summary>
+    private Tensor<T> ComputeMuonDirection(Tensor<T> grad, Tensor<T> momentumState)
+    {
+        var engine = Engine;
+        T mu = NumOps.FromDouble(_options.Momentum);
+        var updatedMomentum = engine.TensorAdd(engine.TensorMultiplyScalar(momentumState, mu), grad);
+        engine.TensorCopy(updatedMomentum, momentumState);
+        Tensor<T> u = _options.UseNesterov
+            ? engine.TensorAdd(grad, engine.TensorMultiplyScalar(momentumState, mu))
+            : momentumState;
+        int m = momentumState.Shape[0];
+        return u.Rank == 2 ? u : engine.Reshape(u, [m, momentumState.Length / m]);
+    }
+
+    /// <summary>
+    /// Orthogonalizes the step's matrix directions, batching matrices of one shape (after turning each wide) into one
+    /// Newton-Schulz on a <c>[count, m, n]</c> stack, and applies <c>W := (1 - lr wd) W - lr scale O</c> to each.
+    /// The iteration is the per-matrix one applied to every slice: the same normalization, coefficients and steps.
+    /// </summary>
+    private void ApplyMuonMatrixUpdatesBatched(List<(Tensor<T> Param, Tensor<T> Direction)> matrices, double lr, double wd, bool hasWd)
+    {
+        if (matrices.Count == 0) return;
+        var engine = Engine;
+        var groups = new Dictionary<(int Rows, int Cols), List<int>>();
+        for (int i = 0; i < matrices.Count; i++)
+        {
+            var d = matrices[i].Direction;
+            int m = d.Shape[0], n = d.Shape[1];
+            var key = m > n ? (n, m) : (m, n);
+            if (!groups.TryGetValue(key, out var members)) groups[key] = members = new List<int>();
+            members.Add(i);
+        }
+
+        var ortho = new Tensor<T>[matrices.Count];
+        foreach (var members in groups.Values)
+        {
+            if (members.Count == 1)
+            {
+                int only = members[0];
+                ortho[only] = OrthogonalizeNewtonSchulz(
+                    engine, matrices[only].Direction, _options.NewtonSchulzSteps,
+                    _options.NewtonSchulzA, _options.NewtonSchulzB, _options.NewtonSchulzC, _options.Epsilon);
+                continue;
+            }
+
+            var wide = new Tensor<T>[members.Count];
+            for (int j = 0; j < members.Count; j++)
+            {
+                var d = matrices[members[j]].Direction;
+                wide[j] = d.Shape[0] > d.Shape[1] ? engine.TensorTranspose(d) : d;
+            }
+
+            var stacked = OrthogonalizeNewtonSchulzBatched(
+                engine, engine.TensorStack(wide, 0), _options.NewtonSchulzSteps,
+                _options.NewtonSchulzA, _options.NewtonSchulzB, _options.NewtonSchulzC, _options.Epsilon);
+            var slices = engine.TensorUnstack(stacked, 0);
+            for (int j = 0; j < members.Count; j++)
+            {
+                var d = matrices[members[j]].Direction;
+                ortho[members[j]] = d.Shape[0] > d.Shape[1] ? engine.TensorTranspose(slices[j]) : slices[j];
+            }
+        }
+
+        for (int i = 0; i < matrices.Count; i++)
+        {
+            var param = matrices[i].Param;
+            int m = param.Shape[0];
+            int n = param.Length / m;
+            var o = param.Rank == 2 ? ortho[i] : engine.Reshape(ortho[i], param._shape);
+            // Moonlight RMS-consistent scale: 0.2 * sqrt(max(m, n)).
+            double rmsScale = _options.RmsScaleFactor * Math.Sqrt(Math.Max(m, n));
+            ApplyScaledParameterUpdateInPlace(param, o, hasWd ? 1.0 - lr * wd : 1.0, -lr * rmsScale);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="OrthogonalizeNewtonSchulz"/> on every <c>[m, n]</c> slice of a <c>[count, m, n]</c> stack with
+    /// <c>m &lt;= n</c>: each slice is normalized by its own Frobenius norm, and the Gram products are batched matmuls.
+    /// </summary>
+    internal static Tensor<T> OrthogonalizeNewtonSchulzBatched(
+        IEngine engine, Tensor<T> g, int steps, double a, double b, double c, double epsilon)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var sumSq = engine.ReduceSum(engine.TensorMultiply(g, g), new[] { 1, 2 }, keepDims: true);
+        var denom = engine.TensorAddScalar(engine.TensorSqrt(sumSq), numOps.FromDouble(epsilon));
+        var x = engine.TensorDivide(g, engine.TensorBroadcastTo(denom, g.Shape.ToArray()));
+
+        T ta = numOps.FromDouble(a);
+        T tb = numOps.FromDouble(b);
+        T tc = numOps.FromDouble(c);
+        for (int k = 0; k < steps; k++)
+        {
+            var gram = engine.TensorBatchMatMul(x, engine.TensorPermute(x, new[] { 0, 2, 1 }));
+            var gramSq = engine.TensorBatchMatMul(gram, gram);
+            var poly = engine.TensorAdd(engine.TensorMultiplyScalar(gram, tb), engine.TensorMultiplyScalar(gramSq, tc));
+            x = engine.TensorAdd(engine.TensorMultiplyScalar(x, ta), engine.TensorBatchMatMul(poly, x));
+        }
+
+        return x;
     }
 
     private void ApplyMuonMatrixUpdateInPlace(
@@ -284,7 +405,8 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         Tensor<T> momentumState,
         double lr,
         double wd,
-        bool hasWd)
+        bool hasWd,
+        bool liveParameter = true)
     {
         var engine = Engine;
         int m = param.Shape[0];
@@ -312,14 +434,8 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
         // Moonlight RMS-consistent scale: 0.2 * sqrt(max(m, n))
         double rmsScale = _options.RmsScaleFactor * Math.Sqrt(Math.Max(m, n));
-        if (hasWd)
-        {
-            var decayDelta = engine.TensorMultiplyScalar(param, NumOps.FromDouble(lr * wd));
-            engine.TensorSubtractInPlace(param, decayDelta);
-        }
-
-        var stepDelta = engine.TensorMultiplyScalar(ortho, NumOps.FromDouble(lr * rmsScale));
-        engine.TensorSubtractInPlace(param, stepDelta);
+        // W := (1 - lr * wd) W - lr * scale * O, on the device when the orthogonalized update is there.
+        ApplyScaledParameterUpdateInPlace(param, ortho, hasWd ? 1.0 - lr * wd : 1.0, -lr * rmsScale, liveParameter);
     }
 
     /// <summary>
@@ -367,7 +483,8 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         int step,
         double lr,
         double wd,
-        bool hasWd)
+        bool hasWd,
+        bool liveParameter = true)
     {
         var engine = Engine;
         double beta1 = _options.AuxiliaryBeta1;
@@ -390,12 +507,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         var denom = engine.TensorAddScalar(engine.TensorSqrt(m2Hat), NumOps.FromDouble(_options.Epsilon));
         var adamStep = engine.TensorDivide(m1Hat, denom);
 
-        if (hasWd)
-        {
-            engine.TensorSubtractInPlace(param, engine.TensorMultiplyScalar(param, NumOps.FromDouble(lr * wd)));
-        }
-
-        engine.TensorSubtractInPlace(param, engine.TensorMultiplyScalar(adamStep, NumOps.FromDouble(lr)));
+        ApplyScaledParameterUpdateInPlace(param, adamStep, hasWd ? 1.0 - lr * wd : 1.0, -lr, liveParameter);
     }
 
     /// <inheritdoc />
@@ -425,7 +537,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
             double lr = GetCurrentLearningRate();
             double wd = _options.WeightDecay;
-            ApplyMuonMatrixUpdateInPlace(paramTensor, gradTensor, _matrixMomentum, lr, wd, wd > 0.0);
+            ApplyMuonMatrixUpdateInPlace(paramTensor, gradTensor, _matrixMomentum, lr, wd, wd > 0.0, liveParameter: false);
             return paramTensor.ToMatrix();
         }
 
@@ -458,7 +570,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
         var pTensor = parameters.Clone().AsTensor();
         var gTensor = gradient.AsTensor();
-        ApplyAuxiliaryAdamWUpdateInPlace(pTensor, gTensor, _flatM1.AsTensor(), _flatM2.AsTensor(), _flatStep, lr, wd, wd > 0.0);
+        ApplyAuxiliaryAdamWUpdateInPlace(pTensor, gTensor, _flatM1.AsTensor(), _flatM2.AsTensor(), _flatStep, lr, wd, wd > 0.0, liveParameter: false);
 
         var updatedVec = pTensor.AsVector();
         _lastFlatAppliedDelta = (Vector<T>)Engine.Subtract(parameters, updatedVec);

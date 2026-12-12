@@ -12031,6 +12031,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                         new AiDotNet.Tensors.Engines.Autodiff.GradientTapeOptions { Persistent = false, SuppressArenaScope = true }))
                     {
                         var reInputDetached = eng.StopGradient(reInput);
+                        // Layer statistics (Kronecker-factored optimizers) pair layers across the segment boundary.
+                        AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>.RegisterAlias(reInputDetached, reInput);
                         var reOutput = reInputDetached;
                         Tensor<T>? reAuxiliary;
                         using (AiDotNet.Training.Memory.GradientCheckpointingContext.EnterRecompute(segmentState))
@@ -12039,6 +12041,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                                 reOutput = capturedFunctions[i](reOutput);
                             reAuxiliary = ConsumeAuxiliaryTapeLoss();
                         }
+                        if (!ReferenceEquals(reOutput, reInputDetached))
+                            AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>.RegisterAlias(reOutput, output);
                         if ((reAuxiliary is not null) != capturedHasAuxiliary)
                             throw new InvalidOperationException(
                                 $"Checkpoint segment {capturedStart}..{capturedEnd - 1} of {GetType().Name} produced an "
@@ -19547,6 +19551,40 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return _forwardForTrainingOverridden == 0;
     }
 
+    private Training.CompiledGradientsStep<T>? _compiledGradients;
+
+    /// <summary>Steps that ran the compiled forward and backward with the optimizer's own update.</summary>
+    internal long CompiledGradientsStepCount => _compiledGradients?.CompiledStepCount ?? 0;
+
+    /// <summary>
+    /// The compiled forward and backward for an optimizer without a fused kernel: the plan computes the loss and the
+    /// gradients, and the optimizer's own <c>Step(TapeStepContext)</c> applies them after the same regularization and
+    /// clipping the eager tape applies. The optimizer keeps its state, so a declined step falls back to the eager tape
+    /// with nothing lost.
+    /// </summary>
+    private bool TryTrainWithCompiledGradients(Training.FusedTrainingStepRequest<T> request, Tensor<T> input, Tensor<T> expected)
+    {
+        if (request.Optimizer is not Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer
+            || request.ExtraParameters is { Count: > 0 } || _mixedPrecisionContext is not null || _distributedCoordinator is not null)
+            return false;
+        var step = _compiledGradients ??= new Training.CompiledGradientsStep<T>();
+        if (!step.TryStep(request, optimizer.PrepareLayerStatistics, out var parameters, out var gradients, out var lossTensor))
+        {
+            _pendingFusedMissReason = step.LastMissReason;
+            return false;
+        }
+
+        T lossValue = lossTensor.Length > 0 ? lossTensor[0] : NumOps.Zero;
+        LastLoss = lossValue;
+        CompleteAccumulatedUpdate(optimizer, parameters, gradients, lossValue,
+            createContext: () => new TapeStepContext<T>(
+                parameters, gradients, lossValue, input, expected,
+                (inp, _) => request.Forward(inp),
+                (pred, tgt) => request.ComputeLoss(pred, tgt),
+                parameterBuffer: null));
+        return true;
+    }
+
     private bool TryTrainWithFusedOptimizer(
         Tensor<T> input,
         Tensor<T> expected,
@@ -19873,7 +19911,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
 
         if (outcome == Training.FusedStepOutcome.Declined)
+        {
+            if (FusedSession.LastDeclineWasUnmappedOptimizer && TryTrainWithCompiledGradients(request, input, expected))
+                return true;
             return EmitFusedMissAndFallback(FusedSession.LastMissReason ?? "fused path declined the step");
+        }
 
         // Committed plan, failed step. The session's shared policy drops the plan after a device failure (which
         // says nothing about the model) and throws for anything else, since the plan's optimizer moments cannot
@@ -21608,6 +21650,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // differently because one carried packs from its pre-load init).
         AiDotNet.Tensors.Engines.InferenceWeightCache.InvalidateAll();
         AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteModelMutated(this);
+        // The verify-then-trust inference gate memoizes OUTPUTS keyed by the input values and the layer-structure
+        // version only; a weight write bumps neither, so without this the next accelerated Predict on a previously
+        // seen input returned the output of the old weights.
+        _inferenceGate.Clear();
     }
 
     /// <summary>
@@ -23714,9 +23760,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         long distinctCount = distinct.Length;
         var ascendingRank = engine.TensorSearchSorted(distinct, keyed, false).Cast<long>();
         var descendingRank = engine.TensorAddScalar(engine.TensorNegate(ascendingRank), distinctCount - 1);
+        // Positions 0..n-1 as a host vector: the device engines keep 64-bit integers off the device (a float buffer is
+        // exact only to 2^24), so TensorArange<long> on a GPU engine is a declined fallback on every evaluation.
+        var positions = new long[n];
+        for (int i = 0; i < n; i++) positions[i] = i;
         var key = engine.TensorAdd(
             engine.TensorMultiplyScalar(descendingRank, (long)n),
-            engine.TensorArange<long>(0, n, 1));
+            new Tensor<long>(positions, new[] { n }));
         return engine.TensorArgsort(key, 0, false).ToArray();
     }
 
@@ -26046,17 +26096,50 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // collected-parameter cache + CompiledTapeTrainingStep's compiled
         // plans). Without invalidating the tape side, the next training step
         // would replay against parameters that no longer exist.
+        InvalidateCachesAfterParameterWrite();
+    }
+
+    /// <summary>
+    /// Drops every cache derived from the current weights after they were written outside the optimizer step
+    /// (<see cref="SetParameters"/>, or a single layer's parameters written in place), then lets the model rebuild
+    /// state it derives from its weights.
+    /// </summary>
+    private void InvalidateCachesAfterParameterWrite()
+    {
         _compileHost.Invalidate();
         Training.TapeTrainingStep<T>.InvalidateCache();
         // Layers that mutate their parameter tensors IN PLACE keep the same
         // weight-array identities — and both engines cache derived weight
         // forms keyed by exactly that identity. Single source of truth:
-        // see InvalidateWeightCachesAfterSuccessfulWeightUpdate.
+        // see InvalidateWeightCachesAfterSuccessfulWeightUpdate (which also drops the
+        // inference gate's value memo, keyed by input only).
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
 
         // Last, so a model that derives state from its weights can rebuild it.
         InvalidateCheckpointParameterCache();
         OnParametersRestored();
+    }
+
+    /// <summary>
+    /// Writes <paramref name="values"/> as the parameters of the top-level layer at <paramref name="layerIndex"/>
+    /// only, then invalidates the weight-derived caches exactly as <see cref="SetParameters"/> does. Used by the
+    /// loss-attribution probes, which perturb one layer at a time.
+    /// </summary>
+    internal void WriteLayerParameters(int layerIndex, Vector<T> values)
+    {
+        if (values is null) throw new ArgumentNullException(nameof(values));
+        GuardParameterMutation();
+        var layer = Layers[layerIndex];
+        if (layer is Layers.LayerBase<T> layerBase)
+        {
+            layerBase.ApplyParametersFromSlice(values, 0, values.Length);
+        }
+        else
+        {
+            layer.SetParameters(values);
+        }
+
+        InvalidateCachesAfterParameterWrite();
     }
 
     /// <summary>

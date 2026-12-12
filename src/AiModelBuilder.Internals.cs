@@ -717,6 +717,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             Environment.SetEnvironmentVariable("AIDOTNET_DIRECTGPU_BACKENDS", "opencl");
         }
 
+        // A requested CUDA device other than the default is installed before detection, which then keeps it: detection
+        // adopts whatever GPU engine is current. Done first so the default device never gets a context it does not use.
+        AiDotNet.Engines.GpuDeviceSelection.ApplyRequestedDevice(_gpuAccelerationConfig);
+
         // Apply configuration based on usage level
         switch (_gpuAccelerationConfig.UsageLevel)
         {
@@ -872,10 +876,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             Console.WriteLine($"[AiDotNet] DirectGpu backend order forced to {_gpuAccelerationConfig.DeviceType}.");
         }
 
-        if (_gpuAccelerationConfig.DeviceIndex != 0)
-        {
-            Console.WriteLine("[AiDotNet] Warning: GPU DeviceIndex selection is not implemented for DirectGpu backends.");
-        }
 
         // Apply advanced GPU execution options (Phase 2-3)
         ApplyAdvancedGpuExecutionOptions();
