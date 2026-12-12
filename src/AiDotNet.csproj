@@ -278,7 +278,10 @@
 	<!-- Ship the same generator/analyzer assembly to NuGet consumers. A ProjectReference makes it
 	     run only for source checkouts; placing it under NuGet's conventional analyzer path makes
 	     generated layer factories automatic for PackageReference consumers too. This Include must
-	     follow the broad generator-project exclusion above so it is not removed from the package. -->
+	     follow the broad generator-project exclusion above so it is not removed from the package.
+	     The assembly also carries this repository's internal code-quality analyzers (golden patterns,
+	     documentation examples, model-defect and options-fidelity rules); each of those gates itself on
+	     the compilation being AiDotNet, so a consumer's own code is never analyzed by them. -->
 	<ItemGroup>
 	  <None Include="AiDotNet.Generators\bin\$(Configuration)\netstandard2.0\AiDotNet.Generators.dll"
 	        Pack="true"

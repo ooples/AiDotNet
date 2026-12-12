@@ -20,6 +20,7 @@ namespace AiDotNet.Tokenization.HuggingFace
     {
         private static readonly HttpClient _httpClient = new HttpClient();
         private const string HuggingFaceHubUrl = "https://huggingface.co";
+        private const string SentencePieceModelFile = "spiece.model";
         private const string EndoTextMarker = "<|" + "endoftext|>";
         private const string EndOfTextMarker = "<|" + "end_of_text|>";
         private const string BeginOfTextMarker = "<|" + "begin_of_text|>";
@@ -42,6 +43,15 @@ namespace AiDotNet.Tokenization.HuggingFace
             if (File.Exists(tokenizerJsonPath))
             {
                 return LoadFromTokenizerJson(tokenizerJsonPath);
+            }
+
+            // A SentencePiece model with no tokenizer.json is a "slow" tokenizer (T5, T5 v1.1, mT5): the .model file is
+            // the vocabulary and the segmentation, so it is read as such rather than looking for a vocab file these
+            // repositories do not have. Families that format the sequence otherwise (ALBERT, XLNet) are rejected there.
+            var sentencePiecePath = GetSafePath(modelPath, SentencePieceModelFile);
+            if (File.Exists(sentencePiecePath))
+            {
+                return LoadSentencePieceModel(sentencePiecePath, GetSafePath(modelPath, "tokenizer_config.json"));
             }
 
             var configPath = GetSafePath(modelPath, "tokenizer_config.json");
@@ -231,6 +241,52 @@ namespace AiDotNet.Tokenization.HuggingFace
         }
 
         /// <summary>
+        /// Loads a SentencePiece <c>.model</c> and the special tokens of its optional <c>tokenizer_config.json</c>, as
+        /// the Hugging Face slow tokenizer built from them encodes.
+        /// </summary>
+        private static SentencePieceModelTokenizer LoadSentencePieceModel(string modelPath, string configPath)
+        {
+            var model = new SentencePieceModel(File.ReadAllBytes(modelPath));
+            var configJson = File.Exists(configPath) ? File.ReadAllText(configPath) : "{}";
+            var root = JObject.Parse(configJson);
+            var config = ParseTokenizerConfig(configJson, out var addBosToken, out var decoderAddedTokens);
+
+            string? Piece(int id) => id >= 0 && id < model.Count ? model.IdToPiece(id) : null;
+            int extraIds = root["extra_ids"] is JValue { Type: JTokenType.Integer } extra ? extra.Value<int>() : 0;
+            string tokenizerClass = config.TokenizerClass?.ToLowerInvariant() ?? string.Empty;
+            // T5's tokenizer is recognised by its class or by its sentinels (the t5-v1_1 configs name no class).
+            bool isT5 = tokenizerClass.Contains("t5") || extraIds > 0;
+            // Other SentencePiece families need their own formatting this tokenizer does not apply: ALBERT and XLNet
+            // wrap the text in [CLS]/[SEP] and lowercase it, Pegasus offsets every piece id. Their ids would be wrong,
+            // so they are rejected rather than encoded as plain pieces.
+            if (!isT5 && (tokenizerClass.Length > 0 || config.ClsToken is not null || config.SepToken is not null))
+            {
+                throw new NotSupportedException(
+                    $"The SentencePiece tokenizer class '{config.TokenizerClass ?? "(none)"}' is not supported without a "
+                    + "tokenizer.json; only the T5 family (T5, T5 v1.1, mT5) is. Load a repository that ships tokenizer.json.");
+            }
+
+            var specialTokens = new SpecialTokens
+            {
+                UnkToken = config.UnkToken ?? Piece(model.UnknownId) ?? "<unk>",
+                PadToken = config.PadToken ?? Piece(model.PadId) ?? string.Empty,
+                EosToken = config.EosToken ?? Piece(model.EosId) ?? string.Empty,
+                BosToken = config.BosToken ?? (isT5 ? string.Empty : Piece(model.BosId) ?? string.Empty),
+                ClsToken = config.ClsToken ?? string.Empty,
+                SepToken = config.SepToken ?? string.Empty,
+                MaskToken = config.MaskToken ?? string.Empty,
+                AdditionalSpecialTokens = config.AdditionalSpecialTokens ?? new List<string>()
+            };
+
+            bool addEos = root["add_eos_token"] is JValue { Type: JTokenType.Boolean } eos ? eos.Value<bool>() : isT5;
+            var addedTokens = decoderAddedTokens
+                .Select(t => new SentencePieceAddedToken(t.Content, t.Id, t.Special))
+                .ToList();
+            return new SentencePieceModelTokenizer(
+                model, specialTokens, extraIds, prependBos: addBosToken ?? false, appendEos: addEos, addedTokens: addedTokens);
+        }
+
+        /// <summary>
         /// Loads a SentencePiece tokenizer from HuggingFace format.
         /// </summary>
         private static SentencePieceTokenizer LoadSentencePieceTokenizer(string vocabPath, SpecialTokens specialTokens)
@@ -339,7 +395,12 @@ namespace AiDotNet.Tokenization.HuggingFace
             if (!Directory.Exists(modelCacheDir))
                 Directory.CreateDirectory(modelCacheDir);
 
-            var filesToDownload = new[] { "tokenizer.json", "tokenizer_config.json", "vocab.json", "vocab.txt", "merges.txt" };
+            // A cached tokenizer that is already complete is loaded without asking the hub for the files its format
+            // does not have (a SentencePiece repository has no tokenizer.json, vocab or merges).
+            if (HasCompleteTokenizer(modelCacheDir))
+                return LoadFromDirectory(modelCacheDir);
+
+            var filesToDownload = new[] { "tokenizer.json", "tokenizer_config.json", SentencePieceModelFile, "vocab.json", "vocab.txt", "merges.txt" };
 
             foreach (var fileName in filesToDownload)
             {
@@ -351,6 +412,18 @@ namespace AiDotNet.Tokenization.HuggingFace
             }
 
             return LoadFromDirectory(modelCacheDir);
+        }
+
+        /// <summary>
+        /// Whether <paramref name="directory"/> holds a tokenizer that needs no further file: a <c>tokenizer.json</c>
+        /// or a SentencePiece model, each with its <c>tokenizer_config.json</c>.
+        /// </summary>
+        internal static bool HasCompleteTokenizer(string directory)
+        {
+            if (!File.Exists(Path.Combine(directory, "tokenizer_config.json")))
+                return false;
+            return File.Exists(Path.Combine(directory, "tokenizer.json"))
+                || File.Exists(Path.Combine(directory, SentencePieceModelFile));
         }
 
         private static async Task DownloadFileAsync(string modelName, string fileName, string localPath)
