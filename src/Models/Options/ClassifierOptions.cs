@@ -50,7 +50,7 @@ public class ClassifierOptions<T> : ModelOptions
     /// from your training data. But you can set it explicitly if needed.
     /// </para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("Domain-adaptation classifiers use one softmax head for any class count (Ganin et al. 2016; Sun and Saenko 2016; Long et al. 2015), so Binary and MultiClass train the same network on the generated two-class data; MultiLabel and Ordinal are rejected at construction.", ModelType = typeof(AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("Binary and MultiClass are mathematically the same model here: DANN, Deep CORAL and DAN define only a softmax label predictor for any class count (Ganin et al. 2016, Sec. 4; Sun and Saenko 2016, Sec. 3; Long et al. 2015, Sec. 3), and a two-way softmax is the binary logistic model, so both settings train the identical network. MultiLabel and Ordinal are rejected at construction.", ModelType = typeof(AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<>))]
     public ClassificationTaskType TaskType { get; set; } = ClassificationTaskType.Binary;
 
     /// <summary>
@@ -112,7 +112,6 @@ public class ClassifierOptions<T> : ModelOptions
     /// Enable this when your classes have very different frequencies.
     /// </para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("Balanced weights are n / (K n_c), which is exactly 1 for every class on the generated fixture's equal-sized classes, so enabling them leaves training unchanged there.", ModelType = typeof(AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<>))]
     public bool UseClassWeights { get; set; } = false;
 
     /// <summary>

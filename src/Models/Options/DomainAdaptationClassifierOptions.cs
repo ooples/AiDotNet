@@ -71,7 +71,6 @@ public class DomainAdaptationClassifierOptions<T> : ClassifierOptions<T>
 
     /// <summary>Gets or sets the weight of the domain-alignment term relative to the classification loss.</summary>
     /// <value>Defaults to 1.0.</value>
-    [OptionBehaviourExempt("Acts only when target-domain data is supplied (TrainWithTargetDomain or SetTargetDomainData); the generated option test trains through IFullModel.Train on labeled source data alone, where no alignment term exists.")]
     public double AdaptationWeight { get; set; } = 1.0;
 }
 
@@ -111,7 +110,6 @@ public class DomainAdversarialNeuralNetworkOptions<T> : DomainAdaptationClassifi
     /// <summary>Gets or sets gamma in the adaptation factor schedule lambda_p = 2 / (1 + exp(-gamma p)) - 1.</summary>
     /// <value>Defaults to 10.</value>
     [PaperDefault(10.0, Source = "Ganin et al. 2016, Sec. 5.2.2: lambda_p = 2 / (1 + exp(-gamma p)) - 1 with gamma = 10")]
-    [OptionBehaviourExempt("Acts only when target-domain data is supplied (TrainWithTargetDomain or SetTargetDomainData); the generated option test trains through IFullModel.Train on labeled source data alone, where no alignment term exists.")]
     public double LambdaScheduleGamma { get; set; } = 10.0;
 
     /// <summary>Gets or sets alpha in the learning-rate annealing mu_p = mu_0 / (1 + alpha p)^beta.</summary>
@@ -168,18 +166,15 @@ public class DeepAdaptationNetworkOptions<T> : DomainAdaptationClassifierOptions
     /// <summary>Gets or sets the base-2 logarithm of the smallest and largest bandwidth multiplier.</summary>
     /// <value>Defaults to 8, giving bandwidths from 2^-8 gamma to 2^8 gamma.</value>
     [PaperDefault(8.0, Source = "Long et al. 2015, Sec. 4: bandwidths from 2^-8 gamma to 2^8 gamma")]
-    [OptionBehaviourExempt("Acts only when target-domain data is supplied (TrainWithTargetDomain or SetTargetDomainData); the generated option test trains through IFullModel.Train on labeled source data alone, where no alignment term exists.")]
     public double BandwidthLog2Range { get; set; } = 8.0;
 
     /// <summary>Gets or sets the base-2 logarithm of the multiplicative step between consecutive bandwidths.</summary>
     /// <value>Defaults to 0.5, a step of 2^(1/2).</value>
     [PaperDefault(0.5, Source = "Long et al. 2015, Sec. 4: multiplicative bandwidth step 2^(1/2)")]
-    [OptionBehaviourExempt("Acts only when target-domain data is supplied (TrainWithTargetDomain or SetTargetDomainData); the generated option test trains through IFullModel.Train on labeled source data alone, where no alignment term exists.")]
     public double BandwidthLog2Step { get; set; } = 0.5;
 
     /// <summary>Gets or sets the ridge epsilon added to the kernel-weight quadratic program's covariance.</summary>
     /// <value>Defaults to 0.001.</value>
-    [OptionBehaviourExempt("Acts only when target-domain data is supplied (TrainWithTargetDomain or SetTargetDomainData); the generated option test trains through IFullModel.Train on labeled source data alone, where no alignment term exists.")]
     public double KernelWeightRegularization { get; set; } = 1e-3;
 
     /// <summary>Creates options with the paper's default settings.</summary>
