@@ -158,4 +158,37 @@ public class DeviceGradientNormLifecycleTests
             Assert.False(sgd.HasPendingDeviceGradientNorm);
         });
     }
+
+    /// <summary>
+    /// A clip-ahead that makes no device norm (clipping turned off after a step left one pending) marks its dictionary
+    /// as clipped ahead, but the pending handle belongs to the earlier step's gradients: the new step must not report
+    /// that norm as its own.
+    /// </summary>
+    [SkippableFact]
+    public void Clip_ahead_without_a_device_norm_does_not_report_the_previous_steps_norm()
+    {
+        OnGpu(gpu =>
+        {
+            var options = new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.01,
+                EnableGradientClipping = true,
+                GradientClippingMethod = GradientClippingMethod.ByNorm,
+                MaxGradientNorm = 100.0,
+            };
+            var sgd = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(model: null, options: options);
+            var parameter = new Tensor<float>(new[] { 2 }, new Vector<float>(new[] { 1f, 1f }));
+
+            sgd.Step(new TapeStepContext<float>(new[] { parameter }, Gradients(parameter, DeviceGradient(gpu, 3f, 4f)), 0f));
+            Assert.True(sgd.HasPendingDeviceGradientNorm, "the fixture needs a pending norm from the first step");
+
+            options.EnableGradientClipping = false;
+            var next = Gradients(parameter, DeviceGradient(gpu, 6f, 8f));
+            sgd.ClipTapeGradientsAhead(new[] { parameter }, next);
+            sgd.Step(new TapeStepContext<float>(new[] { parameter }, next, 0f));
+
+            Assert.Null(sgd.LastStepGradientNorm);
+            Assert.False(sgd.HasPendingDeviceGradientNorm);
+        });
+    }
 }

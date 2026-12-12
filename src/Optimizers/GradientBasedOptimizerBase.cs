@@ -518,6 +518,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     // when the caller regularizes after the clip, so the step must keep scanning those gradients for anomalies.
     private bool _lastDeviceGradientNormDescribesUpdate;
 
+    // The gradient dictionary whose clip produced _lastDeviceGradientNorm. A step keeps a pending handle only when it
+    // consumes that same dictionary: a clip-ahead that made no handle (clipping off, or by value) must not let the
+    // previous step's norm stand in for its gradients.
+    private object? _lastDeviceGradientNormOwner;
+
     /// <summary>True while a device norm handle (and the device buffers it holds) is pending on this optimizer.</summary>
     internal bool HasPendingDeviceGradientNorm => _lastDeviceGradientNorm is not null;
 
@@ -543,7 +548,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     private void SetLastDeviceGradientNorm(
-        AiDotNet.Tensors.Engines.Gpu.DeviceGradientNorm? handle, bool describesUpdate = false)
+        AiDotNet.Tensors.Engines.Gpu.DeviceGradientNorm? handle, bool describesUpdate = false, object? owner = null)
     {
         if (!ReferenceEquals(_lastDeviceGradientNorm, handle))
         {
@@ -551,6 +556,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             _lastDeviceGradientNorm = handle;
         }
         _lastDeviceGradientNormDescribesUpdate = handle is not null && describesUpdate;
+        _lastDeviceGradientNormOwner = handle is not null ? owner : null;
     }
 
     private protected bool TryCheckClippedDeviceNormFinite(out bool isFinite)
@@ -586,7 +592,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             {
                 // Keep the device norm handle lazy: zero host readback and zero cuStreamSynchronize
                 // unless a caller explicitly requests the norm or checks finiteness.
-                SetLastDeviceGradientNorm(deviceNorm, normDescribesUpdate);
+                SetLastDeviceGradientNorm(deviceNorm, normDescribesUpdate, context.Gradients);
                 return;
             }
         }
@@ -4387,8 +4393,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _clippedAheadNormSq = null;
         _clippedAheadPreClipNormSq = null;
         _lastStepGradientNormSq = null;
-        // A previous step's unread device norm must not be reported for, or vouch for, this step's gradients.
-        if (!matchedClippedAhead)
+        // A previous step's unread device norm must not be reported for, or vouch for, this step's gradients: keep it
+        // only when the clip-ahead of this very dictionary produced it.
+        if (!matchedClippedAhead || !ReferenceEquals(_lastDeviceGradientNormOwner, context.Gradients))
             SetLastDeviceGradientNorm(null);
         context = WithSparseLeavesAsValueViews(context);
         var learningRateGroups = CaptureLearningRateGroups(context);
