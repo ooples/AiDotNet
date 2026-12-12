@@ -56,7 +56,7 @@ public class AdversarialImageEvaluatorTests : NeuralNetworkModelTestBase<float>
     /// adversarial perturbations, which inject HF/histogram structure).
     /// Use varied inputs that actually exercise the heuristics.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task DifferentInputs_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -96,7 +96,7 @@ public class AdversarialImageEvaluatorTests : NeuralNetworkModelTestBase<float>
     /// post-training output-divergence assertion is testing what it
     /// claims to test.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task DifferentInputs_AfterTraining_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();

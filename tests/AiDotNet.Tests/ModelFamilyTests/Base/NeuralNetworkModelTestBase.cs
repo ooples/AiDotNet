@@ -1247,7 +1247,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // rejection checks across the complete generated inventory.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task InputContract_ShouldBindAndSynthesizeAValidPublicInput()
     {
         await Task.Yield();
@@ -1278,7 +1278,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             $"{network.GetType().Name} accepted its generated input contract but returned an empty output.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task InputContract_ShouldRejectInputsOutsideItsDeclaredPublicSchema()
     {
         await Task.Yield();
@@ -1307,7 +1307,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // gradient computation or parameter update is broken.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task Training_ShouldReduceLoss()
     {
         await Task.Yield();
@@ -1469,7 +1469,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // the learning rate is zero — both are bugs.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task Training_ShouldChangeParameters()
     {
         await Task.Yield();
@@ -1570,7 +1570,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// line to the file: the model, whether the fused compiled session committed, and the gate or session reason when
     /// it did not. Records, never asserts: it lists every family that falls off the compiled path and why.
     /// </summary>
-    [SkippableFact(Timeout = 120000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 120000)]
     public virtual async Task FusedTrainingPath_Audit()
     {
         string? path = System.Environment.GetEnvironmentVariable("AIDOTNET_FUSED_AUDIT");
@@ -1668,7 +1668,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // zero weights, or broken forward pass).
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task DifferentInputs_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -1728,7 +1728,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     //     gradient for the parameters that distinguish inputs.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task DifferentInputs_AfterTraining_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -1800,7 +1800,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // Numerical instability in forward pass produces NaN/Inf.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ForwardPass_ShouldProduceFiniteOutput()
     {
         await Task.Yield();
@@ -1824,7 +1824,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // Training should not destabilize the forward pass.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ForwardPass_ShouldBeFinite_AfterTraining()
     {
         await Task.Yield();
@@ -1862,7 +1862,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// </summary>
     protected virtual bool ScaledInputInvariantApplicable => true;
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task ScaledInput_ShouldChangeOutput()
     {
         if (!ScaledInputInvariantApplicable) return;
@@ -1969,7 +1969,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             nnBase.SetTrainingMode(false);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Predict_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -2132,7 +2132,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// rather than surfacing later as an unrelated NaN or a clone that quietly lost its training.
     /// </para>
     /// </remarks>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task ParameterCount_ShouldMatchGetParameters()
     {
         await Task.Yield();
@@ -2247,7 +2247,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// This walks the composites the model owns and checks each one accounts for the layer-typed
     /// fields it holds, including those in collections.
     /// </remarks>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task SubLayers_ShouldAllBeReachable()
     {
         await Task.Yield();
@@ -2418,7 +2418,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// hides in are small in these fixtures; the threshold is generous by two orders of magnitude.
     /// </para>
     /// </remarks>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task Parameters_CountShouldMatchVector_AfterForward()
     {
         await Task.Yield();
@@ -2504,7 +2504,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     }
 
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task Parameters_ShouldBeNonEmpty()
     {
         await Task.Yield();
@@ -2528,7 +2528,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             "the first forward).");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Clone_ShouldProduceIdenticalOutput()
     {
         await Task.Yield();
@@ -2701,7 +2701,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // out as orders-of-magnitude divergent.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Clone_AfterTraining_ShouldPreserveLearnedWeights()
     {
         await Task.Yield();
@@ -2779,7 +2779,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Metadata_ShouldExist()
     {
         await Task.Yield();
@@ -2811,7 +2811,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         Assert.NotNull(metadata.ModelData);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Architecture_ShouldBeNonNull()
     {
         await Task.Yield();
@@ -2820,7 +2820,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         Assert.NotNull(network.GetArchitecture());
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task NamedLayerActivations_ShouldBeNonEmpty()
     {
         await Task.Yield();
@@ -2846,7 +2846,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // Per-step monotonicity is not an SGD invariant and belongs neither here nor in timeout policy.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task MoreData_ShouldNotDegrade()
     {
         await Task.Yield();
@@ -2977,7 +2977,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// </summary>
     protected virtual bool TrainingErrorInvariantApplicable => true;
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     // virtual for parity with its sibling invariants (Training_ShouldReduceLoss,
     // MoreData_ShouldNotDegrade, LossStrictlyDecreasesOnMemorizationTask are all virtual), so a
     // generated fixture can re-declare it to attach a heavy-lane [Fact(Timeout)] / Category trait
@@ -3120,7 +3120,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // this census fails per fixture and writes one atomic JSON record per completed model instead.
     // =====================================================
 
-    [SkippableFact(Timeout = 600000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 600000)]
     [Trait("Category", "ModelPerformanceCensus")]
     public async Task ModelPerformanceCensus()
     {
@@ -3588,7 +3588,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     {
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task GradientFlow_ShouldBeNonZeroAndFinite()
     {
         await Task.Yield();
@@ -3806,7 +3806,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// </summary>
     protected virtual bool MoreDataInvariantApplicable => true;
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OptimizerStep_ParamL2_DoesNotExplode()
     {
         await Task.Yield();
@@ -4018,7 +4018,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// </summary>
     protected virtual double MemorizationTaskAbsoluteLossFloor => 0.0;
 
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public virtual async Task LossStrictlyDecreasesOnMemorizationTask()
     {
         await Task.Yield();
@@ -4137,7 +4137,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // predicting that input within a sequence of predictions.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task BatchConsistency_SingleMatchesBatch()
     {
         await Task.Yield();
@@ -4184,7 +4184,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // The output tensor length should match the product of OutputShape.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OutputDimension_ShouldMatchExpectedShape()
     {
         await Task.Yield();
@@ -5270,7 +5270,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         return CreateRandomTensor(boundedShape, rng);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Gradients_MatchFiniteDifference()
     {
         await Task.Yield();
@@ -6493,7 +6493,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// (or a thrown exception) would say nothing about whether the backward reads the target.
     /// </para>
     /// </remarks>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task TrainingStep_ShouldDependOnTheTarget()
     {
         await Task.Yield();
@@ -7558,7 +7558,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// training perfectly well.
     /// </para>
     /// </remarks>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ParameterGradientAccessor_IsPopulatedOrExplicitlyUnsupported()
     {
         await Task.Yield();
