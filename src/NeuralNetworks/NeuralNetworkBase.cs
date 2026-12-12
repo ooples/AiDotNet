@@ -7286,12 +7286,17 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     protected virtual Tensor<T>? ConsumeAuxiliaryTapeLoss() => null;
 
     /// <summary>
-    /// The number of examples in the logical batch while an accumulated step runs its micro-batches, or null outside
-    /// one. Each micro-batch's loss is a mean over its own examples, and the micro-batches are averaged by weights that
-    /// sum to one, so an auxiliary term that is a constant of the whole batch (such as a weight prior's KL divergence)
-    /// must be divided by this count, not by the micro-batch's, to keep the objective of one full-batch step.
+    /// The number of examples in the current step's logical batch when a forward sees only part of it: across an
+    /// accumulated step's micro-batches, and across the ranks of data-parallel training. Null when each forward is the
+    /// whole batch. Micro-batch and rank losses are means over their own examples, combined by weights that sum to one,
+    /// so an auxiliary term that is a constant of the whole batch (such as a weight prior's KL divergence) must be
+    /// divided by this count, not by the forward's own, to keep the objective of one full-batch step.
     /// </summary>
     internal int? AccumulationLogicalBatchExamples { get; private set; }
+
+    /// <summary>The examples a training input holds on its leading axis (one for an unbatched input).</summary>
+    private static int LeadingAxisExamples(Tensor<T> input)
+        => input.Length == 0 ? 0 : input.Shape.Length > 1 ? input.Shape[0] : 1;
 
     private Tensor<T> ComposeDeclaredObjective(Tensor<T> lossTensor, Tensor<T> input)
     {
@@ -8492,6 +8497,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             preInitDistCoord.EnsureInitialParametersSynchronized(selectedParameters, InvalidateLayerWeightCaches);
         }
 
+        // The examples of the whole logical batch: every micro-batch on this rank, and with data parallelism every
+        // rank's (each rank takes part in the count, an idle one with zero). Counted on the leading axis, as a single
+        // forward counts its own examples, whether or not the model prepares its own inputs.
+        int logicalExamples = 0;
+        foreach (var prepared in preparedMicroBatches)
+            logicalExamples += LeadingAxisExamples(prepared.Input);
+        if (_distributedCoordinator is { } exampleCoordinator)
+            logicalExamples = checked((int)exampleCoordinator.SumAcrossRanks(logicalExamples));
+
         if (preparedMicroBatches.Count == 0)
         {
             if (_distributedCoordinator is { } idleCoord)
@@ -8514,9 +8528,6 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         List<Tensor<T>>? mpTargets = null;
         bool mpRestored = true;
         var outerLogicalExamples = AccumulationLogicalBatchExamples;
-        int logicalExamples = 0;
-        foreach (var prepared in preparedMicroBatches)
-            logicalExamples += leadingAxisIsBatch && prepared.Input.Shape.Length > 1 ? prepared.Input.Shape[0] : 1;
 
         try
         {
@@ -17585,6 +17596,24 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         ThrowIfCannotTrain();
         using var __reentrancyGuard = AcquireTrainSentinel();
 
+        // Each rank's forward sees its own slice of the global batch; every rank, idle or not, takes part in the count.
+        var outerLogicalExamples = AccumulationLogicalBatchExamples;
+        AccumulationLogicalBatchExamples = _distributedCoordinator is { } exampleCoordinator
+            ? checked((int)exampleCoordinator.SumAcrossRanks(expected.Length == 0 ? 0 : LeadingAxisExamples(input)))
+            : null;
+        try
+        {
+            TrainWithTapeCore(input, expected, optimizer);
+        }
+        finally
+        {
+            AccumulationLogicalBatchExamples = outerLogicalExamples;
+        }
+    }
+
+    private void TrainWithTapeCore(Tensor<T> input, Tensor<T> expected,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
+    {
         if (_distributedCoordinator is not null && (input.Length == 0 || expected.Length == 0))
         {
             ExecuteDistributedIdleTrainWithTape(optimizer);

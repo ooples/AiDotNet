@@ -278,6 +278,9 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private readonly bool _returnSequences;
 
+    /// <summary>Whether the layer returns every time step's hidden state rather than only the last one.</summary>
+    internal bool ReturnsSequences => _returnSequences;
+
     /// <summary>
     /// When true, the hidden state carries over between successive Forward calls
     /// (Keras-style <c>stateful=True</c>) instead of resetting to zeros each call.

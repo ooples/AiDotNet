@@ -107,13 +107,17 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
 
         // Monte Carlo dropout is a way of training and predicting with a network, not a network of its own (Gal and
         // Ghahramani 2016, section 3): the layers are NeuralNetwork's (the architecture's own, else the default
-        // multilayer perceptron), with dropout layers inserted below.
+        // multilayer perceptron), with dropout layers inserted below. The architecture's own layers are counted before
+        // Layers is touched, so a rejected model never claims them.
+        int encoderEnd = _options.EncoderLayerCount ?? 0;
+        if (Architecture.Layers is { Count: > 0 } custom && encoderEnd > custom.Count)
+            throw new ArgumentOutOfRangeException(nameof(Options),
+                $"EncoderLayerCount is {encoderEnd}, but the network has only {custom.Count} layers.");
         Layers.Clear();
         base.InitializeLayers();
         var layers = Layers.ToList();
         Layers.Clear();
 
-        int encoderEnd = _options.EncoderLayerCount ?? 0;
         if (encoderEnd > layers.Count)
             throw new ArgumentOutOfRangeException(nameof(Options),
                 $"EncoderLayerCount is {encoderEnd}, but the network has only {layers.Count} layers.");
@@ -133,6 +137,7 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
 
         _samplingSeed = _options.Seed ?? LayerInitializationSeedScope.NextSeedOrNull();
         Layers.AddRange(layers);
+        SetSamplingMode(false);
     }
 
     /// <summary>
@@ -142,7 +147,10 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         if (SampledDropoutLayers().Count == 0)
+        {
+            SetSamplingMode(false);
             return base.PredictCore(input);
+        }
         return ComputeMean(SamplePredictions(input));
     }
 
@@ -177,7 +185,7 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
         var dropoutLayers = SampledDropoutLayers();
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(false);
-        foreach (var dropoutLayer in dropoutLayers) dropoutLayer.MonteCarloMode = true;
+        SetSamplingMode(true);
 
         try
         {
@@ -200,7 +208,7 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
         }
         finally
         {
-            EnableMCMode(false);
+            SetSamplingMode(false);
             SetTrainingMode(wasTraining);
         }
 
@@ -249,11 +257,16 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     /// <summary>
     /// Enables or disables Monte Carlo mode for all MC dropout layers.
     /// </summary>
-    private void EnableMCMode(bool enable)
+    /// <summary>
+    /// Sets Monte Carlo mode on the sampled dropout layers and clears it on the encoder's, whatever mode a layer was
+    /// built with, so the encoder stays deterministic.
+    /// </summary>
+    private void SetSamplingMode(bool sampling)
     {
-        foreach (var mcDropoutLayer in Layers.OfType<MCDropoutLayer<T>>())
+        int encoderEnd = _options?.EncoderLayerCount ?? 0;
+        for (int i = 0; i < Layers.Count; i++)
         {
-            mcDropoutLayer.MonteCarloMode = enable;
+            if (Layers[i] is MCDropoutLayer<T> dropout) dropout.MonteCarloMode = sampling && i >= encoderEnd;
         }
     }
 
@@ -286,11 +299,12 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
                 dropoutLayers[l].ResetRng(unchecked(seed + (index + 1) * 10007 + (l + 1) * 1009));
         }
 
-        // The layers run directly: a compiled replay of one pass would repeat its dropout masks.
+        // The layers run directly: a compiled replay of one pass would repeat its dropout masks. The result is copied,
+        // since a layer can return a buffer it reuses on the next pass, which would overwrite earlier samples.
         var current = input;
         foreach (var layer in Layers)
             current = layer.Forward(current);
-        return current;
+        return DetachFromArena(current);
     }
 
     /// <summary>

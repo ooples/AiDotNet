@@ -93,4 +93,86 @@ public class UncertaintyNetworkReviewTests
         layer.StochasticDrawCounter = 0L;
         Assert.Equal(first, layer.Forward(x).ToArray());
     }
+
+    [Fact]
+    public void McDropout_EncoderDropoutBuiltInMonteCarloMode_StaysDeterministic()
+    {
+        var layers = new List<ILayer<double>>
+        {
+            new DenseLayer<double>(8, (IActivationFunction<double>?)null),
+            new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()),
+            new MCDropoutLayer<double>(0.5, mcMode: true, randomSeed: 3),
+            new DenseLayer<double>(2, (IActivationFunction<double>?)null),
+        };
+        var model = new MCDropoutNeuralNetwork<double>(Architecture(layers),
+            new MCDropoutNeuralNetworkOptions { EncoderLayerCount = 3, NumSamples = 4, Seed = 1 });
+
+        var first = model.Predict(Input()).ToArray();
+        Assert.Equal(first, model.Predict(Input()).ToArray());
+        Assert.All(model.PredictWithUncertainty(Input()).Variance!.ToArray(), v => Assert.Equal(0.0, v, 12));
+    }
+
+    [Fact]
+    public void McDropout_RejectedEncoderLayerCount_LeavesTheArchitectureFreeForACorrectedModel()
+    {
+        var architecture = Architecture(new List<ILayer<double>>
+        {
+            new DenseLayer<double>(8, (IActivationFunction<double>?)null),
+            new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()),
+            new DenseLayer<double>(2, (IActivationFunction<double>?)null),
+        });
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MCDropoutNeuralNetwork<double>(architecture,
+            new MCDropoutNeuralNetworkOptions { EncoderLayerCount = 4 }));
+        var corrected = new MCDropoutNeuralNetwork<double>(architecture,
+            new MCDropoutNeuralNetworkOptions { EncoderLayerCount = 1 });
+        Assert.NotEmpty(corrected.Layers);
+    }
+
+    [Fact]
+    public void Bayesian_SamplesAreIndependentCopies()
+    {
+        var model = new BayesianNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(inputFeatures: 4, outputSize: 2),
+            new BayesianNeuralNetworkOptions { NumSamples = 6, Seed = 2 });
+
+        // Distinct weight samples give distinct outputs, so the spread is nonzero unless the samples alias one buffer.
+        Assert.Contains(model.PredictWithUncertainty(Input()).Variance!.ToArray(), v => v > 0.0);
+    }
+
+    private sealed class CountingBayesianNetwork : BayesianNeuralNetwork<double>
+    {
+        public CountingBayesianNetwork()
+            : base(new NeuralNetworkArchitecture<double>(inputFeatures: 4, outputSize: 2),
+                new BayesianNeuralNetworkOptions { Seed = 3 })
+        {
+        }
+
+        public List<int?> Counts { get; } = new();
+
+        protected override Tensor<double>? ConsumeAuxiliaryTapeLoss()
+        {
+            Counts.Add(AccumulationLogicalBatchExamples);
+            return base.ConsumeAuxiliaryTapeLoss();
+        }
+    }
+
+    [Fact]
+    public void Bayesian_MicroBatchesShareTheLogicalBatchExampleCount()
+    {
+        static (Tensor<double>, Tensor<double>) Batch(int rows)
+        {
+            var x = new Tensor<double>(new[] { rows, 4 });
+            for (int i = 0; i < x.Length; i++) x[i] = 0.05 * (i % 9) - 0.2;
+            var y = new Tensor<double>(new[] { rows, 2 });
+            for (int i = 0; i < y.Length; i++) y[i] = 0.5;
+            return (x, y);
+        }
+
+        var model = new CountingBayesianNetwork();
+        model.TrainWithTapeAccumulated(new[] { Batch(2), Batch(2), Batch(1) });
+
+        // The model prepares its own inputs (it overrides PredictCore), yet every micro-batch divides by all 5 examples.
+        Assert.NotEmpty(model.Counts);
+        Assert.All(model.Counts, c => Assert.Equal(5, c));
+    }
 }

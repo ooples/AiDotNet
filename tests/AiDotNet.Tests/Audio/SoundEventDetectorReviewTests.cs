@@ -84,4 +84,25 @@ public class SoundEventDetectorReviewTests
         using var model = new CRNNEventDetector<double>(Architecture(custom),
             new CRNNEventDetectorOptions { NumMels = 4, CustomLabels = Labels });
     }
+
+    [Fact]
+    public void Crnn_FinalStateGru_KeepsTheSequentialRoute()
+    {
+        // Conv/BN/activation, a GRU that returns only its last state, and a head: not the frame-level CRNN graph.
+        var layers = new List<ILayer<double>>
+        {
+            new ConvolutionalLayer<double>(4, kernelSize: 3, stride: 1, padding: 1, activationFunction: new IdentityActivation<double>()),
+            new BatchNormalizationLayer<double>(numFeatures: 4),
+            new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()),
+            new GRULayer<double>(8, returnSequences: false, new TanhActivation<double>(), new SigmoidActivation<double>()),
+            new FullyConnectedLayer<double>(Labels.Length, (IActivationFunction<double>?)null),
+        };
+        var options = CrnnOptions();
+        options.Bidirectional = false;
+        using var model = new CRNNEventDetector<double>(Architecture(layers), options);
+
+        var field = typeof(CRNNEventDetector<double>).GetField("_sequentialLayers",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        Assert.True((bool)field.GetValue(model)!);
+    }
 }

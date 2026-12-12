@@ -278,11 +278,12 @@ public partial class BayesianNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEs
             }
         }
 
-        // The layers run directly: a compiled replay of one pass would repeat its weight sample.
+        // The layers run directly: a compiled replay of one pass would repeat its weight sample. The result is copied,
+        // since a layer can return a buffer it reuses on the next pass, which would overwrite earlier samples.
         var current = input;
         foreach (var layer in Layers)
             current = layer.Forward(current);
-        return current;
+        return DetachFromArena(current);
     }
 
     /// <summary>

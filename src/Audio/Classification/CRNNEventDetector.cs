@@ -306,7 +306,8 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
     /// Whether <paramref name="layers"/> is laid out as the CRNN graph that
     /// <c>LayerHelper&lt;T&gt;.CreateDefaultCRNNEventDetectorLayers</c> builds:
     /// convolution, batch-norm and activation blocks (each optionally followed by dropout), recurrent layers (a GRU,
-    /// paired with a reversed-frame GRU when <paramref name="bidirectional"/>, optionally followed by dropout), and a
+    /// paired with a reversed-frame GRU when <paramref name="bidirectional"/>, optionally followed by dropout; every
+    /// GRU returning the whole sequence), and a
     /// final frame-wise linear layer. Such a list runs through the CRNN graph; any other list runs in sequence.
     /// </summary>
     private static bool IsCrnnLayout(IReadOnlyList<ILayer<T>> layers, bool bidirectional, out int blocks)
@@ -322,12 +323,14 @@ public partial class CRNNEventDetector<T> : AudioClassifierBase<T>, IAudioEventD
             if (i < count && layers[i] is DropoutLayer<T>) i++;
         }
 
-        while (i < count && layers[i] is GRULayer<T>)
+        // Every GRU must return the whole sequence: the graph is frame-level, so a final-state GRU belongs to a
+        // different model and keeps the sequential route.
+        while (i < count && layers[i] is GRULayer<T> { ReturnsSequences: true })
         {
             i++;
             if (bidirectional)
             {
-                if (i >= count || layers[i] is not GRULayer<T>) return false;
+                if (i >= count || layers[i] is not GRULayer<T> { ReturnsSequences: true }) return false;
                 i++;
             }
 

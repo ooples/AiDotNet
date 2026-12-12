@@ -66,6 +66,8 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     private MelSpectrogram<T>? _melSpectrogram;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
+    // True when the layers came from Architecture.Layers: Detect gives them the flattened window, as it always has.
+    private bool _customWindowLayers;
     private bool _disposed;
 
     /// <summary>AudioSet-527 standard event labels.</summary>
@@ -262,7 +264,8 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
+        _customWindowLayers = Architecture.Layers is not null && Architecture.Layers.Count > 0;
+        if (_customWindowLayers) Layers.AddRange(Architecture.Layers!);
         else Layers.AddRange(LayerHelper<T>.CreateDefaultFDYSEDLayers(
             cnnChannels: _options.CNNChannels, embeddingDim: _options.EmbeddingDim,
             numFrequencyGroups: _options.NumFrequencyGroups, rnnHiddenSize: _options.RNNHiddenSize,
@@ -345,9 +348,7 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         else if (_useNativeMode)
         {
             // PredictCore already applies the per-class sigmoid.
-            probabilities = Predict(Architecture.Layers is { Count: > 0 }
-                ? AudioEventDetectionOps.Flatten(Engine, melSpec)
-                : frames);
+            probabilities = Predict(_customWindowLayers ? AudioEventDetectionOps.Flatten(Engine, melSpec) : frames);
         }
         else
         {
