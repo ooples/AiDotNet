@@ -56,6 +56,7 @@ public class ProfilerSession
     private readonly object _lock = new();
     private readonly DateTime _startTime;
     private bool _enabled;
+    private LossAttributionReport? _lossAttribution;
 
     /// <summary>
     /// Gets whether the profiler session is currently enabled.
@@ -118,6 +119,7 @@ public class ProfilerSession
         {
             _entries.Clear();
             _callStacks.Clear();
+            _lossAttribution = null;
         }
     }
 
@@ -216,6 +218,17 @@ public class ProfilerSession
     }
 
     /// <summary>
+    /// Attaches a reverse-attribution loss and weight-entropy diagnostic report to this profiling session.
+    /// </summary>
+    internal void SetLossAttribution(LossAttributionReport? report)
+    {
+        lock (_lock)
+        {
+            _lossAttribution = report;
+        }
+    }
+
+    /// <summary>
     /// Gets a comprehensive profiling report.
     /// </summary>
     /// <returns>A ProfileReport containing all collected data.</returns>
@@ -223,8 +236,13 @@ public class ProfilerSession
     {
         var entries = _entries.Values.ToList();
         var runtime = DateTime.UtcNow - _startTime;
+        LossAttributionReport? lossAttribution;
+        lock (_lock)
+        {
+            lossAttribution = _lossAttribution;
+        }
 
-        return new ProfileReport(entries.Cast<IProfilerEntry>().ToList(), runtime, _startTime, _config.CustomTags);
+        return new ProfileReport(entries.Cast<IProfilerEntry>().ToList(), runtime, _startTime, _config.CustomTags, lossAttribution);
     }
 
     /// <summary>
@@ -661,16 +679,23 @@ public class ProfileReport
     /// </summary>
     public IReadOnlyDictionary<string, string> Tags => _tags;
 
+    /// <summary>
+    /// Gets the optional reverse-attribution loss and weight-entropy diagnostic report, if enabled.
+    /// </summary>
+    public LossAttributionReport? LossAttribution { get; internal set; }
+
     internal ProfileReport(
         List<IProfilerEntry> entries,
         TimeSpan totalRuntime,
         DateTime startTime,
-        Dictionary<string, string>? tags = null)
+        Dictionary<string, string>? tags = null,
+        LossAttributionReport? lossAttribution = null)
     {
         _entries = entries;
         _totalRuntime = totalRuntime;
         _startTime = startTime;
         _tags = tags ?? new Dictionary<string, string>();
+        LossAttribution = lossAttribution;
     }
 
     /// <summary>
@@ -709,7 +734,7 @@ public class ProfileReport
     /// </summary>
     public Dictionary<string, object> ToDictionary()
     {
-        return new Dictionary<string, object>
+        var result = new Dictionary<string, object>
         {
             ["startTime"] = _startTime.ToString("O"),
             ["totalRuntimeMs"] = _totalRuntime.TotalMilliseconds,
@@ -736,6 +761,9 @@ public class ProfileReport
                 };
             }).ToList()
         };
+        if (LossAttribution is not null)
+            result["lossAttribution"] = LossAttribution.ToDictionary();
+        return result;
     }
 
     public override string ToString()
@@ -908,7 +936,17 @@ public class ProfileReport
             if (i < stats.Count - 1) sb.AppendLine(",");
             else sb.AppendLine();
         }
-        sb.AppendLine("  ]");
+        if (LossAttribution is null)
+        {
+            sb.AppendLine("  ]");
+        }
+        else
+        {
+            sb.AppendLine("  ],");
+            string attribution = Newtonsoft.Json.JsonConvert.SerializeObject(
+                LossAttribution.ToDictionary(), Newtonsoft.Json.Formatting.Indented);
+            sb.AppendLine($"  \"lossAttribution\": {attribution.Replace("\n", "\n  ")}");
+        }
         sb.AppendLine("}");
 
         return sb.ToString();

@@ -162,8 +162,9 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         ThrowIfDisposed();
         if (_denoiser is null)
             throw new NotSupportedException("Distillation needs the paper's denoiser; this model was built from caller-supplied layers.");
-        _teacher = CreateDenoiser();
-        CopyParameters(_denoiser, _teacher);
+        // Built after construction: its layers draw seeds from this model's own construction sequence
+        BuildFromConstructionSequence(() => _teacher = CreateDenoiser());
+        CopyParameters(_denoiser, _teacher!);
         CurrentPhase = ProDiffTrainingPhase.Distillation;
     }
 

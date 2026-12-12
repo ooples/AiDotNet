@@ -28,11 +28,33 @@ public class InContextLearning<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
+    // Every context subsample draws from this one stream, so a seeded instance reproduces its sequence of subsamples
+    private readonly Random _random;
+
     private Tensor<T>? _contextFeatures;
     private Tensor<T>? _contextLabels;
     private int _numContextSamples;
     private int _numFeatures;
     private int _labelDimension;
+
+    /// <summary>
+    /// Initializes in-context learning with an unseeded subsampling stream (the ambient test seed when one is set).
+    /// </summary>
+    public InContextLearning()
+        : this(null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes in-context learning whose context subsampling draws from <paramref name="seed"/>.
+    /// </summary>
+    /// <param name="seed">
+    /// The seed for the subsampling draws, or null for the ambient test seed when one is set, else secure entropy.
+    /// </param>
+    internal InContextLearning(int? seed)
+    {
+        _random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(seed);
+    }
 
     /// <summary>
     /// Gets the number of samples in the current context.
@@ -182,8 +204,7 @@ public class InContextLearning<T>
         int labelDim = labels.Shape.Length > 1 ? labels.Shape[1] : 1;
 
         // Create random indices for subsampling
-        var random = RandomHelper.CreateSecureRandom();
-        var indices = Enumerable.Range(0, numSamples).OrderBy(_ => random.Next()).Take(maxSamples).ToArray();
+        var indices = Enumerable.Range(0, numSamples).OrderBy(_ => _random.Next()).Take(maxSamples).ToArray();
         Array.Sort(indices);
 
         var engine = AiDotNetEngine.Current;

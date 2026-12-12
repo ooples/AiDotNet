@@ -68,7 +68,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 PolicyNetworks.Build((options ?? throw new ArgumentNullException(nameof(options))).StateSize,
                     options.HiddenLayers,
                     options.ActionSize > 0 ? options.NumComponents * (1 + 2 * options.ActionSize) : 0,
-                    options.LossFunction, nameof(MultiModalPolicyOptions<T>)),
+                    options.LossFunction, nameof(MultiModalPolicyOptions<T>), options.Seed),
                 options.ActionSize, options.NumComponents, options.ExplorationStrategy,
                 PolicyNetworks.RandomFor(options.Seed))
         {

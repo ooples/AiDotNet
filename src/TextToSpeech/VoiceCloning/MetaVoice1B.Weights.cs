@@ -28,8 +28,10 @@ public partial class MetaVoice1B<T>
     {
         ThrowIfDisposed();
         if (!HasPaperPipeline) throw new NotSupportedException("Released enhancement requires the native MetaVoice graph.");
-        var enhancer = new MetaVoiceDeepFilterEnhancer<T>(checkpoint);
-        InstallEnhancer(enhancer);
+        MetaVoiceDeepFilterEnhancer<T>? enhancer = null;
+        // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+        BuildFromConstructionSequence(() => enhancer = new MetaVoiceDeepFilterEnhancer<T>(checkpoint));
+        InstallEnhancer(enhancer!);
     }
 
     /// <summary>Loads both unmodified actor PTH files, including their trained byte-BPE metadata.</summary>
@@ -97,7 +99,8 @@ public partial class MetaVoice1B<T>
         {
             codec.LoadPretrainedWeights(encodecSafetensors);
             var decoder = new MetaVoiceMultibandDecoder<T>(Engine, codec);
-            for (int band = 0; band < 4; band++) decoder.LoadAuthorBand(multibandCheckpoint, band);
+            // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+            BuildFromConstructionSequence(() => { for (int band = 0; band < 4; band++) decoder.LoadAuthorBand(multibandCheckpoint, band); });
             InstallDecoder(codec, decoder, codecOptions);
         }
         catch { codec.Dispose(); throw; }

@@ -712,7 +712,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             switch (GradientOptions.GradientClippingMethod)
             {
                 case GradientClippingMethod.ByNorm:
-                    ApplyTapeGlobalNormGradientClipping(context, GradientOptions.MaxGradientNorm);
+                    ApplyTapeGlobalNormGradientClippingDeferred(context, GradientOptions.MaxGradientNorm);
                     break;
                 case GradientClippingMethod.ByValue:
                     ApplyTapeValueGradientClipping(context, GradientOptions.MaxGradientValue);
@@ -729,6 +729,14 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         if (TryGetClippedAheadGradNormSq(out double preNormSq))
         {
             if (double.IsNaN(preNormSq) || (double.IsInfinity(preNormSq) && (typeof(T) == typeof(float) || HasAnomalousTapeGradients(context))))
+            {
+                ReportRetainedOutputUpdateRejected();
+                return;
+            }
+        }
+        else if (!GradientsClippedAhead && TryCheckClippedDeviceNormFinite(out bool clippedDeviceFinite))
+        {
+            if (!clippedDeviceFinite)
             {
                 ReportRetainedOutputUpdateRejected();
                 return;

@@ -66,6 +66,9 @@ internal sealed class TensorParallelPagedAttention<T>
         _cache = cache;
         _layerIndex = layerIndex;
 
+        // A root of its own (nothing builds it inside a model): arm the layer seed scope so its projections do not draw
+        // from whatever model was constructed last on the thread. It takes no seed: the ambient seed, else unseeded.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(null);
         _q = new ColumnParallelLinear<T>(backend, embedDim, embedDim, gatherOutput: false);
         _k = new ColumnParallelLinear<T>(backend, embedDim, embedDim, gatherOutput: false);
         _v = new ColumnParallelLinear<T>(backend, embedDim, embedDim, gatherOutput: false);

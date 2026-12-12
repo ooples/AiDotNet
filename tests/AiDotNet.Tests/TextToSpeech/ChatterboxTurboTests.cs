@@ -71,4 +71,35 @@ public class ChatterboxTurboTests
         Assert.NotEqual(Loss(1), Loss(4));
         Assert.Throws<InvalidOperationException>(() => flow.TrainingLoss(tokens, mel, xvector, false, new Random(11)));
     }
+
+    /// <summary>
+    /// The teacher flow is built on first use. Without a teacher checkpoint its initial weights are the distillation
+    /// target, so they must not depend on whether another component (the Perth watermarker, say) was built from the
+    /// model's construction sequence first.
+    /// </summary>
+    [Fact]
+    public void TeacherFlow_DoesNotDependOnComponentsBuiltBeforeIt()
+    {
+        var tokens = Enumerable.Range(0, 6).Select(i => (i * 37) % 50).ToArray();
+        double TeacherLoss(bool buildAnotherComponentFirst)
+        {
+            var model = Model(TinyTurbo());
+            if (buildAnotherComponentFirst)
+            {
+                // Stands in for an earlier lazy build (the Perth load): it draws layer seeds from the construction sequence.
+                var build = typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<double>).GetMethod("BuildFromConstructionSequence",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, new[] { typeof(Action) }, null)!;
+                build.Invoke(model, new object[] { (Action)(() => _ = new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(4)) });
+            }
+            var flow = model.FlowModel!;
+            int frames = flow.MelFrames(tokens.Length);
+            var mel = new Tensor<double>(new[] { 1, flow.Configuration.OutputSize, frames });
+            for (int i = 0; i < mel.Length; i++) mel[i] = Math.Sin(0.37 * i);
+            var xvector = new Tensor<double>(new[] { flow.Configuration.SpeakerDim });
+            for (int i = 0; i < xvector.Length; i++) xvector[i] = Math.Cos(0.5 * i);
+            return flow.DistillationLoss(model.TeacherFlow, tokens, mel, xvector, false, new Random(11), 2)[0];
+        }
+
+        Assert.Equal(TeacherLoss(buildAnotherComponentFirst: false), TeacherLoss(buildAnotherComponentFirst: true));
+    }
 }

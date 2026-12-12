@@ -92,11 +92,15 @@ namespace AiDotNet.ReinforcementLearning.Policies
             if (options.SharedFeatures)
             {
                 var trunk = PolicyNetworks.Build(options.StateSize, options.HiddenLayers,
-                    options.DiscreteActionSize + 2 * options.ContinuousActionSize, options.LossFunction, name);
+                    options.DiscreteActionSize + 2 * options.ContinuousActionSize, options.LossFunction, name, options.Seed);
                 return (trunk, trunk);
             }
-            return (PolicyNetworks.Build(options.StateSize, options.HiddenLayers, options.DiscreteActionSize, options.LossFunction, name),
-                PolicyNetworks.Build(options.StateSize, options.HiddenLayers, 2 * options.ContinuousActionSize, options.LossFunction, name));
+            // The continuous head takes the next seed so the two networks do not start from the same hidden weights
+            int? continuousSeed = options.Seed is int seed ? unchecked(seed + 1) : null;
+            return (PolicyNetworks.Build(options.StateSize, options.HiddenLayers, options.DiscreteActionSize, options.LossFunction, name,
+                    options.Seed),
+                PolicyNetworks.Build(options.StateSize, options.HiddenLayers, 2 * options.ContinuousActionSize, options.LossFunction, name,
+                    continuousSeed));
         }
 
         /// <param name="discreteNetwork">Network for discrete action logits.</param>

@@ -102,7 +102,10 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
             if (string.IsNullOrWhiteSpace(path))
                 throw new InvalidOperationException("Chatterbox watermarks its output as the release does: set ChatterboxOptions.WatermarkModelPath to "
                     + "perth_net_250000.pth.tar (from the resemble-perth package), or set ChatterboxOptions.Watermark to false.");
-            return _watermarker = PerthWatermarker<T>.Load(Engine, path!);
+            // Built after construction: draw layer seeds from a sequence of its own derived from this model's seed, not
+            // whatever the thread holds or whichever other component was built first
+            BuildFromConstructionSequence("Chatterbox.Watermarker", () => _watermarker = PerthWatermarker<T>.Load(Engine, path!));
+            return _watermarker!;
         }
         set => _watermarker = value;
     }
@@ -322,9 +325,13 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
             if (_teacherFlow is not null) return _teacherFlow;
             if (!IsTurbo) throw new InvalidOperationException("Only Turbo and Nano distill their flow.");
             var layers = new List<LayerBase<T>>();
-            _teacherFlow = new CosyVoiceFlow<T>(Engine, layers, FlowConfiguration with { MeanFlow = false }, new Random(_options.Seed ?? 0));
+            // Built after construction: draw layer seeds from a sequence of its own derived from this model's seed, so
+            // the teacher's initial weights (used when no checkpoint replaces them) do not depend on whether the
+            // watermarker or the diacritizer was built first
+            BuildFromConstructionSequence("Chatterbox.TeacherFlow", () =>
+                _teacherFlow = new CosyVoiceFlow<T>(Engine, layers, FlowConfiguration with { MeanFlow = false }, new Random(_options.Seed ?? 0)));
             foreach (var layer in layers) layer.SetTrainingMode(false);
-            return _teacherFlow;
+            return _teacherFlow!;
         }
     }
 
@@ -665,7 +672,14 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
                 throw new InvalidOperationException("A multilingual Chatterbox needs the release's Cangjie5_TC.json: set "
                     + "ChatterboxOptions.CangjieMappingPath or call LoadPretrainedWeights.");
             var segmenter = new Lazy<Pkuseg>(() => Pkuseg.Load(_options.ChineseSegmenterPath ?? Pkuseg.DefaultModelDirectory()));
-            var hebrew = new Lazy<DictaDiacritizer>(() => DictaDiacritizer.Load(_options.HebrewDiacritizerPath ?? DictaDiacritizer.DefaultModelDirectory()));
+            var hebrew = new Lazy<DictaDiacritizer>(() =>
+            {
+                DictaDiacritizer? diacritizer = null;
+                // Built after construction: draw layer seeds from a sequence of its own derived from this model's seed
+                BuildFromConstructionSequence("Chatterbox.HebrewDiacritizer", () =>
+                    diacritizer = DictaDiacritizer.Load(_options.HebrewDiacritizerPath ?? DictaDiacritizer.DefaultModelDirectory()));
+                return diacritizer!;
+            });
             var russian = new Lazy<RussianTextStresser>(() => RussianTextStresser.Load(_options.RussianStresserPath ?? RussianTextStresser.DefaultModelDirectory()));
             return _multilingualText = new ChatterboxMultilingualText(Tokenizer, cangjie!, () => segmenter.Value,
                 text => hebrew.Value.AddDiacritics(text), text => russian.Value.StressText(text));

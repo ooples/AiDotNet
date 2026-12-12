@@ -163,6 +163,11 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
         Guard.NotNull(options);
         Options = options;
         NumOps = MathHelper.GetNumericOperations<T>();
+        // Arm the per-layer initialization seed scope before any layer is built: this agent is not a NeuralNetworkBase,
+        // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
+        // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
+        // initialization unseeded.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(options.Seed);
         // An explicit Seed always wins. Failing that, honour the ambient deterministic-initialisation
         // scope the surrounding code may have opened: an agent built inside one is expected to be
         // reproducible, and its exploration draws and replay sampling are as much a part of that as

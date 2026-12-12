@@ -65,7 +65,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
         public DeterministicPolicy(DeterministicPolicyOptions<T> options)
             : this(
                 PolicyNetworks.Build((options ?? throw new ArgumentNullException(nameof(options))).StateSize,
-                    options.HiddenLayers, options.ActionSize, options.LossFunction, nameof(DeterministicPolicyOptions<T>)),
+                    options.HiddenLayers, options.ActionSize, options.LossFunction, nameof(DeterministicPolicyOptions<T>), options.Seed),
                 options.ActionSize,
                 options.ExplorationStrategy ?? new OrnsteinUhlenbeckNoise<T>(Math.Max(1, options.ActionSize)),
                 options.UseTanhSquashing,

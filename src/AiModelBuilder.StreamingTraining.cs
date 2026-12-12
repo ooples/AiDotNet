@@ -1938,7 +1938,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (stepCount != lastOptimizerStepCount)
                 {
                     lastOptimizerStepCount = stepCount;
-                    return gradientOptimizer.LastStepGradientNorm;
+                    return gradientOptimizer.TryGetLastGradientNorm(allowDeviceRead: monitorGradNorm);
                 }
             }
 

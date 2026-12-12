@@ -288,6 +288,12 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     private readonly bool _stateful;
 
     /// <summary>
+    /// True when this layer carries its hidden state from one forward call to the next (<c>stateful</c>), so a
+    /// forward replayed for gradient checkpointing would read the state its first forward wrote and advance it again.
+    /// </summary>
+    internal bool CarriesStateAcrossCalls => _stateful;
+
+    /// <summary>
     /// The computation engine (CPU or GPU) for vectorized operations.
     /// </summary>
 
