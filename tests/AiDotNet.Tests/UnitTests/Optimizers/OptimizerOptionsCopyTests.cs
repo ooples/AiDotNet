@@ -97,6 +97,8 @@ public class OptimizerOptionsCopyTests
                 Type type when type == typeof(double?) => (current as double? ?? 0.0) + 1.75,
                 Type type when type == typeof(float) => (float)(current ?? throw new InvalidOperationException("current is null where it is required.")) + 1.25f,
                 Type type when type == typeof(string) => (current as string ?? "") + "copy-test-sentinel",
+                Type type when type == typeof(AiDotNet.Models.Options.VarianceReductionOptions)
+                    => new AiDotNet.Models.Options.VarianceReductionOptions { StartEpoch = 3, RefreshEveryEpochs = 2 },
                 // FirstOrDefault, not First: a single-member enum (or one whose only member already equals
                 // the current value) would otherwise throw out of the helper and read as a crash rather
                 // than as this property being uncoverable.

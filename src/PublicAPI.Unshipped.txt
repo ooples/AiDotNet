@@ -27714,3 +27714,12 @@ static AiDotNet.Diagnostics.LossAttributionAnalyzer.SummarizeTokenNll(System.Rea
 static AiDotNet.Diagnostics.LossAttributionAnalyzer.FitInverseTemperature(System.ReadOnlySpan<float> logits, int vocabularySize, System.ReadOnlySpan<int> targets, out double refitMeanNllNats) -> double
 static AiDotNet.Diagnostics.LossAttributionAnalyzer.MeasureBitPlaneSensitivity(int layerIndex, string! layerName, float[]! weights, System.Action<float[]!>! applyWeights, System.Func<float[]!>! evaluateLogits, int[]! targets, int vocabularySize, int seed) -> AiDotNet.Diagnostics.LayerBitPlaneSensitivity!
 static AiDotNet.Diagnostics.LossAttributionAnalyzer.StratifyByBounds(System.ReadOnlySpan<double> tokenNlls, System.ReadOnlySpan<int> keys, System.ReadOnlySpan<int> upperBounds, System.Collections.Generic.IReadOnlyList<string!>! labels) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.TokenStratificationEntry!>!
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.VarianceReduction.get -> AiDotNet.Models.Options.VarianceReductionOptions?
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.VarianceReduction.set -> void
+AiDotNet.Models.Options.VarianceReductionOptions
+AiDotNet.Models.Options.VarianceReductionOptions.RefreshEveryEpochs.get -> int
+AiDotNet.Models.Options.VarianceReductionOptions.RefreshEveryEpochs.set -> void
+AiDotNet.Models.Options.VarianceReductionOptions.StartEpoch.get -> int
+AiDotNet.Models.Options.VarianceReductionOptions.StartEpoch.set -> void
+AiDotNet.Models.Options.VarianceReductionOptions.Validate() -> void
+AiDotNet.Models.Options.VarianceReductionOptions.VarianceReductionOptions() -> void

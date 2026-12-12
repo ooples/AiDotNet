@@ -17619,7 +17619,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
 
         bool creditRuleActive = _creditRule is { IsExactBackprop: false };
-        if (!creditRuleActive && ShouldUseStreamingTraining())
+        // An active variance-reduction epoch needs this batch's gradient at the anchor parameters, which only the eager
+        // tape below computes; the compiled and streaming paths would skip the correction.
+        var varianceReductionOptimizer = resolvedOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
+        varianceReductionOptimizer?.RequireVarianceReductionEpochAnnounced();
+        bool varianceReductionActive = varianceReductionOptimizer is { VarianceReductionActive: true };
+        if (varianceReductionActive && (creditRuleActive || StreamingTraining == StreamingTrainingMode.ForceOn))
+            throw new NotSupportedException(
+                "Variance reduction cannot be combined with a non-backprop credit rule or StreamingTrainingMode.ForceOn.");
+        if (!creditRuleActive && !varianceReductionActive && ShouldUseStreamingTraining())
         {
             LastTrainingRoute = "memory-bounded streaming (optimizer-in-backward)";
             TrainWithTapeStreaming(input, expected, resolvedOptimizer, useStreamingDefaults);
@@ -17652,6 +17660,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // with no fused form (FP8) declines to the eager MP wiring below.
         bool compilableCreditRule = creditRuleActive && CanCompileActiveCreditRule();
         if ((!creditRuleActive || compilableCreditRule)
+            && !varianceReductionActive
             && TryTrainWithFusedOptimizer(input, expected, resolvedOptimizer, useStreamingDefaults, out bool streamedAfterOom))
         {
             // A committed plan that ran out of device memory finished the step on the streaming path, not the plan.
@@ -17786,6 +17795,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // Attached auxiliary heads are stepped by the optimizer but are not views of the flat buffer (it covers Layers
         // only), so the step runs without the buffer while they are attached.
         if (!optimizerRequiresFlatBuffer
+            || varianceReductionOptimizer is { VarianceReductionConfigured: true }
             || _auxiliaryTrainingHeads is { Count: > 0 }
             || _distributedCoordinator is not null
             || IsWeightStreamingActive
@@ -18373,6 +18383,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // that drive loss up by orders of magnitude on the very first
             // iteration. Skipped when MaxGradNorm <= 0 (the default).
             // The optimizer's regularization goes on the side of the clips its RegularizationOrder chooses.
+            // Variance reduction (SVRG): g <- g + g_full - g_anchor, before the regularization and every clip below.
+            if (varianceReductionActive && varianceReductionOptimizer is not null && !mpSkipOptimizerStep)
+                ApplyVarianceReductionStepCorrection(varianceReductionOptimizer, input, expected, trainableParams, grads);
+
             double maxGradNorm = EffectiveMaxGradNormValue;
             double groupClipNorm = EffectiveGlobalGradNormClip(opt, maxGradNorm);
             var fullTrainableForGroups = extraTrainableTensors.Count == 0
