@@ -67,6 +67,14 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
     private Random _random;
     private List<BisectionNode>? _hierarchy;
 
+    // The bisection tree (scikit-learn's _BisectingTree): node 0 is the root; an internal node has the two child
+    // nodes its bisection produced, each with the center that 2-means found for it; a leaf carries its final label.
+    // Predict walks it from the root, choosing the nearer child center at every split (issue #2825).
+    private int[]? _treeLeft;
+    private int[]? _treeRight;
+    private Matrix<T>? _treeCenters;
+    private int[]? _treeLeafLabels;
+
     /// <summary>
     /// Initializes a new BisectingKMeans instance with the specified options.
     /// </summary>
@@ -105,6 +113,11 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
+        RetainLabelledTrainingRows(x);
+        _treeLeft = null;
+        _treeRight = null;
+        _treeCenters = null;
+        _treeLeafLabels = null;
 
         if (_options.NumClusters <= 0)
         {
@@ -144,6 +157,11 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
 
         int currentNumClusters = 1;
         int nextClusterId = 1;
+
+        // Bisection tree: children of each node, each node's center, and the leaf node of each current cluster id
+        var treeChildren = new List<(int Left, int Right)> { (-1, -1) };
+        var treeCenters = new List<Vector<T>> { clusterInfos[0].Center ?? new Vector<T>(d) };
+        var leafOf = new Dictionary<int, int> { [0] = 0 };
 
         // Bisect until we have the desired number of clusters
         while (currentNumClusters < _options.NumClusters)
@@ -195,6 +213,16 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
             clusterInfos.Add(CreateClusterInfo(x, clusterAssignments, rightClusterId, originalRightIndices));
             clusterInfos[clusterInfos.Count - 1].Center = rightCenter;
 
+            // The split node gets two leaves holding the 2-means centers the bisection assigned by
+            int splitNode = leafOf[leftClusterId];
+            treeChildren[splitNode] = (treeChildren.Count, treeChildren.Count + 1);
+            leafOf[leftClusterId] = treeChildren.Count;
+            treeChildren.Add((-1, -1));
+            treeCenters.Add(leftCenter);
+            leafOf[rightClusterId] = treeChildren.Count;
+            treeChildren.Add((-1, -1));
+            treeCenters.Add(rightCenter);
+
             // Record hierarchy
             if (_options.BuildHierarchy && _hierarchy is not null)
             {
@@ -236,7 +264,49 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
         // Merge degenerate clusters (single natural cluster split into K)
         MergeDegenerateClusters(x);
 
+        // Each leaf of the tree carries the final (post-merge) label of its rows
+        var finalIds = ClusteringTensorOps.ToIntArray(Labels);
+        var leafLabels = Enumerable.Repeat(-1, treeChildren.Count).ToArray();
+        for (int i = 0; i < n; i++)
+        {
+            leafLabels[leafOf[clusterAssignments[i]]] = finalIds[i];
+        }
+
+        _treeLeft = treeChildren.Select(c => c.Left).ToArray();
+        _treeRight = treeChildren.Select(c => c.Right).ToArray();
+        _treeCenters = Matrix<T>.FromRows(treeCenters.Select(c => (IEnumerable<T>)c).ToArray());
+        _treeLeafLabels = leafLabels;
+
         IsTrained = true;
+    }
+
+    /// <summary>
+    /// Walks the bisection tree from the root, at each split going to the child whose 2-means center is nearer (the
+    /// first on ties), and returns the label of the leaf reached (scikit-learn's BisectingKMeans.predict).
+    /// </summary>
+    private int[] WalkBisectionTree(Matrix<T> x)
+    {
+        var left = _treeLeft ?? throw new InvalidOperationException("The model has no bisection tree.");
+        var right = _treeRight ?? throw new InvalidOperationException("The model has no bisection tree.");
+        var leafLabels = _treeLeafLabels ?? throw new InvalidOperationException("The model has no bisection tree.");
+        var centers = _treeCenters ?? throw new InvalidOperationException("The model has no bisection tree.");
+
+        // Distance of every row to every node's center, once; the walk then only compares entries
+        var distances = Tensor<T>.FromMatrix(_distanceMetric.ComputePairwise(x, centers)).Cast<double>().ToArray();
+        int nodes = centers.Rows;
+        var assigned = new int[x.Rows];
+        for (int i = 0; i < assigned.Length; i++)
+        {
+            int node = 0;
+            while (left[node] >= 0)
+            {
+                node = distances[i * nodes + right[node]] < distances[i * nodes + left[node]] ? right[node] : left[node];
+            }
+
+            assigned[i] = leafLabels[node];
+        }
+
+        return assigned;
     }
 
     /// <summary>Inertia as the double stored on hierarchy nodes (0 when unknown).</summary>
@@ -253,10 +323,17 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
             return new Vector<T>(x.Rows);
         }
 
-        var centers = ClusterCenters.Rows == NumClusters
-            ? ClusterCenters
-            : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(_distanceMetric, x, centers));
+        if (_treeLeft is null)
+        {
+            // Every training row is its own cluster (NumClusters >= rows): no bisection was made
+            var centers = ClusterCenters.Rows == NumClusters
+                ? ClusterCenters
+                : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
+            return PredictKeepingTrainingLabels(x, _distanceMetric, centers);
+        }
+
+        // Training rows keep their labels; any other row walks the bisection tree
+        return PredictKeepingTrainingLabels(x, WalkBisectionTree);
     }
 
     private int SelectClusterToBisect(List<ClusterInfo> clusterInfos)

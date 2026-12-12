@@ -16,7 +16,7 @@ namespace AiDotNet.Clustering.Density;
 /// <remarks>
 /// <para>
 /// Mean Shift is a mode-seeking algorithm that iteratively shifts points toward
-/// the weighted mean of points within a bandwidth radius. Points that converge
+/// the mean of the points within a bandwidth radius (a flat kernel, as scikit-learn uses). Points that converge
 /// to the same mode form a cluster.
 /// </para>
 /// <para>
@@ -101,195 +101,178 @@ public partial class MeanShift<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
+        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
 
         // Estimate bandwidth if not provided
-        _bandwidth = _options.Bandwidth.HasValue ? NumOps.FromDouble(_options.Bandwidth.Value) : EstimateBandwidth(x);
-        T tolerance = NumOps.FromDouble(Options.Tolerance);
-
-        // Get seeds (either binned or all points)
-        var seeds = _options.BinSeeding ? GetBinnedSeeds(x, n, d) : x.Clone();
-
-        // Mean shift iterations for every seed at once; converged seeds stop moving
-        var centers = seeds;
-        var active = Engine.Fill(seeds.Rows, NumOps.One).AsTensor();
-        for (int iter = 0; iter < Options.MaxIterations && seeds.Rows > 0; iter++)
+        _bandwidth = _options.Bandwidth.HasValue ? NumOps.FromDouble(_options.Bandwidth.Value) : EstimateBandwidth(x, metric);
+        double bandwidth = NumOps.ToDouble(_bandwidth);
+        if (!(bandwidth > 0))
         {
-            var shifted = ComputeMeanShift(x, centers);
-            var shift = ClusteringTensorOps.RowEuclidean(Tensor<T>.FromMatrix(shifted), Tensor<T>.FromMatrix(centers));
+            throw new InvalidOperationException($"Mean shift needs a positive bandwidth; got {bandwidth}.");
+        }
 
-            var moving = Engine.TensorBroadcastTo(Engine.Reshape(active, new[] { seeds.Rows, 1 }), new[] { seeds.Rows, d });
-            centers = Engine.TensorWhere(moving, Tensor<T>.FromMatrix(shifted), Tensor<T>.FromMatrix(centers)).ToMatrix();
+        // Seeds: the occupied bins of a grid of bandwidth-sized cells, or every point
+        var seeds = _options.BinSeeding ? GetBinnedSeeds(x, n, d, bandwidth) : x.Clone();
 
-            active = Engine.TensorMultiply(active, Engine.ScalarMinusTensor(NumOps.One, Engine.TensorLessThan(shift, tolerance)));
-            if (!HasActive(active))
+        // Flat-kernel mean shift (Comaniciu and Meer 2002, as scikit-learn runs it): each seed moves to the mean of
+        // the points within one bandwidth until it moves less than Tolerance * bandwidth
+        double stop = Options.Tolerance * bandwidth;
+        var modes = new List<(double[] Center, int Intensity)>();
+        for (int s = 0; s < seeds.Rows; s++)
+        {
+            var mean = seeds.GetRow(s);
+            int within = 0;
+            for (int iter = 0; ; iter++)
             {
-                break;
+                var inside = ClusteringTensorOps.LessOrEqualFlags(ClusteringTensorOps.DistancesToPoint(metric, x, mean), _bandwidth);
+                var members = Enumerable.Range(0, n).Where(i => inside[i]).ToArray();
+                within = members.Length;
+                if (within == 0) break;
+
+                var previous = mean;
+                mean = ClusteringTensorOps.ColumnMeans(ClusteringTensorOps.SelectRows(x, members));
+                double moved = NumOps.ToDouble(metric.Compute(mean, previous));
+                if (moved <= stop || iter + 1 >= Options.MaxIterations) break;
+            }
+
+            if (within > 0)
+            {
+                modes.Add((mean.AsTensor().Contiguous().Cast<double>().ToArray(), within));
             }
         }
 
-        // Merge nearby centers
-        T mergeThreshold = _options.ClusterMergeThreshold.HasValue
+        // One entry per distinct mode (the last seed's intensity wins), the most populated first, ties by the mode
+        // itself, highest first; then every mode within the merge radius of a kept one is dropped
+        var distinct = new Dictionary<string, int>();
+        var unique = new List<(double[] Center, int Intensity)>();
+        foreach (var mode in modes)
+        {
+            string key = string.Join(",", mode.Center.Select(v => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
+            if (distinct.TryGetValue(key, out int at)) unique[at] = mode;
+            else
+            {
+                distinct[key] = unique.Count;
+                unique.Add(mode);
+            }
+        }
+
+        var sorted = unique
+            .OrderByDescending(m => m.Intensity)
+            .ThenByDescending(m => m.Center, Comparer<double[]>.Create(CompareLexicographic))
+            .ToList();
+        var sortedCenters = new Tensor<double>(sorted.SelectMany(m => m.Center).ToArray(), new[] { sorted.Count, d })
+            .Cast<T>().ToMatrix();
+
+        T mergeRadius = _options.ClusterMergeThreshold.HasValue
             ? NumOps.FromDouble(_options.ClusterMergeThreshold.Value)
             : _bandwidth;
-        ClusterCenters = MergeCenters(centers, mergeThreshold, d);
+        var keep = Enumerable.Repeat(true, sorted.Count).ToArray();
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            if (!keep[i]) continue;
+            var close = ClusteringTensorOps.LessOrEqualFlags(
+                ClusteringTensorOps.DistancesToPoint(metric, sortedCenters, sortedCenters.GetRow(i)), mergeRadius);
+            for (int j = 0; j < sorted.Count; j++)
+            {
+                if (close[j]) keep[j] = false;
+            }
+
+            keep[i] = true;
+        }
+
+        ClusterCenters = ClusteringTensorOps.SelectRows(sortedCenters, Enumerable.Range(0, sorted.Count).Where(i => keep[i]).ToArray());
         NumClusters = ClusterCenters.Rows;
 
-        // Assign labels
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        Labels = NumClusters > 0
-            ? ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, ClusterCenters))
-            : new Vector<T>(n);
+        // Each point joins its nearest mode; with ClusterAll off, a point farther than the bandwidth from every mode is
+        // noise (-1)
+        if (NumClusters == 0)
+        {
+            Labels = new Vector<T>(n);
+        }
+        else
+        {
+            var distances = metric.ComputePairwise(x, ClusterCenters);
+            var nearest = ClusteringTensorOps.ArgMinRows(distances);
+            if (!_options.ClusterAll)
+            {
+                var closest = ClusteringTensorOps.MinRows(distances).AsTensor().Contiguous().Cast<double>().ToArray();
+                for (int i = 0; i < n; i++)
+                {
+                    if (closest[i] > bandwidth) nearest[i] = -1;
+                }
+            }
+
+            Labels = ClusteringTensorOps.FromIntArray<T>(nearest);
+        }
 
         IsTrained = true;
     }
 
-    /// <summary>True while some seed is still moving.</summary>
-    private bool HasActive(Tensor<T> active) => NumOps.GreaterThan(Engine.TensorSum(active), NumOps.Zero);
+    private static int CompareLexicographic(double[] a, double[] b)
+    {
+        for (int i = 0; i < Math.Min(a.Length, b.Length); i++)
+        {
+            int c = a[i].CompareTo(b[i]);
+            if (c != 0) return c;
+        }
 
-    private T EstimateBandwidth(Matrix<T> x)
+        return a.Length.CompareTo(b.Length);
+    }
+
+    /// <summary>
+    /// The mean, over all points, of the distance to the point's k-th nearest point counting itself, k = n *
+    /// BandwidthQuantile (at least 1); scikit-learn's <c>estimate_bandwidth</c>.
+    /// </summary>
+    private T EstimateBandwidth(Matrix<T> x, IDistanceMetric<T> metric)
     {
         int n = x.Rows;
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        if (n == 0) return NumOps.Zero;
 
-        // Sample a subset of points for efficiency
-        int sampleSize = Math.Min(n, 500);
-        var rand = Random ?? RandomHelper.CreateSecureRandom();
-        var indices = Enumerable.Range(0, n).OrderBy(_ => rand.Next()).Take(sampleSize).ToArray();
+        int k = Math.Min(n, Math.Max(1, (int)(n * _options.BandwidthQuantile)));
+        double total = 0;
+        int block = Math.Max(1, (1 << 20) / n);
+        for (int start = 0; start < n; start += block)
+        {
+            int rows = Math.Min(block, n - start);
+            var distances = metric.ComputePairwise(x.GetSubMatrix(start, 0, rows, x.Columns), x);
+            var sorted = Engine.TensorMsort(Engine.TensorTranspose(Tensor<T>.FromMatrix(distances))).ToMatrix();
+            total += NumOps.ToDouble(Engine.TensorSum(sorted.GetRow(k - 1).AsTensor()));
+        }
 
-        // Distances between every pair of sampled points (upper triangle of the pairwise matrix)
-        var pairwise = Tensor<T>.FromMatrix(metric.ComputePairwise(ClusteringTensorOps.SelectRows(x, indices)));
-        var ones = Engine.TensorOnesLike(pairwise);
-        var upper = Engine.TensorEq(Engine.TensorTriu(ones, 1), ones);
-        var distances = Engine.TensorMsort(Engine.TensorMaskedSelect(pairwise, upper)).ToVector();
-
-        // Return the quantile distance
-        int idx = (int)(distances.Length * _options.BandwidthQuantile);
-        return distances[Math.Max(0, Math.Min(idx, distances.Length - 1))];
+        return NumOps.FromDouble(total / n);
     }
 
-    private Matrix<T> GetBinnedSeeds(Matrix<T> data, int n, int d)
+    /// <summary>
+    /// Seeds at the occupied cells of a grid with cell size bandwidth (each point rounded to the nearest grid node),
+    /// in order of first occupation, keeping cells with at least MinBinFrequency points; every point when no two
+    /// points share a cell (scikit-learn's <c>get_bin_seeds</c>).
+    /// </summary>
+    private Matrix<T> GetBinnedSeeds(Matrix<T> data, int n, int d, double binSize)
     {
-        if (n == 0)
-        {
-            return new Matrix<T>(0, d);
-        }
-
-        // Bin index of every coordinate (bin width = bandwidth), encoded by its rank among the distinct bin indices
-        var bins = Engine.TensorFloor(Engine.TensorDivideScalar(Tensor<T>.FromMatrix(data), _bandwidth));
-        var (_, inverse, _) = Engine.TensorUniqueWithInfo(Engine.Reshape(bins, new[] { n * d }), true, true, false);
-        if (inverse is null)
-        {
-            throw new InvalidOperationException("Unique bin computation did not return the inverse mapping.");
-        }
-
-        var binRanks = inverse.ToArray();
-
-        // Group points by bin in order of first appearance
-        var binOf = new Dictionary<string, int>();
-        var binSizes = new List<int>();
-        var pointBins = new int[n];
+        var values = Tensor<T>.FromMatrix(data).Contiguous().Cast<double>().ToArray();
+        var counts = new Dictionary<string, int>();
+        var order = new List<(string Key, double[] Node)>();
         for (int i = 0; i < n; i++)
         {
-            string key = string.Join(",", new ArraySegment<int>(binRanks, i * d, d));
-            if (!binOf.TryGetValue(key, out int bin))
+            var node = new double[d];
+            for (int j = 0; j < d; j++) node[j] = Math.Round(values[i * d + j] / binSize, MidpointRounding.ToEven);
+            string key = string.Join(",", node.Select(v => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
+            if (counts.TryGetValue(key, out int count)) counts[key] = count + 1;
+            else
             {
-                bin = binSizes.Count;
-                binOf[key] = bin;
-                binSizes.Add(0);
-            }
-
-            binSizes[bin]++;
-            pointBins[i] = bin;
-        }
-
-        // Keep bins with minimum frequency; their centroids are the seeds
-        var seedIndex = new int[binSizes.Count];
-        int numSeeds = 0;
-        for (int b = 0; b < binSizes.Count; b++)
-        {
-            seedIndex[b] = binSizes[b] >= _options.MinBinFrequency ? numSeeds++ : -1;
-        }
-
-        if (numSeeds == 0)
-        {
-            return new Matrix<T>(0, d);
-        }
-
-        var seedLabels = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            seedLabels[i] = seedIndex[pointBins[i]];
-        }
-
-        return ClusteringTensorOps.ClusterMeans(data, ClusteringTensorOps.FromIntArray<T>(seedLabels), numSeeds, out _);
-    }
-
-    private Matrix<T> ComputeMeanShift(Matrix<T> data, Matrix<T> centers)
-    {
-        // Gaussian kernel weight exp(-0.5 |x - c|^2 / h^2), only within the bandwidth;
-        // a center without neighbors stays where it is
-        int m = centers.Rows;
-        int d = data.Columns;
-        T bandwidthSq = NumOps.Multiply(_bandwidth, _bandwidth);
-        var dataT = Tensor<T>.FromMatrix(data);
-        T minusHalf = NumOps.FromDouble(-0.5);
-
-        var shifted = new Matrix<T>(m, d);
-        int block = Math.Max(1, (1 << 22) / Math.Max(1, data.Rows));
-        for (int start = 0; start < m; start += block)
-        {
-            int rows = Math.Min(block, m - start);
-            var chunk = centers.GetSubMatrix(start, 0, rows, d);
-            var distSq = Tensor<T>.FromMatrix(ClusteringTensorOps.SquaredDistances(chunk, data));
-            var kernel = Engine.TensorExp(Engine.TensorMultiplyScalar(
-                Engine.TensorDivideScalar(distSq, bandwidthSq), minusHalf));
-            var inside = Engine.ScalarMinusTensor(NumOps.One, Engine.TensorGreaterThan(distSq, bandwidthSq));
-            var weights = Engine.TensorMultiply(kernel, inside);
-
-            var totals = Engine.ReduceSum(weights, new[] { 1 }, true);
-            var hasWeight = Engine.TensorGreaterThan(totals, NumOps.Zero);
-            var safeTotals = Engine.TensorWhere(hasWeight, totals, Engine.TensorOnesLike(totals));
-            var mean = Engine.TensorDivide(
-                Engine.TensorMatMul(weights, dataT), Engine.TensorBroadcastTo(safeTotals, new[] { rows, d }));
-            var keep = Engine.TensorBroadcastTo(hasWeight, new[] { rows, d });
-            shifted.SetSubMatrix(start, 0, Engine.TensorWhere(keep, mean, Tensor<T>.FromMatrix(chunk)).ToMatrix());
-        }
-
-        return shifted;
-    }
-
-    private Matrix<T> MergeCenters(Matrix<T> centers, T threshold, int d)
-    {
-        // Greedy: each unused center absorbs every later unused center closer than the threshold
-        int count = centers.Rows;
-        var groupOf = new int[count];
-        for (int i = 0; i < count; i++)
-        {
-            groupOf[i] = -1;
-        }
-
-        int numGroups = 0;
-        for (int i = 0; i < count; i++)
-        {
-            if (groupOf[i] >= 0) continue;
-
-            int group = numGroups++;
-            groupOf[i] = group;
-
-            var close = ClusteringTensorOps.LessThanFlags(ClusteringTensorOps.DistancesToPoint(centers.GetRow(i), centers), threshold);
-            for (int j = i + 1; j < count; j++)
-            {
-                if (groupOf[j] < 0 && close[j])
-                {
-                    groupOf[j] = group;
-                }
+                counts[key] = 1;
+                order.Add((key, node));
             }
         }
 
-        // Compute mean of each group
-        return numGroups == 0
-            ? new Matrix<T>(0, d)
-            : ClusteringTensorOps.ClusterMeans(centers, ClusteringTensorOps.FromIntArray<T>(groupOf), numGroups, out _);
+        var kept = order.Where(o => counts[o.Key] >= _options.MinBinFrequency).ToList();
+        if (kept.Count == n)
+        {
+            return data.Clone();
+        }
+
+        return new Tensor<double>(kept.SelectMany(o => o.Node.Select(v => v * binSize)).ToArray(), new[] { kept.Count, d })
+            .Cast<T>().ToMatrix();
     }
 
     /// <inheritdoc />

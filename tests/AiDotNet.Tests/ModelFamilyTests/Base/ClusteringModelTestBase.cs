@@ -3,6 +3,7 @@ using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using System.Threading.Tasks;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.Tests.ModelFamilyTests.Base.Reference;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Base;
 
@@ -53,6 +54,101 @@ public abstract class ClusteringModelTestBase : System.IDisposable
     /// (density-based like DBSCAN, hierarchical) don't have flat parameters.
     /// </summary>
     protected virtual bool HasFlatParameters => true;
+
+    /// <summary>
+    /// The reference-library call this model's partition is checked against, exactly as the fixture
+    /// (ModelFamilyTests/Clustering/ReferenceData/clustering_reference.json) records it, e.g.
+    /// <c>sklearn.cluster.KMeans(n_clusters=3, n_init=10)</c>. Null only for a model listed in
+    /// <see cref="ClusteringReferenceCoverage.Exemptions"/>, which carries its own exact-answer checks.
+    /// </summary>
+    protected virtual string? Reference => null;
+
+    /// <summary>The fixture case of <see cref="Reference"/>; the model type name by default.</summary>
+    protected virtual string ReferenceCase => GetType().Name.EndsWith("Tests", StringComparison.Ordinal)
+        ? GetType().Name.Substring(0, GetType().Name.Length - "Tests".Length)
+        : GetType().Name;
+
+    /// <summary>
+    /// The model configured as the reference call is: every option the reference sets, set explicitly, and the
+    /// case's own inputs (seeded rows, constraints) applied. <paramref name="seed"/> is the model's random seed; a
+    /// randomized case is fitted with seeds 0..9.
+    /// </summary>
+    protected virtual IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
+        ClusteringReferenceCase reference, int seed) => CreateModel();
+
+    // =====================================================
+    // REFERENCE ORACLE (issue #2809): the partition a reference library computes on real data (UCI Seeds), row by
+    // row under the best renaming of cluster ids. A deterministic reference must be matched exactly, noise included.
+    // For a randomized one (random starts, random eigen-solver vectors) the model is fitted with seeds 0..9 and the
+    // median of its mismatched rows must lie within the 5th..95th percentile of the rows reference seeds 1..50
+    // differ from the seed-0 labels by (SeedDistribution). Unlike ARI > 0 on separated blobs, a model running a different algorithm cannot pass this.
+    // =====================================================
+
+    [Fact(Timeout = 300000)]
+    public async Task Labels_MatchReferenceLibrary()
+    {
+        await Task.Yield();
+        if (Reference is null)
+        {
+            Assert.True(ClusteringReferenceCoverage.Exemptions.ContainsKey(ReferenceCase),
+                $"{GetType().Name} declares no Reference and {ReferenceCase} has no written exemption.");
+            return;
+        }
+
+        var reference = ClusteringReference.Load(ReferenceCase);
+        AssertMatchesReference(Reference, reference, seed => CreateReferenceModel(reference, seed));
+    }
+
+    /// <summary>
+    /// Compares the model's training labels with the reference. A deterministic case fits the seed-0 model once and
+    /// allows at most the case's MaxMismatchedRows (0, or the stated tie allowance). A randomized case fits seeds
+    /// 0..9 and requires the median mismatch to lie within the 5th..95th percentile of the reference's per-seed
+    /// mismatches (seeds 1..50 against the seed-0 labels).
+    /// </summary>
+    /// <param name="declaration">The reference call the test declares; must equal the one the fixture recorded.</param>
+    /// <param name="reference">The fixture case.</param>
+    /// <param name="create">The configured model for a seed.</param>
+    protected static void AssertMatchesReference(
+        string declaration, ClusteringReferenceCase reference,
+        Func<int, IFullModel<double, Matrix<double>, Vector<double>>> create)
+    {
+        Assert.Equal(reference.Reference, declaration);
+        if (!reference.IsRandomized)
+        {
+            var labels = FitLabels(reference, create(0));
+            int mismatched = ClusteringReference.MismatchedRows(reference.Labels, labels);
+            Assert.True(mismatched <= reference.MaxMismatchedRows,
+                $"{reference.Key}: {mismatched} of {labels.Length} rows differ from {reference.Reference} " +
+                $"(allowed {reference.MaxMismatchedRows}). {Describe(reference, labels)}");
+            return;
+        }
+
+        int[]? first = null;
+        var perSeed = SeedDistribution.Measure(seed =>
+        {
+            var labels = FitLabels(reference, create(seed));
+            first ??= labels;
+            return ClusteringReference.MismatchedRows(reference.Labels, labels);
+        });
+        SeedDistribution.AssertMedianWithinReferenceInterval(
+            $"{reference.Key}, rows differing from {reference.Reference}",
+            perSeed, reference.PerSeed,
+            "Seed 0: " + Describe(reference, first ?? Array.Empty<int>()));
+    }
+
+    private static int[] FitLabels(ClusteringReferenceCase reference, IFullModel<double, Matrix<double>, Vector<double>> model)
+    {
+        using var _arena = TensorArena.Create();
+        using var _ = model;
+        model.Train(reference.Data, new Vector<double>(reference.Data.Rows));
+        var fitted = (model as AiDotNet.Clustering.Interfaces.IClustering<double>)?.Labels ?? model.Predict(reference.Data);
+        return Enumerable.Range(0, fitted.Length).Select(i => (int)Math.Round(fitted[i])).ToArray();
+    }
+
+    private static string Describe(ClusteringReferenceCase reference, int[] labels)
+        => $"{labels.Where(l => l >= 0).Distinct().Count()} clusters and {labels.Count(l => l < 0)} noise rows; the " +
+           $"reference has {reference.Labels.Where(l => l >= 0).Distinct().Count()} and " +
+           $"{reference.Labels.Count(l => l < 0)}. Labels: {string.Join(",", labels)}";
 
     /// <summary>
     /// Override for models that generate data differently.
@@ -187,8 +283,8 @@ public abstract class ClusteringModelTestBase : System.IDisposable
         using var _arena = TensorArena.Create();
         var rng1 = ModelTestHelpers.CreateSeededRandom(42);
         var rng2 = ModelTestHelpers.CreateSeededRandom(42);
-        var model1 = CreateModel();
-        var model2 = CreateModel();
+        var model1 = CreateIrrelevantFeatureModel();
+        var model2 = CreateIrrelevantFeatureModel();
 
         var (trainX_real, trainY) = GenerateData(TrainSamples, NumClusters, Features, rng1);
 
@@ -527,6 +623,14 @@ public abstract class ClusteringModelTestBase : System.IDisposable
     /// Default: returns the standard model (correct for auto-k algorithms like DBSCAN, MeanShift).
     /// </summary>
     protected virtual IFullModel<double, Matrix<double>, Vector<double>> CreateSingleClusterModel()
+        => CreateModel();
+
+    /// <summary>
+    /// Creates the model the irrelevant-feature check fits. Default: the standard model. A model that chooses its
+    /// number of clusters from a data-dependent default (affinity propagation's median preference) may set that
+    /// choice explicitly, so the check compares the same number of clusters with and without the noise feature.
+    /// </summary>
+    protected virtual IFullModel<double, Matrix<double>, Vector<double>> CreateIrrelevantFeatureModel()
         => CreateModel();
 
     [ScaledFact(60000)]

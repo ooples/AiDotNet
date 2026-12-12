@@ -1,5 +1,6 @@
 using AiDotNet.Interfaces;
 using AiDotNet.Clustering.Partitioning;
+using AiDotNet.Clustering.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
@@ -22,4 +23,10 @@ public class CLARANSTests : ClusteringModelTestBase
             NumLocal = 5,
             Seed = 42
         });
+
+    protected override string Reference => "kmedoids.pam(euclidean distances, 3, init='random')  # CLARANS minima are PAM swap minima";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
+        ClusteringReferenceCase reference, int seed)
+        => new CLARANS<double>(new CLARANSOptions<double> { NumClusters = 3, NumLocal = 2, MaxNeighbor = 2000, Seed = seed });
 }

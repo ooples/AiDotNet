@@ -93,9 +93,17 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
 
     /// <summary>
     /// Reference to the training data matrix. Used for safe in-sample prediction
-    /// checks via ReferenceEquals (not row count which is unreliable).
+    /// checks via ReferenceEquals (not row count which is unreliable). Models that predict through
+    /// <see cref="PredictKeepingTrainingLabels"/> store a private copy here instead (see
+    /// <see cref="RetainLabelledTrainingRows"/>), because that method compares query rows with these rows' values.
     /// </summary>
     protected Matrix<T>? TrainingDataRef { get; set; }
+
+    /// <summary>
+    /// Stores a private copy of the training rows as <see cref="TrainingDataRef"/>: a caller that edits its matrix after
+    /// training must not change which rows count as training rows in <see cref="PredictKeepingTrainingLabels"/>.
+    /// </summary>
+    private protected void RetainLabelledTrainingRows(Matrix<T> x) => TrainingDataRef = x.Clone();
 
     /// <summary>
     /// Gets the clustering options.
@@ -785,6 +793,58 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         ClusterCenters.SetSubMatrix(0, 0, ClusteringTensorOps.Unflatten(updated, NumClusters, NumFeatures));
     }
     #endregion
+
+    /// <summary>
+    /// Assigns each row of <paramref name="x"/> to a cluster: a row equal to a training row gets that row's fitted
+    /// label, any other row the nearest of <paramref name="centers"/>.
+    /// </summary>
+    /// <remarks>
+    /// For clusterings whose partition is not a nearest-center partition (hierarchical, spectral), reassigning the
+    /// training rows to the nearest center would change the fitted partition (issues #2801 and #2802), so
+    /// predicting the training data returns the labels the fit produced, as scikit-learn's <c>fit_predict</c> does.
+    /// </remarks>
+    private protected Vector<T> PredictKeepingTrainingLabels(Matrix<T> x, IDistanceMetric<T> metric, Matrix<T> centers)
+        => PredictKeepingTrainingLabels(x, rows => ClusteringTensorOps.NearestCenters(metric, rows, centers));
+
+    /// <summary>
+    /// Assigns each row of <paramref name="x"/> to a cluster: a row equal to a training row (as stored by
+    /// <see cref="RetainLabelledTrainingRows"/>) gets that row's fitted label, any other row the label
+    /// <paramref name="assignNew"/> gives it under the algorithm's own rule for new points.
+    /// </summary>
+    /// <remarks>
+    /// Density, representative-point and consensus clusterings label their training rows through the fit itself (the
+    /// order of expansion, the merge history, the co-association votes), which no rule for a single new point
+    /// reproduces exactly; Predict on the training rows must still return the fitted Labels (issue #2825), as
+    /// scikit-learn's <c>predict(X)</c> equals <c>labels_</c>.
+    /// </remarks>
+    private protected Vector<T> PredictKeepingTrainingLabels(Matrix<T> x, Func<Matrix<T>, int[]> assignNew)
+    {
+        var byRule = assignNew(x);
+        var training = TrainingDataRef;
+        if (Labels is null || training is null || training.Rows != Labels.Length || training.Columns != x.Columns
+            || training.Rows == 0 || x.Rows == 0)
+        {
+            return ClusteringTensorOps.FromIntArray<T>(byRule);
+        }
+
+        // Closest training row of each query row (block by block, never the whole query-by-training distance matrix),
+        // and whether the two rows are equal. Every query is compared with the snapshot, including the caller's own
+        // training matrix: its rows may have been edited since the fit.
+        var closest = ClusteringTensorOps.NearestRowIndices(x, training);
+        var difference = Engine.TensorAbs(Engine.TensorSubtract(
+            ClusteringTensorOps.ToTensor(x), ClusteringTensorOps.ToTensor(ClusteringTensorOps.SelectRows(training, closest))));
+        var largestDifference = Engine.ReduceMax(difference, new[] { 1 }, false).ToVector();
+        var sameRow = ClusteringTensorOps.LessThanFlags(largestDifference, NumericTolerance.Of<T>(1e-12));
+
+        var fitted = ClusteringTensorOps.ToIntArray(Labels);
+        var assigned = new int[x.Rows];
+        for (int i = 0; i < assigned.Length; i++)
+        {
+            assigned[i] = sameRow[i] ? fitted[closest[i]] : byRule[i];
+        }
+
+        return ClusteringTensorOps.FromIntArray<T>(assigned);
+    }
 
     /// <summary>
     /// Merges clusters whose centers are within a small distance of each other.

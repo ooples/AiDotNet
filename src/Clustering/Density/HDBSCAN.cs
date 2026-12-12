@@ -74,6 +74,16 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     private T[]? _probabilities;
     private List<CondensedTreeNode>? _condensedTree;
 
+    // What hdbscan's approximate_predict needs (issue #2825): the training rows, their core distances, the condensed
+    // tree (each point's parent cluster and the lambda it left at, each cluster's parent and birth lambda) and the
+    // label of every cluster node lying inside a selected cluster
+    private Matrix<T>? _trainingRows;
+    private double[]? _trainingCoreDistances;
+    private Dictionary<int, (int Parent, double Lambda)>? _pointExits;
+    private Dictionary<int, (int Parent, double Lambda)>? _clusterBirths;
+    private Dictionary<int, int>? _clusterNodeLabels;
+    private int _treeRoot;
+
     /// <summary>
     /// Initializes a new HDBSCAN instance.
     /// </summary>
@@ -116,9 +126,20 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
 
         int minSamples = _options.MinSamples ?? _options.MinClusterSize;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        RetainLabelledTrainingRows(x);
 
         // Step 1: Compute distance matrix
         var distMatrix = ComputeDistanceMatrix(x, n, metric);
+        if (_options.Alpha <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(x), "HDBSCAN Alpha must be positive.");
+        }
+
+        if (_options.Alpha != 1.0)
+        {
+            // Robust single linkage scaling (Chaudhuri and Dasgupta 2010): distances divided by alpha
+            distMatrix = Engine.TensorDivideScalar(distMatrix, NumOps.FromDouble(_options.Alpha));
+        }
 
         // Step 2: Compute core distances
         var coreDistances = ComputeCoreDistances(distMatrix, n, minSamples);
@@ -129,12 +150,13 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         // Step 4: Build minimum spanning tree
         var mst = BuildMinimumSpanningTree(mrdMatrix, n);
 
-        // Step 5: Build condensed tree (also returns final union-find for point→cluster mapping)
-        int[] finalParent;
-        (_condensedTree, finalParent) = BuildCondensedTree(mst, n, _options.MinClusterSize);
+        // Step 5: Build the single-linkage dendrogram of the MST and condense it top-down
+        var tree = BuildCondensedTree(SingleLinkageTree(mst, n), n, Math.Max(2, _options.MinClusterSize));
+        var treeLambdas = new Tensor<double>(tree.Select(node => node.Lambda).ToArray(), new[] { tree.Count }).Cast<T>().ToArray();
+        _condensedTree = tree.Select((node, i) => new CondensedTreeNode(node.Parent, node.Child, treeLambdas[i], node.Size)).ToList();
 
-        // Step 6: Extract clusters
-        var clusterLabels = ExtractClusters(_condensedTree, n, _options.ClusterSelection, _options.AllowSingleCluster, finalParent);
+        var clusterLabels = ExtractClusters(tree, n);
+        RetainPredictionData(x, coreDistances, tree, clusterLabels, n);
 
         // Compute probabilities and outlier scores
         ComputeProbabilitiesAndOutlierScores(clusterLabels, _condensedTree, n);
@@ -157,34 +179,11 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         return Tensor<T>.FromMatrix(metric.ComputePairwise(x));
     }
 
-    /// <summary>
-    /// BFS deselect all descendants of a cluster per scikit-learn reference.
-    /// </summary>
-    private static void MarkDescendantsNotCluster(int cluster, Dictionary<int, List<int>> children,
-        HashSet<int> clusterNodes, Dictionary<int, bool> isCluster)
-    {
-        // Iterative traversal to avoid stack overflow on deep condensed trees
-        var stack = new Stack<int>();
-        stack.Push(cluster);
-        while (stack.Count > 0)
-        {
-            int current = stack.Pop();
-            if (!children.TryGetValue(current, out var kids)) continue;
-            foreach (int child in kids)
-            {
-                if (clusterNodes.Contains(child))
-                {
-                    isCluster[child] = false;
-                    stack.Push(child);
-                }
-            }
-        }
-    }
-
     private Vector<T> ComputeCoreDistances(Tensor<T> distMatrix, int n, int minSamples)
     {
-        // Core distance is the distance to the k-th nearest other point (zero when k is not positive)
-        int k = Math.Min(minSamples, n - 1);
+        // Core distance is the distance to the minSamples-th nearest point counting the point itself (Campello et al.
+        // 2013, scikit-learn), so the (minSamples - 1)-th nearest other point; zero when that is not positive
+        int k = Math.Min(minSamples - 1, n - 1);
         if (k <= 0)
         {
             return new Vector<T>(n);
@@ -231,9 +230,12 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         }
 
         // Sort edges by weight
-        mst.Sort((a, b) => NumOps.Compare(a.Weight, b.Weight));
-
-        return mst;
+        // Stable, so equal weights keep Prim's order
+        return mst.Select((edge, index) => (edge, index))
+            .OrderBy(e => e.edge.Weight, Comparer<T>.Create((a, b) => NumOps.Compare(a, b)))
+            .ThenBy(e => e.index)
+            .Select(e => e.edge)
+            .ToList();
     }
 
     /// <summary>Prim's working state: tentative distances, their source nodes and tree membership (1 = in tree).</summary>
@@ -297,455 +299,301 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         return true;
     }
 
-    /// <summary>Lambda per MST edge: 1 / weight for positive weights, MaxValue otherwise.</summary>
-    private T[] EdgeLambdas(List<MSTEdge> mst)
+    /// <summary>
+    /// The single-linkage dendrogram of the minimum spanning tree: merge m (node n + m) joins the two components the
+    /// m-th lightest edge connects, at that edge's weight.
+    /// </summary>
+    private static (int Left, int Right, double Distance, int Size)[] SingleLinkageTree(List<MSTEdge> mst, int n)
     {
-        if (mst.Count == 0)
+        var merges = new (int Left, int Right, double Distance, int Size)[mst.Count];
+        var parent = new int[2 * n];
+        var size = new int[2 * n];
+        for (int i = 0; i < parent.Length; i++)
         {
-            return Array.Empty<T>();
+            parent[i] = i;
+            size[i] = i < n ? 1 : 0;
         }
 
-        var weights = Vector<T>.FromArray(mst.Select(edge => edge.Weight).ToArray()).AsTensor();
-        var positive = Engine.TensorGreaterThan(weights, NumOps.Zero);
-        var safe = Engine.TensorWhere(positive, weights, Engine.TensorOnesLike(weights));
-        return Engine.TensorWhere(positive, Engine.TensorReciprocal(safe), Engine.TensorFullLike(weights, NumOps.MaxValue)).ToArray();
+        int FindRoot(int i)
+        {
+            int root = i;
+            while (parent[root] != root) root = parent[root];
+            while (parent[i] != root)
+            {
+                int next = parent[i];
+                parent[i] = root;
+                i = next;
+            }
+
+            return root;
+        }
+
+        var weights = new Tensor<T>(mst.Select(edge => edge.Weight).ToArray(), new[] { mst.Count }).Cast<double>().ToArray();
+        for (int m = 0; m < mst.Count; m++)
+        {
+            int left = FindRoot(mst[m].U), right = FindRoot(mst[m].V), node = n + m;
+            size[node] = size[left] + size[right];
+            parent[left] = node;
+            parent[right] = node;
+            merges[m] = (left, right, weights[m], size[node]);
+        }
+
+        return merges;
     }
-
-    /// <summary>Smallest lambda at which a cluster appears as a child.</summary>
-    private T BirthLambda(T[] lambdas) => Engine.TensorMinValue(Vector<T>.FromArray(lambdas).AsTensor());
-
-    /// <summary>True for a birth lambda that was never lowered below MaxValue.</summary>
-    private bool IsUnset(T lambda) => NumOps.Equals(lambda, NumOps.MaxValue);
 
     /// <summary>
-    /// Sum over the condensed-tree entries under a cluster of (lambda - birth) * size, with lambdas below the
-    /// birth lambda clamped to it.
+    /// Condenses the dendrogram top-down (Campello et al. 2013; scikit-learn's <c>_condense_tree</c>): where both sides
+    /// of a split hold at least minClusterSize points they become new clusters; a smaller side's points fall out of
+    /// the cluster at that split's lambda (1 / distance) and the larger side carries the cluster on.
     /// </summary>
-    private T ClusterStability(T birth, List<CondensedTreeNode> entries)
+    private static List<TreeEntry> BuildCondensedTree(
+        (int Left, int Right, double Distance, int Size)[] merges, int n, int minClusterSize)
     {
-        var lambdas = Vector<T>.FromArray(entries.Select(node => node.Lambda).ToArray()).AsTensor();
-        var sizes = ClusteringTensorOps.FromIntArray<T>(entries.Select(node => node.Size).ToArray()).AsTensor();
-        var excess = Engine.TensorSubtractScalar(Engine.TensorMax(lambdas, birth), birth);
-        return Engine.TensorSum(Engine.TensorMultiply(excess, sizes));
-    }
-
-    /// <summary>Sum of the given values (zero when empty).</summary>
-    private T SumOf(T[] values) => values.Length == 0 ? NumOps.Zero : Engine.TensorSum(Vector<T>.FromArray(values).AsTensor());
-
-    /// <summary>Scalar comparison of two stabilities.</summary>
-    private bool IsHigher(T candidate, T reference) => NumOps.GreaterThan(candidate, reference);
-
-    private (List<CondensedTreeNode> tree, int[] finalParent) BuildCondensedTree(List<MSTEdge> mst, int n, int minClusterSize)
-    {
-        // Per Campello et al. 2013 and the scikit-learn reference implementation:
-        // Build the condensed tree by processing MST edges (bottom-up).
-        // Track which union-find roots are "active clusters" (have a cluster ID >= n).
-        // Only record entries in the condensed tree for:
-        //   1. Point noise: when a small group merges into an active cluster
-        //   2. Cluster split: when two active clusters merge → new parent
-        //   3. Cluster birth: when a group first reaches minClusterSize
-
-        var condensedTree = new List<CondensedTreeNode>();
-
-        int maxId = n + mst.Count + 1;
-        var parent = new int[maxId];
-        var size = new int[maxId];
-        var clusterLabel = new int[maxId]; // Maps UF root → cluster ID (-1 = not yet a cluster)
-
-        for (int i = 0; i < n; i++)
+        var tree = new List<TreeEntry>();
+        if (n < 2 || merges.Length != n - 1)
         {
-            parent[i] = i;
-            size[i] = 1;
-            clusterLabel[i] = -1;
-        }
-        for (int i = n; i < maxId; i++)
-        {
-            parent[i] = i;
-            size[i] = 0;
-            clusterLabel[i] = -1;
+            return tree;
         }
 
-        int nextCluster = n;
+        int root = 2 * n - 2;
+        var relabel = new int[root + 1];
+        var ignore = new bool[root + 1];
+        relabel[root] = n;
+        int nextLabel = n + 1;
 
-        // lambda = 1 / weight for positive weights, MaxValue otherwise
-        var edgeLambdas = EdgeLambdas(mst);
+        int CountOf(int node) => node >= n ? merges[node - n].Size : 1;
 
-        for (int e = 0; e < mst.Count; e++)
+        void FallOut(int subtree, int cluster, double lambda)
         {
-            var edge = mst[e];
-            int root1 = Find(parent, edge.U);
-            int root2 = Find(parent, edge.V);
-
-            if (root1 == root2) continue;
-
-            T edgeLambda = edgeLambdas[e];
-
-            int size1 = size[root1];
-            int size2 = size[root2];
-
-            bool isCluster1 = clusterLabel[root1] >= 0;
-            bool isCluster2 = clusterLabel[root2] >= 0;
-            bool big1 = size1 >= minClusterSize;
-            bool big2 = size2 >= minClusterSize;
-
-            if (!big1 && !big2)
+            foreach (int node in BreadthFirst(merges, n, subtree))
             {
-                // Both too small — just merge, no condensed tree entry
-                Union(parent, size, root1, root2);
-                int newRoot = Find(parent, root1);
-                // Propagate cluster label if either had one
-                if (isCluster1) clusterLabel[newRoot] = clusterLabel[root1];
-                else if (isCluster2) clusterLabel[newRoot] = clusterLabel[root2];
+                if (node < n) tree.Add(new TreeEntry(cluster, node, lambda, 1));
+                ignore[node] = true;
             }
-            else if (big1 && big2 && isCluster1 && isCluster2)
+        }
+
+        foreach (int node in BreadthFirst(merges, n, root))
+        {
+            if (ignore[node] || node < n) continue;
+
+            var (left, right, distance, _) = merges[node - n];
+            double lambda = distance > 0 ? 1.0 / distance : double.PositiveInfinity;
+            int leftCount = CountOf(left), rightCount = CountOf(right), cluster = relabel[node];
+            if (leftCount >= minClusterSize && rightCount >= minClusterSize)
             {
-                // Two active clusters merge → real split point
-                int newClusterId = nextCluster++;
-                int cid1 = clusterLabel[root1];
-                int cid2 = clusterLabel[root2];
-
-                condensedTree.Add(new CondensedTreeNode(newClusterId, cid1, edgeLambda, size1));
-                condensedTree.Add(new CondensedTreeNode(newClusterId, cid2, edgeLambda, size2));
-
-                Union(parent, size, root1, root2);
-                int newRoot = Find(parent, root1);
-                if (newRoot >= parent.Length)
-                {
-                    Array.Resize(ref parent, newRoot + 2);
-                    Array.Resize(ref size, newRoot + 2);
-                    Array.Resize(ref clusterLabel, newRoot + 2);
-                    parent[newRoot] = newRoot;
-                }
-                clusterLabel[newRoot] = newClusterId;
+                relabel[left] = nextLabel++;
+                tree.Add(new TreeEntry(cluster, relabel[left], lambda, leftCount));
+                relabel[right] = nextLabel++;
+                tree.Add(new TreeEntry(cluster, relabel[right], lambda, rightCount));
+            }
+            else if (leftCount < minClusterSize && rightCount < minClusterSize)
+            {
+                FallOut(left, cluster, lambda);
+                FallOut(right, cluster, lambda);
+            }
+            else if (leftCount < minClusterSize)
+            {
+                relabel[right] = cluster;
+                FallOut(left, cluster, lambda);
             }
             else
             {
-                // At least one side is big enough. Determine the surviving cluster
-                // and the "runt" side. If the big side doesn't have a cluster ID yet,
-                // assign one (first time this group reached minClusterSize).
-                int bigRoot, smallRoot;
-                if (big1 && (!big2 || size1 >= size2))
-                {
-                    bigRoot = root1;
-                    smallRoot = root2;
-                }
-                else
-                {
-                    bigRoot = root2;
-                    smallRoot = root1;
-                }
-
-                // Ensure the surviving side has a cluster ID
-                if (clusterLabel[bigRoot] < 0)
-                {
-                    clusterLabel[bigRoot] = nextCluster++;
-                }
-                int clusterId = clusterLabel[bigRoot];
-
-                // Runt side: add individual points as noise under the surviving cluster
-                for (int i = 0; i < n; i++)
-                {
-                    if (Find(parent, i) == smallRoot)
-                    {
-                        condensedTree.Add(new CondensedTreeNode(
-                            clusterId, i, edgeLambda, 1));
-                    }
-                }
-
-                Union(parent, size, smallRoot, bigRoot);
-                int mergedRoot = Find(parent, bigRoot);
-                clusterLabel[mergedRoot] = clusterId;
+                relabel[left] = cluster;
+                FallOut(right, cluster, lambda);
             }
         }
 
-        return (condensedTree, parent);
+        return tree;
     }
 
-    private int Find(int[] parent, int i)
+    /// <summary>Dendrogram nodes under <paramref name="start"/>, level by level, left before right.</summary>
+    private static List<int> BreadthFirst((int Left, int Right, double Distance, int Size)[] merges, int n, int start)
     {
-        if (i >= parent.Length) return i;
-        if (parent[i] != i)
+        var order = new List<int>();
+        var level = new List<int> { start };
+        while (level.Count > 0)
         {
-            parent[i] = Find(parent, parent[i]);
-        }
-        return parent[i];
-    }
-
-    private void Union(int[] parent, int[] size, int i, int j)
-    {
-        int rootI = Find(parent, i);
-        int rootJ = Find(parent, j);
-
-        if (rootI != rootJ)
-        {
-            if (size[rootI] < size[rootJ])
+            order.AddRange(level);
+            var next = new List<int>();
+            foreach (int node in level)
             {
-                parent[rootI] = rootJ;
-                size[rootJ] += size[rootI];
+                if (node >= n)
+                {
+                    next.Add(merges[node - n].Left);
+                    next.Add(merges[node - n].Right);
+                }
             }
-            else
-            {
-                parent[rootJ] = rootI;
-                size[rootI] += size[rootJ];
-            }
+
+            level = next;
         }
+
+        return order;
     }
 
-    private int[] ExtractClusters(List<CondensedTreeNode> condensedTree, int n, HDBSCANClusterSelection method, bool allowSingleCluster = false, int[]? ufParent = null)
+    /// <summary>
+    /// Selects clusters from the condensed tree (excess of mass or leaves, then the cluster-selection-epsilon merge)
+    /// and labels each point with the selected cluster it falls out of, or -1 (scikit-learn's <c>_get_clusters</c>
+    /// and <c>_do_labelling</c>).
+    /// </summary>
+    private int[] ExtractClusters(List<TreeEntry> tree, int n)
     {
-        var labels = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            labels[i] = -1; // Noise by default
-        }
-
-        if (condensedTree.Count == 0)
+        var labels = Enumerable.Repeat(-1, n).ToArray();
+        if (tree.Count == 0)
         {
             return labels;
         }
 
-        // Find all cluster nodes. A cluster node is any entry with Size > 1
-        // (sub-cluster) or any parent. Note: union-find root IDs can be < n
-        // even for entries representing clusters, so check Size, not just ID >= n.
-        var clusterNodes = new HashSet<int>();
-        foreach (var node in condensedTree)
+        static double LambdaOf(TreeEntry node) => node.Lambda;
+        int root = tree.Min(node => node.Parent);
+        var clusterTree = tree.Where(node => node.Size > 1).ToList();
+        var birth = new Dictionary<int, double> { [root] = 0.0 };
+        foreach (var node in clusterTree) birth[node.Child] = LambdaOf(node);
+
+        // Stability of a cluster: sum over its entries of (lambda - birth lambda) * size
+        var stability = new Dictionary<int, double>();
+        foreach (var node in tree)
         {
-            if (node.Child >= n || node.Size > 1)
-            {
-                clusterNodes.Add(node.Child);
-            }
-            clusterNodes.Add(node.Parent);
+            stability.TryGetValue(node.Parent, out double current);
+            stability[node.Parent] = current + (LambdaOf(node) - birth[node.Parent]) * node.Size;
         }
 
-        if (method == HDBSCANClusterSelection.EOM)
+        var childClusters = clusterTree.GroupBy(node => node.Parent).ToDictionary(g => g.Key, g => g.Select(c => c.Child).ToList());
+        var nodes = stability.Keys.OrderByDescending(c => c).ToList();
+        if (!_options.AllowSingleCluster) nodes.Remove(root);
+        var isCluster = nodes.ToDictionary(c => c, _ => true);
+
+        IEnumerable<int> Descendants(int cluster)
         {
-            // Compute stability for each cluster
-            var stability = new Dictionary<int, T>();
-            var birthLambda = new Dictionary<int, T>();
-            var children = new Dictionary<int, List<int>>();
-
-            foreach (int cluster in clusterNodes)
+            var stack = new Stack<int>();
+            stack.Push(cluster);
+            while (stack.Count > 0)
             {
-                stability[cluster] = NumOps.Zero;
-                birthLambda[cluster] = NumOps.MaxValue;
-                children[cluster] = new List<int>();
-            }
-
-            // Pass 1: Compute birth lambda and parent-child relationships.
-            // Per Campello et al. 2013, birth lambda of a cluster = the lambda at which
-            // it first appears in the condensed tree (minimum lambda across all its entries).
-            foreach (var node in condensedTree)
-            {
-                if (children.ContainsKey(node.Parent))
+                int current = stack.Pop();
+                if (!childClusters.TryGetValue(current, out var kids)) continue;
+                foreach (int kid in kids)
                 {
-                    children[node.Parent].Add(node.Child);
+                    yield return kid;
+                    stack.Push(kid);
                 }
             }
+        }
 
-            // Birth lambda of a cluster = minimum lambda at which it appears as a child
-            foreach (var group in condensedTree.Where(node => birthLambda.ContainsKey(node.Child)).GroupBy(node => node.Child))
+        double epsilon = _options.ClusterSelectionEpsilon;
+        if (_options.ClusterSelection == HDBSCANClusterSelection.EOM)
+        {
+            foreach (int cluster in nodes)
             {
-                birthLambda[group.Key] = BirthLambda(group.Select(node => node.Lambda).ToArray());
-            }
-
-            // Per scikit-learn reference: clusters that never appeared as a child
-            // (i.e., the root cluster) have birth lambda = 0. Without this, the root's
-            // stability is always 0, causing systematic over-segmentation.
-            foreach (int cluster in clusterNodes)
-            {
-                if (IsUnset(birthLambda[cluster]))
-                    birthLambda[cluster] = NumOps.Zero;
-            }
-
-            // Pass 2: Compute stability per Campello et al. 2013 / scikit-learn.
-            // Stability of cluster C = Σ (lambda_p - lambda_birth(C)) * size_p
-            // for ALL entries in the condensed tree under parent C.
-            // Clamp: if birth > lambda (shouldn't happen with correct tree), treat as zero contribution
-            foreach (var group in condensedTree.Where(node => stability.ContainsKey(node.Parent)).GroupBy(node => node.Parent))
-            {
-                stability[group.Key] = ClusterStability(birthLambda[group.Key], group.ToList());
-            }
-
-            // Select clusters with max stability
-            var selectedClusters = new HashSet<int>();
-            var clusterList = clusterNodes.OrderByDescending(c => c).ToList();
-
-
-            // Per scikit-learn reference: use isCluster flags.
-            // Start with all clusters selected, then sweep bottom-up.
-            // When parent stability > sum of children stability: keep parent, deselect children.
-            // When children stability >= parent: propagate children stability to parent.
-            var isCluster = new Dictionary<int, bool>();
-            foreach (int c in clusterList)
-                isCluster[c] = true;
-
-            foreach (int cluster in clusterList)
-            {
-                var clusterChildren = children.TryGetValue(cluster, out var kids)
-                    ? kids.Where(c => clusterNodes.Contains(c)).ToList()
-                    : new List<int>();
-
-                if (clusterChildren.Count == 0)
-                    continue; // leaf cluster — stays selected
-
-                T childStability = SumOf(clusterChildren.Select(c => stability[c]).ToArray());
-
-                if (IsHigher(stability[cluster], childStability))
+                double subtree = childClusters.TryGetValue(cluster, out var kids) ? kids.Sum(k => stability[k]) : 0.0;
+                if (subtree > stability[cluster])
                 {
-                    // Parent wins — deselect ALL descendants
-                    isCluster[cluster] = true;
-                    MarkDescendantsNotCluster(cluster, children, clusterNodes, isCluster);
+                    isCluster[cluster] = false;
+                    stability[cluster] = subtree;
                 }
                 else
                 {
-                    // Children win — propagate their stability up, deselect parent
-                    stability[cluster] = childStability;
-                    isCluster[cluster] = false;
+                    foreach (int descendant in Descendants(cluster)) isCluster[descendant] = false;
                 }
             }
 
-            foreach (var kv in isCluster)
+            if (epsilon != 0 && clusterTree.Count > 0)
             {
-                if (kv.Value)
-                    selectedClusters.Add(kv.Key);
-            }
-
-            // Per scikit-learn: when allowSingleCluster and the result is 0 clusters,
-            // select the root cluster (the one with no parent in condensed tree)
-            if (allowSingleCluster && selectedClusters.Count == 0 && clusterList.Count > 0)
-            {
-                var childClusters = new HashSet<int>(
-                    condensedTree.Where(node => node.Child >= n).Select(node => node.Child));
-                int root = clusterList.Where(c => !childClusters.Contains(c)).DefaultIfEmpty(clusterList[0]).First();
-                selectedClusters.Add(root);
-            }
-
-            int labelNum = 0;
-            var clusterToLabel = new Dictionary<int, int>();
-
-            foreach (int cluster in selectedClusters.OrderBy(c => c))
-            {
-                clusterToLabel[cluster] = labelNum++;
-            }
-
-            // Build parent lookup for efficient tree walking
-            var parentLookup = new Dictionary<int, int>();
-            foreach (var node in condensedTree)
-            {
-                if (!parentLookup.ContainsKey(node.Child))
-                    parentLookup[node.Child] = node.Parent;
-            }
-
-            // Assign points to clusters
-            foreach (var node in condensedTree)
-            {
-                if (node.Child < n)
-                {
-                    // Find which selected cluster this point belongs to by walking up the tree
-                    int current = node.Parent;
-                    while (current >= n && !selectedClusters.Contains(current))
-                    {
-                        if (!parentLookup.TryGetValue(current, out int parent) || parent == current)
-                            break;
-                        current = parent;
-                    }
-
-                    if (clusterToLabel.ContainsKey(current))
-                    {
-                        labels[node.Child] = clusterToLabel[current];
-                    }
-                }
-            }
-
-            // Assign points not found in the condensed tree using the union-find.
-            // These are "core" points that stayed in their cluster throughout and
-            // were never individually recorded as noise or point-level children.
-            if (ufParent != null)
-            {
-                for (int i = 0; i < n; i++)
-                {
-                    if (labels[i] >= 0) continue; // already assigned
-
-                    // Walk the union-find to find this point's cluster root
-                    int root = Find(ufParent, i);
-                    // Walk from the root up the condensed tree to find a selected cluster
-                    int current = root;
-                    while (current >= n && !selectedClusters.Contains(current))
-                    {
-                        if (!parentLookup.TryGetValue(current, out int par) || par == current)
-                            break;
-                        current = par;
-                    }
-                    if (clusterToLabel.ContainsKey(current))
-                    {
-                        labels[i] = clusterToLabel[current];
-                    }
-                }
+                var selected = EpsilonSearch(isCluster.Where(p => p.Value).Select(p => p.Key).ToList(), clusterTree, root, epsilon, Descendants);
+                foreach (int cluster in isCluster.Keys.ToList()) isCluster[cluster] = selected.Contains(cluster);
             }
         }
-        else // Leaf selection
+        else
         {
-            // Find leaf clusters (clusters with no child clusters)
-            var hasChildCluster = new HashSet<int>();
-            foreach (var node in condensedTree)
+            var leaves = new List<int>();
+            if (clusterTree.Count > 0)
             {
-                if (node.Child >= n)
+                var stack = new Stack<int>();
+                stack.Push(root);
+                while (stack.Count > 0)
                 {
-                    hasChildCluster.Add(node.Parent);
+                    int current = stack.Pop();
+                    if (childClusters.TryGetValue(current, out var kids)) { for (int k = kids.Count - 1; k >= 0; k--) stack.Push(kids[k]); }
+                    else leaves.Add(current);
                 }
             }
 
-            var leafClusters = clusterNodes.Where(c => c >= n && !hasChildCluster.Contains(c)).ToList();
+            var selected = leaves.Count == 0
+                ? new HashSet<int> { root }
+                : epsilon != 0 ? EpsilonSearch(leaves, clusterTree, root, epsilon, Descendants) : new HashSet<int>(leaves);
+            foreach (int cluster in isCluster.Keys.ToList()) isCluster[cluster] = selected.Contains(cluster);
+            if (leaves.Count == 0) isCluster[root] = true;
+        }
 
-            int labelNum = 0;
-            var clusterToLabel = new Dictionary<int, int>();
+        var clusters = isCluster.Where(p => p.Value).Select(p => p.Key).OrderBy(c => c).ToList();
+        var labelOf = clusters.Select((c, i) => (c, i)).ToDictionary(p => p.c, p => p.i);
 
-            foreach (int cluster in leafClusters.OrderBy(c => c))
+        // Each point belongs to the selected cluster reached by walking up through clusters that were not selected
+        var parentOf = new Dictionary<int, int>();
+        var pointLambda = new double[n];
+        foreach (var node in tree)
+        {
+            if (!labelOf.ContainsKey(node.Child)) parentOf[node.Child] = node.Parent;
+            if (node.Child < n) pointLambda[node.Child] = LambdaOf(node);
+        }
+
+        double rootMaxLambda = tree.Where(node => node.Parent == root).Select(LambdaOf).DefaultIfEmpty(0).Max();
+        for (int i = 0; i < n; i++)
+        {
+            int current = i;
+            while (parentOf.TryGetValue(current, out int up)) current = up;
+            if (current != root)
             {
-                clusterToLabel[cluster] = labelNum++;
+                if (labelOf.TryGetValue(current, out int label)) labels[i] = label;
             }
-
-            // Assign points directly attached to leaf clusters
-            foreach (var node in condensedTree)
+            else if (clusters.Count == 1 && _options.AllowSingleCluster && labelOf.TryGetValue(root, out int rootLabel))
             {
-                if (node.Child < n && clusterToLabel.ContainsKey(node.Parent))
-                {
-                    labels[node.Child] = clusterToLabel[node.Parent];
-                }
-            }
-
-            // Fallback for unlabeled points: walk up condensed tree to find a leaf cluster
-            if (ufParent is not null)
-            {
-                var parentLookup = new Dictionary<int, int>();
-                foreach (var node in condensedTree)
-                {
-                    if (node.Child >= n && !parentLookup.ContainsKey(node.Child))
-                        parentLookup[node.Child] = node.Parent;
-                }
-
-                var leafSet = new HashSet<int>(leafClusters);
-                for (int i = 0; i < n; i++)
-                {
-                    if (labels[i] >= 0) continue;
-
-                    int root = Find(ufParent, i);
-                    int current = root;
-                    while (current >= n && !leafSet.Contains(current))
-                    {
-                        if (!parentLookup.TryGetValue(current, out int par) || par == current)
-                            break;
-                        current = par;
-                    }
-                    if (clusterToLabel.TryGetValue(current, out int lbl))
-                    {
-                        labels[i] = lbl;
-                    }
-                }
+                bool keep = epsilon != 0 ? pointLambda[i] >= 1.0 / epsilon : pointLambda[i] >= rootMaxLambda;
+                if (keep) labels[i] = rootLabel;
             }
         }
 
         return labels;
+    }
+
+    /// <summary>
+    /// Replaces each selected cluster born at a distance below epsilon by its closest ancestor born above epsilon
+    /// (scikit-learn's <c>_epsilon_search</c>; Malzer and Baum 2020).
+    /// </summary>
+    private HashSet<int> EpsilonSearch(List<int> leaves, List<TreeEntry> clusterTree, int root, double epsilon,
+        Func<int, IEnumerable<int>> descendants)
+    {
+        var parentOf = clusterTree.ToDictionary(node => node.Child, node => node.Parent);
+        var bornAt = clusterTree.ToDictionary(node => node.Child, node => 1.0 / node.Lambda);
+        var selected = new HashSet<int>();
+        var processed = new HashSet<int>();
+        foreach (int leaf in leaves)
+        {
+            if (!bornAt.TryGetValue(leaf, out double leafEps) || leafEps >= epsilon)
+            {
+                selected.Add(leaf);
+                continue;
+            }
+
+            if (processed.Contains(leaf)) continue;
+
+            int chosen = leaf;
+            while (true)
+            {
+                int up = parentOf[chosen];
+                if (up == root)
+                {
+                    if (_options.AllowSingleCluster) chosen = up;
+                    break;
+                }
+
+                chosen = up;
+                if (bornAt[up] > epsilon) break;
+            }
+
+            selected.Add(chosen);
+            foreach (int descendant in descendants(chosen)) processed.Add(descendant);
+        }
+
+        return selected;
     }
 
     private void ComputeProbabilitiesAndOutlierScores(int[] labels, List<CondensedTreeNode> condensedTree, int n)
@@ -759,25 +607,130 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         _outlierScores = Engine.ScalarMinusTensor(NumOps.One, inCluster).ToArray();
     }
 
+    /// <summary>
+    /// Keeps what <see cref="ApproximatePredict"/> reads: the training rows and core distances, where each point left
+    /// the condensed tree, where each cluster was born, and which cluster nodes lie inside a selected cluster (a node
+    /// all of whose points carry one label; hdbscan's PredictionData.cluster_map).
+    /// </summary>
+    private void RetainPredictionData(Matrix<T> x, Vector<T> coreDistances, List<TreeEntry> tree, int[] labels, int n)
+    {
+        _trainingRows = x.Clone();
+        _trainingCoreDistances = new Tensor<T>(coreDistances.ToArray(), new[] { n }).Cast<double>().ToArray();
+        _pointExits = new Dictionary<int, (int, double)>();
+        _clusterBirths = new Dictionary<int, (int, double)>();
+        _clusterNodeLabels = new Dictionary<int, int>();
+        _treeRoot = tree.Count == 0 ? n : tree.Min(node => node.Parent);
+        var children = new Dictionary<int, List<int>>();
+        foreach (var node in tree)
+        {
+            if (node.Child < n) _pointExits[node.Child] = (node.Parent, node.Lambda);
+            else _clusterBirths[node.Child] = (node.Parent, node.Lambda);
+            if (!children.TryGetValue(node.Parent, out var list)) children[node.Parent] = list = new List<int>();
+            list.Add(node.Child);
+        }
+
+        // The one label every point under a node carries, or -2 when they differ or include noise (post-order)
+        var uniform = new Dictionary<int, int>();
+        var stack = new Stack<(int Node, bool Expanded)>();
+        if (tree.Count > 0) stack.Push((_treeRoot, false));
+        while (stack.Count > 0)
+        {
+            var (node, expanded) = stack.Pop();
+            if (node < n)
+            {
+                uniform[node] = labels[node] >= 0 ? labels[node] : -2;
+                continue;
+            }
+
+            if (!expanded)
+            {
+                stack.Push((node, true));
+                foreach (int child in children[node]) stack.Push((child, false));
+                continue;
+            }
+
+            int label = uniform[children[node][0]];
+            foreach (int child in children[node])
+            {
+                if (uniform[child] != label) label = -2;
+            }
+
+            uniform[node] = label;
+            if (label >= 0) _clusterNodeLabels[node] = label;
+        }
+    }
+
+    /// <summary>
+    /// hdbscan's approximate_predict (McInnes, Healy and Astels 2017): among the 2 * MinSamples nearest training points,
+    /// the one nearest in mutual reachability (the new point's core distance being its distance to the
+    /// (MinSamples + 1)-th of them) gives the lambda at which the point joins the tree; it falls under that neighbour's
+    /// parent cluster, moved up while the cluster was born at or above that lambda, and takes the label of the
+    /// selected cluster it lands in, otherwise noise (-1).
+    /// </summary>
+    private int[] ApproximatePredict(Matrix<T> x)
+    {
+        var assigned = Enumerable.Repeat(-1, x.Rows).ToArray();
+        if (_trainingRows is null || _trainingCoreDistances is null || _pointExits is null || _clusterBirths is null
+            || _clusterNodeLabels is null || _clusterNodeLabels.Count == 0 || x.Rows == 0)
+        {
+            return assigned;
+        }
+
+        int n = _trainingRows.Rows;
+        int minSamples = _options.MinSamples ?? _options.MinClusterSize;
+        int k = Math.Min(2 * minSamples, n);
+        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        var distances = Tensor<T>.FromMatrix(metric.ComputePairwise(x, _trainingRows));
+        if (_options.Alpha != 1.0)
+        {
+            distances = Engine.TensorDivideScalar(distances, NumOps.FromDouble(_options.Alpha));
+        }
+
+        var all = distances.Cast<double>().ToArray();
+        for (int i = 0; i < x.Rows; i++)
+        {
+            var row = new double[n];
+            Array.Copy(all, i * n, row, 0, n);
+            var nearest = Enumerable.Range(0, n).OrderBy(j => row[j]).ThenBy(j => j).Take(k).ToArray();
+
+            double pointCore = row[nearest[Math.Min(minSamples, k - 1)]];
+            int neighbor = -1;
+            double best = double.PositiveInfinity;
+            foreach (int j in nearest)
+            {
+                double reach = Math.Max(Math.Max(_trainingCoreDistances[j], pointCore), row[j]);
+                if (reach < best)
+                {
+                    best = reach;
+                    neighbor = j;
+                }
+            }
+
+            if (neighbor < 0 || !_pointExits.TryGetValue(neighbor, out var exit)) continue;
+            double lambda = best > 0 ? 1.0 / best : double.MaxValue;
+            int cluster = exit.Parent;
+            if (exit.Lambda > lambda)
+            {
+                while (cluster > _treeRoot && _clusterBirths.TryGetValue(cluster, out var birth) && birth.Lambda >= lambda)
+                {
+                    cluster = birth.Parent;
+                }
+            }
+
+            if (_clusterNodeLabels.TryGetValue(cluster, out int label)) assigned[i] = label;
+        }
+
+        return assigned;
+    }
+
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
 
-        if (ClusterCenters is null || NumClusters <= 0 || x.Rows == 0)
-        {
-            // No clusters: every point is unassigned
-            var unassigned = new Vector<T>(x.Rows);
-            return x.Rows == 0
-                ? unassigned
-                : Engine.TensorFullLike(unassigned.AsTensor(), NumOps.FromDouble(-1)).ToVector();
-        }
-
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var centers = ClusterCenters.Rows == NumClusters
-            ? ClusterCenters
-            : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
+        // Training rows keep their fitted labels (noise included); any other row is labelled as hdbscan's
+        // approximate_predict labels it
+        return PredictKeepingTrainingLabels(x, ApproximatePredict);
     }
 
     /// <inheritdoc />
@@ -785,6 +738,26 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     {
         Train(x);
         return Labels ?? new Vector<T>(0);
+    }
+
+    /// <summary>One condensed-tree entry while the tree is built: a child cluster or point leaving a parent at lambda.</summary>
+    private readonly struct TreeEntry
+    {
+        public TreeEntry(int parent, int child, double lambda, int size)
+        {
+            Parent = parent;
+            Child = child;
+            Lambda = lambda;
+            Size = size;
+        }
+
+        public int Parent { get; }
+
+        public int Child { get; }
+
+        public double Lambda { get; }
+
+        public int Size { get; }
     }
 
     /// <summary>

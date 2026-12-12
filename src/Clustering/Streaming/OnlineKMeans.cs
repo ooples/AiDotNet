@@ -157,6 +157,10 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
 
         // Set results — clone internal centers to base class property (avoid aliasing)
         ClusterCenters = _centers.Clone();
+
+        // A point's label is its nearest final center (as Predict gives it), not the center it was moved to during
+        // the last pass: later updates in that pass can move centers past it
+        labels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(x, _centers));
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
 
         MergeDegenerateClusters(x);
