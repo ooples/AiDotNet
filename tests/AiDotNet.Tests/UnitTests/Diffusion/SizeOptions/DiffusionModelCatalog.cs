@@ -130,7 +130,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.Control.ControlNetFluxModel"] = 12001970099L,
         ["AiDotNet.Diffusion.Control.ControlNetInpaintingModel"] = 672597539L,
         ["AiDotNet.Diffusion.Control.ControlNetLiteModel"] = 646896899L,
-        ["AiDotNet.Diffusion.Control.ControlNetModel"] = 672577379L,
+        // U-Net + VAE + the ControlNet branch (encoder copy, hint encoder, zero convolutions), Zhang et al. 2023.
+        ["AiDotNet.Diffusion.Control.ControlNetModel"] = 918583571L,
         ["AiDotNet.Diffusion.Control.ControlNetPlusPlusFluxModel"] = 12001970099L,
         ["AiDotNet.Diffusion.Control.ControlNetPlusPlusModel"] = 672583139L,
         ["AiDotNet.Diffusion.Control.ControlNetQRModel"] = 672577379L,
@@ -290,7 +291,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.ThreeD.SyncDreamerModel"] = 643792419L,
         ["AiDotNet.Diffusion.ThreeD.TripoSRModel"] = 407519907L,
         ["AiDotNet.Diffusion.ThreeD.Wonder3DModel"] = 643792419L,
-        ["AiDotNet.Diffusion.ThreeD.Zero123Model"] = 701063715L,
+        // Includes the camera projection, (768 + 4) x 768 + 768 = 593,664 (Liu et al. 2023, section 3.2).
+        ["AiDotNet.Diffusion.ThreeD.Zero123Model"] = 701657379L,
         ["AiDotNet.Diffusion.Video.AllegroModel"] = 2857885083L,
         ["AiDotNet.Diffusion.Video.AnimateDiffModel"] = 643792419L,
         ["AiDotNet.Diffusion.Video.AudioVisual.EmuVideo2Model"] = 4829918179L,

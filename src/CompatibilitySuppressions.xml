@@ -64632,6 +64632,28 @@
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
+  <!-- Accepted pre-v1 API break (paper fidelity): ControlNetModel takes additionalControlTypes so every ControlNet branch is registered, and Zero123's CameraPoseEncoder is replaced by Zero123CameraProjection (Liu et al. 2023). Also recorded as *REMOVED* in PublicAPI.Unshipped.txt. -->
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:AiDotNet.Diffusion.ThreeD.CameraPoseEncoder`1</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:AiDotNet.Diffusion.ThreeD.CameraPoseEncoder`1</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:AiDotNet.Diffusion.ThreeD.CameraPoseEncoder`1</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
   <Suppression>
     <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:AiDotNet.Enums.CreditRule</Target>
@@ -64901,6 +64923,92 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Deployment.Optimization.Quantization.Int8Quantizer`3.#ctor</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <!-- Accepted pre-v1 API break (paper fidelity): ControlNetModel takes additionalControlTypes so every ControlNet branch is registered, and Zero123's CameraPoseEncoder is replaced by Zero123CameraProjection (Liu et al. 2023). Also recorded as *REMOVED* in PublicAPI.Unshipped.txt. -->
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Control.ControlNetModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Models.Options.DiffusionModelOptions{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor{`0},AiDotNet.Diffusion.VAE.StandardVAE{`0},AiDotNet.Interfaces.IConditioningModule{`0},AiDotNet.Diffusion.Control.ControlType,System.Nullable{System.Int32})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Control.ControlNetModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Models.Options.DiffusionModelOptions{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor{`0},AiDotNet.Diffusion.VAE.StandardVAE{`0},AiDotNet.Interfaces.IConditioningModule{`0},AiDotNet.Diffusion.Control.ControlType,System.Nullable{System.Int32})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Control.ControlNetModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Models.Options.DiffusionModelOptions{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor{`0},AiDotNet.Diffusion.VAE.StandardVAE{`0},AiDotNet.Interfaces.IConditioningModule{`0},AiDotNet.Diffusion.Control.ControlType,System.Nullable{System.Int32})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <!-- Accepted pre-v1 API break (diffusion size options): the IPAdapterModel, PixArtModel and MultiViewUNet constructors take size options in place of the hard-coded sizes. Also recorded as *REMOVED* in PublicAPI.Unshipped.txt. -->
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Control.IPAdapterModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Models.Options.DiffusionModelOptions{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor{`0},AiDotNet.Diffusion.VAE.StandardVAE{`0},AiDotNet.Interfaces.IConditioningModule{`0},System.Int32,System.Nullable{System.Int32})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Control.IPAdapterModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Models.Options.DiffusionModelOptions{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor{`0},AiDotNet.Diffusion.VAE.StandardVAE{`0},AiDotNet.Interfaces.IConditioningModule{`0},System.Int32,System.Nullable{System.Int32})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Control.IPAdapterModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Models.Options.DiffusionModelOptions{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor{`0},AiDotNet.Diffusion.VAE.StandardVAE{`0},AiDotNet.Interfaces.IConditioningModule{`0},System.Int32,System.Nullable{System.Int32})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.TextToImage.PixArtModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Enums.PixArtVariant,AiDotNet.Interfaces.IConditioningModule{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.DiTNoisePredictor{`0},AiDotNet.Diffusion.VAE.StandardVAE{`0},System.Nullable{System.Int32})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.TextToImage.PixArtModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Enums.PixArtVariant,AiDotNet.Interfaces.IConditioningModule{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.DiTNoisePredictor{`0},AiDotNet.Diffusion.VAE.StandardVAE{`0},System.Nullable{System.Int32})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.TextToImage.PixArtModel`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.Enums.PixArtVariant,AiDotNet.Interfaces.IConditioningModule{`0},AiDotNet.Interfaces.INoiseScheduler{`0},AiDotNet.Diffusion.NoisePredictors.DiTNoisePredictor{`0},AiDotNet.Diffusion.VAE.StandardVAE{`0},System.Nullable{System.Int32})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.ThreeD.MultiViewUNet`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Nullable{System.Int32})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.ThreeD.MultiViewUNet`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Nullable{System.Int32})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.ThreeD.MultiViewUNet`1.#ctor(System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Nullable{System.Int32})</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

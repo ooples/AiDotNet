@@ -69,7 +69,7 @@ namespace AiDotNet.Diffusion.ThreeD;
 ///     inputImage: inputImage,
 ///     polarAngle: 30.0,    // Rotate up 30 degrees
 ///     azimuthAngle: 45.0,  // Rotate right 45 degrees
-///     radius: 1.0);        // Keep same distance
+///     radiusChange: 0.0);  // Keep same distance
 ///
 /// // Generate multiple views for 3D reconstruction
 /// var views = zero123.Generate360Views(inputImage, numViews: 8);
@@ -93,7 +93,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         RegisterParameterComponent(_unet);
         RegisterParameterComponent(_vae);
         RegisterParameterComponent(_imageEncoder);
-        RegisterParameterComponent(_poseEncoder);
+        RegisterParameterComponent(_cameraProjection);
     }
 
     #region Constants
@@ -145,9 +145,10 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
     private ImageEncoder<T> _imageEncoder;
 
     /// <summary>
-    /// The camera pose encoder.
+    /// The learned projection of [CLIP image embedding, relative camera pose] back to the embedding width
+    /// (Liu et al. 2023, section 3.2).
     /// </summary>
-    private CameraPoseEncoder<T> _poseEncoder;
+    private Zero123CameraProjection<T> _cameraProjection;
 
     #endregion
 
@@ -210,14 +211,14 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
     /// <summary>
     /// Initializes the U-Net, VAE, image encoder, and camera pose encoder.
     /// </summary>
-    [MemberNotNull(nameof(_unet), nameof(_vae), nameof(_imageEncoder), nameof(_poseEncoder))]
+    [MemberNotNull(nameof(_unet), nameof(_vae), nameof(_imageEncoder), nameof(_cameraProjection))]
     private void InitializeLayers(
         UNetNoisePredictor<T>? unet,
         StandardVAE<T>? vae,
         int? seed)
     {
         // The CLIP image embedding is the U-Net's cross-attention context, so one width serves the image encoder, the
-        // pose encoder and the U-Net's context; unset, it is the paper's 768.
+        // camera projection's output and the U-Net's context; unset, it is the paper's 768.
         int embedDim = ImageEncoderSize.HiddenSize ?? 768;
 
         // U-Net with doubled input channels for concatenated input latent
@@ -251,10 +252,8 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
             numHeads: ImageEncoderSize.NumHeads ?? 12,
             seed: seed);
 
-        // Camera pose encoder for viewpoint control
-        _poseEncoder = new CameraPoseEncoder<T>(
-            embedDim: embedDim,
-            seed: seed);
+        // Camera conditioning: the image embedding concatenated with the relative pose, projected back to its width.
+        _cameraProjection = new Zero123CameraProjection<T>(embedDim);
     }
 
     #endregion
@@ -267,7 +266,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
     /// <param name="inputImage">The input image of the object.</param>
     /// <param name="polarAngle">Polar angle change in degrees (vertical rotation).</param>
     /// <param name="azimuthAngle">Azimuth angle change in degrees (horizontal rotation).</param>
-    /// <param name="radius">Relative radius change (1.0 = same distance).</param>
+    /// <param name="radiusChange">Change in camera distance (0 = same distance), the paper's delta r.</param>
     /// <param name="numInferenceSteps">Number of denoising steps.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
@@ -276,19 +275,15 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         Tensor<T> inputImage,
         double polarAngle,
         double azimuthAngle,
-        double radius = 1.0,
+        double radiusChange = 0.0,
         int numInferenceSteps = 50,
         double? guidanceScale = null,
         int? seed = null)
     {
-        // Encode input image
+        // Conditioning: the input view's image embedding joined with the relative camera pose and projected back to the
+        // embedding width (Liu et al. 2023, section 3.2).
         var imageEmbedding = _imageEncoder.Encode(inputImage);
-
-        // Encode camera pose
-        var poseEmbedding = _poseEncoder.Encode(polarAngle, azimuthAngle, radius);
-
-        // Combine embeddings
-        var conditioning = CombineEmbeddings(imageEmbedding, poseEmbedding);
+        var conditioning = CombineEmbeddings(imageEmbedding, polarAngle, azimuthAngle, radiusChange);
 
         // Encode input image to latent
         var inputLatent = EncodeToLatent(inputImage);
@@ -319,12 +314,13 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
 
             if (effectiveGuidanceScale > 1.0)
             {
-                // Unconditional with zero pose
-                var zeroPose = _poseEncoder.Encode(0, 0, 1.0);
-                var uncondConditioning = CombineEmbeddings(imageEmbedding, zeroPose);
+                // The unconditional branch drops both conditions, as the reference sampler does: a zero cross-attention
+                // context and a zero input-view latent.
+                var uncondLatent = ConcatenateLatents(latents, new Tensor<T>(inputLatent.Shape.ToArray()));
+                var uncondConditioning = new Tensor<T>(conditioning.Shape.ToArray());
 
                 var condPred = _unet.PredictNoise(concatenatedLatent, timestep, conditioning);
-                var uncondPred = _unet.PredictNoise(concatenatedLatent, timestep, uncondConditioning);
+                var uncondPred = _unet.PredictNoise(uncondLatent, timestep, uncondConditioning);
                 noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
             }
             else
@@ -371,7 +367,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
                 inputImage,
                 polarAngle,
                 azimuth,
-                radius: 1.0,
+                radiusChange: 0.0,
                 numInferenceSteps,
                 guidanceScale,
                 viewSeed);
@@ -411,7 +407,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
                 inputImage,
                 polar,
                 azimuthAngles[i],
-                radius: 1.0,
+                radiusChange: 0.0,
                 numInferenceSteps,
                 guidanceScale,
                 viewSeed);
@@ -427,13 +423,14 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
     #region Helper Methods
 
     /// <summary>
-    /// Combines image and pose embeddings.
+    /// Joins the image embedding with the relative camera pose and projects it back to the embedding width.
     /// </summary>
-    private Tensor<T> CombineEmbeddings(Tensor<T> imageEmbed, Tensor<T> poseEmbed)
-    {
-        // Add embeddings (simplified combination)
-        return AddTensors(imageEmbed, poseEmbed);
-    }
+    internal Tensor<T> CombineEmbeddings(
+        Tensor<T> imageEmbedding, double polarAngle, double azimuthAngle, double radiusChange)
+        => _cameraProjection.Combine(imageEmbedding, polarAngle, azimuthAngle, radiusChange);
+
+    /// <summary>The camera conditioning projection.</summary>
+    internal Zero123CameraProjection<T> CameraProjection => _cameraProjection;
 
     /// <summary>
     /// Concatenates two latent tensors along the channel dimension.
@@ -466,90 +463,115 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
 }
 
 /// <summary>
-/// Encodes camera pose (polar, azimuth, radius) into embeddings.
+/// Zero-1-to-3's camera conditioning (Liu et al. 2023, section 3.2): the input view's image embedding concatenated with
+/// the relative camera pose (delta polar, sin delta azimuth, cos delta azimuth, delta radius) and passed through a
+/// learned linear projection back to the embedding width.
 /// </summary>
+/// <remarks>
+/// <para>
+/// The polar change is in radians and the azimuth enters through its sine and cosine, so a full turn maps to the same
+/// pose; the radius change is the difference in camera distance. This is the reference implementation's
+/// <c>T = [radians(delta polar), sin(radians(delta azimuth)), cos(radians(delta azimuth)), delta radius]</c> and its
+/// <c>cc_projection</c> linear layer.
+/// </para>
+/// <para>
+/// Like the reference <c>cc_projection</c>, the projection starts as the identity on the embedding and zero on the pose,
+/// so before fine-tuning the conditioning is exactly the image embedding the base model was trained with.
+/// </para>
+/// <para>
+/// The projection is applied to every token of the embedding it is given, with the same pose appended to each.
+/// </para>
+/// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
-public class CameraPoseEncoder<T> : IParameterSource<T>
+public class Zero123CameraProjection<T> : IParameterSource<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+
+    /// <summary>The number of pose values appended to the embedding.</summary>
+    public const int PoseSize = 4;
 
     private readonly int _embedDim;
     private readonly DenseLayer<T> _projection;
 
-    /// <summary>
-    /// Gets the number of parameters.
-    /// </summary>
+    /// <summary>The embedding width the projection reads (without the pose) and writes.</summary>
+    public int EmbedDim => _embedDim;
+
+    /// <summary>Gets the number of parameters: an (embedDim + 4) x embedDim weight and an embedDim bias.</summary>
     public long ParameterCount => _projection.ParameterCount;
 
     /// <summary>
-    /// Initializes a new CameraPoseEncoder.
+    /// Initializes the projection as the identity on the embedding and zero on the pose.
     /// </summary>
-    public CameraPoseEncoder(int embedDim = 768, int? seed = null)
+    /// <param name="embedDim">The image embedding width.</param>
+    public Zero123CameraProjection(int embedDim = 768)
     {
+        if (embedDim <= 0) throw new ArgumentOutOfRangeException(nameof(embedDim));
         _embedDim = embedDim;
-        // Input: sinusoidal encoding of polar, azimuth, radius (3 * 64 = 192)
         _projection = new DenseLayer<T>(embedDim, (IActivationFunction<T>?)null);
+        _projection.ResolveShapesOnly(new[] { embedDim + PoseSize });
+
+        // Weights are [input, output] followed by the bias: the identity block maps embedding feature i to output i.
+        var initial = new T[checked((int)_projection.ParameterCount)];
+        for (int i = 0; i < initial.Length; i++) initial[i] = NumOps.Zero;
+        for (int i = 0; i < embedDim; i++) initial[i * embedDim + i] = NumOps.One;
+        _projection.SetParameters(new Vector<T>(initial));
     }
 
     /// <summary>
-    /// Encodes camera pose into an embedding.
+    /// The relative camera pose as the four values the projection reads.
     /// </summary>
-    /// <param name="polarAngle">Polar angle in degrees.</param>
-    /// <param name="azimuthAngle">Azimuth angle in degrees.</param>
-    /// <param name="radius">Relative radius.</param>
-    /// <returns>Pose embedding tensor.</returns>
-    public Tensor<T> Encode(double polarAngle, double azimuthAngle, double radius)
+    /// <param name="polarAngle">Polar angle change in degrees.</param>
+    /// <param name="azimuthAngle">Azimuth angle change in degrees.</param>
+    /// <param name="radiusChange">Change in camera distance.</param>
+    public static T[] PoseVector(double polarAngle, double azimuthAngle, double radiusChange)
     {
-        // Convert angles to radians
-        var polar = polarAngle * Math.PI / 180.0;
-        var azimuth = azimuthAngle * Math.PI / 180.0;
-
-        // Create sinusoidal encoding for each value
-        var encoding = new T[192]; // 64 dimensions per value * 3 values
-        var idx = 0;
-
-        // Encode polar angle
-        for (int i = 0; i < 32; i++)
+        double polar = polarAngle * Math.PI / 180.0;
+        double azimuth = azimuthAngle * Math.PI / 180.0;
+        return new[]
         {
-            var freq = Math.Pow(10000, -2.0 * i / 64);
-            encoding[idx++] = NumOps.FromDouble(Math.Sin(polar * freq));
-            encoding[idx++] = NumOps.FromDouble(Math.Cos(polar * freq));
-        }
-
-        // Encode azimuth angle
-        for (int i = 0; i < 32; i++)
-        {
-            var freq = Math.Pow(10000, -2.0 * i / 64);
-            encoding[idx++] = NumOps.FromDouble(Math.Sin(azimuth * freq));
-            encoding[idx++] = NumOps.FromDouble(Math.Cos(azimuth * freq));
-        }
-
-        // Encode radius (log scale)
-        var logRadius = Math.Log(Math.Max(radius, 0.01));
-        for (int i = 0; i < 32; i++)
-        {
-            var freq = Math.Pow(10000, -2.0 * i / 64);
-            encoding[idx++] = NumOps.FromDouble(Math.Sin(logRadius * freq));
-            encoding[idx++] = NumOps.FromDouble(Math.Cos(logRadius * freq));
-        }
-
-        var inputTensor = new Tensor<T>(new[] { 1, 192 }, new Vector<T>(encoding));
-        return _projection.Forward(inputTensor);
+            NumOps.FromDouble(polar),
+            NumOps.FromDouble(Math.Sin(azimuth)),
+            NumOps.FromDouble(Math.Cos(azimuth)),
+            NumOps.FromDouble(radiusChange),
+        };
     }
 
     /// <summary>
-    /// Gets all parameters.
+    /// Appends the pose to each embedding token and projects back to the embedding width.
     /// </summary>
-    public Vector<T> GetParameters()
+    /// <param name="imageEmbedding">The image embedding, [tokens, embedDim] or [batch, tokens, embedDim].</param>
+    /// <param name="polarAngle">Polar angle change in degrees.</param>
+    /// <param name="azimuthAngle">Azimuth angle change in degrees.</param>
+    /// <param name="radiusChange">Change in camera distance.</param>
+    /// <returns>The conditioning, shaped like <paramref name="imageEmbedding"/>.</returns>
+    public Tensor<T> Combine(Tensor<T> imageEmbedding, double polarAngle, double azimuthAngle, double radiusChange)
     {
-        return _projection.GetParameters();
+        if (imageEmbedding is null) throw new ArgumentNullException(nameof(imageEmbedding));
+        var shape = imageEmbedding.Shape.ToArray();
+        if (shape.Length < 2 || shape[^1] != _embedDim)
+            throw new ArgumentException(
+                $"The image embedding must end in its width {_embedDim}; got [{string.Join(", ", shape)}].",
+                nameof(imageEmbedding));
+
+        int tokens = imageEmbedding.Length / _embedDim;
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var flat = engine.Reshape(imageEmbedding, new[] { tokens, _embedDim });
+
+        var pose = new Tensor<T>(new[] { 1, PoseSize }, new Vector<T>(PoseVector(polarAngle, azimuthAngle, radiusChange)));
+        var poseRows = engine.TensorBroadcastTo(pose, new[] { tokens, PoseSize });
+
+        var joined = engine.TensorConcatenate<T>(new[] { flat, poseRows }, axis: 1);
+        var projected = _projection.Forward(joined);
+        return engine.Reshape(projected, shape);
     }
 
-    /// <summary>
-    /// Sets all parameters.
-    /// </summary>
+    /// <inheritdoc />
+    public Vector<T> GetParameters() => _projection.GetParameters();
+
+    /// <inheritdoc />
     public void SetParameters(Vector<T> parameters)
     {
+        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
         _projection.SetParameters(parameters);
     }
 }
