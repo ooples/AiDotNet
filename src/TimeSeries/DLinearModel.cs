@@ -302,7 +302,7 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     }
 
     private (double Mean, double Deviation) Moments(
-        Tensor<double> finiteValues, Tensor<Bit> finite, Tensor<double> zeros, int count)
+        Tensor<double> finiteValues, Tensor<AiDotNet.Tensors.Bit> finite, Tensor<double> zeros, int count)
     {
         double mean = Engine.TensorSum(finiteValues) / count;
         var centered = Engine.TensorWhere(finite, Engine.TensorSubtractScalar(finiteValues, mean), zeros);
