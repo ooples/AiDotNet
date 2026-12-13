@@ -1,5 +1,6 @@
 import { serve as serveHttp } from "https://deno.land/std@0.177.0/http/server.ts";
 import { withCors } from "../_shared/cors.ts";
+import { normalizeSeatMode } from "../_shared/seat-mode.ts";
 const serve = (handler: (req: Request) => Response | Promise<Response>) => serveHttp(withCors(handler));
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 
@@ -32,6 +33,8 @@ interface ValidateRequest {
   // SDK origin. Omitted by clients on older SDK versions; we accept that
   // and just don't tag those rows.
   package?: string;
+  // "ephemeral" (CI job / throwaway container: a short seat lease) or "persistent" (default). See _shared/seat-mode.ts.
+  seat_mode?: string;
 }
 
 serve(async (req: Request) => {
@@ -86,6 +89,7 @@ serve(async (req: Request) => {
       p_hostname: body.hostname ?? null,
       p_os_description: body.os_description ?? null,
       p_package: body.package ?? null,
+      p_seat_mode: normalizeSeatMode(body.seat_mode),
     });
 
     if (error) {
