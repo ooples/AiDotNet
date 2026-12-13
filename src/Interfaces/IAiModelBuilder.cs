@@ -1782,6 +1782,19 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// and restarted without losing progress.</para>
     /// <example>
     /// <code>
+    /// // Any IStreamingDataLoader works; these read 1024 samples from an in-memory array: the first 896 train and the
+    /// // last 128 are held out for validation.
+    /// var samples = Enumerable.Range(0, 1024)
+    ///     .Select(i =&gt; (new Tensor&lt;float&gt;(new[] { 16 }), new Tensor&lt;float&gt;(new[] { 1 })))
+    ///     .ToArray();
+    /// const int trainCount = 896;
+    /// var trainLoader = new StreamingDataLoader&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;(
+    ///     trainCount, (i, _) =&gt; Task.FromResult(samples[i]), batchSize: 32);
+    /// var heldOut = new StreamingDataLoader&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;(
+    ///     samples.Length - trainCount, (i, _) =&gt; Task.FromResult(samples[trainCount + i]), batchSize: 32);
+    /// var ckpt = new CheckpointManager&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;("checkpoints");
+    /// var builder = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;();
+    ///
     /// builder.ConfigureCheckpointManager(ckpt)
     ///        .ConfigureDataLoader(trainLoader, new StreamingTrainingOptions&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;
     ///        {
