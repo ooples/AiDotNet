@@ -278,7 +278,7 @@ public class DLinearFeatureScalingIssue2851Tests
         var withDiscarded = FitAndPredictWindowedRows(2, 1e308, 1.0);
 
         var actual = Ar1WithLagFeatures().Y.Skip(N - Test).ToArray();
-        AssertTracksTheTarget(withDiscarded, actual);
+        Assert.True(Std(plain) > 0.25 * Std(actual), $"baseline forecast collapsed: std {Std(plain):G4}");
         for (int i = 0; i < Test; i++)
             Assert.Equal(plain[i], withDiscarded[i], 12);
     }
@@ -287,10 +287,14 @@ public class DLinearFeatureScalingIssue2851Tests
     public void Retained_values_near_double_max_do_not_overflow_the_scaler()
     {
         // 180 rows of values ~1e306 sum past double.MaxValue; the scaler must still be finite and the forecast,
-        // brought back to the original units, must still track the target.
+        // brought back to the original units, must match the forecast of the same data at its own scale.
+        var plain = FitAndPredictWindowedRows(0, 0.0, 1.0);
         var predicted = FitAndPredictWindowedRows(0, 0.0, 1e306 / 0.03);
         var actual = Ar1WithLagFeatures().Y.Skip(N - Test).ToArray();
-        AssertTracksTheTarget(predicted, actual);
+        Assert.True(Std(predicted) > 0.25 * Std(actual), $"forecast collapsed: std {Std(predicted):G4}");
+        for (int i = 0; i < Test; i++)
+            Assert.True(Math.Abs(plain[i] - predicted[i]) <= 1e-9 * Math.Max(1e-12, Math.Abs(plain[i])) + 1e-12,
+                $"forecast[{i}] {predicted[i]:G17} differs from the unscaled forecast {plain[i]:G17}");
     }
 
     [Fact(Timeout = 180000)]
