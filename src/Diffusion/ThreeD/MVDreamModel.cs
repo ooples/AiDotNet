@@ -278,7 +278,8 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
             numViews: _config.DefaultNumViews,
             contextDim: MVDREAM_CONTEXT_DIM,
             seed: seed,
-            numResBlocks: PredictorSize.NumResBlocks ?? 2);
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // MVDream adds the camera embedding to the timestep embedding, so it has the U-Net's time-embedding width.
         _cameraEmbedding = new CameraEmbedding<T>(
@@ -1130,6 +1131,7 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
     /// <param name="contextDim">Cross-attention (text embedding) width.</param>
     /// <param name="seed">Optional weight-initialization seed.</param>
     /// <param name="numResBlocks">Residual blocks per U-Net level (2, Stable Diffusion's, which MVDream fine-tunes).</param>
+    /// <param name="numHeads">Attention heads in the U-Net's transformer blocks (8, Stable Diffusion's).</param>
     public MultiViewUNet(
         int inputChannels,
         int outputChannels,
@@ -1137,7 +1139,8 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
         int numViews,
         int contextDim,
         int? seed = null,
-        int numResBlocks = 2)
+        int numResBlocks = 2,
+        int numHeads = 8)
         : this(
             inputChannels,
             outputChannels,
@@ -1152,7 +1155,8 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
                 numResBlocks: numResBlocks,
                 attentionResolutions: new[] { 4, 2, 1 },
                 contextDim: contextDim,
-                seed: seed),
+                seed: seed,
+                numHeads: numHeads),
             new MultiViewAttention<T>(
                 channels: outputChannels, // Applied to the per-view predictions
                 numViews: numViews,

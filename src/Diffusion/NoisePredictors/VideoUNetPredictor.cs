@@ -594,7 +594,8 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     /// fixed-frame approximation. The topology follows unet_video_config.json:
     /// [256,512,512,1024], two down ResNets, three up ResNets, cross attention
     /// at levels 1-3, self-attention only at the deepest cross-attention stage,
-    /// and one convolutional temporal module after every down/up stage plus mid.
+    /// and numTemporalLayers convolutional temporal modules (one in the release) after every down/up
+    /// stage plus mid.
     /// Transformer3D blocks retain their distinct zero-initialized temporal-attention path.
     /// The released widths (base 256), depth (two ResNets per down block) and head count (eight)
     /// are the defaults the model passes; they are sizes, not topology, so a smaller instance of
@@ -620,6 +621,9 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
                 "Upscale-A-Video requires channelMultipliers [1,2,2,4].");
         if (_contextDim != 1024)
             throw new ArgumentException("Upscale-A-Video requires cross-attention width 1024.");
+        if (_numTemporalLayers < 1)
+            throw new ArgumentException(
+                $"Upscale-A-Video needs at least one temporal module per stage; numTemporalLayers is {_numTemporalLayers}.");
         if (_baseChannels % _numHeads != 0)
             throw new ArgumentException(
                 $"Upscale-A-Video's base width {_baseChannels} must split evenly into {_numHeads} attention heads.");
@@ -656,12 +660,15 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
                 });
             }
 
-            _encoderBlocks.Add(new VideoBlock
+            for (int t = 0; t < _numTemporalLayers; t++)
             {
-                TemporalResBlock = new TemporalModule3DLayer<T>(
-                    outChannels, _timeEmbeddingDim,
-                    ResolutionAtLevel(System.Math.Min(level + 1, lastLevel)))
-            });
+                _encoderBlocks.Add(new VideoBlock
+                {
+                    TemporalResBlock = new TemporalModule3DLayer<T>(
+                        outChannels, _timeEmbeddingDim,
+                        ResolutionAtLevel(System.Math.Min(level + 1, lastLevel)))
+                });
+            }
         }
 
         // Stable-Diffusion mid block: ResNet → self/cross attention → ResNet,
@@ -676,11 +683,14 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         {
             SpatialResBlock = CreateSpatialResBlock(inChannels, inChannels, lastLevel)
         });
-        _middleBlocks.Add(new VideoBlock
+        for (int t = 0; t < _numTemporalLayers; t++)
         {
-            TemporalResBlock = new TemporalModule3DLayer<T>(
-                inChannels, _timeEmbeddingDim, ResolutionAtLevel(lastLevel))
-        });
+            _middleBlocks.Add(new VideoBlock
+            {
+                TemporalResBlock = new TemporalModule3DLayer<T>(
+                    inChannels, _timeEmbeddingDim, ResolutionAtLevel(lastLevel))
+            });
+        }
 
         // Up blocks consume one skip before EACH of their three ResNets.
         // The third skip in a stage comes from the next shallower channel width.
@@ -718,12 +728,15 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
                 });
             }
 
-            _decoderBlocks.Add(new VideoBlock
+            for (int t = 0; t < _numTemporalLayers; t++)
             {
-                TemporalResBlock = new TemporalModule3DLayer<T>(
-                    outChannels, _timeEmbeddingDim,
-                    ResolutionAtLevel(System.Math.Max(0, level - 1)))
-            });
+                _decoderBlocks.Add(new VideoBlock
+                {
+                    TemporalResBlock = new TemporalModule3DLayer<T>(
+                        outChannels, _timeEmbeddingDim,
+                        ResolutionAtLevel(System.Math.Max(0, level - 1)))
+                });
+            }
         }
 
         _outputNorm = new GroupNormalizationLayer<T>(

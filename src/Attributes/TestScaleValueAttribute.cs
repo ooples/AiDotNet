@@ -24,7 +24,7 @@ namespace AiDotNet.Attributes;
 /// (meaning "use the paper's number"), this tag says which small number the tiny version uses.</para>
 /// </remarks>
 [AttributeUsage(AttributeTargets.Property, AllowMultiple = false, Inherited = true)]
-public sealed class TestScaleValueAttribute : Attribute
+internal sealed class TestScaleValueAttribute : Attribute
 {
     /// <summary>Creates the declaration.</summary>
     /// <param name="value">The test-scale value. Must be positive.</param>

@@ -20,7 +20,7 @@ namespace AiDotNet.Models.Options;
 /// <para><b>For Beginners:</b> Leave these empty to get the autoencoder from the model's paper. Set them to build a
 /// smaller or larger version with the same compression.</para>
 /// </remarks>
-public class DiffusionVaeOptions
+public class DiffusionVaeOptions : ModelOptions
 {
     private int? _baseChannels;
     private int? _numResBlocksPerLevel;
@@ -35,8 +35,8 @@ public class DiffusionVaeOptions
     /// <param name="other">The settings to copy.</param>
     /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
     public DiffusionVaeOptions(DiffusionVaeOptions other)
+        : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
         _baseChannels = other._baseChannels;
         _numResBlocksPerLevel = other._numResBlocksPerLevel;
         _numTemporalLayers = other._numTemporalLayers;
