@@ -301,6 +301,11 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
     public int NumLayers => _numLayers;
 
     /// <summary>
+    /// Gets the number of attention heads.
+    /// </summary>
+    public int NumHeads => _numHeads;
+
+    /// <summary>
     /// Gets the patch size.
     /// </summary>
     public int PatchSize => _patchSize;

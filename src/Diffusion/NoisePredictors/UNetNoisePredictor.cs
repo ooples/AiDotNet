@@ -179,6 +179,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <inheritdoc />
     public override int BaseChannels => _baseChannels;
 
+    /// <summary>Gets the number of attention heads in the U-Net's transformer blocks.</summary>
+    public int NumHeads => _numHeads;
+
     /// <summary>
     /// Gets the per-level channel multipliers of this UNet's encoder/decoder. Exposed so a paired
     /// ControlNet control branch can mirror the base UNet's channel configuration exactly. Returns a

@@ -239,9 +239,9 @@ public partial class StableAudioModel<T> : AudioDiffusionModelBase<T>
         metadata.SetProperty("sample_rate", STABLE_AUDIO_SAMPLE_RATE);
         metadata.SetProperty("max_duration_seconds", STABLE_AUDIO_MAX_DURATION);
         metadata.SetProperty("latent_channels", LATENT_CHANNELS);
-        metadata.SetProperty("hidden_dim", HIDDEN_DIM);
-        metadata.SetProperty("num_transformer_layers", NUM_LAYERS);
-        metadata.SetProperty("num_attention_heads", NUM_HEADS);
+        metadata.SetProperty("hidden_dim", _dit.HiddenSize);
+        metadata.SetProperty("num_transformer_layers", _dit.NumLayers);
+        metadata.SetProperty("num_attention_heads", _dit.NumHeads);
         metadata.SetProperty("context_dim", CONTEXT_DIM);
         metadata.SetProperty("mel_channels", STABLE_AUDIO_MEL_CHANNELS);
         metadata.SetProperty("supports_stereo", true);

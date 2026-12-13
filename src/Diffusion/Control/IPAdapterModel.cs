@@ -535,8 +535,23 @@ public class ImageEncoder<T> : IParameterSource<T>
     private readonly int _patchSize;
     private readonly int _embedDim;
     private readonly int _numPatches;
+    private readonly int _numHeads;
     private readonly DenseLayer<T> _patchEmbed;
-    private readonly List<DenseLayer<T>> _transformerLayers;
+
+    // One pre-norm ViT block per layer, LayersPerBlock entries each:
+    // [norm1, self-attention, norm2, ffn-in, ffn-out], then one final norm.
+    private readonly List<LayerBase<T>> _transformerLayers;
+    private readonly LayerNormalizationLayer<T> _finalNorm;
+    private const int LayersPerBlock = 5;
+
+    /// <summary>Gets the embedding width.</summary>
+    public int EmbedDim => _embedDim;
+
+    /// <summary>Gets the number of transformer blocks.</summary>
+    public int NumLayers => _transformerLayers.Count / LayersPerBlock;
+
+    /// <summary>Gets the number of self-attention heads in each block.</summary>
+    public int NumHeads => _numHeads;
 
     /// <summary>
     /// Initializes a new ImageEncoder.
@@ -554,10 +569,15 @@ public class ImageEncoder<T> : IParameterSource<T>
         if (imageSize % patchSize != 0)
             throw new ArgumentException($"imageSize ({imageSize}) must be evenly divisible by patchSize ({patchSize}).", nameof(patchSize));
         if (embedDim <= 0) throw new ArgumentOutOfRangeException(nameof(embedDim), "embedDim must be positive.");
+        if (numLayers < 0) throw new ArgumentOutOfRangeException(nameof(numLayers), "numLayers must not be negative.");
+        if (numHeads <= 0) throw new ArgumentOutOfRangeException(nameof(numHeads), "numHeads must be positive.");
+        if (embedDim % numHeads != 0)
+            throw new ArgumentException($"embedDim ({embedDim}) must be divisible by numHeads ({numHeads}).", nameof(numHeads));
 
         _imageSize = imageSize;
         _patchSize = patchSize;
         _embedDim = embedDim;
+        _numHeads = numHeads;
         _numPatches = (imageSize / patchSize) * (imageSize / patchSize);
 
         var patchDim = 3 * patchSize * patchSize; // RGB patches
@@ -565,18 +585,34 @@ public class ImageEncoder<T> : IParameterSource<T>
         // Patch projection consumes [numPatches, patchDim] tokens, not the whole flattened image.
         _patchEmbed.ResolveFromShape(new[] { _numPatches, patchDim });
 
-        _transformerLayers = new List<DenseLayer<T>>();
+        var tokenShape = new[] { _numPatches, embedDim };
+        _transformerLayers = new List<LayerBase<T>>();
         for (int i = 0; i < numLayers; i++)
         {
-            // Simplified transformer layer as MLP
+            // Pre-norm ViT block (as in the CLIP image encoder): x + Attn(LN(x)), then x + MLP(LN(x)).
+            var norm1 = new LayerNormalizationLayer<T>(embedDim);
+            norm1.ResolveFromShape(tokenShape);
+            _transformerLayers.Add(norm1);
+
+            var attention = new MultiHeadAttentionLayer<T>(numHeads, embedDim / numHeads);
+            attention.ResolveFromShape(tokenShape);
+            _transformerLayers.Add(attention);
+
+            var norm2 = new LayerNormalizationLayer<T>(embedDim);
+            norm2.ResolveFromShape(tokenShape);
+            _transformerLayers.Add(norm2);
+
             var ffnIn = new DenseLayer<T>(embedDim * 4, (IActivationFunction<T>?)null);
-            ffnIn.ResolveFromShape(new[] { _numPatches, embedDim });
+            ffnIn.ResolveFromShape(tokenShape);
             _transformerLayers.Add(ffnIn);
 
             var ffnOut = new DenseLayer<T>(embedDim, (IActivationFunction<T>?)null);
             ffnOut.ResolveFromShape(new[] { _numPatches, embedDim * 4 });
             _transformerLayers.Add(ffnOut);
         }
+
+        _finalNorm = new LayerNormalizationLayer<T>(embedDim);
+        _finalNorm.ResolveFromShape(tokenShape);
     }
 
     /// <summary>
@@ -591,9 +627,9 @@ public class ImageEncoder<T> : IParameterSource<T>
             int total = checked((int)_patchEmbed.ParameterCount);
             foreach (var layer in _transformerLayers)
             {
-                total += (int)layer.ParameterCount;
+                total = checked(total + (int)layer.ParameterCount);
             }
-            return total;
+            return checked(total + (int)_finalNorm.ParameterCount);
         }
     }
 
@@ -607,16 +643,20 @@ public class ImageEncoder<T> : IParameterSource<T>
         var flatImage = FlattenPatches(image);
         var embeddings = _patchEmbed.Forward(flatImage);
 
-        // Apply transformer layers
+        // Apply the transformer blocks.
         var x = embeddings;
-        for (int i = 0; i < _transformerLayers.Count; i += 2)
+        for (int i = 0; i < _transformerLayers.Count; i += LayersPerBlock)
         {
-            var h = _transformerLayers[i].Forward(x);
+            var attended = _transformerLayers[i + 1].Forward(_transformerLayers[i].Forward(x));
+            x = AddTensors(x, attended);
+
+            var h = _transformerLayers[i + 3].Forward(_transformerLayers[i + 2].Forward(x));
             h = ApplyGelu(h);
-            h = _transformerLayers[i + 1].Forward(h);
-            x = AddTensors(x, h); // Residual connection
+            h = _transformerLayers[i + 4].Forward(h);
+            x = AddTensors(x, h);
         }
 
+        x = _finalNorm.Forward(x);
         return x;
     }
 
@@ -714,6 +754,7 @@ public class ImageEncoder<T> : IParameterSource<T>
         var parts = new List<Vector<T>> { _patchEmbed.GetParameters() };
         foreach (var layer in _transformerLayers)
             parts.Add(layer.GetParameters());
+        parts.Add(_finalNorm.GetParameters());
         return Vector<T>.Concatenate(parts);
     }
 
@@ -732,6 +773,12 @@ public class ImageEncoder<T> : IParameterSource<T>
             layer.SetParameters(parameters.GetSubVector(offset, count));
             offset += count;
         }
+
+        count = checked((int)_finalNorm.ParameterCount);
+        _finalNorm.SetParameters(parameters.GetSubVector(offset, count));
+        offset += count;
+        if (offset != parameters.Length)
+            throw new ArgumentException($"Expected {offset} parameters, got {parameters.Length}.", nameof(parameters));
     }
 }
 

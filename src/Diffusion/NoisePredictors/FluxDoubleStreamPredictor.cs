@@ -53,16 +53,16 @@ public class FluxDoubleStreamPredictor<T> : MMDiTNoisePredictor<T>
     // hidden 3072, 24 heads (3072 / 24 = 128 per head).
 
     /// <summary>FLUX.1's transformer width (3072).</summary>
-    public const int PaperHiddenSize = 3072;
+    internal const int PaperHiddenSize = 3072;
 
     /// <summary>FLUX.1's number of double-stream (joint) blocks (19).</summary>
-    public const int PaperNumJointLayers = 19;
+    internal const int PaperNumJointLayers = 19;
 
     /// <summary>FLUX.1's number of single-stream blocks (38).</summary>
-    public const int PaperNumSingleLayers = 38;
+    internal const int PaperNumSingleLayers = 38;
 
     /// <summary>FLUX.1's attention head count (24).</summary>
-    public const int PaperNumHeads = 24;
+    internal const int PaperNumHeads = 24;
 
     // Retained for a type-correct Clone().
     private readonly FluxPredictorVariant _variant;

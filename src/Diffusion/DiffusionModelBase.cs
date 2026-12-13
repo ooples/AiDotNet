@@ -210,19 +210,27 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// The size settings for a noise predictor this model builds itself. Each unset setting means the paper value, which
     /// the model supplies at the construction site (<c>PredictorSize.BaseChannels ?? 320</c>).
     /// </summary>
-    protected DiffusionNoisePredictorOptions PredictorSize => _options.NoisePredictor;
+    /// <remarks>A copy taken at construction: changing the caller's options object afterwards does not change the size of
+    /// a component the model builds later (lazily, or per control type), so every component agrees on its sizes.</remarks>
+    protected DiffusionNoisePredictorOptions PredictorSize => _predictorSize;
 
     /// <summary>
     /// The size settings for a VAE this model builds itself. Each unset setting means the paper value, which the model
     /// supplies at the construction site (<c>VaeSize.BaseChannels ?? 128</c>).
     /// </summary>
-    protected DiffusionVaeOptions VaeSize => _options.Vae;
+    /// <remarks>A copy taken at construction, like <see cref="PredictorSize"/>.</remarks>
+    protected DiffusionVaeOptions VaeSize => _vaeSize;
 
     /// <summary>
     /// The size settings for an image encoder this model builds itself. Each unset setting means the paper value, which
     /// the model supplies at the construction site.
     /// </summary>
-    protected DiffusionImageEncoderOptions ImageEncoderSize => _options.ImageEncoder;
+    /// <remarks>A copy taken at construction, like <see cref="PredictorSize"/>.</remarks>
+    protected DiffusionImageEncoderOptions ImageEncoderSize => _imageEncoderSize;
+
+    private readonly DiffusionNoisePredictorOptions _predictorSize;
+    private readonly DiffusionVaeOptions _vaeSize;
+    private readonly DiffusionImageEncoderOptions _imageEncoderSize;
 
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => _options;
@@ -719,6 +727,9 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     {
         _architecture = architecture;
         _options = options ?? new DiffusionModelOptions<T>();
+        _predictorSize = new DiffusionNoisePredictorOptions(_options.NoisePredictor);
+        _vaeSize = new DiffusionVaeOptions(_options.Vae);
+        _imageEncoderSize = new DiffusionImageEncoderOptions(_options.ImageEncoder);
 
         // Diffusion models are model roots but do not derive from NeuralNetworkBase. Establish the
         // same deterministic per-layer initialization scope before the derived constructor creates

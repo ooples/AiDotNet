@@ -266,7 +266,9 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
         DiTNoisePredictor<T>? dit = null,
         StandardVAE<T>? vae = null,
         int? seed = null)
-        : base(options ?? CreateDefaultOptions(), scheduler ?? CreateDefaultScheduler(seed), architecture)
+        // A caller's options carry their own schedule (timesteps, betas, prediction type); with no scheduler given, the
+        // base builds it from them. Only the no-options default uses PixArt's own scheduler.
+        : base(options ?? CreateDefaultOptions(), scheduler ?? (options is null ? CreateDefaultScheduler(seed) : null), architecture)
     {
         _modelSize = modelSize;
         _conditioner = conditioner;

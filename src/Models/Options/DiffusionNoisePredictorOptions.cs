@@ -25,7 +25,7 @@ namespace AiDotNet.Models.Options;
 /// <para><b>For Beginners:</b> Leave these empty to get the network described in the model's paper. Set them to build a
 /// smaller (faster, lower-quality) or larger version of the same design.</para>
 /// </remarks>
-public class DiffusionNoisePredictorOptions
+public class DiffusionNoisePredictorOptions : ModelOptions
 {
     private int? _baseChannels;
     private int? _numResBlocks;
@@ -45,8 +45,8 @@ public class DiffusionNoisePredictorOptions
     /// <param name="other">The settings to copy.</param>
     /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
     public DiffusionNoisePredictorOptions(DiffusionNoisePredictorOptions other)
+        : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
         _baseChannels = other._baseChannels;
         _numResBlocks = other._numResBlocks;
         _hiddenSize = other._hiddenSize;
