@@ -18,7 +18,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </remarks>
 public abstract class VideoDenoisingTestBase<T> : VideoNNModelTestBase<T>
 {
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task CleanInput_ShouldBePreserved()
     {
         await Task.Yield();
@@ -47,7 +47,7 @@ public abstract class VideoDenoisingTestBase<T> : VideoNNModelTestBase<T>
             $"Denoising MSE = {mse:F4} on clean input — denoiser is corrupting clean signal.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DenoisedOutput_ShouldBeBounded()
     {
         await Task.Yield();

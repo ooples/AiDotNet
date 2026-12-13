@@ -98,6 +98,13 @@ public partial class TemporalInterpolationVAE<T> : VAEModelBase<T>, IVideoVAEMod
     }
 
     /// <inheritdoc />
+    public int GetDecodedFrameCount(int latentFrames)
+    {
+        if (latentFrames <= 0) throw new ArgumentOutOfRangeException(nameof(latentFrames));
+        return latentFrames;
+    }
+
+    /// <inheritdoc />
     /// <remarks>Revision 2: Stable Video Diffusion's temporal-decoder VAE replaced the dense placeholder.</remarks>
     protected override int ArchitectureRevision => 2;
 

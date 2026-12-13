@@ -43,7 +43,7 @@ public abstract class TripletLossTestBase<T>
     // INVARIANT 1: Loss is finite for normal inputs
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_ShouldBeFinite()
     {
         await Task.Yield();
@@ -63,7 +63,7 @@ public abstract class TripletLossTestBase<T>
     // INVARIANT 2: Loss is non-negative
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_ShouldBeNonNegative()
     {
         await Task.Yield();
@@ -81,7 +81,7 @@ public abstract class TripletLossTestBase<T>
     // INVARIANT 3: Loss is zero when positive is much closer than negative
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_WellSeparated_ShouldBeZero()
     {
         await Task.Yield();
@@ -100,7 +100,7 @@ public abstract class TripletLossTestBase<T>
     // INVARIANT 4: Loss increases when positive moves further from anchor
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_CloserPositive_ShouldProduceSmallerLoss()
     {
         await Task.Yield();
@@ -122,7 +122,7 @@ public abstract class TripletLossTestBase<T>
     // INVARIANT 5: Gradients are finite
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateDerivative_ShouldBeFinite()
     {
         await Task.Yield();
@@ -166,7 +166,7 @@ public abstract class TripletLossTestBase<T>
     // INVARIANT 6: Dimension validation
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateLoss_MismatchedDimensions_ShouldThrow()
     {
         await Task.Yield();

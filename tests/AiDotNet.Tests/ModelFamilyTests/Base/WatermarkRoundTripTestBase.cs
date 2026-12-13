@@ -75,7 +75,7 @@ public abstract class WatermarkRoundTripTestBase<TContent>
     /// <summary>Whether two contents are identical.</summary>
     protected abstract bool SameContent(TContent a, TContent b);
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Embed_ThenDetect_WithTheSameKey_IsConfident()
     {
         await Task.Yield();
@@ -94,7 +94,7 @@ public abstract class WatermarkRoundTripTestBase<TContent>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task UnmarkedContent_IsNotDetected()
     {
         await Task.Yield();
@@ -108,7 +108,7 @@ public abstract class WatermarkRoundTripTestBase<TContent>
         }
     }
 
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task ForeignKeys_DoNotDetectTheMark_AtTheStatedFalsePositiveRate()
     {
         await Task.Yield();
@@ -128,7 +128,7 @@ public abstract class WatermarkRoundTripTestBase<TContent>
         Assert.True(Detect(TestKey, marked).ZScore >= OwnKeyMinimumZ, "The mark's own key must still detect it.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task MildPerturbation_StillDetected()
     {
         await Task.Yield();
@@ -160,7 +160,7 @@ public abstract class WatermarkRoundTripTestBase<TContent>
             $"{what}: reported as detected with confidence {result.Confidence:F4}.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Embedding_IsDeterministic_AndDependsOnTheKey()
     {
         await Task.Yield();

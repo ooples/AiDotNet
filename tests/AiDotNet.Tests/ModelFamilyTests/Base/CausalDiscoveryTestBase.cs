@@ -150,7 +150,7 @@ public abstract class CausalDiscoveryTestBase<T>
     // =========================================================================
 
     // INVARIANT 1: Output adjacency matrix is square [d x d]
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_OutputIsSquare()
     {
         await Task.Yield();
@@ -164,7 +164,7 @@ public abstract class CausalDiscoveryTestBase<T>
     }
 
     // INVARIANT 2: Diagonal is zero (no self-causation)
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_DiagonalIsZero()
     {
         await Task.Yield();
@@ -187,7 +187,7 @@ public abstract class CausalDiscoveryTestBase<T>
     // For score-based methods: full DAG, topological sort on all edges.
     // For constraint-based methods (CPDAG): only directed edges (asymmetric) must be acyclic.
     // Undirected edges (symmetric A[i,j]≈A[j,i]) represent Markov equivalence class uncertainty.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_OutputIsAcyclic()
     {
         await Task.Yield();
@@ -247,7 +247,7 @@ public abstract class CausalDiscoveryTestBase<T>
     }
 
     // INVARIANT 4: All entries are finite
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_OutputIsFinite()
     {
         await Task.Yield();
@@ -273,7 +273,7 @@ public abstract class CausalDiscoveryTestBase<T>
     // Edge DIRECTION may be reversed (X1→X0 instead of X0→X1) — that's a known
     // limitation of observational causal discovery (Markov equivalence).
     // But a false adjacency (X2↔X0) indicates a real algorithm bug.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_RootNodeHasNoFalseAdjacencies()
     {
         await Task.Yield();
@@ -304,7 +304,7 @@ public abstract class CausalDiscoveryTestBase<T>
 
     // INVARIANT 6: Known true edges are detected (recall)
     // The true structure has edges X0→X1, X1→X2, X0→X3. At least some should be found.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_RecoversTrueEdges()
     {
         await Task.Yield();
@@ -346,7 +346,7 @@ public abstract class CausalDiscoveryTestBase<T>
 
     // INVARIANT 7: Independent variables have weak/no edges between them
     // X1 and X3 are conditionally independent given X0 — should have weak or no edge.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_IndependentVariablesHaveWeakEdges()
     {
         await Task.Yield();
@@ -378,7 +378,7 @@ public abstract class CausalDiscoveryTestBase<T>
 
     // INVARIANT 8: Fully independent data produces sparse graph
     // When all variables are independent, a correct algorithm should find few/no edges.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_IndependentDataProducesSparseGraph()
     {
         await Task.Yield();
@@ -418,7 +418,7 @@ public abstract class CausalDiscoveryTestBase<T>
 
     // INVARIANT 9: More data → same or more accurate structure
     // Running with 2x samples should not degrade structure quality (measured by false edge count)
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_MoreDataDoesNotDegradeQuality()
     {
         await Task.Yield();
@@ -465,7 +465,7 @@ public abstract class CausalDiscoveryTestBase<T>
     // INVARIANT 10: Data scaling invariance
     // Multiplying all data by a constant should not change the STRUCTURE (edges present/absent).
     // Only edge weights may change.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_IsInvariantToDataScaling()
     {
         await Task.Yield();
@@ -513,7 +513,7 @@ public abstract class CausalDiscoveryTestBase<T>
     // INVARIANT 11: Topological ordering consistency (directed edges only)
     // For directed edges i→j, parent i must appear before child j in topological order.
     // Undirected edges (CPDAG) are skipped since they have no defined direction.
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_TopologicalOrderIsConsistent()
     {
         await Task.Yield();
@@ -552,7 +552,7 @@ public abstract class CausalDiscoveryTestBase<T>
     // For CPDAGs: undirected edges (symmetric weights) are valid — they represent
     // edges whose orientation cannot be determined from observational data alone.
     // The invariant checks: no ASYMMETRIC strong edges in BOTH directions (would mean a cycle).
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_NoAsymmetricBidirectionalEdges()
     {
         await Task.Yield();
@@ -587,7 +587,7 @@ public abstract class CausalDiscoveryTestBase<T>
     }
 
     // INVARIANT 13: Does not mutate input data
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DiscoverStructure_DoesNotMutateInput()
     {
         await Task.Yield();
@@ -609,7 +609,7 @@ public abstract class CausalDiscoveryTestBase<T>
     }
 
     // INVARIANT 14: Algorithm properties are consistent
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Properties_AreConsistent()
     {
         await Task.Yield();

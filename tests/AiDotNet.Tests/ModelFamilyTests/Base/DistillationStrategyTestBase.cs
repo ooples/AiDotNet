@@ -72,7 +72,7 @@ public abstract class DistillationStrategyTestBase<T>
     // INVARIANT 1: Loss is non-negative (KL divergence, MSE, CE are all >= 0)
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeLoss_IsNonNegative()
     {
         await Task.Yield();
@@ -89,7 +89,7 @@ public abstract class DistillationStrategyTestBase<T>
     // INVARIANT 2: Loss is finite
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeLoss_IsFinite()
     {
         await Task.Yield();
@@ -104,7 +104,7 @@ public abstract class DistillationStrategyTestBase<T>
     // INVARIANT 3: Identical inputs → zero/minimal loss
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeLoss_IdenticalInputs_ProducesMinimalLoss()
     {
         await Task.Yield();
@@ -121,7 +121,7 @@ public abstract class DistillationStrategyTestBase<T>
     // INVARIANT 4: Larger divergence → larger loss (monotonicity)
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeLoss_LargerDivergence_ProducesLargerLoss()
     {
         await Task.Yield();
@@ -158,7 +158,7 @@ public abstract class DistillationStrategyTestBase<T>
     // INVARIANT 5: Gradient has correct shape [batch, classes]
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeGradient_HasCorrectShape()
     {
         await Task.Yield();
@@ -173,7 +173,7 @@ public abstract class DistillationStrategyTestBase<T>
     // INVARIANT 6: Gradient is finite
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeGradient_IsFinite()
     {
         await Task.Yield();
@@ -194,7 +194,7 @@ public abstract class DistillationStrategyTestBase<T>
     // Analytical gradient should match finite-difference approximation.
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeGradient_MatchesNumericalGradient()
     {
         await Task.Yield();
@@ -257,7 +257,7 @@ public abstract class DistillationStrategyTestBase<T>
     // INVARIANT 8: Gradient for identical inputs is near-zero
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeGradient_IdenticalInputs_IsNearZero()
     {
         await Task.Yield();
@@ -281,7 +281,7 @@ public abstract class DistillationStrategyTestBase<T>
     // Moving student in the negative gradient direction should reduce loss.
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ComputeGradient_DescentDirectionReducesLoss()
     {
         await Task.Yield();
@@ -321,7 +321,7 @@ public abstract class DistillationStrategyTestBase<T>
     // INVARIANT 10: Temperature is positive
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Temperature_IsPositive()
     {
         await Task.Yield();
@@ -335,7 +335,7 @@ public abstract class DistillationStrategyTestBase<T>
     // INVARIANT 11: Alpha is in valid range [0, 1]
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Alpha_IsInValidRange()
     {
         await Task.Yield();
@@ -349,7 +349,7 @@ public abstract class DistillationStrategyTestBase<T>
     // INVARIANT 12: Higher temperature → softer distribution → smaller gradient magnitude
     // =========================================================================
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task HigherTemperature_ProducesSmallerGradients()
     {
         await Task.Yield();

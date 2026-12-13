@@ -163,7 +163,7 @@ public abstract class ActivationFunctionTestBase<T>
     // INVARIANT 4: Activate(0) == 0 for zero-preserving activations
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Activate_ZeroInput()
     {
         await Task.Yield();
@@ -180,7 +180,7 @@ public abstract class ActivationFunctionTestBase<T>
     // INVARIANT 5: Monotonicity — for monotonic activations, larger input → larger output
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Activate_ShouldBeMonotonic()
     {
         await Task.Yield();
@@ -202,7 +202,7 @@ public abstract class ActivationFunctionTestBase<T>
     // INVARIANT 6: Bounded activations stay within bounds
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Activate_ShouldRespectBounds()
     {
         await Task.Yield();
@@ -242,7 +242,7 @@ public abstract class ActivationFunctionTestBase<T>
     // INVARIANT 8: Tensor-level Activate matches scalar Activate
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task TensorActivate_ShouldMatchScalarActivate()
     {
         await Task.Yield();
@@ -269,7 +269,7 @@ public abstract class ActivationFunctionTestBase<T>
     // For monotonically non-decreasing activations, f'(x) >= 0 everywhere.
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Derivative_ShouldBeNonNegativeForMonotonicActivation()
     {
         await Task.Yield();

@@ -16,7 +16,9 @@ namespace AiDotNet.Tests.Generators;
 /// </summary>
 public class GoldenPatternAnalyzerTests
 {
-    private static async Task<string[]> Findings(params string[] sources)
+    private static Task<string[]> Findings(params string[] sources) => FindingsIn("AiDotNet", sources);
+
+    private static async Task<string[]> FindingsIn(string assemblyName, params string[] sources)
     {
         var references = AppDomain.CurrentDomain.GetAssemblies()
             .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location))
@@ -25,7 +27,7 @@ public class GoldenPatternAnalyzerTests
             .Concat(new[] { typeof(Console).Assembly.Location, typeof(System.Text.RegularExpressions.Regex).Assembly.Location })
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(CachedMetadataReference.FromFile);
-        var compilation = CSharpCompilation.Create("AiDotNet",
+        var compilation = CSharpCompilation.Create(assemblyName,
             sources.Select(s => CSharpSyntaxTree.ParseText(s, new CSharpParseOptions(LanguageVersion.Latest))), references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
         Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
@@ -38,7 +40,28 @@ public class GoldenPatternAnalyzerTests
     [Fact]
     public async Task EachRuleReportsItsViolation()
     {
-        string source = @"
+        Assert.Equal(new[]
+        {
+            "AIDN070:15", "AIDN071:5", "AIDN072:6", "AIDN073:7", "AIDN073:8", "AIDN074:9", "AIDN075:10", "AIDN075:10",
+            "AIDN076:11",
+        }, await Findings(ViolatingSource));
+    }
+
+    /// <summary>
+    /// The analyzer ships in the NuGet package, so it loads into every consumer's build (and into the test project).
+    /// These are the library's internal rules: the violations reported in AiDotNet must report nothing anywhere else.
+    /// </summary>
+    [Theory]
+    [InlineData("ConsumerApp")]
+    [InlineData("AiDotNetTests")]
+    [InlineData("AiDotNet.Extensions")]
+    public async Task OtherCompilationsGetNoGoldenPatternDiagnostics(string assemblyName)
+    {
+        Assert.Contains(await Findings(ViolatingSource), f => f.StartsWith("AIDN071:", StringComparison.Ordinal));
+        Assert.Empty(await FindingsIn(assemblyName, ViolatingSource));
+    }
+
+    private const string ViolatingSource = @"
 using System;
 using System.Text.RegularExpressions;
 namespace Example {
@@ -58,12 +81,6 @@ namespace Example {
         public ModelOptions(ModelOptions other) { Kept = other.Kept; }
     }
 }";
-        Assert.Equal(new[]
-        {
-            "AIDN070:15", "AIDN071:5", "AIDN072:6", "AIDN073:7", "AIDN073:8", "AIDN074:9", "AIDN075:10", "AIDN075:10",
-            "AIDN076:11",
-        }, await Findings(source));
-    }
 
     [Fact]
     public async Task ExemptFormsReportNothing()

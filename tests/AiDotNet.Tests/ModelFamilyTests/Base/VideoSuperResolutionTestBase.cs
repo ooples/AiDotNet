@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class VideoSuperResolutionTestBase<T> : VideoNNModelTestBase<T>
 {
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Output_AtLeastAsLargeAsInput()
     {
         await Task.Yield();
@@ -26,7 +26,7 @@ public abstract class VideoSuperResolutionTestBase<T> : VideoNNModelTestBase<T>
             "SR models should upscale, not downscale.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SuperResolved_ValuesShouldBeFinite()
     {
         await Task.Yield();

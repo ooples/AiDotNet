@@ -38,7 +38,7 @@ public abstract class GraphNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // networks. The model should handle it without producing NaN/Inf.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SelfLoops_ShouldNotCauseNumericalIssues()
     {
         await Task.Yield();
@@ -77,7 +77,7 @@ public abstract class GraphNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // The model should produce finite, non-empty output.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ZeroInput_ShouldNotCrash()
     {
         await Task.Yield();
@@ -104,7 +104,7 @@ public abstract class GraphNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // A graph network that ignores structure is fundamentally broken.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DifferentStructures_ProduceDifferentOutputs()
     {
         await Task.Yield();

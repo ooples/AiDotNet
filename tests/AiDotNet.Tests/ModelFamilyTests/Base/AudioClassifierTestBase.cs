@@ -20,7 +20,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </remarks>
 public abstract class AudioClassifierTestBase<T> : AudioNNModelTestBase<T>
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ClassOutput_ShouldBeNonNegative()
     {
         await Task.Yield();
@@ -38,7 +38,7 @@ public abstract class AudioClassifierTestBase<T> : AudioNNModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SilenceClassification_ShouldNotCrash()
     {
         await Task.Yield();

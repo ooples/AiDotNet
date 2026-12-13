@@ -1,19 +1,27 @@
 name: Control runner watchdog
 
-# Keeps the CI control jobs (cancel-on-pr-close, cancel-superseded-merged-runs, cancellation-report,
-# resume-deferred-ci) on a runner that exists. They target the self-hosted aidotnet-control runners. GitHub
-# picks a job's runner when it queues the job, so while every aidotnet-control runner is offline those jobs
-# would wait for one indefinitely. Every 10 minutes this sets the repo variable CI_CONTROL_RUNS_ON to
-# '"ubuntu-latest"' when no aidotnet-control runner is online, and deletes it again when one is back.
+# Keeps the CI control and gating jobs on a runner that exists and has room: the cancel-on-pr-close family
+# (cancel-on-pr-close, cancel-superseded-merged-runs, cancellation-report, resume-deferred-ci) and the light jobs
+# of sonarcloud.yml that say `runs-on: *control-runner` (validation-source, select-shards, the gates and the
+# certificate writers). They all read the repo variable CI_CONTROL_RUNS_ON when they queue, defaulting to the
+# self-hosted aidotnet-control label array. Every 10 minutes this picks, with Get-ControlRunsOn in
+# tools/TestImpact/CiWorkloadKinds.ps1:
+#   1. an online aidotnet-control runner whose backlog is under controlJobsPerRunner (an optional SELF_HOSTED_RUNNERS
+#      field, default 4) per runner: the variable is deleted, so the jobs use their aidotnet-control default;
+#   2. else an idle (online, not busy) runner of the SELF_HOSTED_RUNNERS label (aidotnet-cpu):
+#      '["self-hosted","linux","x64","aidotnet-cpu"]';
+#   3. else '"ubuntu-latest"', so while every self-hosted runner is offline or busy the jobs run hosted instead of
+#      waiting for a runner indefinitely (GitHub picks a job's runner when it queues the job).
 #
-# Only the watchdog's own value is ever replaced or deleted: a different CI_CONTROL_RUNS_ON set by hand is a
-# deliberate override and is left alone.
+# Only the watchdog's own values are ever replaced or deleted - exactly '"ubuntu-latest"' and the tier-2 array for
+# the configured label (Test-ControlRunsOnOwned). Any other CI_CONTROL_RUNS_ON set by hand, including a self-hosted
+# array naming another pool, is a deliberate override and is left alone.
 #
 # Listing self-hosted runners and writing repo variables need more than GITHUB_TOKEN can be granted, so this uses
 # SELF_HOSTED_RUNNER_TOKEN (the token the self-hosted routing probes already use). It needs "Administration: read"
 # and "Variables: read and write" (fine-grained) or the repo scope (classic). A pull request that changes this file
-# runs it in check mode: it reads the runners and the variable and changes nothing, which proves the token's scopes
-# before merge.
+# runs it in check mode: it reads the runners and the variable, reports what it would choose and changes nothing,
+# which proves the token's scopes before merge.
 
 on:
   schedule:
@@ -22,12 +30,16 @@ on:
   pull_request:
     paths:
       - .github/workflows/control-runner-watchdog.yml
+      - tools/TestImpact/CiWorkloadKinds.ps1
 
 permissions: {}
 
+# Not cancel-in-progress: the watchdog itself runs hosted, and while the hosted pool is saturated a run waits
+# longer than the 10-minute schedule for a runner. Cancelling the waiting run each time the next one was scheduled
+# meant none ever started. Now the waiting run keeps its place and later ones collapse into one pending run.
 concurrency:
   group: control-runner-watchdog
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   watchdog:
@@ -36,70 +48,106 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
+      - name: Checkout routing code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/TestImpact
+
       - name: Route CI_CONTROL_RUNS_ON
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.SELF_HOSTED_RUNNER_TOKEN }}
+          SELF_HOSTED_RUNNERS: ${{ secrets.SELF_HOSTED_RUNNERS }}
           REPO: ${{ github.repository }}
           CHECK_ONLY: ${{ github.event_name == 'pull_request' }}
         run: |
-          set -euo pipefail
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::SELF_HOSTED_RUNNER_TOKEN is not set; the control jobs cannot fall back to hosted runners."
+          $ErrorActionPreference = 'Stop'
+          . ./tools/TestImpact/CiWorkloadKinds.ps1
+          if (-not $env:GH_TOKEN) {
+            Write-Host '::error::SELF_HOSTED_RUNNER_TOKEN is not set; the control jobs cannot fall back to hosted runners.'
             exit 1
-          fi
-          fallback='"ubuntu-latest"'
+          }
+          $fallback = '"ubuntu-latest"'
 
-          # Every online runner's labels, one JSON array per line. Any API failure (a token without
-          # Administration: read) stops the job.
-          if ! online_labels=$(gh api "repos/$REPO/actions/runners?per_page=100" --paginate \
-            --jq '.runners[] | select(.status == "online") | [.labels[].name | ascii_downcase] | tojson'); then
-            echo "::error::SELF_HOSTED_RUNNER_TOKEN cannot list the repository's runners: it needs Administration: read (fine-grained) or the repo scope (classic)."
+          # Any API failure (a token without Administration: read) stops the job.
+          $runners = Get-SelfHostedRunners -Repository $env:REPO -Token $env:GH_TOKEN
+          if ($null -eq $runners) {
+            Write-Host "::error::SELF_HOSTED_RUNNER_TOKEN cannot list the repository's runners: it needs Administration: read (fine-grained) or the repo scope (classic)."
             exit 1
-          fi
-          online=$(printf '%s\n' "$online_labels" | grep -c '"aidotnet-control"' || true)
+          }
 
           # Read the variable from the repository's variable LIST: a failed list call (a token without Variables:
           # read) stops the job, and only a successful list without the name means the variable is absent. A 404 on
           # the single-variable endpoint could not tell those apart.
-          if ! listed=$(gh api "repos/$REPO/actions/variables?per_page=30" --paginate \
-            --jq '.variables[] | select(.name == "CI_CONTROL_RUNS_ON") | "present:" + .value'); then
-            echo "::error::SELF_HOSTED_RUNNER_TOKEN cannot list the repository's Actions variables: it needs Variables: read and write (fine-grained) or the repo scope (classic)."
+          $listed = @(gh api "repos/$env:REPO/actions/variables?per_page=30" --paginate `
+            --jq '.variables[] | select(.name == "CI_CONTROL_RUNS_ON") | "present:" + .value')
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::SELF_HOSTED_RUNNER_TOKEN cannot list the repository's Actions variables: it needs Variables: read and write (fine-grained) or the repo scope (classic)."
             exit 1
-          fi
-          if [ -n "$listed" ]; then present=true; current=${listed#present:}; else present=false; current=''; fi
-          echo "Online aidotnet-control runners: $online. CI_CONTROL_RUNS_ON: ${current:-<unset>}."
+          }
+          $present = $listed.Count -gt 0
+          $current = if ($present) { ($listed -join "`n").Substring('present:'.Length) } else { '' }
+          $pending = Get-SelfHostedPendingJobCounts -Repository $env:REPO -Token $env:GH_TOKEN -Labels @('aidotnet-control') -BudgetSeconds 120
+          $route = Get-ControlRunsOn -Config $env:SELF_HOSTED_RUNNERS -Runners $runners -ControlPending ([int] $pending['aidotnet-control'])
+          # Only the exact values the watchdog writes are its own; anything else is a hand override.
+          $owned = $present -and (Test-ControlRunsOnOwned -Current $current -Route $route)
 
-          # The four control workflows read the variable with fromJSON at queue time: a value that is not JSON (an
-          # override typed without its inner quotes) fails every one of them.
-          if [ "$present" = true ] && ! printf '%s' "$current" | jq -e . >/dev/null 2>&1; then
-            echo "::error::CI_CONTROL_RUNS_ON is not valid JSON ($current); every control workflow fails to queue. Set it to '\"ubuntu-latest\"' or a JSON label array, or delete it."
-            exit 1
-          fi
+          # The workflows read the variable with fromJSON at queue time: a value that is not JSON (an override typed
+          # without its inner quotes) fails every one of them.
+          $parsed = $null
+          if ($present) {
+            try { $parsed = $current | ConvertFrom-Json -NoEnumerate -ErrorAction Stop }
+            catch {
+              Write-Host "::error::CI_CONTROL_RUNS_ON is not valid JSON ($current); every control workflow fails to queue. Set it to '`"ubuntu-latest`"' or a JSON label array, or delete it."
+              exit 1
+            }
+          }
 
           # A label-array override that no online runner can take leaves the control jobs queued forever.
-          if [ "$present" = true ] && [ "$current" != "$fallback" ] \
-             && printf '%s' "$current" | jq -e 'type == "array" and (map(ascii_downcase) | index("self-hosted") != null)' >/dev/null; then
-            wanted=$(printf '%s' "$current" | jq -c 'map(ascii_downcase)')
-            servable=$(printf '%s\n' "$online_labels" | jq -s --argjson want "$wanted" \
-              '[.[] | select(. as $have | $want | all(. as $l | $have | index($l) != null))] | length')
-            if [ "$servable" -eq 0 ]; then
-              echo "::error::CI_CONTROL_RUNS_ON ($current) names self-hosted labels no online runner has; the control jobs will stay queued. Delete it or set it to '\"ubuntu-latest\"'."
+          if ($present -and -not $owned -and $parsed -is [array] -and @($parsed | ForEach-Object { "$_".ToLowerInvariant() }) -contains 'self-hosted') {
+            $wanted = @($parsed | ForEach-Object { "$_".ToLowerInvariant() })
+            $servable = @($runners | Where-Object {
+              $have = @($_.labels | ForEach-Object { ([string] $_.name).ToLowerInvariant() })
+              $_.status -eq 'online' -and @($wanted | Where-Object { $have -notcontains $_ }).Count -eq 0
+            }).Count
+            if ($servable -eq 0) {
+              Write-Host "::error::CI_CONTROL_RUNS_ON ($current) names self-hosted labels no online runner has; the control jobs will stay queued. Delete it or set it to '`"ubuntu-latest`"'."
               exit 1
-            fi
-          fi
+            }
+          }
 
-          if [ "$CHECK_ONLY" = "true" ]; then
-            echo "Check mode (pull request): the token listed the runners and the repository variables; nothing changed."
+          $shown = if ($null -eq $route.Value) { '<unset: the aidotnet-control default>' } else { $route.Value }
+          Write-Host "Control jobs: $($route.Tier) -> $shown. $($route.Reason) CI_CONTROL_RUNS_ON now: $(if ($present) { $current } else { '<unset>' })."
+          "Control jobs: **$($route.Tier)** ($shown). $($route.Reason)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          if ($env:CHECK_ONLY -eq 'true') {
+            Write-Host 'Check mode (pull request): the token listed the runners and the repository variables; nothing changed.'
             exit 0
-          fi
+          }
+          if ($present -and -not $owned) {
+            Write-Host "CI_CONTROL_RUNS_ON ($current) is a hand override; left alone."
+            exit 0
+          }
 
-          if [ "$online" -gt 0 ]; then
-            if [ "$present" = true ] && [ "$current" = "$fallback" ]; then
-              gh api -X DELETE "repos/$REPO/actions/variables/CI_CONTROL_RUNS_ON" >/dev/null
-              echo "A control runner is online: removed the hosted fallback."
-            fi
-          elif [ "$present" = false ]; then
-            gh api -X POST "repos/$REPO/actions/variables" -f name=CI_CONTROL_RUNS_ON -f value="$fallback" >/dev/null
-            echo "::warning::No aidotnet-control runner is online: control jobs now run on ubuntu-latest."
-          fi
+          if ($null -eq $route.Value) {
+            if ($present) {
+              gh api -X DELETE "repos/$env:REPO/actions/variables/CI_CONTROL_RUNS_ON" | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'Deleting CI_CONTROL_RUNS_ON failed.' }
+              Write-Host 'An aidotnet-control runner has room: removed the watchdog value.'
+            }
+          }
+          elseif (-not $present) {
+            gh api -X POST "repos/$env:REPO/actions/variables" -f name=CI_CONTROL_RUNS_ON -f "value=$($route.Value)" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Creating CI_CONTROL_RUNS_ON failed.' }
+          }
+          elseif ($current -cne $route.Value) {
+            gh api -X PATCH "repos/$env:REPO/actions/variables/CI_CONTROL_RUNS_ON" -f name=CI_CONTROL_RUNS_ON -f "value=$($route.Value)" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Updating CI_CONTROL_RUNS_ON failed.' }
+          }
+          if ($route.Tier -eq 'hosted') {
+            Write-Host "::warning::No self-hosted runner has room for the control jobs: they now run on ubuntu-latest. $($route.Reason)"
+          }

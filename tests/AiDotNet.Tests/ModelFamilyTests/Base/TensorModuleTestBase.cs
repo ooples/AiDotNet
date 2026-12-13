@@ -59,7 +59,7 @@ public abstract class TensorModuleTestBase<T>
         return tensor;
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Construction_ProducesAModule()
     {
         await Task.Yield();
@@ -68,7 +68,7 @@ public abstract class TensorModuleTestBase<T>
         Assert.NotNull(CreateModel());
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Predict_ReturnsFiniteValues()
     {
         await Task.Yield();
@@ -87,7 +87,7 @@ public abstract class TensorModuleTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Predict_IsDeterministic()
     {
         await Task.Yield();
@@ -105,7 +105,7 @@ public abstract class TensorModuleTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task WithParameters_RoundTripsTheParameterVector()
     {
         await Task.Yield();
@@ -131,7 +131,7 @@ public abstract class TensorModuleTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DeepCopy_PredictsIdentically()
     {
         await Task.Yield();

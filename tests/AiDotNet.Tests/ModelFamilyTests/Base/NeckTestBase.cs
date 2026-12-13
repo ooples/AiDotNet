@@ -74,7 +74,7 @@ public abstract class NeckTestBase<T>
         return features;
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Forward_ReturnsOneMapPerLevel_AtTheConfiguredChannelCount()
     {
         await Task.Yield();
@@ -92,7 +92,7 @@ public abstract class NeckTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Forward_ReturnsFiniteValues()
     {
         await Task.Yield();
@@ -110,7 +110,7 @@ public abstract class NeckTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Forward_IsDeterministic()
     {
         await Task.Yield();
@@ -131,7 +131,7 @@ public abstract class NeckTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ParameterCount_IsPositive()
     {
         await Task.Yield();
@@ -144,7 +144,7 @@ public abstract class NeckTestBase<T>
                 + "- optimisation, serialization, clone fidelity - can see its weights.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DeepCopy_FusesIdentically()
     {
         await Task.Yield();

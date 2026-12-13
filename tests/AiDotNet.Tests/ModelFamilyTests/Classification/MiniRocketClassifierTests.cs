@@ -7,6 +7,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class MiniRocketClassifierTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sktime.classification.kernel_based.RocketClassifier(num_kernels=10000, rocket_transform='minirocket')";
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new MiniRocketClassifier<double>();
 

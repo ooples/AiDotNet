@@ -658,6 +658,21 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableM
     }
 
     /// <summary>
+    /// log(max(p, 1e-15)) of every class probability, as <see cref="ProbabilisticClassifierBase{T}.PredictLogProbabilities"/>
+    /// computes it, for the classifiers that publish probabilities without deriving from that base.
+    /// </summary>
+    private protected Matrix<T> LogOfProbabilities(Matrix<T> probabilities)
+    {
+        if (probabilities.Rows == 0 || probabilities.Columns == 0)
+        {
+            return new Matrix<T>(probabilities.Rows, probabilities.Columns);
+        }
+
+        var clamped = Engine.TensorClampMin(Tensor<T>.FromMatrix(probabilities), Tolerance(1e-15));
+        return Engine.TensorLog(clamped).ToMatrix();
+    }
+
+    /// <summary>
     /// 1 - <paramref name="epsilon"/> as a T, moved down to the largest T below 1 where 1 - epsilon would round
     /// to 1 (float and Half cannot hold 1 - 1e-10), so clamping a probability to it keeps log(1 - p) finite.
     /// </summary>

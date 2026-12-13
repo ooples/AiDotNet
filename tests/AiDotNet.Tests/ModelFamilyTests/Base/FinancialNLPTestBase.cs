@@ -110,7 +110,7 @@ public abstract class FinancialNLPTestBase<T> : FinancialModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DifferentText_DifferentSentiment()
     {
         await Task.Yield();
@@ -136,7 +136,7 @@ public abstract class FinancialNLPTestBase<T> : FinancialModelTestBase<T>
             "Financial NLP produces identical output for different text — ignoring input.");
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SentimentScores_ShouldBeBounded()
     {
         await Task.Yield();

@@ -35,16 +35,21 @@ jobs:
           $plan = Get-SelfHostedShardPlan -Config $env:SELF_HOSTED_RUNNERS -Runners $runners
           if ($plan.Count -gt 0) {
             # Reported, not subtracted: this check proves the path works even while the runner is busy.
-            $pending = Get-SelfHostedPendingJobs -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN -Label $plan.Label
-            Write-Host "Jobs already waiting for or running on '$($plan.Label)': $pending"
+            $pending = Get-SelfHostedPendingJobCounts -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN `
+                -Labels @($plan.Label, $plan.HeavyLabel)
+            foreach ($label in $pending.Keys) { Write-Host "Jobs already waiting for or running on '$label': $($pending[$label])" }
           }
-          Write-Host "Self-hosted routing: $($plan.Count) shard(s). $($plan.Reason)"
-          $shards = 1..40 | ForEach-Object { [pscustomobject]@{ name = "Shard $_" } }
-          $routed = @(Set-CiShardRunners -Shards $shards -Count $plan.Count -Label $plan.Label |
-              Where-Object { $_.PSObject.Properties['runner'] })
-          Write-Host "Of 40 sample shards, $($routed.Count) would run on the self-hosted label."
-          "Self-hosted routing: **$($plan.Count) shard(s)**. $($plan.Reason)" |
+          Write-Host "Self-hosted routing: $($plan.Count) shard(s), up to $($plan.HeavyCount) heavy. $($plan.Reason)"
+          # 40 ordinary and 4 heavy sample shards: capacity is filled, heavy ones first, the rest stays hosted.
+          $shards = @(1..40 | ForEach-Object { [pscustomobject]@{ name = "Shard $_" } }) +
+              @(1..4 | ForEach-Object { [pscustomobject]@{ name = "Heavy $_"; heavy = $true } })
+          $routed = @(Set-CiShardRunners -Shards $shards -Count $plan.Count -Label $plan.Label `
+              -HeavyCount $plan.HeavyCount -HeavyLabel $plan.HeavyLabel | Where-Object { $_.PSObject.Properties['runner'] })
+          $heavyRouted = [Math]::Min(4, $plan.HeavyCount)
+          $expected = $heavyRouted + [Math]::Min(40, $plan.Count - $heavyRouted)
+          Write-Host "Of 44 sample shards, $($routed.Count) would run self-hosted ($heavyRouted heavy on '$($plan.HeavyLabel)')."
+          "Self-hosted routing: **$($plan.Count) shard(s)**, up to $($plan.HeavyCount) heavy. $($plan.Reason)" |
               Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          if ($plan.Warning -or $plan.Count -le 0 -or $routed.Count -ne $plan.Count) {
+          if ($plan.Warning -or $plan.Count -le 0 -or $routed.Count -ne $expected) {
               throw "Self-hosted routing would send no shards: $($plan.Reason)"
           }

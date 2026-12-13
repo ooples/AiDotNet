@@ -7,6 +7,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class BernoulliNaiveBayesTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sklearn.naive_bayes.BernoulliNB(alpha=1.0, binarize=0.0)";
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new BernoulliNaiveBayes<double>();
 

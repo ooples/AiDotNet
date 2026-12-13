@@ -13,7 +13,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class EnsembleClassifierTestBase : ClassificationModelTestBase
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Ensemble_NotWorseThanRandom()
     {
         await Task.Yield();
@@ -35,7 +35,7 @@ public abstract class EnsembleClassifierTestBase : ClassificationModelTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Ensemble_ShouldProduceValidLabels()
     {
         await Task.Yield();

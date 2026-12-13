@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Classification.Linear;
 using AiDotNet.Enums;
@@ -161,12 +161,25 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
         NumClasses = ClassLabels.Length;
         NumFeatures = features.Columns;
 
-        Train(features, labels);
+        FitHead(features, labels);
         _isFitted = true;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Trains the classifier on a matrix whose rows are univariate time series [samples, sequence_length].
+    /// </summary>
+    /// <remarks>
+    /// Each row is one series: it goes through the MiniRocket transform and the ridge head, as sktime's
+    /// <c>RocketClassifier(rocket_transform='minirocket')</c> does with a 2-D panel. Before, the matrix was taken as
+    /// already-transformed features and only the ridge head was fitted on the raw time steps.
+    /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
+    {
+        _isFitted = false;
+        TrainOnSequences(new Tensor<T>(new[] { x.Rows, x.Columns }, x), y);
+    }
+
+    private void FitHead(Matrix<T> x, Vector<T> y)
     {
         NumFeatures = x.Columns;
         ClassLabels = ExtractClassLabels(y);
@@ -183,8 +196,13 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     public Vector<T> PredictSequences(Tensor<T> sequences)
     {
         ValidateSequenceInput(sequences, null);
+        if (_weights is null)
+        {
+            throw new InvalidOperationException("Model must be trained before prediction.");
+        }
+
         var transformed = Transform(sequences);
-        return Predict(transformed);
+        return RidgeClassifierCv<T>.Predict(transformed, _weights, ClassLabels ?? ClassIndexLabels(), NumFeatures);
     }
 
     /// <summary>
@@ -205,15 +223,12 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
         return probabilities;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Predicts class labels for a matrix whose rows are univariate time series [samples, sequence_length].
+    /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (_weights is null)
-        {
-            throw new InvalidOperationException("Model must be trained before prediction.");
-        }
-
-        return RidgeClassifierCv<T>.Predict(input, _weights, ClassLabels ?? ClassIndexLabels(), NumFeatures);
+        return PredictSequences(new Tensor<T>(new[] { input.Rows, input.Columns }, input));
     }
 
     private Vector<T> ClassIndexLabels() => AiDotNetEngine.Current.TensorArange<T>(0, NumClasses, 1).ToVector();

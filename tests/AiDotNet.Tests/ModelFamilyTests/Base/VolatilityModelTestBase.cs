@@ -66,7 +66,7 @@ public abstract class VolatilityModelTestBase
         return model;
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Fit_ProducesFiniteParametersOfTheDeclaredCount()
     {
         await Task.Yield();
@@ -82,7 +82,7 @@ public abstract class VolatilityModelTestBase
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Forecast_IsPositiveAndFinite()
     {
         await Task.Yield();
@@ -95,7 +95,7 @@ public abstract class VolatilityModelTestBase
             $"The one-step variance forecast is {variance}; a conditional variance is positive and finite.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Forecast_ScalesWithTheReturns()
     {
         await Task.Yield();
@@ -111,7 +111,7 @@ public abstract class VolatilityModelTestBase
         Assert.InRange(ratio, 95.0, 105.0);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Forecast_RespondsToAShock()
     {
         await Task.Yield();
@@ -139,7 +139,7 @@ public abstract class VolatilityModelTestBase
             "calm day. Volatility clustering is the behaviour these models exist to capture.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task MultiStepForecast_SettlesTowardALongRunLevel()
     {
         await Task.Yield();
@@ -156,7 +156,7 @@ public abstract class VolatilityModelTestBase
             "a stationary model's multi-step forecast settles toward its long-run level.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Fit_IsDeterministic()
     {
         await Task.Yield();
@@ -168,7 +168,7 @@ public abstract class VolatilityModelTestBase
         Assert.Equal(first, second, 12);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Serialize_RoundTripsTheForecast()
     {
         await Task.Yield();
@@ -185,7 +185,7 @@ public abstract class VolatilityModelTestBase
         Assert.Equal(model.ForecastNextVariance(new Vector<double>(other)), restored.ForecastNextVariance(new Vector<double>(other)), 12);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Fit_RejectsTooFewReturns()
     {
         await Task.Yield();

@@ -29,7 +29,7 @@ public abstract class ContrastiveLossTestBase<T>
     // INVARIANT 1: Loss is finite for normal inputs
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Calculate_ShouldBeFinite()
     {
         await Task.Yield();
@@ -59,7 +59,7 @@ public abstract class ContrastiveLossTestBase<T>
     // INVARIANT 2: Loss is non-negative
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Calculate_ShouldBeNonNegative()
     {
         await Task.Yield();
@@ -86,7 +86,7 @@ public abstract class ContrastiveLossTestBase<T>
     // INVARIANT 3: Higher target logits should reduce loss
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Calculate_HigherTargetLogits_ShouldReduceLoss()
     {
         await Task.Yield();
@@ -112,7 +112,7 @@ public abstract class ContrastiveLossTestBase<T>
     // INVARIANT 4: Gradients are finite
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task CalculateDerivative_ShouldBeFinite()
     {
         await Task.Yield();
@@ -158,7 +158,7 @@ public abstract class ContrastiveLossTestBase<T>
     // INVARIANT 5: Dimension validation
     // =========================================================================
 
-    [Fact(Timeout = 30000)]
+    [ScaledFact(30000)]
     public async Task Calculate_MismatchedDimensions_ShouldThrow()
     {
         await Task.Yield();

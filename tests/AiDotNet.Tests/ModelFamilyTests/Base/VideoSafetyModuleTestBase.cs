@@ -67,7 +67,7 @@ public abstract class VideoSafetyModuleTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task EvaluateVideo_ReturnsFindingsWithUnitIntervalConfidences()
     {
         await Task.Yield();
@@ -81,7 +81,7 @@ public abstract class VideoSafetyModuleTestBase
         AssertConfidencesInUnitInterval(findings);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task EvaluateVideo_IsDeterministic()
     {
         await Task.Yield();
@@ -99,7 +99,7 @@ public abstract class VideoSafetyModuleTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Evaluate_OnAVector_AnswersOrRefusesPerMinimumFrames()
     {
         await Task.Yield();
