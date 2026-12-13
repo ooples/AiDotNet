@@ -28,9 +28,9 @@ namespace AiDotNet.Optimizers;
 /// <item><description><c>S</c>: the output-gradient second moment, normalized to mean diagonal 1 and damped by 0.1, refreshed
 /// every 20 steps from the full-batch <c>G^T G</c>, for outputs up to 512 wide (identity above).</description></item>
 /// <item><description>The inverse of <c>A + lambda I</c> is refreshed every
-/// <see cref="ExactWriteOptimizerOptions{T, TInput, TOutput}.FactorRefreshEvery"/> steps (during warm-up every t / 20
-/// steps, at least 1), by three Newton-Schulz steps from the previous inverse with an exact Cholesky inverse every tenth
-/// refresh; in between it is rescaled by <c>rsc = hbar_0 / hbar_t</c>, the ratio of mean diagonals.</description></item>
+/// <see cref="ExactWriteOptimizerOptions{T, TInput, TOutput}.FactorRefreshEvery"/> steps (during warm-up every t / 10
+/// steps, at least 1), by three Newton-Schulz steps from the previous inverse with an exact Cholesky inverse every ten
+/// refresh intervals (10 x FactorRefreshEvery steps); in between it is rescaled by <c>rsc = hbar_0 / hbar_t</c>, the ratio of mean diagonals.</description></item>
 /// <item><description>The relative change of each weight is capped at
 /// <see cref="ExactWriteOptimizerOptions{T, TInput, TOutput}.TrustRegion"/>.</description></item>
 /// <item><description>Transport: when a layer's input is the output of another written layer's op (two projections of an
@@ -54,7 +54,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     private const int OutputFactorMaxDim = 512;
     private const int OutputFactorRefreshEvery = 20;
     private const double OutputFactorDamping = 0.1;
-    private const int WarmupRefreshMultiple = 20;
+    private const int WarmupRefreshMultiple = 10;
 
     private ExactWriteOptimizerOptions<T, TInput, TOutput> _ewOptions;
     private readonly Dictionary<Tensor<T>, LayerState> _layers = new(TensorReferenceComparer<Tensor<T>>.Instance);
@@ -310,12 +310,10 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         if (refresh)
         {
             // Newton-Schulz from the previous inverse between exact re-anchors; never right after a transport (the factor
-            // jumped).
-            if (!_ewOptions.UseNewtonSchulzRefresh || transportNow || st.HInv is null || typeof(T) != typeof(float)
-                || ++st.HNewtonSchulzRun >= NewtonSchulzReanchorEvery)
-                st.HNewtonSchulzRun = 0;
-            else
-                newtonSchulz = true;
+            // jumped). The re-anchors fall on fixed step counts, so a resumed run re-anchors on the same
+            // steps and the warm-up's frequent refreshes do not bring them closer together.
+            newtonSchulz = _ewOptions.UseNewtonSchulzRefresh && !transportNow && st.HInv is not null && typeof(T) == typeof(float)
+                && st.Seen % (NewtonSchulzReanchorEvery * _ewOptions.FactorRefreshEvery) != 0;
         }
         // Only on the refresh schedule: a capture opened before restored state was bound to its weight requests a Gram
         // for a layer it has no count for, and that extra Gram must not change the factor.
@@ -456,7 +454,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         return state;
     }
 
-    private const int LayerStateFormat = 1;
+    private const int LayerStateFormat = 2;
 
     private protected override bool SubclassExtensionDataFollows => true;
 
@@ -478,7 +476,6 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         {
             writer.Write(index);
             writer.Write(st.Seen);
-            writer.Write(st.HNewtonSchulzRun);
             writer.Write(st.DCount);
             // A transported change no longer pending is not carried (its buffer is reused by the next one).
             foreach (var t in new[] { st.A, st.Compensation, st.HInv, st.HBar0, st.S, st.SInv, st.K, st.DSum, st.PendingLive ? st.Pending : null })
@@ -501,13 +498,11 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         {
             int index = reader.ReadInt32();
             int seen = reader.ReadInt32();
-            int nsRun = reader.ReadInt32();
             double dCount = reader.ReadDouble();
             var a = ReadStateTensor(reader) ?? throw new InvalidDataException("Exact-write layer state without its input factor.");
             var st = new LayerState(a, ReadStateTensor(reader))
             {
                 Seen = seen,
-                HNewtonSchulzRun = nsRun,
                 DCount = dCount,
                 HInv = ReadStateTensor(reader),
                 HBar0 = ReadStateTensor(reader),
@@ -707,8 +702,10 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     // r^(2^k), so three steps take r = 0.1 to the fp32 floor.
     private const int NewtonSchulzSteps = 3;
 
-    // Every this-many-th refresh after warmup is an exact Cholesky inverse, so a rejected Newton-Schulz refresh (which
-    // keeps the previous inverse) cannot leave a stale inverse in place for long, without a host read of the verdict.
+    // Every this-many FactorRefreshEvery steps the refresh is an exact Cholesky inverse, so a rejected Newton-Schulz
+    // refresh (which keeps the previous inverse) cannot leave a stale inverse in place for long, without a host read of
+    // the verdict. A step count, not a refresh count: warming up, refreshes come every few steps, and a count of them
+    // would put the costly exact inverse every few dozen steps.
     private const int NewtonSchulzReanchorEvery = 10;
 
     // Largest accepted residual ||I - H X||_F of a Newton-Schulz refresh; past it (or on a non-finite result) the
@@ -789,7 +786,6 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         public Tensor<T>? Compensation;
         public int Seen;
         public Tensor<T>? HInv;
-        public int HNewtonSchulzRun;
         public Tensor<T>? HBar0;
         public Tensor<T>? S;
         public Tensor<T>? SInv;

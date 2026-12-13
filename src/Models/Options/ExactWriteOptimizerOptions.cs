@@ -108,7 +108,7 @@ public class ExactWriteOptimizerOptions<T, TInput, TOutput> : AdamWOptimizerOpti
 
     /// <summary>
     /// Gets or sets the steps between refreshes of the inverse of <c>A + lambda I</c> once past warm-up (the first
-    /// 20 x FactorRefreshEvery steps, which refresh every t / 20 steps).
+    /// 10 x FactorRefreshEvery steps, which refresh every t / 10 steps).
     /// </summary>
     /// <value>At least 1; defaults to 10.</value>
     /// <remarks>
@@ -131,7 +131,7 @@ public class ExactWriteOptimizerOptions<T, TInput, TOutput> : AdamWOptimizerOpti
     public int TransportEvery { get; set; } = 100;
 
     // Refresh the input factor's inverse by warm-started Newton-Schulz iterations from the previous inverse, with an
-    // exact Cholesky inverse every tenth refresh, instead of a Cholesky inverse on every refresh. On by default: a refresh
+    // exact Cholesky inverse every 10 x FactorRefreshEvery steps, instead of a Cholesky inverse on every refresh. On by default: a refresh
     // step of a four-layer 512-wide MLP takes 3.0 ms of device time instead of 9.6 ms on an RTX 1000 Ada. Off is the
     // benchmark's all-Cholesky arm (internal until a public option is approved).
     internal bool UseNewtonSchulzRefresh { get; set; } = true;
