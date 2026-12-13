@@ -24,26 +24,42 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
 {
     private readonly DLinearOptions<T> _options;
     private readonly Random _random;
-    private readonly int _l;
-    private readonly int _kernel;
+    // Window length and moving-average kernel. Not readonly: a saved model restores them (see RegisterState).
+    private int _l;
+    private int _kernel;
 
     // Two linear maps from the length-L window to a scalar next-step forecast (ForecastHorizon=1 in the
     // supervised harness): seasonal and trend weights + biases.
     [TrainableParameter]
-    private readonly Vector<T> _wSeasonal;
+    private Vector<T> _wSeasonal;
     [TrainableParameter]
-    private readonly Vector<T> _wTrend;
+    private Vector<T> _wTrend;
     [TrainableParameter]
     private T _bSeasonal;
     [TrainableParameter]
     private T _bTrend;
 
-    // The StandardScaler of the LTSF-Linear reference pipeline, fitted on the training targets: windows and targets
-    // are z-scored with it, so the maps are fitted on values of order one whatever the series' level and scale.
-    // Fitted on raw values, the batch gradient window · error of a series around 50 over a 24-value window made
-    // every step overshoot at any usable learning rate, and the forecast came back non-finite (reported as zero).
-    private double _scaleMean;
-    private double _scaleStd = 1.0;
+    // The StandardScaler of the LTSF-Linear reference pipeline (Zeng et al. 2023), fitted on the training data so
+    // the maps are fitted on values of order one whatever the series' level and scale. Fitted on raw values, the
+    // batch gradient window · error of a series around 50 over a 24-value window made every step overshoot at any
+    // usable learning rate, and the forecast came back non-finite (reported as zero).
+    //
+    // The input rows and the targets get SEPARATE scalers (as NLinear does, and as the reference scales every
+    // column on its own statistics). Issue #2851: one scaler fitted on the targets and applied to the rows is right
+    // only when each row is a window of the target series itself. When the rows are feature columns and the target
+    // has a small spread (returns, std ~1e-2), the rows were blown up ~100x, the fit diverged and every prediction
+    // collapsed to one constant.
+    //
+    // Fitted state, so it is saved and restored with the maps: without it a reloaded model forecast with the
+    // identity scaler, in the wrong units.
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
+    private double _xMean;
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
+    private double _xStd = 1.0;
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
+    private double _yMean;
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
+    private double _yStd = 1.0;
 
     public DLinearModel(DLinearOptions<T>? options = null)
         : base(options ??= new DLinearOptions<T>())
@@ -53,8 +69,7 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         _random = RandomHelper.CreateSeededRandom(SeedOr(42));
 
         _l = Math.Max(2, _options.LookbackWindow);
-        int k = Math.Max(1, Math.Min(_options.MovingAverageKernel, _l));
-        _kernel = k % 2 == 0 ? k + 1 : k; // odd kernel for a centered moving average
+        _kernel = KernelFor(_options.MovingAverageKernel, _l);
 
         // Initialize both maps to a uniform 1/L (a moving-average-like start), the common DLinear init.
         T uniform = NumOps.FromDouble(1.0 / _l);
@@ -62,6 +77,55 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         _wTrend = Engine.Fill(_l, uniform);
         _bSeasonal = NumOps.Zero;
         _bTrend = NumOps.Zero;
+    }
+
+    /// <summary>The odd moving-average kernel for <paramref name="requested"/> over a window of <paramref name="l"/>.</summary>
+    private static int KernelFor(int requested, int l)
+    {
+        int k = Math.Max(1, Math.Min(requested, l));
+        return k % 2 == 0 ? k + 1 : k; // odd kernel for a centered moving average
+    }
+
+    /// <summary>
+    /// Saves the window geometry with the model and restores it BEFORE the parameters.
+    /// </summary>
+    /// <remarks>
+    /// Issue #2851: a saved <c>AiModelResult</c> is reloaded into a skeleton built from the type's DEFAULT options,
+    /// then the model's bytes are applied. The geometry came only from the constructor's options, so a model trained
+    /// with <c>LookbackWindow = 16</c> came back with 24-value maps and a 25-value kernel, and forecast different
+    /// values after every save and load. The geometry is structural state, so the maps are resized to it before the
+    /// flat parameter vector is written into them.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareObject<int[]>(
+            "DLinearModel.Geometry",
+            () => new[] { _options.LookbackWindow, _options.MovingAverageKernel },
+            restored =>
+            {
+                if (restored is { Length: 2 })
+                {
+                    RestoreGeometry(restored[0], restored[1]);
+                }
+            });
+    }
+
+    private void RestoreGeometry(int lookbackWindow, int movingAverageKernel)
+    {
+        _options.LookbackWindow = lookbackWindow;
+        _options.MovingAverageKernel = movingAverageKernel;
+        int l = Math.Max(2, lookbackWindow);
+        _kernel = KernelFor(movingAverageKernel, l);
+        if (_l == l && _wSeasonal.Length == l && _wTrend.Length == l)
+        {
+            return;
+        }
+
+        _l = l;
+        T uniform = NumOps.FromDouble(1.0 / l);
+        _wSeasonal = Engine.Fill(l, uniform);
+        _wTrend = Engine.Fill(l, uniform);
     }
 
     /// <summary>
@@ -149,9 +213,10 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         int n = x.Rows;
         var rows = Tensor<T>.FromMatrix(x).Cast<double>();
         var targets = Tensor<T>.FromVector(y, new[] { n, 1 }).Cast<double>();
-        FitScaler(targets);
-        rows = Scale(rows);
-        targets = Scale(targets);
+        (_xMean, _xStd) = FitScaler(rows);
+        (_yMean, _yStd) = FitScaler(targets);
+        rows = Scale(rows, _xMean, _xStd);
+        targets = Scale(targets, _yMean, _yStd);
         var maps = MapsAsDouble();
 
         for (int epoch = 0; epoch < _options.Epochs; epoch++)
@@ -182,31 +247,30 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         }
     }
 
-    /// <summary>Fits the scaler on the finite training targets; a constant or empty series leaves the scale at one.</summary>
-    private void FitScaler(Tensor<double> targets)
+    /// <summary>
+    /// Mean and population standard deviation of the finite entries of <paramref name="values"/>; the identity
+    /// scaler (0, 1) when there are none, and unit scale for a constant series.
+    /// </summary>
+    private (double Mean, double Std) FitScaler(Tensor<double> values)
     {
-        _scaleMean = 0.0;
-        _scaleStd = 1.0;
-        var finite = Engine.TensorIsFinite(targets);
-        var zeros = Engine.TensorZerosLike(targets);
-        int count = Engine.TensorCountNonzero(Engine.TensorWhere(finite, Engine.TensorOnesLike(targets), zeros));
+        var finite = Engine.TensorIsFinite(values);
+        var zeros = Engine.TensorZerosLike(values);
+        int count = Engine.TensorCountNonzero(Engine.TensorWhere(finite, Engine.TensorOnesLike(values), zeros));
         if (count == 0)
         {
-            return;
+            return (0.0, 1.0);
         }
 
-        double mean = Engine.TensorSum(Engine.TensorWhere(finite, targets, zeros)) / count;
-        var centered = Engine.TensorWhere(finite, Engine.TensorSubtractScalar(targets, mean), zeros);
+        double mean = Engine.TensorSum(Engine.TensorWhere(finite, values, zeros)) / count;
+        var centered = Engine.TensorWhere(finite, Engine.TensorSubtractScalar(values, mean), zeros);
         double deviation = Math.Sqrt(Engine.TensorSum(Engine.TensorMultiply(centered, centered)) / count);
-        _scaleMean = mean;
-        if (deviation > 0.0 && !double.IsInfinity(deviation))
-        {
-            _scaleStd = deviation;
-        }
+        return deviation > 0.0 && !double.IsInfinity(deviation) && !double.IsNaN(deviation)
+            ? (mean, deviation)
+            : (mean, 1.0);
     }
 
-    private Tensor<double> Scale(Tensor<double> values) =>
-        Engine.TensorDivideScalar(Engine.TensorSubtractScalar(values, _scaleMean), _scaleStd);
+    private Tensor<double> Scale(Tensor<double> values, double mean, double std) =>
+        Engine.TensorDivideScalar(Engine.TensorSubtractScalar(values, mean), std);
 
     /// <summary>One mini-batch gradient step on the rows at <paramref name="batch"/>; returns the batch errors.</summary>
     private Tensor<double> TrainBatch(Tensor<double> rows, Tensor<double> targets, Tensor<int> batch, DoubleMaps maps)
@@ -264,9 +328,13 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     /// <inheritdoc />
     public override T PredictSingle(Vector<T> input)
     {
-        var window = Scale(LastWindow(Tensor<T>.FromVector(input, new[] { 1, input.Length }).Cast<double>(), _l));
+        // Scaled first and windowed second, exactly as in training: a short row is padded (and a non-finite value
+        // replaced) with zero in SCALED space, which is the training mean. Windowing first padded with raw zero,
+        // which scales to -mean/std, a value training never saw in that place.
+        var raw = Tensor<T>.FromVector(input, new[] { 1, input.Length }).Cast<double>();
+        var window = LastWindow(Scale(raw, _xMean, _xStd), _l);
         var (trend, seasonal) = Decompose(window);
-        T pred = NumOps.FromDouble(Forecast(trend, seasonal, MapsAsDouble())[0, 0] * _scaleStd + _scaleMean);
+        T pred = NumOps.FromDouble(Forecast(trend, seasonal, MapsAsDouble())[0, 0] * _yStd + _yMean);
         return NumOps.IsNaN(pred) || NumOps.IsInfinity(pred) ? NumOps.Zero : pred;
     }
 
