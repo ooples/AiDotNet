@@ -101,7 +101,8 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         base.RegisterState(state);
         state.DeclareObject<int[]>(
             "DLinearModel.Geometry",
-            () => new[] { _options.LookbackWindow, _options.MovingAverageKernel },
+            // The geometry the maps were fitted with, not the options object the caller may still change.
+            () => new[] { _l, _kernel },
             restored =>
             {
                 if (restored is { Length: 2 })
@@ -213,7 +214,8 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         int n = x.Rows;
         var rows = Tensor<T>.FromMatrix(x).Cast<double>();
         var targets = Tensor<T>.FromVector(y, new[] { n, 1 }).Cast<double>();
-        (_xMean, _xStd) = FitScaler(rows);
+        // Fitted on the columns the window keeps: columns it discards must not move the scale of the ones it uses.
+        (_xMean, _xStd) = FitScaler(RetainedColumns(rows, _l));
         (_yMean, _yStd) = FitScaler(targets);
         rows = Scale(rows, _xMean, _xStd);
         targets = Scale(targets, _yMean, _yStd);
@@ -248,11 +250,34 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
+    /// The last <paramref name="l"/> columns of every row of <paramref name="rows"/>, without padding: the raw
+    /// values <see cref="LastWindow"/> keeps.
+    /// </summary>
+    private Tensor<double> RetainedColumns(Tensor<double> rows, int l)
+    {
+        int cols = rows.Shape[1];
+        int take = Math.Min(l, cols);
+        return take == cols
+            ? rows
+            : Engine.TensorSlice(rows, new[] { 0, cols - take }, new[] { rows.Shape[0], take });
+    }
+
+    /// <summary>
     /// Mean and population standard deviation of the finite entries of <paramref name="values"/>; the identity
     /// scaler (0, 1) when there are none, and unit scale for a constant series.
     /// </summary>
+    /// <remarks>
+    /// Finite values near <see cref="double.MaxValue"/> overflow a plain sum to infinity, so in that case the
+    /// statistics are recomputed in units of the largest magnitude: the mean stays finite and the deviation is
+    /// capped at <see cref="double.MaxValue"/>.
+    /// </remarks>
     private (double Mean, double Std) FitScaler(Tensor<double> values)
     {
+        if (values.Length == 0)
+        {
+            return (0.0, 1.0);
+        }
+
         var finite = Engine.TensorIsFinite(values);
         var zeros = Engine.TensorZerosLike(values);
         int count = Engine.TensorCountNonzero(Engine.TensorWhere(finite, Engine.TensorOnesLike(values), zeros));
@@ -261,16 +286,32 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
             return (0.0, 1.0);
         }
 
-        double mean = Engine.TensorSum(Engine.TensorWhere(finite, values, zeros)) / count;
-        var centered = Engine.TensorWhere(finite, Engine.TensorSubtractScalar(values, mean), zeros);
-        double deviation = Math.Sqrt(Engine.TensorSum(Engine.TensorMultiply(centered, centered)) / count);
+        var finiteValues = Engine.TensorWhere(finite, values, zeros);
+        var (mean, deviation) = Moments(finiteValues, finite, zeros, count);
+        if (double.IsInfinity(mean) || double.IsNaN(mean) || double.IsInfinity(deviation) || double.IsNaN(deviation))
+        {
+            double peak = Engine.TensorMaxValue(Engine.TensorAbs(finiteValues));
+            var (unitMean, unitDeviation) = Moments(Engine.TensorDivideScalar(finiteValues, peak), finite, zeros, count);
+            mean = unitMean * peak;
+            deviation = Math.Min(unitDeviation * peak, double.MaxValue);
+        }
+
         return deviation > 0.0 && !double.IsInfinity(deviation) && !double.IsNaN(deviation)
             ? (mean, deviation)
             : (mean, 1.0);
     }
 
+    private (double Mean, double Deviation) Moments(
+        Tensor<double> finiteValues, Tensor<Bit> finite, Tensor<double> zeros, int count)
+    {
+        double mean = Engine.TensorSum(finiteValues) / count;
+        var centered = Engine.TensorWhere(finite, Engine.TensorSubtractScalar(finiteValues, mean), zeros);
+        return (mean, Math.Sqrt(Engine.TensorSum(Engine.TensorMultiply(centered, centered)) / count));
+    }
+
+    // Divided before subtracting, so values of opposite sign near double.MaxValue cannot overflow the difference.
     private Tensor<double> Scale(Tensor<double> values, double mean, double std) =>
-        Engine.TensorDivideScalar(Engine.TensorSubtractScalar(values, mean), std);
+        Engine.TensorSubtractScalar(Engine.TensorDivideScalar(values, std), mean / std);
 
     /// <summary>One mini-batch gradient step on the rows at <paramref name="batch"/>; returns the batch errors.</summary>
     private Tensor<double> TrainBatch(Tensor<double> rows, Tensor<double> targets, Tensor<int> batch, DoubleMaps maps)

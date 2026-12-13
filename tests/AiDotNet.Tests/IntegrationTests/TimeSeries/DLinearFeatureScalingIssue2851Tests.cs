@@ -205,6 +205,94 @@ public class DLinearFeatureScalingIssue2851Tests
         }
     }
 
+    [Fact]
+    public void Saved_geometry_is_the_fitted_geometry_not_later_option_changes()
+    {
+        // The model keeps the caller's options object; changing it after training must not change what is saved.
+        const int n = 160;
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        for (int i = 0; i < n; i++)
+        {
+            x[i, 0] = i;
+            y[i] = 50.0 + (5.0 * Math.Sin(2.0 * Math.PI * i / 12.0));
+        }
+
+        var options = new DLinearOptions<double> { LookbackWindow = 12, MovingAverageKernel = 7, Epochs = 10 };
+        var model = new DLinearModel<double>(options);
+        model.Train(x, y);
+
+        var windows = new Matrix<double>(3, 12);
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 12; c++)
+                windows[r, c] = y[n - 12 - r + c - 3];
+        var before = model.Predict(windows);
+
+        options.MovingAverageKernel = 1;
+        options.LookbackWindow = 4;
+        var restored = new DLinearModel<double>();
+        restored.Deserialize(model.Serialize());
+        var after = restored.Predict(windows);
+
+        for (int i = 0; i < before.Length; i++)
+            Assert.Equal(before[i], after[i], 9);
+    }
+
+    // Trains on the two lag-feature rows with LookbackWindow = 2, optionally behind leading columns the window
+    // discards and with every value multiplied by scale, and predicts the held-out rows divided by scale.
+    private static double[] FitAndPredictWindowedRows(int leadingColumns, double leadingValue, double scale)
+    {
+        var (xs, ys) = Ar1WithLagFeatures();
+        int train = N - Test;
+        int cols = leadingColumns + 2;
+
+        Matrix<double> Rows(int from, int count)
+        {
+            var m = new Matrix<double>(count, cols);
+            for (int i = 0; i < count; i++)
+            {
+                for (int c = 0; c < leadingColumns; c++)
+                    m[i, c] = (i % 2 == 0 ? 1.0 : -1.0) * leadingValue;
+                m[i, leadingColumns] = xs[from + i, 0] * scale;
+                m[i, leadingColumns + 1] = xs[from + i, 1] * scale;
+            }
+
+            return m;
+        }
+
+        var y = new Vector<double>(train);
+        for (int i = 0; i < train; i++) y[i] = ys[i] * scale;
+
+        var model = new DLinearModel<double>(new DLinearOptions<double> { LookbackWindow = 2, MovingAverageKernel = 1, Epochs = 20 });
+        model.Train(Rows(0, train), y);
+        var pred = model.Predict(Rows(train, Test));
+        return Enumerable.Range(0, Test).Select(i => pred[i] / scale).ToArray();
+    }
+
+    [Fact]
+    public void Columns_the_window_discards_do_not_change_the_input_scale()
+    {
+        // Leading columns of +/-1e308 used to enter the input mean and deviation, which then scaled the two
+        // retained columns to nothing, and the forecast was constant.
+        var plain = FitAndPredictWindowedRows(0, 0.0, 1.0);
+        var withDiscarded = FitAndPredictWindowedRows(2, 1e308, 1.0);
+
+        var actual = Ar1WithLagFeatures().Y.Skip(N - Test).ToArray();
+        AssertTracksTheTarget(withDiscarded, actual);
+        for (int i = 0; i < Test; i++)
+            Assert.Equal(plain[i], withDiscarded[i], 12);
+    }
+
+    [Fact]
+    public void Retained_values_near_double_max_do_not_overflow_the_scaler()
+    {
+        // 180 rows of values ~1e306 sum past double.MaxValue; the scaler must still be finite and the forecast,
+        // brought back to the original units, must still track the target.
+        var predicted = FitAndPredictWindowedRows(0, 0.0, 1e306 / 0.03);
+        var actual = Ar1WithLagFeatures().Y.Skip(N - Test).ToArray();
+        AssertTracksTheTarget(predicted, actual);
+    }
+
     [Fact(Timeout = 180000)]
     public async Task Model_built_with_target_scaling_reloads_and_predicts_the_same()
     {
