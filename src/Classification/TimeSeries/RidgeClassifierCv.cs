@@ -20,7 +20,9 @@ internal static class RidgeClassifierCv<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
     /// <summary>scikit-learn's zero-scale threshold: a feature whose scale is below 10 machine epsilons keeps scale 1.</summary>
-    private const double ZeroScale = 10 * 2.220446049250313e-16;
+    private const double MachineEpsilon = 2.220446049250313e-16;
+
+    private const double ZeroScale = 10 * MachineEpsilon;
 
     /// <summary>The candidate ridge strengths: <c>np.logspace(-3, 3, 10)</c>.</summary>
     internal static double[] DefaultAlphas { get; } =
@@ -56,12 +58,24 @@ internal static class RidgeClassifierCv<T>
         var featureShape = new[] { n, p };
         var mean = engine.ReduceMean(x, new[] { 0 }, true);
         var centeredRaw = engine.TensorSubtract(x, engine.TensorBroadcastTo(mean, featureShape));
-        var rawScale = engine.TensorSqrt(engine.ReduceMean(engine.TensorMultiply(centeredRaw, centeredRaw), new[] { 0 }, true));
-        // At or below the threshold, not strictly below: in a type that cannot represent ZeroScale (Half rounds it to
-        // zero) an exactly constant feature must still get scale one instead of dividing by zero.
+        var variance = engine.ReduceMean(engine.TensorMultiply(centeredRaw, centeredRaw), new[] { 0 }, true);
+        var rawScale = engine.TensorSqrt(variance);
+        // A feature is constant, and keeps scale one, as scikit-learn's StandardScaler decides it
+        // (_is_constant_feature): its variance is within the rounding error of computing it, var <= n eps var +
+        // (n mean eps)^2. A constant column of PPVs or maxima comes out of the reductions with a variance of rounding
+        // noise, not exactly zero; an absolute cut-off alone let that noise through as a scale near 1e-15, which blew
+        // the column up to dominate the ridge fit. At or below ZeroScale is kept as well, not strictly below: in a
+        // type that cannot represent ZeroScale (Half rounds it to zero) an exactly constant feature must still get
+        // scale one instead of dividing by zero.
         var ones = engine.TensorOnesLike(rawScale);
-        var scale = engine.TensorWhere(
-            engine.TensorLessEqual(rawScale, engine.TensorMultiplyScalar(ones, NumOps.FromDouble(ZeroScale))), ones, rawScale);
+        var meanError = engine.TensorMultiplyScalar(mean, NumOps.FromDouble(n * MachineEpsilon));
+        var varianceBound = engine.TensorAdd(
+            engine.TensorMultiplyScalar(variance, NumOps.FromDouble(n * MachineEpsilon)),
+            engine.TensorMultiply(meanError, meanError));
+        var constant = engine.TensorAdd(
+            engine.TensorLessEqual(variance, varianceBound),
+            engine.TensorLessEqual(rawScale, engine.TensorMultiplyScalar(ones, NumOps.FromDouble(ZeroScale))));
+        var scale = engine.TensorWhere(engine.TensorGreaterThan(constant, NumOps.Zero), ones, rawScale);
         var centered = engine.TensorDivide(centeredRaw, engine.TensorBroadcastTo(scale, featureShape));
         var scaledMean = engine.TensorDivide(mean, scale);
         var yMean = engine.ReduceMean(y, new[] { 0 }, true);
@@ -74,7 +88,10 @@ internal static class RidgeClassifierCv<T>
         bool gram = n <= p;
         if (gram)
         {
-            var (values, vectors) = LinalgDispatch<T>.Eigh(engine.TensorMatMul(centered, engine.TensorTranspose(centered)));
+            // scikit-learn's _RidgeGCV gram mode: K = Xc Xc' + 1 1', whose all-ones direction (the intercept) is an
+            // eigenvector of its own, eigenvalue n, that the leave-one-out formula below leaves unpenalized.
+            var kernel = engine.TensorAddScalar(engine.TensorMatMul(centered, engine.TensorTranspose(centered)), NumOps.One);
+            var (values, vectors) = LinalgDispatch<T>.Eigh(kernel);
             eigenvalues = values;
             basis = vectors;
             coefficientBasis = engine.TensorMatMul(engine.TensorTranspose(centered), vectors);
@@ -95,33 +112,71 @@ internal static class RidgeClassifierCv<T>
         var inverse = engine.TensorDivide(
             engine.TensorOnesLike(lambdaGrid),
             engine.TensorAdd(lambdaGrid, engine.TensorBroadcastTo(engine.Reshape(alphaValues, new[] { 1, candidates }), grid)));
-        var fitShrink = gram ? engine.TensorMultiply(lambdaGrid, inverse) : inverse;
-
-        // Leave-one-out residuals for every candidate at once: [n, outputs, candidates].
         var projected = engine.TensorMatMul(engine.TensorTranspose(basis), yCentered);
-        var hatDiagonal = engine.TensorAddScalar(
-            engine.TensorMatMul(engine.TensorMultiply(basis, basis), fitShrink), NumOps.FromDouble(1.0 / n));
         var cube = new[] { m, outputs, candidates };
-        var shrunk = engine.TensorMultiply(
-            engine.TensorBroadcastTo(engine.Reshape(fitShrink, new[] { m, 1, candidates }), cube),
-            engine.TensorBroadcastTo(engine.Reshape(projected, new[] { m, outputs, 1 }), cube));
         var sampleCube = new[] { n, outputs, candidates };
-        var fitted = engine.Reshape(
-            engine.TensorMatMul(basis, engine.Reshape(shrunk, new[] { m, outputs * candidates })), sampleCube);
-        var residual = engine.TensorDivide(
-            engine.TensorSubtract(engine.TensorBroadcastTo(engine.Reshape(yCentered, new[] { n, outputs, 1 }), sampleCube), fitted),
-            engine.TensorBroadcastTo(
-                engine.Reshape(engine.TensorSubtract(engine.TensorOnesLike(hatDiagonal), hatDiagonal), new[] { n, 1, candidates }),
-                sampleCube));
+        Tensor<T> residual;
+        Tensor<T>? interceptMask = null;
+        if (gram)
+        {
+            // Leave-one-out residuals in scikit-learn's dual form (_solve_eigen_gram): with G = K + alpha I and the
+            // intercept direction's weight cancelled, c = G^-1 y and the residual is c / diag(G^-1). The primal form
+            // (y - H y) / (1 - diag H) divides two near-zero differences once every hat diagonal is close to one, as
+            // it is with many more features than rows: for ROCKET on ArrowHead it scored the smallest alpha best
+            // (error 37.8 instead of 42.1) and the fit came out nearly unregularized.
+            // The intercept direction is the eigenvector at the smallest angle to the all-ones vector.
+            var onesRow = engine.TensorTranspose(engine.TensorOnesLike(engine.TensorSlice(yCentered, new[] { 0, 0 }, new[] { n, 1 })));
+            var interceptDim = engine.Reshape(FirstArgMaxPerRow(engine.TensorAbs(engine.TensorMatMul(onesRow, basis))), new[] { 1 });
+            var positions = engine.TensorArange<T>(0, m, 1);
+            interceptMask = engine.Reshape(engine.TensorSubtract(
+                engine.TensorOnesLike(eigenvalues),
+                engine.TensorEquals(positions, engine.TensorBroadcastTo(engine.TensorTake(positions, interceptDim), new[] { m }))),
+                new[] { m, 1 });
+            var dual = engine.TensorMultiply(inverse, engine.TensorBroadcastTo(interceptMask, grid));
+            var inverseDiagonal = engine.TensorMatMul(engine.TensorMultiply(basis, basis), dual);
+            var dualCube = engine.TensorMultiply(
+                engine.TensorBroadcastTo(engine.Reshape(dual, new[] { m, 1, candidates }), cube),
+                engine.TensorBroadcastTo(engine.Reshape(projected, new[] { m, outputs, 1 }), cube));
+            var dualCoefficients = engine.Reshape(
+                engine.TensorMatMul(basis, engine.Reshape(dualCube, new[] { m, outputs * candidates })), sampleCube);
+            residual = engine.TensorDivide(
+                dualCoefficients,
+                engine.TensorBroadcastTo(engine.Reshape(inverseDiagonal, new[] { n, 1, candidates }), sampleCube));
+        }
+        else
+        {
+            // Leave-one-out residuals for every candidate at once: [n, outputs, candidates].
+            var hatDiagonal = engine.TensorAddScalar(
+                engine.TensorMatMul(engine.TensorMultiply(basis, basis), inverse), NumOps.FromDouble(1.0 / n));
+            var shrunk = engine.TensorMultiply(
+                engine.TensorBroadcastTo(engine.Reshape(inverse, new[] { m, 1, candidates }), cube),
+                engine.TensorBroadcastTo(engine.Reshape(projected, new[] { m, outputs, 1 }), cube));
+            var fitted = engine.Reshape(
+                engine.TensorMatMul(basis, engine.Reshape(shrunk, new[] { m, outputs * candidates })), sampleCube);
+            residual = engine.TensorDivide(
+                engine.TensorSubtract(engine.TensorBroadcastTo(engine.Reshape(yCentered, new[] { n, outputs, 1 }), sampleCube), fitted),
+                engine.TensorBroadcastTo(
+                    engine.Reshape(engine.TensorSubtract(engine.TensorOnesLike(hatDiagonal), hatDiagonal), new[] { n, 1, candidates }),
+                    sampleCube));
+        }
+
         var errors = engine.ReduceSum(engine.TensorMultiply(residual, residual), new[] { 0, 1 }, false);
 
-        // The first candidate with the smallest error (scikit-learn keeps the first best score).
-        var best = FirstIndexOf(errors, engine.TensorMinValue(errors));
+        // The first candidate with the smallest error (scikit-learn keeps the first best score), found as the first
+        // arg-max of the negated errors: robust where a reduced minimum equals none of the errors.
+        var best = engine.Reshape(
+            FirstArgMaxPerRow(engine.Reshape(engine.TensorNegate(errors), new[] { 1, candidates })), new[] { 1 });
         var bestAlpha = engine.TensorTake(alphaValues, best);
 
         var coefficientShrink = engine.TensorDivide(
             engine.TensorOnesLike(eigenvalues),
             engine.TensorAdd(eigenvalues, engine.TensorBroadcastTo(bestAlpha, new[] { m })));
+        if (interceptMask is not null)
+        {
+            // The intercept direction carries no coefficient: Xc' 1 = 0 and the centered targets have no 1 component.
+            coefficientShrink = engine.TensorMultiply(coefficientShrink, engine.Reshape(interceptMask, new[] { m }));
+        }
+
         var weights = engine.TensorMatMul(
             coefficientBasis,
             engine.TensorMultiply(engine.TensorBroadcastTo(engine.Reshape(coefficientShrink, new[] { m, 1 }), new[] { m, outputs }), projected));
@@ -195,15 +250,6 @@ internal static class RidgeClassifierCv<T>
         var largest = engine.TensorGather(engine.Reshape(rows, new[] { count * width }), flatPositions, 0);
         var rowMax = engine.TensorBroadcastTo(engine.Reshape(largest, new[] { count, 1 }), shape);
         return engine.TensorArgMax(engine.TensorMultiply(engine.TensorEquals(rows, rowMax), DescendingWeights(width, count)), 1);
-    }
-
-    /// <summary>The (1-element) index of the first entry of a 1-D tensor equal to <paramref name="value"/>.</summary>
-    private static Tensor<int> FirstIndexOf(Tensor<T> values, T value)
-    {
-        var engine = AiDotNetEngine.Current;
-        int width = values.Length;
-        var hits = engine.Reshape(engine.TensorEquals(values, value), new[] { 1, width });
-        return engine.Reshape(engine.TensorArgMax(engine.TensorMultiply(hits, DescendingWeights(width, 1)), 1), new[] { 1 });
     }
 
     /// <summary>Rows of (width, width - 1, ..., 1).</summary>
