@@ -63,8 +63,8 @@ public class ControlNetResidualInjectionTests
         var horizontal = model.GenerateWithControl(
             "", EdgeMap(128, vertical: false), width: 128, height: 128, numInferenceSteps: 1, guidanceScale: 1.0, seed: 7);
 
-        Assert.All(vertical.ToArray(), v => Assert.True(float.IsFinite(v)));
-        Assert.All(horizontal.ToArray(), v => Assert.True(float.IsFinite(v)));
+        Assert.All(vertical.ToArray(), v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
+        Assert.All(horizontal.ToArray(), v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
         double largest = 0;
         var a = vertical.ToArray();
         var b = horizontal.ToArray();
@@ -147,7 +147,7 @@ public class ControlNetResidualInjectionTests
 
         var first = Effect(Latent(3));
         var second = Effect(Latent(4));
-        Assert.All(first, v => Assert.True(float.IsFinite(v)));
+        Assert.All(first, v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
         Assert.True(LargestGap(first, new float[first.Length]) > 1e-6, "The control image had no effect.");
         Assert.True(LargestGap(first, second) > 1e-6, "The control effect was identical for two different latents.");
     }
