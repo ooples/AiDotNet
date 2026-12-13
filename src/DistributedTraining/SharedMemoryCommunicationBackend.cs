@@ -639,10 +639,6 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
         regionFloats = 0;
         slotStrideFloats = 0;
         failure = null;
-#if AIDN_LEGACY_TFM
-        failure = "the slot exchange needs the vectorized path (not on this framework)";
-        return false;
-#else
         if (typeof(T) != typeof(float)) { failure = "the backend is not float"; return false; }
         if (_worldSize <= 1) { failure = "a world of one rank has no peers"; return false; }
         EnsureInitialized();
@@ -663,7 +659,6 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
         regionFloats = (int)(regionBytes / sizeof(float));
         slotStrideFloats = (int)(_slotCapacityBytes / sizeof(float));
         return true;
-#endif
     }
 
     /// <summary>
@@ -697,9 +692,6 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
     /// </summary>
     internal void ReduceSlotPartitions(int length, float[] weights)
     {
-#if AIDN_LEGACY_TFM
-        throw new NotSupportedException("The slot exchange needs the vectorized path.");
-#else
         if (typeof(T) != typeof(float)) throw new NotSupportedException("The backend is not float.");
         if (weights is null || weights.Length != _worldSize) throw new ArgumentException("One weight per rank.", nameof(weights));
         EnsureInitialized();
@@ -707,6 +699,9 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
         {
             AdvancePhaseAndWait(OpSlotGradientsWritten, length);
             var (offset, count) = SlotPartition(_rank, length);
+#if AIDN_LEGACY_TFM
+            if (count > 0) ReduceSlotPartitionLegacy((long)offset * sizeof(float), count, weights);
+#else
             if (count > 0)
             {
                 long byteOffset = (long)offset * sizeof(float);
@@ -731,9 +726,9 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
                     dest[i] = acc;
                 }
             }
+#endif
             AdvancePhaseAndWait(OpSlotGradientsReduced, length);
         }
-#endif
     }
 
     /// <summary>This rank has finished reading the reduced partitions; waits until every rank has, so the slots are free.</summary>
@@ -753,9 +748,6 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
     /// </summary>
     internal bool TryAllReduceScaledSum(ReadOnlySpan<float> source, float scale, Span<float> destination)
     {
-#if AIDN_LEGACY_TFM
-        return false;
-#else
         if (typeof(T) != typeof(float) || _worldSize <= 1) return false;
         if (destination.Length != source.Length)
             throw new ArgumentException("The destination and the source differ in length.", nameof(destination));
@@ -769,6 +761,11 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
             while (offset < source.Length)
             {
                 int count = Math.Min(maxChunkElements, source.Length - offset);
+#if AIDN_LEGACY_TFM
+                ScaleIntoOwnSlotLegacy(source.Slice(offset, count), scale);
+                AdvancePhaseAndWait(OpAllReduceData, count);
+                SumSlotsLegacy(destination.Slice(offset, count));
+#else
                 TensorPrimitives.Multiply(source.Slice(offset, count), scale, GetMappedSpan<float>(SlotByteOffset(_rank), count));
                 AdvancePhaseAndWait(OpAllReduceData, count);
                 var dest = destination.Slice(offset, count);
@@ -776,14 +773,63 @@ public sealed class SharedMemoryCommunicationBackend<T> : CommunicationBackendBa
                     GetMappedReadOnlySpan<float>(SlotByteOffset(1), count), dest);
                 for (int r = 2; r < _worldSize; r++)
                     TensorPrimitives.Add(dest, GetMappedReadOnlySpan<float>(SlotByteOffset(r), count), dest);
+#endif
                 AdvancePhaseAndWait(OpAllReduceAck, count);
                 offset += count;
             }
         }
         RecordCollectiveDurationTicks(Stopwatch.GetTimestamp() - start);
         return true;
-#endif
     }
+
+#if AIDN_LEGACY_TFM
+    // The legacy frameworks have no MemoryMarshal.CreateSpan (nor TensorPrimitives), so these reach the mapped floats
+    // through refs (GetMappedRef checks each range once). The arithmetic is the vectorized path's, element by element:
+    // each product rounded, then the products added in rank order.
+
+    /// <summary>A ref to the mapped float at <paramref name="byteOffset"/>, with <paramref name="count"/> floats there checked in bounds.</summary>
+    private ref float GetMappedFloatRef(long byteOffset, int count)
+        => ref Unsafe.As<byte, float>(ref GetMappedRef(byteOffset, checked(count * sizeof(float))));
+
+    [AiDotNet.Attributes.ScalarKernel("Legacy TFM slot reduce: no MemoryMarshal.CreateSpan or TensorPrimitives there; same per-element arithmetic as the vectorized path.")]
+    private void ReduceSlotPartitionLegacy(long byteOffset, int count, float[] weights)
+    {
+        for (int r = 0; r < _worldSize; r++) GetMappedFloatRef(SlotByteOffset(r) + byteOffset, count);
+        ref float dest = ref GetMappedFloatRef(SlotByteOffset(_rank) + byteOffset, count);
+        ref float slot0 = ref GetMappedFloatRef(SlotByteOffset(0) + byteOffset, count);
+        long strideBytes = _slotCapacityBytes;
+        for (int i = 0; i < count; i++)
+        {
+            float acc = Unsafe.Add(ref slot0, i) * weights[0];
+            for (int r = 1; r < _worldSize; r++)
+                acc += Unsafe.Add(ref Unsafe.As<byte, float>(ref Unsafe.AddByteOffset(ref Unsafe.As<float, byte>(ref slot0), (IntPtr)(r * strideBytes))), i) * weights[r];
+            Unsafe.Add(ref dest, i) = acc;
+        }
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Legacy TFM scaled write into this rank's slot: no TensorPrimitives there; one rounded product per element.")]
+    private void ScaleIntoOwnSlotLegacy(ReadOnlySpan<float> source, float scale)
+    {
+        ref float slot = ref GetMappedFloatRef(SlotByteOffset(_rank), source.Length);
+        for (int i = 0; i < source.Length; i++) Unsafe.Add(ref slot, i) = source[i] * scale;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Legacy TFM slot sum: no TensorPrimitives there; the slots added in rank order per element.")]
+    private void SumSlotsLegacy(Span<float> destination)
+    {
+        int count = destination.Length;
+        for (int r = 0; r < _worldSize; r++) GetMappedFloatRef(SlotByteOffset(r), count);
+        ref float slot0 = ref GetMappedFloatRef(SlotByteOffset(0), count);
+        long strideBytes = _slotCapacityBytes;
+        for (int i = 0; i < count; i++)
+        {
+            float acc = Unsafe.Add(ref slot0, i);
+            for (int r = 1; r < _worldSize; r++)
+                acc += Unsafe.Add(ref Unsafe.As<byte, float>(ref Unsafe.AddByteOffset(ref Unsafe.As<float, byte>(ref slot0), (IntPtr)(r * strideBytes))), i);
+            destination[i] = acc;
+        }
+    }
+#endif
 
     /// <inheritdoc/>
     public override Vector<T> AllGather(Vector<T> sendData)
