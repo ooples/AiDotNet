@@ -116,9 +116,11 @@ jobs:
   # expensive validation job below falls back to running normally.
   validation-source:
     name: Resolve certified PR validation
-    # Always hosted. This is the first job of every run, and a job keeps the runner labels it was queued with: routed
-    # by CI_CONTROL_RUNS_ON, which control-runner-watchdog.yml refreshes only every 10 minutes, it queued behind the one
-    # aidotnet-control runner in dozens of runs at once (#2845) while nothing else in the run could start.
+    # Always hosted: the first job of every run. It also decides, as its last step and from the live runner list and
+    # job queue, where select-shards runs (Resolve-ControlRunsOn.ps1). A job keeps the runner labels it was queued
+    # with, so that decision is made seconds before select-shards queues, never from state minutes old: routed by a
+    # repository variable a watchdog refreshed every 10 minutes (#2845), dozens of runs queued behind the one
+    # aidotnet-control runner while the hosted pool and other runners had room.
     runs-on: ubuntu-latest
     # Artifact inspection may take time; pending evidence itself now defers without polling.
     timeout-minutes: 50
@@ -148,6 +150,8 @@ jobs:
       import_run_id: ${{ steps.resolve.outputs.import_run_id || steps.defaults.outputs.import_run_id }}
       import_sha: ${{ steps.resolve.outputs.import_sha || steps.defaults.outputs.import_sha }}
       import_shards: ${{ steps.resolve.outputs.import_shards || steps.defaults.outputs.import_shards }}
+      # Where select-shards runs: a JSON runs-on value (Resolve-ControlRunsOn.ps1), '"ubuntu-latest"' when unset.
+      control_runs_on: ${{ steps.control-route.outputs.control_runs_on }}
 
     steps:
       - name: Report validation trigger
@@ -268,6 +272,21 @@ jobs:
         run: |
           echo '::warning::exact-tree resolver failed unexpectedly; fail-closed defaults authorize full validation'
           echo 'Resolver failure: full validation remains enabled.' >> "$GITHUB_STEP_SUMMARY"
+
+      # Last, so the decision is as fresh as possible when select-shards queues. Never fails the job: any error
+      # routes hosted. Fork and bot pull requests always route hosted: their code never reaches a self-hosted machine.
+      - name: Route select-shards
+        id: control-route
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN_FOR_RUNNERS: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && secrets.SELF_HOSTED_RUNNER_TOKEN || '' }}
+          SELF_HOSTED_RUNNERS: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && secrets.SELF_HOSTED_RUNNERS || '' }}
+          TRUSTED: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}
+        run: |
+          ./tools/TestImpact/Resolve-ControlRunsOn.ps1 -Repository $env:GITHUB_REPOSITORY -RunId $env:GITHUB_RUN_ID `
+            -Trusted ($env:TRUSTED -ceq 'true') -Token $env:GH_TOKEN_FOR_RUNNERS -Config $env:SELF_HOSTED_RUNNERS
 
   # CodeQL does not run in this workflow. Both analyses (build-less and traced) run from
   # .github/workflows/codeql.yml on pushes to master and nightly, never on a pull request.
@@ -713,15 +732,10 @@ jobs:
   # expensive matrix while preserving the useful red build check in the PR UI.
   cancel-after-build-failure:
     name: "Build failed: the rest of this run is cancelled, not failing"
-    # Light control and gating jobs (this one and every job that says `runs-on: *control-runner`) run where the
-    # cancel-on-pr-close family does: CI_CONTROL_RUNS_ON, '"ubuntu-latest"' unless control-runner-watchdog.yml has
-    # found a self-hosted runner free right now - an idle aidotnet-control runner no other job is queued for, else
-    # such an aidotnet-cpu runner (Get-ControlRunsOn in tools/TestImpact/CiWorkloadKinds.ps1). runs-on is read when
-    # the job queues, and a queued job keeps its labels, so the default is the hosted pool. Fork and bot pull
-    # requests always run hosted: their code never reaches a self-hosted machine. Only jobs with no hosted-only
-    # tooling qualify: no Docker, sudo, apt or image toolchains; gh, jq and yq come from ensure-ci-tools.
-    # runner-failover-plan stays hosted: the recovery from a lost self-hosted runner must not depend on the fleet.
-    runs-on: &control-runner ${{ fromJSON((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && (vars.CI_CONTROL_RUNS_ON || '"ubuntu-latest"') || '"ubuntu-latest"') }}
+    # Hosted, as every control job is unless a hosted job of this run has just decided otherwise from the live
+    # runner list and queue (select-shards and reconcile-shard-attempts; Resolve-ControlRunsOn.ps1): this one queues
+    # long after any such decision, and a job queued on a busy self-hosted runner waits for it.
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     needs: build
     if: ${{ always() && needs.build.result == 'failure' }}
@@ -754,7 +768,8 @@ jobs:
 
   cancel-after-compat-build-failure:
     name: "Build (compat frameworks + pack) failed: the rest of this run is cancelled, not failing"
-    runs-on: *control-runner
+    # Hosted: this gate queues long after any run-time routing decision (see cancel-after-build-failure).
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     needs: build-compat
     # Not on a coverage-everywhere run. There the shard matrix runs past a failed `build-compat` (its
@@ -802,7 +817,8 @@ jobs:
   # ---------------------------------------------------------------------------------------------
   select-shards:
     name: Select shards
-    runs-on: *control-runner
+    # A free self-hosted runner when validation-source, the job this needs, found one seconds ago; else hosted.
+    runs-on: ${{ fromJSON(needs.validation-source.outputs.control_runs_on || '"ubuntu-latest"') }}
     needs: validation-source
     if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     # The whole test matrix waits on this job through `needs`, and it makes uncapped network calls
@@ -1027,7 +1043,7 @@ jobs:
         # job before any matrix output is written; a step timeout converts it into outcome=failure,
         # which the gate below turns into a full-matrix run. Ten minutes: the self-tests take 2.5-4 minutes, and
         # retried artifact downloads (curl 403/416/503) took a 5-minute budget past its end (run 45403161723).
-        # Twenty on a self-hosted runner (this job follows CI_CONTROL_RUNS_ON): aidotnet-control-1 ran the same
+        # Twenty on a self-hosted runner (this job may run on one: validation-source routes it): aidotnet-control-1 ran the same
         # self-tests 2.2x slower than a hosted runner and hit ten (run 48870000670: 9.5 minutes to the point a hosted
         # runner reaches in 4.3), and the job's own 30-minute cap still bounds the whole.
         timeout-minutes: ${{ runner.environment == 'self-hosted' && 20 || 10 }}
@@ -2677,6 +2693,8 @@ jobs:
       has_recovery: ${{ steps.plan.outputs.has_recovery }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       artifact_digest: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+      # Where reconcile-shard-attempts runs (Resolve-ControlRunsOn.ps1), '"ubuntu-latest"' when unset.
+      control_runs_on: ${{ steps.control-route.outputs.control_runs_on }}
     env:
       COVERAGE_CARRIED: ${{ needs.select-shards.outputs.coverage_carried }}
       COVERAGE_RUN_WITHOUT_INSTRUMENTATION: ${{ needs.select-shards.outputs.coverage_run_without_instrumentation }}
@@ -2718,6 +2736,18 @@ jobs:
         path: runner-failover-plan/plan.json
         if-no-files-found: error
         retention-days: 30
+    # Last, so the decision is fresh when reconcile-shard-attempts queues. Never fails the job: any error routes hosted.
+    - name: Route reconcile-shard-attempts
+      id: control-route
+      if: always()
+      continue-on-error: true
+      shell: pwsh
+      env:
+        TRUSTED: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}
+        SELF_HOSTED_RUNNERS: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && secrets.SELF_HOSTED_RUNNERS || '' }}
+      run: |
+        ./tools/TestImpact/Resolve-ControlRunsOn.ps1 -Repository $env:GITHUB_REPOSITORY -RunId $env:GITHUB_RUN_ID `
+          -Trusted ($env:TRUSTED -ceq 'true') -Token $env:SELF_HOSTED_RUNNER_TOKEN -Config $env:SELF_HOSTED_RUNNERS
   test-net10-alternate:
     timeout-minutes: ${{ inputs.collect_coverage_everywhere && 90 || (contains(fromJSON(needs.select-shards.outputs.coverage_rolling || '[]'), matrix.shard.name) && 90) || matrix.shard.timeout || 60 }}
     permissions:
@@ -2749,7 +2779,9 @@ jobs:
     steps: *shard-attempt-steps
   reconcile-shard-attempts:
     name: Verify every logical shard result and provenance
-    runs-on: *control-runner
+    # A free self-hosted runner when runner-failover-plan found one just before this queues; else hosted. With alternate
+    # attempts to run in between (has_recovery), that decision would be an hour old, so this runs hosted then.
+    runs-on: ${{ fromJSON(needs.runner-failover-plan.outputs.has_recovery != 'true' && needs.runner-failover-plan.outputs.control_runs_on || '"ubuntu-latest"') }}
     needs:
     - build
     - build-compat
@@ -4413,7 +4445,8 @@ jobs:
 
   validation-gate:
     name: Validation Gate
-    runs-on: *control-runner
+    # Hosted: this gate queues long after any run-time routing decision (see cancel-after-build-failure).
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     if: "${{ always() && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     needs:
@@ -4462,7 +4495,8 @@ jobs:
 
   certify-expensive-validation:
     name: Publish expensive validation proof
-    runs-on: *control-runner
+    # Hosted: this gate queues long after any run-time routing decision (see cancel-after-build-failure).
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     if: "${{ always() && needs.reconcile-shard-attempts.result == 'success' && !cancelled() && needs.validation-gate.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
     needs: [validation-gate, validation-source, select-shards, reconcile-shard-attempts]
@@ -4504,7 +4538,8 @@ jobs:
   # trees are identical; direct or otherwise unverifiable pushes execute ci-test-analysis instead.
   promote-ci-test-analysis:
     name: Publish certified test baseline
-    runs-on: *control-runner
+    # Hosted: this gate queues long after any run-time routing decision (see cancel-after-build-failure).
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     if: "${{ always() && !cancelled() && github.event_name == 'push' && needs.validation-source.outputs.reuse == 'true' && fromJSON(needs.validation-source.outputs.reused_requires_validation) }}"
     needs:
@@ -4576,7 +4611,8 @@ jobs:
   # is decided explicitly below and printed, so a red gate names the job that caused it.
   ci-gate:
     name: CI Gate
-    runs-on: *control-runner
+    # Hosted: this gate queues long after any run-time routing decision (see cancel-after-build-failure).
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     if: "${{ always() && !cancelled() && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     needs:
@@ -4619,7 +4655,8 @@ jobs:
   # Master exact-tree reuse requires this artifact and fails closed when it is absent or malformed.
   certify-validation:
     name: Publish complete validation proof
-    runs-on: *control-runner
+    # Hosted: this gate queues long after any run-time routing decision (see cancel-after-build-failure).
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: [ci-gate, select-shards, reconcile-shard-attempts]
     if: "${{ always() && needs.reconcile-shard-attempts.result == 'success' && !cancelled() && needs.ci-gate.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"

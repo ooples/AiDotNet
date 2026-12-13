@@ -299,19 +299,20 @@ function Get-SelfHostedShardPlan {
     }
 }
 
-# Where the light control and gating jobs run, as the JSON the workflows pass to fromJSON in runs-on.
-# control-runner-watchdog.yml writes the result to CI_CONTROL_RUNS_ON, which every such job reads when it queues; the
-# workflows' own default, with the variable unset, is '"ubuntu-latest"'.
-#
-# A queued job keeps the runner labels it was queued with, and the variable changes only when the watchdog next runs,
-# so a self-hosted value is only ever chosen for a slot that is free right now: no job waits behind a busy runner.
-#   control: an aidotnet-control runner is online and idle, and the label has fewer jobs queued for or running on it
-#            ($Pending['aidotnet-control'], counted by Get-SelfHostedPendingJobCounts) than it has online runners.
+# Where sonarcloud.yml's light control and gating jobs run, as the JSON they pass to fromJSON in runs-on. It is
+# decided at run time, by a hosted job of the same run that the control jobs need (validation-source for
+# select-shards, runner-failover-plan for the reconcile, gate and certificate jobs), from the live runner list and
+# the live job queue (Get-ControlRouteState), and handed to them as a job output. A queued job keeps the runner
+# labels it was queued with, so a self-hosted value is only chosen for a runner that is free at that moment:
+#   control: an aidotnet-control runner is online and idle, and its label has fewer jobs queued for or running on it
+#            ($Pending, every run's jobs) plus other runs' routing decisions still in flight ($Claimants) than it has
+#            online runners;
 #   cpu:     the same test for the SELF_HOSTED_RUNNERS label (default aidotnet-cpu) on Linux X64 runners. That label's
-#            count includes the shards queued for it, so while shards wait for those runners the control jobs do not.
-#   hosted:  '"ubuntu-latest"' otherwise: every self-hosted runner busy, backlogged or offline, or the runner list
-#            unreadable.
-# Value is never $null: every tier names its runners, so the variable always says where the jobs go.
+#            count includes the shards queued for it, so while shards wait for those runners the control jobs do not;
+#   hosted:  '"ubuntu-latest"' otherwise, and whenever the runner list or the queue cannot be read.
+# $Claimants closes the race between runs that decide at the same moment: each counts the routing jobs of other runs
+# that may already have picked a runner but whose control job is not queued yet (Get-ControlRouteState), so two runs
+# cannot both take the last free slot.
 function Get-ControlRoutingLabels {
     param([string] $Config)
     $label = 'aidotnet-cpu'
@@ -326,40 +327,93 @@ function Get-ControlRoutingLabels {
 }
 
 function Get-ControlRunsOn {
-    param([string] $Config, [AllowNull()] [object[]] $Runners, [hashtable] $Pending = @{})
+    param([string] $Config, [AllowNull()] [object[]] $Runners, [AllowNull()] [hashtable] $Pending = @{}, [int] $Claimants = 0)
     $labels = Get-ControlRoutingLabels -Config $Config
     $controlValue = ConvertTo-Json -InputObject @('self-hosted', 'linux', 'x64', $labels.Control) -Compress
     $cpuValue = ConvertTo-Json -InputObject @('self-hosted', 'linux', 'x64', $labels.Cpu) -Compress
     $route = { param([string] $Tier, [string] $Value, [string] $Why)
-        [pscustomobject]@{ Tier = $Tier; Value = $Value; ControlValue = $controlValue; CpuValue = $cpuValue; Reason = $Why } }
+        [pscustomobject]@{ Tier = $Tier; Value = $Value; Reason = $Why } }
     if ($null -eq $Runners) { return & $route 'hosted' '"ubuntu-latest"' 'the runner list could not be read.' }
+    if ($null -eq $Pending) { return & $route 'hosted' '"ubuntu-latest"' 'the job queue could not be read.' }
+    $claimed = [Math]::Max(0, $Claimants)
     $labelsOf = { param($r) @($r.labels | ForEach-Object { [string] $_.name }) }
-    # Online runners of the label, how many of them are idle, and how many jobs already wait for or run on the label.
     $slots = { param([string] $Label, [bool] $LinuxX64)
         $online = @($Runners | Where-Object {
             $l = & $labelsOf $_
             $_.status -eq 'online' -and $l -ccontains $Label -and (-not $LinuxX64 -or ($l -contains 'Linux' -and $l -contains 'X64'))
         })
+        $idle = @($online | Where-Object { -not $_.busy }).Count
         $waiting = 0
         if ($Pending.ContainsKey($Label)) { $waiting = [Math]::Max(0, [int] $Pending[$Label]) }
-        [pscustomobject]@{ Online = $online.Count; Idle = @($online | Where-Object { -not $_.busy }).Count; Pending = $waiting
-            Free = ($online.Count -gt 0 -and @($online | Where-Object { -not $_.busy }).Count -gt 0 -and $waiting -lt $online.Count) }
+        [pscustomobject]@{ Online = $online.Count; Idle = $idle; Pending = $waiting
+            Free = ($idle -gt 0 -and ($waiting + $claimed) -lt $online.Count) }
     }
     $control = & $slots $labels.Control $false
     $cpu = & $slots $labels.Cpu $true
     $describe = { param([string] $Label, $s) "'$Label': $($s.Online) online, $($s.Idle) idle, $($s.Pending) job(s) queued or running" }
-    $why = "$(& $describe $labels.Control $control); $(& $describe $labels.Cpu $cpu)."
+    $why = "$(& $describe $labels.Control $control); $(& $describe $labels.Cpu $cpu); $claimed other run(s) deciding."
     if ($control.Free) { return & $route 'control' $controlValue $why }
     if ($cpu.Free) { return & $route 'cpu' $cpuValue $why }
     return & $route 'hosted' '"ubuntu-latest"' "no self-hosted runner is free: $why"
 }
 
-# True when CI_CONTROL_RUNS_ON holds a value the watchdog itself writes - exactly '"ubuntu-latest"', the
-# aidotnet-control array ($Route.ControlValue) or the array for the configured label ($Route.CpuValue) - and so may
-# replace. Any other value, including a self-hosted array naming another pool, is a hand override and is left alone.
-function Test-ControlRunsOnOwned {
-    param([string] $Current, [Parameter(Mandatory)] $Route)
-    return ($Current -ceq '"ubuntu-latest"') -or ($Current -ceq [string] $Route.ControlValue) -or ($Current -ceq [string] $Route.CpuValue)
+# The live state Get-ControlRunsOn decides from, read in one pass over the queued and in-progress runs:
+#   Pending:   per label, the jobs of every run queued for or running on it ($null when the scan fails, so the caller
+#              routes hosted rather than trusting a partial count);
+#   Claimants: routing jobs ($RoutingJobNames) of OTHER runs that may have chosen a runner whose control job is not
+#              queued yet - in progress in a run with a lower id (an earlier run decides first, so two simultaneous
+#              runs cannot both count the other and both lose, nor both win), or finished in the last
+#              $ClaimSeconds in any run (its control job may not be listed yet; counting it twice is the safe error).
+# -Get replaces the HTTP call in tests; -Now fixes the clock.
+function Get-ControlRouteState {
+    param([string] $Repository, [string] $Token, [string[]] $Labels, [long] $RunId, [string[]] $RoutingJobNames,
+        [int] $ClaimSeconds = 180, [int] $BudgetSeconds = 120, [scriptblock] $Get = $null, [Nullable[DateTime]] $Now = $null)
+    $failed = [pscustomobject]@{ Pending = $null; Claimants = 0 }
+    if ([string]::IsNullOrWhiteSpace($Token)) { return $failed }
+    $clock = if ($null -ne $Now) { ([DateTime] $Now).ToUniversalTime() } else { [DateTime]::UtcNow }
+    $deadline = [DateTime]::UtcNow.AddSeconds($BudgetSeconds)
+    if ($null -eq $Get) {
+        $headers = @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+        $Get = { param([string] $Uri) for ($try = 1; ; $try++) {
+            $left = [int][Math]::Floor(($deadline - [DateTime]::UtcNow).TotalSeconds)
+            if ($left -lt 1) { throw "control routing scan exceeded its $BudgetSeconds s budget" }
+            try { return Invoke-RestMethod -Uri $Uri -Headers $headers -TimeoutSec ([Math]::Min(30, $left)) -ErrorAction Stop }
+            catch { if ($try -ge 3) { throw }; Start-Sleep -Seconds (2 * $try) } } }
+    }
+    try {
+        $runs = foreach ($status in 'queued', 'in_progress') {
+            for ($page = 1; ; $page++) {
+                if ([DateTime]::UtcNow -gt $deadline) { throw "control routing scan exceeded its $BudgetSeconds s budget" }
+                $batch = @((& $Get "https://api.github.com/repos/$Repository/actions/runs?status=$status&per_page=100&page=$page").workflow_runs | Where-Object { $_ })
+                $batch
+                if ($batch.Count -lt 100) { break }
+            }
+        }
+        $pending = @{}
+        foreach ($label in $Labels) { if (-not [string]::IsNullOrWhiteSpace($label)) { $pending[$label] = 0 } }
+        $claimants = 0
+        foreach ($run in @($runs | Where-Object { $_ } | Sort-Object id -Unique)) {
+            for ($page = 1; ; $page++) {
+                if ([DateTime]::UtcNow -gt $deadline) { throw "control routing scan exceeded its $BudgetSeconds s budget" }
+                $jobs = @((& $Get "https://api.github.com/repos/$Repository/actions/runs/$($run.id)/jobs?filter=latest&per_page=30&page=$page").jobs | Where-Object { $_ })
+                $open = @($jobs | Where-Object { $_.status -ne 'completed' })
+                foreach ($label in @($pending.Keys)) { $pending[$label] += @($open | Where-Object { @($_.labels) -ccontains $label }).Count }
+                if ([long] $run.id -ne $RunId) {
+                    foreach ($job in @($jobs | Where-Object { $RoutingJobNames -ccontains [string] $_.name })) {
+                        if ($job.status -eq 'in_progress' -and [long] $run.id -lt $RunId) { $claimants++ }
+                        elseif ($job.status -eq 'completed' -and $job.completed_at -and
+                            ($clock - ([DateTime] $job.completed_at).ToUniversalTime()).TotalSeconds -le $ClaimSeconds) { $claimants++ }
+                    }
+                }
+                if ($jobs.Count -lt 30) { break }
+            }
+        }
+        return [pscustomobject]@{ Pending = $pending; Claimants = $claimants }
+    }
+    catch {
+        Write-Host "Control routing scan failed: $($_.Exception.Message)"
+        return $failed
+    }
 }
 
 # Counts jobs of unfinished runs that are queued for, or running on, the label. Returns 0 when the count
