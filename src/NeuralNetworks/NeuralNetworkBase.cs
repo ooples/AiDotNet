@@ -18890,13 +18890,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 if (g is null || g.Length == 0) continue;
                 deviceGrads.Add((AiDotNet.Tensors.LinearAlgebra.Tensor<float>)(object)g);
             }
+            // Not read here: the norm is exact (integer accumulation), so it is non-finite exactly when an element is,
+            // and a non-finite norm leaves the gradients unscaled, as the host path below does. Reading it would drain
+            // the device every step; LastStepHadNonFiniteGradients and the norm accessors read it when asked.
             var deviceNorm = AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm);
-            if (deviceNorm is not null && deviceNorm.IsFinite)
+            if (deviceNorm is not null)
             {
                 _lastDeviceGradientNorm = deviceNorm;
                 return;
             }
-            deviceNorm?.Dispose(); // Float accumulation can overflow on finite gradients; use the double host fallback.
         }
 
         // Step 1: total L2 norm across all gradient tensors, iterating in

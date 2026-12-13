@@ -154,6 +154,9 @@ public class OptimizerVectorUpdateStateSafetyTests
             null, new MomentumOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialLearningRate = 0.01 })),
         ("Muon", () => new MuonOptimizer<double, Matrix<double>, Vector<double>>(
             null, new MuonOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialLearningRate = 0.01 })),
+        // The vector path of the exact write is AdamW's (the exact write needs a tape step's layer statistics).
+        ("ExactWrite", () => new ExactWriteOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new ExactWriteOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialLearningRate = 0.01 })),
         ("NAG", () => new NesterovAcceleratedGradientOptimizer<double, Matrix<double>, Vector<double>>(
             null, new NesterovAcceleratedGradientOptimizerOptions<double, Matrix<double>, Vector<double>>
             {

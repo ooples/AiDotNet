@@ -65,6 +65,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     private readonly System.Text.StringBuilder _planKey = new();
     private readonly List<Tensor<T>> _bound = new();
     private Tensor<T>? _lrScale;
+    private double _lrScaleValue = double.NaN;   // the value _lrScale holds (re-uploaded only when it changes)
     private readonly List<Tensor<T>> _adamParameters = new();
     private bool _firstStepDone;
     // Layer state read from a checkpoint, keyed by the weight's position in the step's parameter list until the first
@@ -111,10 +112,10 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         return false;
     }
 
-    // The configured clip covers every gradient, the exact-written weights' included, so it runs once ahead of
-    // StepCore over the whole step. AdamW's own clip over its partition then changes nothing: the partition's norm is
-    // at most the clipped total, and a value clip is idempotent.
-    private protected override bool ClipsGradientsInStepCore => false;
+    // The configured clip covers every gradient, the exact-written weights' included, so StepCore runs it once over the
+    // whole step, with the anomaly check, before either partition's update (on a GPU engine in one device reduction and
+    // one read; otherwise as the base step would). AdamW's partition is then neither clipped nor checked again.
+    private protected override bool ClipsGradientsInStepCore => true;
 
     /// <inheritdoc />
     /// <remarks>No streaming optimizer implements the exact write, so streaming always runs this one.</remarks>
@@ -168,8 +169,14 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
-        // Anomaly guard: skip the whole step before any statistic or parameter changes.
-        if (HasAnomalousTapeGradients(context))
+        // Clip, then the anomaly guard: skip the whole step before any statistic or parameter changes.
+        bool checkedOnDevice = TryClipAndCheckTapeGradientsOnDevice(context, out bool anomalous, out double postClipNormSq);
+        if (!checkedOnDevice)
+        {
+            if (!GradientsClippedAhead) ApplyStepGradientClipping(context);
+            anomalous = HasAnomalousTapeGradients(context);
+        }
+        if (anomalous)
         {
             ReportRetainedOutputUpdateRejected();
             return;
@@ -210,10 +217,17 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             var adamGradients = new Dictionary<Tensor<T>, Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
             foreach (var p in _adamParameters)
                 if (context.Gradients.TryGetValue(p, out var g)) adamGradients[p] = g;
-            base.StepCore(new TapeStepContext<T>(context.Parameters, adamGradients, context.Loss));
+            var adamContext = new TapeStepContext<T>(context.Parameters, adamGradients, context.Loss);
+            if (checkedOnDevice) RunWithGradientsCheckedAhead(postClipNormSq, () => base.StepCore(adamContext));
+            else base.StepCore(adamContext);
         }
 
-        SetStepScalar(_lrScale ??= new Tensor<T>(Array.Empty<int>()), GetCurrentLearningRate() / _ewOptions.InitialLearningRate);
+        double lrScale = GetCurrentLearningRate() / _ewOptions.InitialLearningRate;
+        if (_lrScale is null || lrScale != _lrScaleValue)
+        {
+            SetStepScalar(_lrScale ??= new Tensor<T>(Array.Empty<int>()), lrScale);
+            _lrScaleValue = lrScale;
+        }
         var done = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
         var byWeight = new Dictionary<Tensor<T>, LinearLayerStatistics<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
         foreach (var (w, s) in written) byWeight[w] = s;
@@ -306,7 +320,11 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         // Only on the refresh schedule: a capture opened before restored state was bound to its weight requests a Gram
         // for a layer it has no count for, and that extra Gram must not change the factor.
         var gram = outF <= OutputFactorMaxDim && st.Seen % OutputFactorRefreshEvery == 1 ? s.OutputGradientGram : null;
-        SetStepScalar(st.PriorPerStep ??= new Tensor<T>(Array.Empty<int>()), _ewOptions.PriorSteps / st.Seen);
+        // The step count is kept on the device and advanced by the device half, so the prior t0 / t costs no upload: it
+        // is written from the host only when the device copy is behind (a new or restored layer, a skipped device half).
+        if (st.StepCount is null || st.StepCountOnDevice != st.Seen - 1)
+            SetStepScalar(st.StepCount ??= new Tensor<T>(Array.Empty<int>()), st.Seen - 1);
+        st.StepCountOnDevice = st.Seen;
 
         // Every written layer this one feeds takes the applied change for its next transport.
         var recipients = new List<(LayerState Above, bool Fresh)>();
@@ -327,7 +345,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             .Append(x.Shape[0]).Append(':').Append(sw.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
         foreach (var (_, fresh) in recipients) _planKey.Append(fresh ? 'f' : 'a');
         _planKey.Append('|');
-        _bound.Add(st.PriorPerStep);
+        _bound.Add(st.StepCount);
         if (transportNow && st.InverseDCount is { } inverseCount) _bound.Add(inverseCount);
         // The device half reads staged copies (fixed addresses when it runs as a recorded graph).
         grad = StageStepInput(grad);
@@ -380,7 +398,9 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
 
         // lambda = t0 mean(diag A) / t, hbar = mean(diag A) + lambda   (device scalars)
         var meanDiag = MeanDiagonal(st.A, inF);
-        var lambda = e.TensorMultiply(meanDiag, st.PriorPerStep ?? throw new InvalidOperationException("Missing step scalar."));
+        var stepCount = e.TensorAddScalar(st.StepCount ?? throw new InvalidOperationException("Missing step count."), NumOps.One);
+        e.TensorCopy(stepCount, st.StepCount);
+        var lambda = e.TensorMultiply(meanDiag, e.TensorMultiplyScalar(e.TensorReciprocal(stepCount), NumOps.FromDouble(t0)));
         var hbar = e.TensorAdd(meanDiag, lambda);
         if (refresh)
         {
@@ -430,7 +450,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         foreach (var st in _layers.Values)
         {
             state.Add(st.A);
-            foreach (var t in new[] { st.Compensation, st.HInv, st.HBar0, st.S, st.SInv, st.K, st.DSum, st.Pending })
+            foreach (var t in new[] { st.Compensation, st.HInv, st.HBar0, st.S, st.SInv, st.K, st.DSum, st.Pending, st.StepCount })
                 if (t is not null) state.Add(t);
         }
         return state;
@@ -702,29 +722,35 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     // after the last moves H by about k / (t + t0) of itself, and the refresh schedule keeps k <= t / WarmupRefreshMultiple.
     // Measured over 264 steps of a 256-512-512-512-64 regression MLP (361 refreshes), the warm start's
     // residual ||I - a H X0||_F stayed below 5 before and 3e-5 after the three steps, and no refresh was rejected.
-    // A refresh is a dozen fp32 GEMMs, against a Cholesky factorization whose one-block leaf kernels make it four times as
+    // A refresh is six fp32 GEMMs, against a Cholesky factorization whose one-block leaf kernels make it four times as
     // long on the device.
 
     // X <- X (2I - H X) from the previous inverse, in true fp32 (TF32 GEMMs would floor the residual near 1e-3 times
     // the condition number). The accept test runs on the device: no host read, so no stream synchronization.
+    // Each step's residual R_k = I - H X_k is formed from the H X_k the step needs anyway, and R_{k+1} = R_k^2 exactly,
+    // so the result's residual is bounded by ||R_last||_F^2 without another GEMM: 2 x NewtonSchulzSteps GEMMs in all
+    // (the warm start's H X0 is the rescaled H X_prev).
     private Tensor<T> NewtonSchulzInverse(Tensor<T> h, int n, Tensor<T> previous)
     {
         var e = Engine;
-        var two = e.TensorMultiplyScalar(Eye(n), NumOps.FromDouble(2.0));
         var mode = AiDotNet.Tensors.Helpers.BlasProvider.GetThreadLocalDeterministicMode();
         AiDotNet.Tensors.Helpers.BlasProvider.SetThreadLocalDeterministicMode(true);
         try
         {
             // Warm start rescaled by the scalar minimizing ||I - a H X||_F: a = tr(H X) / ||H X||_F^2.
-            var hx = e.TensorMatMul(h, previous);
-            var alpha = e.TensorDivide(e.ReduceSum(e.TensorMultiply(hx, Eye(n)), null),
-                e.TensorAddScalar(e.ReduceSum(e.TensorSquare(hx), null), NumOps.FromDouble(1e-30)));
+            var hxPrev = e.TensorMatMul(h, previous);
+            var alpha = e.TensorDivide(e.ReduceSum(e.TensorMultiply(hxPrev, Eye(n)), null),
+                e.TensorAddScalar(e.ReduceSum(e.TensorSquare(hxPrev), null), NumOps.FromDouble(1e-30)));
             var x = e.TensorMultiply(previous, alpha);
+            var hx = e.TensorMultiply(hxPrev, alpha);
+            Tensor<T> residual = e.TensorSubtract(Eye(n), hx);
             for (int k = 0; k < NewtonSchulzSteps; k++)
-                x = e.TensorMatMul(x, e.TensorSubtract(two, e.TensorMatMul(h, x)));
+            {
+                x = e.TensorMatMul(x, e.TensorAdd(Eye(n), residual));   // X (2I - H X) = X (I + R)
+                if (k + 1 < NewtonSchulzSteps) residual = e.TensorSubtract(Eye(n), e.TensorMatMul(h, x));
+            }
             x = e.TensorMultiplyScalar(e.TensorAdd(x, e.TensorTranspose(x)), NumOps.FromDouble(0.5));
-            var residual = e.TensorSubtract(Eye(n), e.TensorMatMul(h, x));
-            var norm = e.TensorSqrt(e.ReduceSum(e.TensorSquare(residual), null));
+            var norm = e.ReduceSum(e.TensorSquare(residual), null);   // ||R_last||_F^2 >= ||R_final||_F
             // Nonzero (keep the previous inverse) when the residual is too large or anything is non-finite (NaN).
             var reject = e.TensorAdd(
                 e.TensorMax(e.TensorAddScalar(norm, NumOps.FromDouble(-NewtonSchulzMaxResidual)), NumOps.Zero),
@@ -772,7 +798,8 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         public double DCount;
         public Tensor<T>? Pending;
         public bool PendingLive;               // Pending holds changes not yet transported
-        public Tensor<T>? PriorPerStep;        // t0 / Seen, refreshed every step
+        public Tensor<T>? StepCount;           // Seen on the device, advanced by the device half
+        public int StepCountOnDevice = -1;     // the count the device holds once the queued halves have run
         public Tensor<T>? InverseDCount;       // 1 / max(1, DCount), refreshed on a transport step
 
         // Kahan: A += x with the rounding error of each add carried into the next.

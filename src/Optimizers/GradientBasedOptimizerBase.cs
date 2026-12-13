@@ -1084,6 +1084,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _gradientsClippedAhead = gradients;
     }
 
+    /// <summary>The configured clip over the step's gradients, for a StepCore that clips itself.</summary>
+    private protected void ApplyStepGradientClipping(TapeStepContext<T> context) => ApplyConfiguredTapeGradientClipping(context);
+
     // The clipping options on the tape step, as the vector path's ApplyGradientClipping applies them. Every
     // optimizer's tape step used to ignore them except Adam's and AdamW's, so the same options trained clipped
     // through Optimize and unclipped through Train.
@@ -6028,6 +6031,74 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         grads.AddRange(sparseValues);
         return grads;
     }
+    /// <summary>
+    /// The configured clip by norm (or, without a clip, the finiteness check alone) over every gradient of the step in
+    /// one device reduction, read back once: the step's only device-to-host read. The anomaly guard and the clip
+    /// otherwise read the device once each, and a subclass that runs AdamW on part of its parameters a third and fourth
+    /// time; every read drains the device and stalls the host behind the step. False when the gradients are not all on
+    /// a GPU engine (or a value clip is configured, or a graph capture is active): the caller then clips and checks as
+    /// before. A non-finite gradient leaves every gradient unscaled.
+    /// </summary>
+    /// <param name="context">The step.</param>
+    /// <param name="anomalous">True when an element of a gradient is NaN or infinite.</param>
+    /// <param name="postClipNormSq">The squared global norm after the clip.</param>
+    private protected bool TryClipAndCheckTapeGradientsOnDevice(TapeStepContext<T> context, out bool anomalous,
+        out double postClipNormSq)
+    {
+        anomalous = false;
+        postClipNormSq = 0.0;
+        if (typeof(T) != typeof(float) || IsGraphCaptureActive
+            || AiDotNetEngine.Current is not AiDotNet.Tensors.Engines.DirectGpuTensorEngine)
+            return false;
+        bool clips = GradientOptions.EnableGradientClipping && !GradientsClippedAhead;
+        if (clips && GradientOptions.GradientClippingMethod != GradientClippingMethod.ByNorm) return false;
+        double maxNorm = GradientOptions.MaxGradientNorm;
+        if (clips && (!(maxNorm > 0.0) || maxNorm > float.MaxValue)) return false;
+        var grads = clips ? ClippableGradients(context) : context.Gradients.Values.Where(g => g is { Length: > 0 }).ToList();
+        if (grads.Count == 0 || !AnyGradientHasPendingGpuData(grads)) return false;
+        var deviceGrads = grads.ConvertAll(g => (Tensor<float>)(object)g);
+        using var norm = clips
+            ? AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm)
+            : AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryGradientSumOfSquares(deviceGrads);
+        if (norm is null) return false;
+        // The norm is exact (integer accumulation), so it is non-finite exactly when an element is.
+        double normSq = norm.TotalNormSquared;
+        anomalous = double.IsNaN(normSq) || double.IsInfinity(normSq);
+        postClipNormSq = normSq;
+        if (clips)
+        {
+            TapeClipNormThreadCache.LastPreClipNormSq = normSq;
+            double n = Math.Sqrt(normSq);
+            if (!anomalous && n > maxNorm)
+            {
+                double scale = maxNorm / (n + 1e-6);
+                postClipNormSq = normSq * scale * scale;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="stepCore"/> (a base StepCore over part of the parameters) with this step's gradients marked
+    /// as already clipped and checked, with <paramref name="postClipNormSq"/> as their global norm: it neither clips
+    /// again nor reads the device to check them.
+    /// </summary>
+    private protected void RunWithGradientsCheckedAhead(double postClipNormSq, Action stepCore)
+    {
+        bool clippedAhead = GradientsClippedAhead;
+        var normSq = _activeStepClippedAheadNormSq;
+        GradientsClippedAhead = true;
+        _activeStepClippedAheadNormSq = postClipNormSq;
+        try
+        {
+            stepCore();
+        }
+        finally
+        {
+            GradientsClippedAhead = clippedAhead;
+            _activeStepClippedAheadNormSq = normSq;
+        }
+    }
 
     protected static void ApplyTapeGlobalNormGradientClipping(
         TapeStepContext<T> context, double maxNorm)
@@ -6908,7 +6979,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             using (GradientBasedOptimizerGpuStepBatch.Begin(gpuEngine))
             {
-                gpuEngine.LaunchGpuGraph(graph.Exec);
+                // Enqueued without the host barrier LaunchGpuGraph adds: the recorded step reads and writes only
+                // buffers on the engine's stream (its own forks rejoin before the recording ends), so stream order
+                // already puts it after the backward that produced its inputs and before anything that reads its
+                // results, and a host read synchronizes the stream itself. The barrier made every step wait for the
+                // device to drain, so the host could not queue the next step's forward while this one ran.
+                if (gpuBackend is AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaBackend cudaBackend)
+                    cudaBackend.EnqueueCapturedGraph(graph.Exec);
+                else
+                    gpuEngine.LaunchGpuGraph(graph.Exec);
                 foreach (var p in parameters)
                 {
                     var pf = (Tensor<float>)(object)p;
