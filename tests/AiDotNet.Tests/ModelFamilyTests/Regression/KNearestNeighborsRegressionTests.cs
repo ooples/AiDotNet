@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Regression;
