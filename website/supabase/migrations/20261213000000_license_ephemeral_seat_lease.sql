@@ -4,13 +4,11 @@
 -- filled a 10-seat key ("maximum number of developer seats"), which can lock the owner's own machines out.
 --
 -- The SDK now reports seat_mode = 'ephemeral' from CI systems and from containers without a persistent machine id
--- (AIDOTNET_SEAT_MODE overrides the detection). An ephemeral activation holds its seat for
+-- (detected from the CI system's own variables and container markers). An ephemeral activation holds its seat for
 -- license_keys.ephemeral_activation_lease (default 2 hours, never longer than activation_lease) after its last
 -- validation, instead of the full activation_lease. It still counts while in use - the SDK revalidates at least
 -- hourly while it runs, which renews the lease - so concurrent use stays bounded by max_activations; the seat simply
 -- frees itself soon after the container exits. The mode is stored per activation; the latest validation wins.
--- (The SDK also honours AIDOTNET_SEAT_ID, an explicit seat identity, so every container of one CI pipeline can share
--- a single seat. That needs no server change.)
 --
 -- Deploy order: this migration BEFORE the validate-license / issue-license functions that send p_seat_mode.
 -- Idempotent: the columns and check are added if missing. The 5-argument function is replaced by a 6-argument one
