@@ -7,6 +7,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class SupportVectorClassifierTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sklearn.svm.SVC(C=1.0, kernel='rbf', gamma='scale', tol=0.001)";
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new SupportVectorClassifier<double>();
 }

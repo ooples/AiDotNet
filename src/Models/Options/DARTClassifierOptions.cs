@@ -79,14 +79,40 @@ public class DARTClassifierOptions<T> : ClassifierOptions<T>
     /// Gets or sets the minimum number of samples at a leaf node.
     /// </summary>
     /// <value>Default is 1.</value>
+    /// <remarks>
+    /// As in LightGBM (min_data_in_leaf), a candidate child's row count is estimated from its share of the node's
+    /// hessian.
+    /// </remarks>
     public int MinSamplesLeaf { get; set; } = 1;
+
+    /// <summary>
+    /// Gets or sets the minimum sum of hessians in a leaf (LightGBM's min_sum_hessian_in_leaf).
+    /// </summary>
+    /// <value>Default is 1e-3, LightGBM's default.</value>
+    public double MinSumHessianInLeaf { get; set; } = 1e-3;
+
+    /// <summary>
+    /// Gets or sets the most histogram bins a feature is bucketed into (LightGBM's max_bin).
+    /// </summary>
+    /// <value>Default is 255, LightGBM's default.</value>
+    /// <remarks>
+    /// The trees split only at bin boundaries, found once from the training data as LightGBM finds them.
+    /// </remarks>
+    public int MaxBins { get; set; } = 255;
+
+    /// <summary>
+    /// Gets or sets the fewest training rows a histogram bin holds (LightGBM's min_data_in_bin).
+    /// </summary>
+    /// <value>Default is 3, LightGBM's default.</value>
+    public int MinSamplesPerBin { get; set; } = 3;
 
     /// <summary>
     /// Gets or sets the fraction of features to consider for splits.
     /// </summary>
     /// <value>Default is 1.0 (use all features).</value>
     /// <remarks>
-    /// Value should be between 0 and 1. Set to 1.0 to use all features.
+    /// Value should be between 0 and 1. Set to 1.0 to use all features. Below 1, every tree draws its own subset
+    /// of features (LightGBM's feature_fraction).
     /// </remarks>
     public double MaxFeatures { get; set; } = 1.0;
 
@@ -94,7 +120,26 @@ public class DARTClassifierOptions<T> : ClassifierOptions<T>
     /// Gets or sets the split criterion for the base trees.
     /// </summary>
     /// <value>Default is VarianceReduction.</value>
+    /// <remarks>
+    /// Not used: DART grows second-order (Newton) trees, whose split gain is G_L^2/H_L + G_R^2/H_R, as LightGBM's
+    /// DART booster does.
+    /// </remarks>
     public SplitCriterion SplitCriterion { get; set; } = SplitCriterion.VarianceReduction;
+
+    /// <summary>
+    /// Gets or sets the probability that a boosting round skips dropout altogether (LightGBM's skip_drop).
+    /// </summary>
+    /// <value>Default is 0 (every round drops); LightGBM's default is 0.5.</value>
+    public double SkipDropRate { get; set; }
+
+    /// <summary>
+    /// Gets or sets the most rounds dropped in one boosting round (LightGBM's max_drop); 0 or less means no limit.
+    /// </summary>
+    /// <value>Default is 0 (no limit); LightGBM's default is 50.</value>
+    /// <remarks>
+    /// For Binomial and Weighted dropout it also caps the drop probability, as LightGBM does.
+    /// </remarks>
+    public int MaxDrop { get; set; }
 
     /// <summary>
     /// Gets or sets early stopping rounds.
@@ -126,7 +171,15 @@ public enum DARTDropoutType
     /// <summary>
     /// Binomial dropout - each tree has independent probability of being dropped.
     /// </summary>
-    Binomial
+    /// <remarks>LightGBM's uniform_drop=true and XGBoost's sample_type='uniform'.</remarks>
+    Binomial,
+
+    /// <summary>
+    /// Weighted dropout - each tree is dropped independently with probability DropoutRate times its weight over the
+    /// mean tree weight.
+    /// </summary>
+    /// <remarks>LightGBM's default (uniform_drop=false) and XGBoost's sample_type='weighted'.</remarks>
+    Weighted
 }
 
 /// <summary>

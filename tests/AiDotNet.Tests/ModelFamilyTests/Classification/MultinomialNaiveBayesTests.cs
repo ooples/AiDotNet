@@ -7,6 +7,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class MultinomialNaiveBayesTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sklearn.naive_bayes.MultinomialNB(alpha=1.0)";
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new MultinomialNaiveBayes<double>();
 

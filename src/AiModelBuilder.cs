@@ -250,6 +250,10 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
     private int _pipelineMicroBatchCount = 1;
     private ICrossValidator<T, TInput, TOutput>? _crossValidator;
     private KnowledgeDistillationOptions<T, TInput, TOutput>? _knowledgeDistillationOptions;
+
+    // The privileged columns of the training rows, split off the training input by this build (see
+    // KnowledgeDistillationOptions.PrivilegedFeatureCount); null when the build has none.
+    private Tensor<T>? _privilegedTrainFeatures;
     private MixedPrecisionConfig? _mixedPrecisionConfig;
     // #1632 — inference optimizations ON BY DEFAULT (opt-out). The stack (layer fusion +
     // flash/cached attention) is only ENGAGED if this is non-null, and previously it was null
