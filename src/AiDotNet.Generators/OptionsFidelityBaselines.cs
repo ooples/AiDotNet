@@ -351,6 +351,8 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.GARCHModelOptions<T>.MaxIterations",
             "AiDotNet.Models.Options.GARCHModelOptions<T>.Tolerance",
             "AiDotNet.Models.Options.GLMMOptions<T>.BoundVarianceComponents",
+            "AiDotNet.Models.Options.GammaRegressionOptions<T>.DecompositionType",
+            "AiDotNet.Models.Options.GammaRegressionOptions<T>.MaxIterations",
             "AiDotNet.Models.Options.GLMMOptions<T>.ComputeConfidenceIntervals",
             "AiDotNet.Models.Options.GLMMOptions<T>.ConfidenceLevel",
             "AiDotNet.Models.Options.GraphAttentionPortfolioOptions<T>.BatchSize",
