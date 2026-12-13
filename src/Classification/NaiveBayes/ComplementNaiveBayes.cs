@@ -200,6 +200,21 @@ public partial class ComplementNaiveBayes<T> : NaiveBayesBase<T>
     }
 
     /// <inheritdoc/>
+    /// <summary>
+    /// Complement naive Bayes decides by the complement weights alone (Rennie et al. 2003, Table 4): the class
+    /// priors are left out unless the options give them explicitly, as scikit-learn's ComplementNB does. Uniform
+    /// log priors shift every class by the same amount, so they change neither the decision nor the probabilities.
+    /// </summary>
+    protected override void ComputeLogPriors(int totalSamples)
+    {
+        base.ComputeLogPriors(totalSamples);
+        bool explicitPriors = Options.ClassPriors != null && Options.ClassPriors.Length == NumClasses;
+        if (NumClasses > 1 && !explicitPriors)
+        {
+            LogPriors = FilledVector(NumClasses, NumOps.Log(NumOps.FromDouble(1.0 / NumClasses)));
+        }
+    }
+
     public override ModelMetadata<T> GetModelMetadata()
     {
         var metadata = base.GetModelMetadata();

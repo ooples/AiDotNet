@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -164,7 +164,8 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
         ClassLabels = ExtractClassLabels(labels);
         NumClasses = ClassLabels.Length;
 
-        int minInterval = Math.Max(1, Math.Min(seqLen, (int)(seqLen * _options.MinIntervalFraction)));
+        int minInterval = Math.Max(1, Math.Min(seqLen,
+            Math.Max(_options.MinIntervalLength, (int)(seqLen * _options.MinIntervalFraction))));
         int maxInterval = Math.Min(seqLen, Math.Max(minInterval, (int)(seqLen * _options.MaxIntervalFraction)));
 
         _trees = new List<IntervalTree>(_options.NumTrees);
@@ -181,9 +182,13 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
             var channels = new int[intervalsPerTree];
             for (int k = 0; k < intervalsPerTree; k++)
             {
-                // Randomly select interval and channel
-                int intervalLength = _random.Next(minInterval, maxInterval + 1);
-                starts[k] = _random.Next(0, seqLen - intervalLength + 1);
+                // The start first, then the length, as sktime's _get_intervals draws them: start ~ U{0, ..., m - min - 1},
+                // length = max(min, U{0, ..., m - start - 2}), capped at the maximum interval length. Drawing the length
+                // first and then a start that fits it gave a different spread of intervals.
+                starts[k] = _random.Next(0, Math.Max(1, seqLen - minInterval));
+                int room = seqLen - starts[k];
+                int drawn = minInterval < room ? Math.Max(minInterval, _random.Next(0, Math.Max(1, room - 1))) : minInterval;
+                int intervalLength = Math.Min(Math.Min(maxInterval, room), Math.Max(minInterval, drawn));
                 ends[k] = starts[k] + intervalLength;
                 channels[k] = _random.Next(0, NumChannels);
             }
@@ -339,7 +344,7 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
             return CreateLeafNode(y);
         }
 
-        var (bestFeature, bestThreshold, found) = FindBestSplit(x, y);
+        var (bestFeature, bestThreshold, found) = FindBestSplit(x, y, _random);
         if (!found)
         {
             return CreateLeafNode(y);
@@ -436,9 +441,11 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
 
     /// <summary>
     /// The split with the largest entropy gain over every feature and every midpoint between consecutive distinct
-    /// sorted values (the first such split on ties, features in order then thresholds ascending).
+    /// sorted values. On ties the threshold is the first ascending; the feature is the first in order, or, given
+    /// <paramref name="tieBreak"/>, one drawn uniformly from the tied features, as scikit-learn's splitter does by
+    /// visiting the features in a random order and keeping the first strictly best.
     /// </summary>
-    internal static (int Feature, T Threshold, bool Found) FindBestSplit(Tensor<T> x, Tensor<T> oneHot)
+    internal static (int Feature, T Threshold, bool Found) FindBestSplit(Tensor<T> x, Tensor<T> oneHot, Random? tieBreak = null)
     {
         var engine = AiDotNetEngine.Current;
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -495,8 +502,24 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
         T best = engine.TensorMaxValue(usable);
         if (!numOps.GreaterThan(best, numOps.Zero)) return (-1, numOps.Zero, false);
 
-        int flat = FirstArgMaxPerRow(engine.Reshape(usable, new[] { 1, featureCount * candidates })).GetFlat(0);
-        int feature = flat / candidates, position = flat % candidates;
+        int feature, position;
+        if (tieBreak is null)
+        {
+            int flat = FirstArgMaxPerRow(engine.Reshape(usable, new[] { 1, featureCount * candidates })).GetFlat(0);
+            feature = flat / candidates;
+            position = flat % candidates;
+        }
+        else
+        {
+            // With few rows many features split the node perfectly; always taking the lowest-numbered one made every
+            // tree lean on its first interval, where scikit-learn's DecisionTreeClassifier picks among them at random.
+            var tied = engine.TensorEquals(engine.ReduceMax(usable, new[] { 1 }, false), Filled(new[] { featureCount }, best))
+                .Cast<int>().ToArray();
+            var tiedFeatures = Enumerable.Range(0, featureCount).Where(f => tied[f] != 0).ToArray();
+            feature = tiedFeatures[tieBreak.Next(tiedFeatures.Length)];
+            position = FirstArgMaxPerRow(engine.TensorSlice(usable, new[] { feature, 0 }, new[] { 1, candidates })).GetFlat(0);
+        }
+
         var pair = engine.TensorSlice(sortedT, new[] { feature, position }, new[] { 1, 2 });
         // scikit-learn's splitter: the midpoint as a/2 + b/2 (no overflow near the type's maximum), and the lower value
         // when rounding lands the midpoint on the upper one, which would send both sides of the gap left.
