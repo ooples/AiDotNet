@@ -70,6 +70,15 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
 
     #region Deterministic Fixtures & Helpers
 
+    /// <summary>
+    /// Runs one rank of a two-rank exchange on its own thread. Each rank blocks in Initialize until the other
+    /// attaches or its timeout runs out, so on the thread pool a rank queued behind other blocking tests can
+    /// start only after its peer has given up: rank 1 then waits on a mapping rank 0 already released and the
+    /// test sees a TimeoutException instead of the header mismatch it checks for.
+    /// </summary>
+    private static Task RunRank(Action rank)
+        => Task.Factory.StartNew(rank, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
     private static (Tensor<float>[] Inputs, Tensor<float>[] Targets) CreateRegressionDataset(int sampleCount, int seed = 101)
     {
         var rng = RandomHelper.CreateSeededRandom(seed);
@@ -1826,8 +1835,8 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         using (var r0 = new SharedMemoryCommunicationBackend<float>(0, 2, mismatchLargerSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 10_000))
         using (var r1 = new SharedMemoryCommunicationBackend<float>(1, 2, mismatchLargerSession, slotCapacityBytes: 128 * 1024, timeoutMilliseconds: 30_000))
         {
-            var t0 = Task.Run(() => r0.Initialize());
-            var t1 = Task.Run(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
+            var t0 = RunRank(() => r0.Initialize());
+            var t1 = RunRank(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
             await t1;
             r0.Shutdown();
             try { await t0; } catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException) { }
@@ -1841,8 +1850,8 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         // attached. Both waits now have slack; the mismatch is still detected as soon as rank 1 reads the header.
         using (var r1 = new SharedMemoryCommunicationBackend<float>(1, 2, mismatchSmallerSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 30_000))
         {
-            var t0 = Task.Run(() => r0.Initialize());
-            var t1 = Task.Run(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
+            var t0 = RunRank(() => r0.Initialize());
+            var t1 = RunRank(() => Assert.Throws<InvalidOperationException>(() => r1.Initialize()));
             await t1;
             r0.Shutdown();
             try { await t0; } catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException) { }
@@ -1853,9 +1862,9 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         using (var s0 = new SharedMemoryCommunicationBackend<float>(0, 2, countSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 10_000))
         using (var s1 = new SharedMemoryCommunicationBackend<float>(1, 2, countSession, slotCapacityBytes: 64 * 1024, timeoutMilliseconds: 10_000))
         {
-            await Task.WhenAll(Task.Run(() => s0.Initialize()), Task.Run(() => s1.Initialize()));
-            var sendTask = Task.Run(() => Assert.Throws<IOException>(() => s0.Send(new Vector<float>(new[] { 1f, 2f, 3f, 4f, 5f }), destinationRank: 1, tag: 9)));
-            var recvTask = Task.Run(() => Assert.Throws<InvalidOperationException>(() => s1.Receive(sourceRank: 0, count: 3, tag: 9)));
+            await Task.WhenAll(RunRank(() => s0.Initialize()), RunRank(() => s1.Initialize()));
+            var sendTask = RunRank(() => Assert.Throws<IOException>(() => s0.Send(new Vector<float>(new[] { 1f, 2f, 3f, 4f, 5f }), destinationRank: 1, tag: 9)));
+            var recvTask = RunRank(() => Assert.Throws<InvalidOperationException>(() => s1.Receive(sourceRank: 0, count: 3, tag: 9)));
             await Task.WhenAll(sendTask, recvTask);
             s0.Shutdown();
             s1.Shutdown();
@@ -1875,11 +1884,11 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
             var g1 = new GlooCommunicationBackend<float>(rank: 1, worldSize: 2) { MasterAddress = "127.0.0.1", MasterPort = freePort };
             try
             {
-                await Task.WhenAll(Task.Run(() => g0.Initialize()), Task.Run(() => g1.Initialize()));
+                await Task.WhenAll(RunRank(() => g0.Initialize()), RunRank(() => g1.Initialize()));
 
                 Vector<float>? receivedOnRank1 = null;
-                var b0 = Task.Run(() => g0.Broadcast(new Vector<float>(new[] { 10.5f, -3.25f, 7.0f, 42.0f }), root: 0));
-                var b1 = Task.Run(() => { receivedOnRank1 = g1.Broadcast(new Vector<float>(0), root: 0); });
+                var b0 = RunRank(() => g0.Broadcast(new Vector<float>(new[] { 10.5f, -3.25f, 7.0f, 42.0f }), root: 0));
+                var b1 = RunRank(() => { receivedOnRank1 = g1.Broadcast(new Vector<float>(0), root: 0); });
                 await Task.WhenAll(b0, b1);
 
                 var actual = Assert.IsType<Vector<float>>(receivedOnRank1);
