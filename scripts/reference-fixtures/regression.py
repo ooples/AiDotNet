@@ -595,6 +595,19 @@ def build_statistical(datasets):
                               "log-likelihood change 1e-12 (EM converges linearly, so its last step bounds the error "
                               "only loosely)."))
 
+    # Without the three self-rated-health dummies: with them, an inflation coefficient runs off to -infinity (a rare
+    # dummy separates the structural zeros) and the ZINB maximum likelihood does not exist.
+    rz = Data("randhie", r.path, features=[0, 1, 2, 3, 4, 5])
+    zinb_model = sm.ZeroInflatedNegativeBinomialP(rz.ytr, const(rz.xtr), exog_infl=const(rz.xtr), inflation="logit", p=2)
+    fit = zinb_model.fit(method="bfgs", maxiter=100000, gtol=1e-10, disp=0)
+    fit = converged(zinb_model, zinb_model.fit(start_params=fit.params, method="newton", maxiter=100, tol=1e-12, disp=0))
+    entry("statsmodels.ZeroInflatedNegativeBinomialP(p=2, exog_infl=X, inflation='logit') [mean] [no health dummies]",
+          "ZeroInflatedRegression", rz, fit.predict(const(rz.xte), exog_infl=const(rz.xte), which="mean"),
+          tol_iterative(1e-5, "Joint maximum likelihood of the count and inflation coefficients and alpha: statsmodels "
+                              "BFGS then Newton to score 1e-8, AiDotNet EM (dispersion M-step by Newton) to "
+                              "log-likelihood change 1e-12 (EM converges linearly, so its last step bounds the error "
+                              "only loosely)."))
+
     # Normal GAMLSS with linear predictors for the mean and the log standard deviation, fitted by maximum likelihood.
     xg, yg = const(d.xtr), (d.ytr - d.ytr.mean()) / d.ytr.std()
     p = xg.shape[1]
@@ -693,8 +706,178 @@ def build_statistical(datasets):
 # ---------------------------------------------------------------------------------------------
 
 
+def mixedlm_conditional(data, reml):
+    """statsmodels MixedLM with a random intercept per firm (column 0), read CONDITIONALLY: the fixed part plus the
+    group's BLUP, because AiDotNet's mixed models add each row's group effect at prediction (statsmodels' predict
+    returns the fixed part only). BFGS to gradient 1e-12 agrees with an exact one-dimensional profile-likelihood
+    solution to 3e-9 relative on these predictions (lbfgs's default stop only to 1.5e-6)."""
+    xtr = sm.add_constant(data.xtr[:, 1:])
+    xte = sm.add_constant(data.xte[:, 1:])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fit = sm.MixedLM(data.ytr, xtr, groups=data.xtr[:, 0]).fit(reml=reml, method="bfgs", gtol=1e-12, maxiter=1000)
+    blup = {k: float(np.asarray(v)[0]) for k, v in fit.random_effects.items()}
+    return fit.predict(xte) + np.array([blup[g] for g in data.xte[:, 0]])
+
+
 def build_mixed_and_learned(datasets):
     """Mixed-effects models, neural networks, evolutionary and stacked models, deep survival models."""
+    g = datasets["grunfeld"]
+    mixed_tol = tol_iterative(1e-7, "Random-intercept variance components: statsmodels BFGS to gradient 1e-12, AiDotNet "
+                                    "EM to log-likelihood change 1e-12 (EM converges linearly, so the variance ratio "
+                                    "and the BLUP shrinkage are known to about 1e-8).")
+    entry("statsmodels.MixedLM(groups=firm, reml=True) fixed part + BLUP", "LinearMixedModel", g,
+          mixedlm_conditional(g, True), mixed_tol)
+    entry("statsmodels.MixedLM(groups=firm, reml=True) fixed part + BLUP [MixedEffectsModel]", "MixedEffectsModel", g,
+          mixedlm_conditional(g, True), mixed_tol)
+    # Gaussian family, identity link: PQL's working response is y with unit weights, so the GLMM is one maximum-
+    # likelihood linear mixed fit (MASS::glmmPQL fits its inner lme with method="ML").
+    entry("statsmodels.MixedLM(groups=firm, reml=False) fixed part + BLUP [GLMM Gaussian/identity, PQL]",
+          "GeneralizedLinearMixedModel", g, mixedlm_conditional(g, False), mixed_tol)
+
+    # Poisson GLMM by the Laplace approximation (lme4's nAGQ = 1 criterion). No installed library fits a frequentist
+    # Laplace GLMM (statsmodels' mixed GLMs are Bayesian), so this is an independent SciPy implementation: Newton for each
+    # firm's conditional mode of the random intercept, the Laplace log-likelihood summed over firms, maximized over
+    # (beta, sigma) by Nelder-Mead then BFGS. Target: investment counts (invest/100 rounded to whole units by bins).
+    counts = Data("grunfeld", g.path, target={"op": "bins", "value": [k + 0.5 for k in range(40)]})
+    xg = np.column_stack([counts.xtr[:, 1:], np.ones(len(counts.xtr))])
+    firms = np.unique(counts.xtr[:, 0])
+
+    def laplace_modes(theta):
+        b, s = theta[:3], theta[3]
+        total, modes = 0.0, {}
+        for k in firms:
+            m = counts.xtr[:, 0] == k
+            off, yy, v = xg[m] @ b, counts.ytr[m], 0.0
+            for _ in range(100):
+                mu = np.exp(off + s * v)
+                step = (s * np.sum(yy - mu) - v) / (s * s * np.sum(mu) + 1.0)
+                v += step
+                if abs(step) < 1e-14:
+                    break
+            mu = np.exp(off + s * v)
+            total += np.sum(yy * np.log(mu) - mu - scipy.special.gammaln(yy + 1)) - 0.5 * v * v \
+                - 0.5 * np.log(s * s * np.sum(mu) + 1.0)
+            modes[k] = s * v
+        return -total, modes
+
+    import scipy.special
+    res = scipy.optimize.minimize(lambda t: laplace_modes(t)[0], [0.1, 0.1, 1.0, 0.5], method="Nelder-Mead",
+                                  options={"xatol": 1e-10, "fatol": 1e-12, "maxiter": 200000, "maxfev": 200000})
+    res = scipy.optimize.minimize(lambda t: laplace_modes(t)[0], res.x, method="BFGS", options={"gtol": 1e-10})
+    _, modes = laplace_modes(res.x)
+    xte = np.column_stack([counts.xte[:, 1:], np.ones(len(counts.xte))])
+    entry("SciPy Laplace-approximation Poisson GLMM (random intercept per firm), exp(fixed part + conditional mode)",
+          "GeneralizedLinearMixedModel", counts,
+          np.exp(xte @ res.x[:3] + np.array([modes[k] for k in counts.xte[:, 0]])),
+          tol_iterative(1e-5, "Same Laplace criterion on both sides: SciPy BFGS to gradient 1e-10, AiDotNet Nelder-Mead to "
+                              "relative spread 1e-12; the flat optimum leaves the parameters known to about 1e-6."))
+
+    # ---- neural networks: sklearn MLPRegressor seed spread, same architecture and training schedule ----------
+    from sklearn.neural_network import MLPRegressor
+    d = datasets["diabetes"]
+    epochs = 200
+
+    def mlp(seed, x_scale, y_ddof, shuffle, epochs=epochs):
+        """One hidden layer of 10 ReLU units, identity output, Adam(lr=0.001, betas 0.9/0.999, eps 1e-8), batches of 32,
+        no L2 penalty, a fixed number of epochs (no early stop). The target is standardized as AiDotNet does it."""
+        xtr, xte = d.xtr, d.xte
+        if x_scale:
+            mu, sd = xtr.mean(axis=0), xtr.std(axis=0)
+            xtr, xte = (xtr - mu) / sd, (xte - mu) / sd
+        ym, ys = d.ytr.mean(), d.ytr.std(ddof=y_ddof)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            m = MLPRegressor(hidden_layer_sizes=(10,), activation="relu", solver="adam", learning_rate_init=0.001,
+                             beta_1=0.9, beta_2=0.999, epsilon=1e-8, alpha=0.0, batch_size=32, max_iter=epochs,
+                             shuffle=shuffle, tol=0.0, n_iter_no_change=epochs + 1, random_state=seed)
+            m.fit(xtr, (d.ytr - ym) / ys)
+        return m.predict(xte) * ys + ym
+
+    # MultilayerPerceptronRegression standardizes the features (population sd) and the target (sample sd) and
+    # walks the rows in order every epoch.
+    # 50 epochs keeps 10 AiDotNet fits fast; the seed spread is still narrow enough to expose a wrong initialization.
+    seed_entry("sklearn.neural_network.MLPRegressor((10,), relu, adam lr=0.001, batch 32, 50 epochs, shuffle=False) "
+               "on standardized X and y", "MultilayerPerceptronRegression", d, lambda s: mlp(s, True, 1, False, 50))
+    # NeuralNetworkRegression standardizes the target only (population sd) and reshuffles every epoch.
+    # 100 epochs: on the raw, small-scale diabetes columns the fit is still shaped by the initialization, so the check
+    # compares the two seed distributions (the same Glorot-uniform initialization on both sides) and 10 AiDotNet fits
+    # stay fast.
+    seed_entry("sklearn.neural_network.MLPRegressor((10,), relu, adam lr=0.001, batch 32, 100 epochs, shuffle=True) "
+               "on raw X, standardized y", "NeuralNetworkRegression", d, lambda s: mlp(s, False, 0, True, 100))
+
+    # ---- super learner: out-of-fold base predictions, convex-combination least squares ---------------------------
+    from sklearn import linear_model as lm
+    from sklearn.model_selection import KFold, cross_val_predict
+    from sklearn.neighbors import KNeighborsRegressor
+    from sklearn.linear_model import LogisticRegression
+
+    def super_learner(seed):
+        """van der Laan, Polley and Hubbard (2007) with SuperLearner's method.CC_LS: 5-fold out-of-fold predictions of
+        LinearRegression, Ridge(alpha=1) and KNeighbors(5); weights minimize ||Z w - y||^2 subject to w >= 0, sum w = 1
+        (SciPy SLSQP to 1e-15); the base learners are refit on all rows. The fold shuffle is the only randomness."""
+        bases = [lm.LinearRegression(), lm.Ridge(alpha=1.0, solver="cholesky"), KNeighborsRegressor(n_neighbors=5)]
+        folds = KFold(n_splits=5, shuffle=True, random_state=seed)
+        z = np.column_stack([cross_val_predict(b, d.xtr, d.ytr, cv=folds) for b in bases])
+        k = z.shape[1]
+        res = scipy.optimize.minimize(lambda w: np.sum((z @ w - d.ytr) ** 2), np.full(k, 1.0 / k), method="SLSQP",
+                                      bounds=[(0.0, None)] * k,
+                                      constraints=[{"type": "eq", "fun": lambda w: np.sum(w) - 1.0}],
+                                      options={"ftol": 1e-15, "maxiter": 1000})
+        full = np.column_stack([b.fit(d.xtr, d.ytr).predict(d.xte) for b in bases])
+        return full @ res.x
+
+    import scipy.optimize
+    seed_entry("SuperLearner(LinearRegression, Ridge(alpha=1), KNeighbors(5); 5-fold CV; convex least-squares weights)",
+               "SuperLearner", d, super_learner)
+
+    # ---- DeepSurv with no hidden layer: a linear Cox model ------------------------------------------------------
+    # The risk score is linear in x, so the Cox partial likelihood (Breslow ties) is the whole objective: statsmodels
+    # PHReg's maximum is the answer. Every row is an event (Train(x, y) takes y as the event time). AiDotNet's Predict
+    # is the expected survival time of the Breslow survival curve S(t | x) = exp(-H0(t) exp(x b)): the exact area of
+    # the step function up to the last event time, plus the documented tail S(t_last) / rate with
+    # rate = exp(x b) H0(t_last) / t_last.
+    def cox_expected_time(data):
+        fit = sm.PHReg(data.ytr, data.xtr, status=np.ones(len(data.ytr)), ties="breslow").fit(
+            method="newton", tol=1e-12, maxiter=200, disp=0)
+        b = fit.params
+        risk_tr = np.exp(data.xtr @ b)
+        times = np.unique(data.ytr)
+        increments = np.array([np.sum(data.ytr == t) / np.sum(risk_tr[data.ytr >= t]) for t in times])
+        hazard = np.cumsum(increments)
+        out = []
+        for r in np.exp(data.xte @ b):
+            prev_hazard = np.concatenate([[0.0], hazard[:-1]])
+            widths = np.diff(np.concatenate([[0.0], times]))
+            area = np.sum(np.exp(-r * prev_hazard) * widths)
+            rate = r * hazard[-1] / times[-1]
+            out.append(area + np.exp(-r * hazard[-1]) / rate)
+        return np.array(out)
+
+    entry("statsmodels.PHReg(ties='breslow') (DeepSurv, no hidden layer); expected time of the Breslow survival curve",
+          "DeepSurv", d, cox_expected_time(d),
+          tol_iterative(5e-4, "statsmodels Newton to 1e-12; AiDotNet runs full-batch Adam on the same partial likelihood "
+                              "and keeps the last epoch whose mean loss improved by more than 1e-7, a stopping rule that "
+                              "fixes the coefficients only to about sqrt(1e-7) relative (measured 1.5e-4 on predictions)."))
+
+    # ---- DeepHit with no hidden layer, one risk, no ranking term, no censoring: multinomial logistic regression -----
+    # The network is then one softmax over the time bins, linear in x, and its loss is the negative log-likelihood of
+    # each subject's bin: exactly unpenalized multinomial logistic regression of the bin index. AiDotNet's grid: K equal
+    # bins from min(t) to max(t) + 1% of the range, bin = number of interior edges <= t; Predict = sum_k p_k * center_k.
+    hit = Data("diabetes", DIABETES, features=[2, 8])
+    bins = 5
+    lo, hi = hit.ytr.min(), hit.ytr.max()
+    hi = hi + 0.01 * (hi - lo)
+    edges = lo + np.arange(bins + 1) * ((hi - lo) / bins)
+    labels = np.searchsorted(edges[1:-1], hit.ytr, side="right")
+    assert len(np.unique(labels)) == bins
+    centers = (edges[:-1] + edges[1:]) / 2
+    clf = LogisticRegression(C=np.inf, solver="lbfgs", tol=1e-12, max_iter=100000).fit(hit.xtr, labels)
+    entry("sklearn LogisticRegression(C=inf, no penalty) on the time bin (DeepHit, no hidden layer, 5 bins, no ranking "
+          "loss); expected bin center [bmi, s5]", "DeepHit", hit, clf.predict_proba(hit.xte) @ centers,
+          tol_iterative(5e-4, "lbfgs to 1e-12; AiDotNet runs full-batch Adam on the same likelihood and keeps the last epoch "
+                              "whose mean loss improved by more than 1e-7, which fixes the coefficients only to about "
+                              "sqrt(1e-7) relative."))
 
 
 # ---------------------------------------------------------------------------------------------
