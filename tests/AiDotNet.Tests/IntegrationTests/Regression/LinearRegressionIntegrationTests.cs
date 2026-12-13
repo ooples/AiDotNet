@@ -351,7 +351,9 @@ public class LinearRegressionIntegrationTests
     public async Task LassoRegression_Train_WithHighRegularization_ProducesSparseCoefficients()
     {
         // Arrange
-        var options = new LassoRegressionOptions<double> { Alpha = 10.0, UseIntercept = true, MaxIterations = 1000 };
+        var options = new LassoRegressionOptions<double> { Alpha = 1.0, UseIntercept = true, MaxIterations = 1000 };
+        // Alpha weighs the (1/2n)-scaled squared error (scikit-learn semantics): scikit-learn Lasso(alpha=1) gives
+        // coefficients [1.5, 0, 0] here, while alpha = 10 zeroes every coefficient (#2799)
         var regression = new LassoRegression<double>(options);
 
         // Create data where some features are irrelevant
@@ -413,7 +415,9 @@ public class LinearRegressionIntegrationTests
         // Arrange - L1Ratio = 0 means pure L2 (Ridge)
         var elasticOptions = new ElasticNetRegressionOptions<double>
         {
-            Alpha = 1.0,
+            // The data term is (1/2n)||y - Xw||^2, so ElasticNet(alpha, l1_ratio=0) equals Ridge(n * alpha):
+            // with n = 5 rows, alpha = 0.2 matches Ridge alpha = 1 (scikit-learn gives [1.8036, 2.3036] for both)
+            Alpha = 0.2,
             L1Ratio = 0.0,
             UseIntercept = true,
             MaxIterations = 1000

@@ -145,6 +145,37 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public IDistillationStrategy<T>? Strategy { get; set; }
 
     /// <summary>
+    /// Gets or sets a privileged teacher <c>f(x, x*)</c> that sees, while training only, features the student never
+    /// sees (learning using privileged information). Used with an imitation-gap weighted strategy such as
+    /// <see cref="AiDotNet.KnowledgeDistillation.Strategies.AdvisorDistillationStrategy{T}"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>The privileged features travel as the last <see cref="PrivilegedFeatureCount"/> columns of the training
+    /// input, so every split and shuffle keeps them on their rows. The build removes those columns before anything
+    /// else sees the data: the student trains, validates and predicts on the observable columns alone. The teacher is
+    /// trained on the training rows for <see cref="PrivilegedDistillation"/>'s <c>TeacherEpochs</c> (0 keeps a
+    /// teacher trained beforehand), then the student is distilled with per-sample imitation weights. The build's targets
+    /// train the teacher and feed the strategy's task loss: with an expected-reward task loss they are per-action rewards,
+    /// so train the teacher on its labels beforehand and set <c>TeacherEpochs</c> to 0.</para>
+    /// <para>Set this instead of the other teacher sources.</para>
+    /// <para><b>For Beginners:</b> An "oracle" teacher can look at tomorrow's data while training. The student cannot,
+    /// so it copies the oracle only where today's data could have told it the same thing.</para>
+    /// </remarks>
+    public IPrivilegedTeacherModel<T>? PrivilegedTeacher { get; set; }
+
+    /// <summary>
+    /// Gets or sets how many trailing columns of the training input are privileged features for
+    /// <see cref="PrivilegedTeacher"/>. Defaults to 0 (none).
+    /// </summary>
+    public int PrivilegedFeatureCount { get; set; }
+
+    /// <summary>
+    /// Gets or sets the schedule of privileged distillation (teacher epochs, probe warm-up, student epochs, batch size
+    /// and seed); null uses the defaults.
+    /// </summary>
+    public AiDotNet.KnowledgeDistillation.Privileged.PrivilegedDistillationOptions? PrivilegedDistillation { get; set; }
+
+    /// <summary>
     /// Gets or sets how many of the teacher's most likely classes the default large-vocabulary strategy matches
     /// exactly (the rest are one tail bucket).
     /// </summary>
@@ -461,6 +492,15 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// </summary>
     internal void ValidateTeacherSources()
     {
+        if (PrivilegedFeatureCount < 0)
+            throw new ArgumentOutOfRangeException(nameof(PrivilegedFeatureCount), PrivilegedFeatureCount, "Cannot be negative.");
+        if ((PrivilegedTeacher is null) != (PrivilegedFeatureCount == 0))
+            throw new ArgumentException(
+                "PrivilegedTeacher and a positive PrivilegedFeatureCount must be set together.", nameof(PrivilegedTeacher));
+        if (PrivilegedTeacher is not null
+            && (SparseTeacherForward is not null || TeacherForward is not null || TeacherModel is not null || Teacher is not null || Teachers is not null))
+            throw new ArgumentException(
+                "PrivilegedTeacher cannot be combined with another teacher source; set only one teacher.", nameof(PrivilegedTeacher));
         if (SparseTeacherForward is null) return;
         if (TeacherForward is not null || TeacherModel is not null || Teacher is not null || Teachers is not null)
             throw new ArgumentException(

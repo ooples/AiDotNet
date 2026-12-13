@@ -106,6 +106,14 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// </summary>
     private (T prob, T calibrated)[]? _isotonicMapping;
 
+    // More than two classes: one calibrator per class against the rest (scikit-learn's CalibratedClassifierCV), each
+    // the six coefficients above in their packing order, and each class's isotonic mapping. Empty for two classes,
+    // whose single calibrator is the fields above.
+    private T[] _classCalibration = Array.Empty<T>();
+    private (T prob, T calibrated)[]?[] _classIsotonicMappings = Array.Empty<(T prob, T calibrated)[]?>();
+
+    private const int CoefficientsPerCalibrator = 6;
+
     /// <summary>
     /// Random number generator.
     /// </summary>
@@ -310,22 +318,44 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// </summary>
     private void FitCalibration(Matrix<T> uncalibrated, Vector<T> actuals)
     {
-        int n = uncalibrated.Rows;
-
-        if (NumClasses != 2)
+        if (NumClasses < 2)
         {
-            throw new NotSupportedException(
-                "Per-class calibration is not implemented. Use binary classification or add per-class parameters.");
+            throw new ArgumentException(
+                $"Calibration needs at least two classes; the labels hold {NumClasses}.", nameof(actuals));
         }
 
-        // Use last class as the "positive" class for calibration
-        int positiveClassIdx = NumClasses - 1;
         var classLabels = ClassLabels ?? throw new InvalidOperationException("Class labels not initialized.");
-        var positiveLabel = classLabels[positiveClassIdx];
+        _classCalibration = Array.Empty<T>();
+        _classIsotonicMappings = Array.Empty<(T prob, T calibrated)[]?>();
+        if (NumClasses == 2)
+        {
+            // Two classes: one calibrator, for the last class's probability against being that class.
+            FitOneCalibrator(uncalibrated, actuals, NumClasses - 1, classLabels[NumClasses - 1]);
+            return;
+        }
 
-        // For binary classification, use probability of positive class (last column)
-        var probs = n == 0 ? new Vector<T>(0) : uncalibrated.GetColumn(positiveClassIdx);
-        var targets = n == 0 ? new Vector<T>(0) : Engine.TensorEquals(actuals.AsTensor(), positiveLabel).ToVector();
+        // More than two: one calibrator per class, for its probability against being that class.
+        var coefficients = new T[NumClasses * CoefficientsPerCalibrator];
+        var mappings = new (T prob, T calibrated)[]?[NumClasses];
+        var labels = classLabels.ToArray();
+        for (int c = 0; c < NumClasses; c++)
+        {
+            FitOneCalibrator(uncalibrated, actuals, c, labels[c]);
+            Array.Copy(PackParameters().ToArray(), 0, coefficients, c * CoefficientsPerCalibrator, CoefficientsPerCalibrator);
+            mappings[c] = _isotonicMapping;
+        }
+
+        _classCalibration = coefficients;
+        _classIsotonicMappings = mappings;
+    }
+
+    // Fits the calibration fields to one class's uncalibrated probability against membership in that class.
+    private void FitOneCalibrator(Matrix<T> uncalibrated, Vector<T> actuals, int column, T label)
+    {
+        int n = uncalibrated.Rows;
+        var probs = n == 0 ? new Vector<T>(0) : uncalibrated.GetColumn(column);
+        var targets = n == 0 ? new Vector<T>(0) : Engine.TensorEquals(actuals.AsTensor(), label).ToVector();
+        _isotonicMapping = null;
 
         switch (_options.CalibrationMethod)
         {
@@ -366,6 +396,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Fits isotonic regression calibration using PAVA.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Pool-adjacent-violators merges neighbouring blocks one at a time: each merge depends on the one before it.")]
     private void FitIsotonicRegression(Vector<T> probs, Vector<T> targets)
     {
         int n = probs.Length;
@@ -378,16 +409,38 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         }
         Array.Sort(indexed, (a, b) => NumOps.Compare(a.prob, b.prob));
 
+        // Equal probabilities are one point whose target is their mean, weighted by how many they are: a function of
+        // the probability cannot take two values at one probability. Left as separate points, their order after the
+        // sort decided whether PAVA pooled them, and the mapping kept whichever came first (scikit-learn's
+        // IsotonicRegression pools them the same way before fitting).
+        var tied = new List<(T prob, T target, int count)>();
+        for (int i = 0; i < n; i++)
+        {
+            if (tied.Count > 0 && NumOps.Compare(tied[tied.Count - 1].prob, indexed[i].prob) == 0)
+            {
+                var last = tied[tied.Count - 1];
+                tied[tied.Count - 1] = (last.prob, NumOps.Add(last.target, indexed[i].target), last.count + 1);
+            }
+            else
+            {
+                tied.Add((indexed[i].prob, indexed[i].target, 1));
+            }
+        }
+
+        n = tied.Count;
+        indexed = new (T prob, T target)[n];
+
         // Pool Adjacent Violators Algorithm (PAVA) - block-based implementation
         var blockValues = new Vector<T>(n);
         var blockWeights = new Vector<T>(n);
         var blockEnds = new int[n];
-        int numBlocks = n;
 
         for (int i = 0; i < n; i++)
         {
+            T weight = NumOps.FromDouble(tied[i].count);
+            indexed[i] = (tied[i].prob, NumOps.Divide(tied[i].target, weight));
             blockValues[i] = indexed[i].target;
-            blockWeights[i] = NumOps.One;
+            blockWeights[i] = weight;
             blockEnds[i] = i;
         }
 
@@ -631,20 +684,35 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             return uncalibrated;
         }
 
-        if (NumClasses != 2)
-        {
-            throw new NotSupportedException(
-                "Calibration currently supports binary classification only. " +
-                "For multiclass, apply one-vs-rest calibration externally.");
-        }
-
         if (input.Rows == 0)
         {
             return new Matrix<T>(0, NumClasses);
         }
 
+        if (NumClasses > 2)
+        {
+            // Each class's calibrated probability, divided by the row's total (uniform where every calibrator
+            // gives zero), as scikit-learn's CalibratedClassifierCV.
+            var columns = new Vector<T>[NumClasses];
+            for (int c = 0; c < NumClasses; c++)
+            {
+                columns[c] = CalibrateProbabilities(uncalibrated.GetColumn(c), _classCalibration,
+                    c * CoefficientsPerCalibrator, _classIsotonicMappings[c]);
+            }
+
+            var engine = Engine;
+            var stacked = Tensor<T>.FromMatrix(StackColumns(columns));
+            var totals = engine.ReduceSum(stacked, new[] { 1 }, true);
+            var positive = engine.TensorBroadcastTo(engine.TensorGreaterThan(totals, NumOps.Zero), stacked.Shape.ToArray());
+            var divided = engine.TensorDivide(stacked, engine.TensorBroadcastTo(
+                engine.TensorWhere(engine.TensorGreaterThan(totals, NumOps.Zero), totals, engine.TensorOnesLike(totals)),
+                stacked.Shape.ToArray()));
+            var uniform = engine.TensorMultiplyScalar(engine.TensorOnesLike(stacked), NumOps.FromDouble(1.0 / NumClasses));
+            return engine.TensorWhere(positive, divided, uniform).ToMatrix();
+        }
+
         // Binary classification: calibrate positive class
-        var calibP = CalibrateProbabilities(uncalibrated.GetColumn(1));
+        var calibP = CalibrateProbabilities(uncalibrated.GetColumn(1), PackParameters().ToArray(), 0, _isotonicMapping);
         var calibN = Engine.ScalarMinusTensor(NumOps.One, calibP.AsTensor()).ToVector();
         return StackColumns(new[] { calibN, calibP });
     }
@@ -652,7 +720,10 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Applies the fitted calibration to every probability in <paramref name="probabilities"/>.
     /// </summary>
-    private Vector<T> CalibrateProbabilities(Vector<T> probabilities)
+    // Calibrates with one calibrator: its six coefficients at offset in their packing order (Platt A and B, beta A,
+    // B and C, temperature) and its isotonic mapping.
+    private Vector<T> CalibrateProbabilities(Vector<T> probabilities, T[] coefficients, int offset,
+        (T prob, T calibrated)[]? isotonicMapping)
     {
         var engine = Engine;
         var p = ClampProbabilities(probabilities.AsTensor());
@@ -661,19 +732,19 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         {
             case ProbabilityCalibrationMethod.PlattScaling:
                 return engine.Sigmoid(engine.TensorAddScalar(
-                    engine.TensorMultiplyScalar(Logit(p).AsTensor(), _plattA), _plattB)).ToVector();
+                    engine.TensorMultiplyScalar(Logit(p).AsTensor(), coefficients[offset]), coefficients[offset + 1])).ToVector();
 
             case ProbabilityCalibrationMethod.IsotonicRegression:
-                return InterpolateIsotonic(p);
+                return InterpolateIsotonic(p, isotonicMapping);
 
             case ProbabilityCalibrationMethod.BetaCalibration:
-                var logP = engine.TensorMultiplyScalar(engine.TensorLog(p), _betaA);
+                var logP = engine.TensorMultiplyScalar(engine.TensorLog(p), coefficients[offset + 2]);
                 var log1mP = engine.TensorMultiplyScalar(
-                    engine.TensorLog(engine.ScalarMinusTensor(NumOps.One, p)), _betaB);
-                return engine.Sigmoid(engine.TensorAddScalar(engine.TensorSubtract(logP, log1mP), _betaC)).ToVector();
+                    engine.TensorLog(engine.ScalarMinusTensor(NumOps.One, p)), coefficients[offset + 3]);
+                return engine.Sigmoid(engine.TensorAddScalar(engine.TensorSubtract(logP, log1mP), coefficients[offset + 4])).ToVector();
 
             case ProbabilityCalibrationMethod.TemperatureScaling:
-                return engine.Sigmoid(engine.TensorDivideScalar(Logit(p).AsTensor(), _temperature)).ToVector();
+                return engine.Sigmoid(engine.TensorDivideScalar(Logit(p).AsTensor(), coefficients[offset + 5])).ToVector();
 
             default:
                 return p.ToVector();
@@ -683,18 +754,18 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Interpolates isotonic regression mapping.
     /// </summary>
-    private Vector<T> InterpolateIsotonic(Tensor<T> p)
+    private Vector<T> InterpolateIsotonic(Tensor<T> p, (T prob, T calibrated)[]? mapping)
     {
-        if (_isotonicMapping == null || _isotonicMapping.Length == 0)
+        if (mapping == null || mapping.Length == 0)
             return p.ToVector();
 
         var engine = Engine;
-        int m = _isotonicMapping.Length;
+        int m = mapping.Length;
         var knotProbs = new T[m];
         var knotValues = new T[m];
         for (int k = 0; k < m; k++)
         {
-            (knotProbs[k], knotValues[k]) = _isotonicMapping[k];
+            (knotProbs[k], knotValues[k]) = mapping[k];
         }
 
         var xs = new Tensor<T>(knotProbs, new[] { m });
@@ -734,16 +805,11 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <inheritdoc/>
     private Vector<T> PackParameters()
     {
-        // Return calibration parameters
-        return new Vector<T>(new[]
-        {
-            _plattA,
-            _plattB,
-            _betaA,
-            _betaB,
-            _betaC,
-            _temperature
-        });
+        // The two-class calibrator's coefficients, then each class's calibrator for more than two classes
+        var coefficients = new[] { _plattA, _plattB, _betaA, _betaB, _betaC, _temperature };
+        return _classCalibration.Length == 0
+            ? new Vector<T>(coefficients)
+            : new Vector<T>(coefficients.Concat(_classCalibration).ToArray());
     }
 
     /// <inheritdoc/>
@@ -761,6 +827,10 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         _betaB = parameters[3];
         _betaC = parameters[4];
         _temperature = parameters[5];
+        int extra = parameters.Length - CoefficientsPerCalibrator;
+        _classCalibration = extra > 0 && extra % CoefficientsPerCalibrator == 0
+            ? parameters.ToArray().Skip(CoefficientsPerCalibrator).ToArray()
+            : Array.Empty<T>();
     }
 
     /// <inheritdoc/>
