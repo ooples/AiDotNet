@@ -753,6 +753,13 @@ jobs:
         with:
           artifact-token: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && secrets.AUTOFIX_PAT || '' }}
 
+      # windows-latest ships gh and jq but not yq: install the pinned, checksummed yq the other jobs use.
+      - name: Ensure CI tools
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          gh: 'false'
+          yq: 'true'
+
       - name: Read net471 test selection
         id: selection
         shell: pwsh
