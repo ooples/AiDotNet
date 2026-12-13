@@ -15,9 +15,10 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 
 /// <summary>
-/// The builder's automatic gradient-checkpointing default (no memory configuration, a deep network): it applies to a
-/// fresh model, and leaves alone a model whose fused training already committed (its compiled plan was traced with the
-/// old segmentation and owns the optimizer moments) and a graph that checkpointing cannot replay.
+/// A builder with no memory configuration leaves a model on its automatic gradient checkpointing (decided per training
+/// step from the footprint), rather than forcing a fixed segmentation on every deep network: a fresh deep model stays
+/// automatic, a model whose fused training already committed keeps training without its segmentation changing, and a
+/// graph that checkpointing cannot replay (a stateful GRU) is never checkpointed.
 /// </summary>
 [Collection("FusedTrainingSerial")]
 public class BuilderDefaultCheckpointingTests
@@ -68,14 +69,15 @@ public class BuilderDefaultCheckpointingTests
     }
 
     [Fact(Timeout = 120_000)]
-    public async System.Threading.Tasks.Task DefaultCheckpointing_EnablesForAFreshDeepNetwork()
+    public async System.Threading.Tasks.Task DefaultCheckpointing_LeavesAFreshDeepNetworkOnAutomatic()
     {
         await System.Threading.Tasks.Task.Yield();
         var network = Build(DenseStack());
 
         ApplyBuilderDefault(network);
 
-        Assert.True(network.IsGradientCheckpointingEnabled);
+        Assert.True(network.CaptureMemorySettings().AutomaticCheckpointing);
+        Assert.False(network.IsGradientCheckpointingEnabled);
     }
 
     /// <summary>
@@ -96,13 +98,13 @@ public class BuilderDefaultCheckpointingTests
             CompiledTapeTrainingStep<float>.Invalidate();
             network.Train(x, y);
             network.Train(x, y);
-            Assert.True(network.HasCommittedFusedTraining, "the fixture needs a committed fused session");
+            Assert.True(network.FusedSession.IsCommitted, "the fixture needs a committed fused session");
             float[] before = network.GetParameters().ToArray();
 
             ApplyBuilderDefault(network);
 
             Assert.False(network.IsGradientCheckpointingEnabled);
-            Assert.True(network.HasCommittedFusedTraining);
+            Assert.True(network.FusedSession.IsCommitted);
             var exception = Record.Exception(() => network.Train(x, y));
             Assert.Null(exception);
             Assert.NotEqual(before, network.GetParameters().ToArray());
@@ -116,7 +118,7 @@ public class BuilderDefaultCheckpointingTests
 
     /// <summary>
     /// A stateful GRU starts each forward from the hidden state the previous call left, so a checkpoint replay would
-    /// read the state its own forward wrote and advance it again: the default does not checkpoint such a graph.
+    /// read the state its own forward wrote and advance it again: such a graph is never checkpointed.
     /// </summary>
     [Fact(Timeout = 120_000)]
     public async System.Threading.Tasks.Task DefaultCheckpointing_SkipsAGraphWithAStatefulGru()
@@ -136,6 +138,5 @@ public class BuilderDefaultCheckpointingTests
         Assert.False(statefulNetwork.CanCheckpointCurrentLayerGraph);
         Assert.False(statefulNetwork.IsGradientCheckpointingEnabled);
         Assert.True(statelessNetwork.CanCheckpointCurrentLayerGraph);
-        Assert.True(statelessNetwork.IsGradientCheckpointingEnabled);
     }
 }

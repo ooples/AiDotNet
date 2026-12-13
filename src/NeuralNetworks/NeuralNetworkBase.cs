@@ -19333,9 +19333,6 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
     private Training.FusedTrainingSession<T>? _fusedSession;
 
-    /// <summary>True once a fused step has trained this model, without creating a session for a model that has none.</summary>
-    internal bool HasCommittedFusedTraining => _fusedSession?.IsCommitted == true;
-
     /// <summary>Whether gradient checkpointing can replay this model's current layer graph.</summary>
     internal bool CanCheckpointCurrentLayerGraph => CanUseGradientCheckpointingForCurrentLayerGraph();
 

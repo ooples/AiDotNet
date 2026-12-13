@@ -1397,34 +1397,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             _memorySettingsBeforeBuilder = null;
 
-            // Smart default: enable O(sqrt(L)) activation gradient checkpointing automatically for deep/large
-            // networks or teacher+student knowledge distillation so default AiModelBuilder runs avoid GPU VRAM
-            // thrashing. Users can explicitly opt out via ConfigureGradientCheckpointing(new() { Enabled = false }).
-            // A model whose fused training already committed keeps its segmentation: its compiled plan was traced with
-            // it and owns the optimizer moments, so changing it now would make the next step throw (or, to avoid that,
-            // discard the moments). Graphs checkpointing cannot replay (noise, running statistics, carried recurrent
-            // state) are left alone too, since the default would not apply to them.
-            bool shouldAutoCheckpoint = !checkpointingTarget.IsGradientCheckpointingEnabled
-                && !checkpointingTarget.HasCommittedFusedTraining
-                && checkpointingTarget.CanCheckpointCurrentLayerGraph
-                && (checkpointingTarget.Layers.Count >= 8
-                    || _knowledgeDistillationOptions is not null
-                    || _configuredDistillationStrategy is not null
-                    || checkpointingTarget.ParameterCount >= 10_000_000L);
-            if (shouldAutoCheckpoint)
-            {
-                _memorySettingsBeforeBuilder = (checkpointingTarget, checkpointingTarget.CaptureMemorySettings());
-                if (checkpointingTarget.Layers.Count > 0)
-                {
-                    int effective = Math.Max(1, (int)Math.Sqrt(checkpointingTarget.Layers.Count));
-                    checkpointingTarget.SetGradientCheckpointingSegmentSize(effective, autoWhenZero: false);
-                }
-                else
-                {
-                    checkpointingTarget.SetGradientCheckpointingSegmentSize(0, autoWhenZero: true);
-                }
-            }
-
+            // No builder default: a model the builder leaves unconfigured keeps its automatic checkpointing, which decides
+            // each training step from its estimated footprint (see NeuralNetworkBase.RefreshAutomaticGradientCheckpointing).
+            // That keeps the uncheckpointed trajectory for a model that fits and never changes the segmentation of a
+            // committed fused plan, where a fixed depth-based default did both.
             return;
         }
 
