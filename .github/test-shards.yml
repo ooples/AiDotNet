@@ -136,6 +136,12 @@ shard:
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
     filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&FullyQualifiedName~UnitTests.Diffusion.Models&FullyQualifiedName~NewConditionerContractTests'
+  # Diffusion size options (#2852): default parameter counts of every model, the test-scale sweep (every sized
+  # model built small, denoised and cloned), the size settings' effect, and the VAE clone / own-materialization fixes.
+  - name: Unit - 03e Diffusion Size Options
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&(FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.SizeOptions.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.VaeCloneConfigurationTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.OwnParameterMaterializationTests.)'
   - name: Unit - 04 Feature/Fit/Fitness/Genetics
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
@@ -1482,6 +1488,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.PretrainedBf16StreamingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CheckpointedAuxiliaryLossTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AutomaticGradientCheckpointingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FrozenSubLayerTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.GroupedQueryAttentionStepTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|
@@ -1809,6 +1816,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.RMSNormalizationInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.ConvSubsamplingLayerInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.WhisperConvStemLayerInvariantTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.TemporalResnetBlock3DLayerInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.GgufEndToEndTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.LlamaRopePermuteTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.ModelHubCatalogParityTests.|

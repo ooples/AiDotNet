@@ -142,7 +142,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.Control.ControlNetXSModel"] = 646162951L,
         ["AiDotNet.Diffusion.Control.IPAdapterFaceIDModel"] = 643792419L,
         ["AiDotNet.Diffusion.Control.IPAdapterFaceIDPlusModel"] = 644973603L,
-        ["AiDotNet.Diffusion.Control.IPAdapterModel"] = 704005155L,
+        // master + 28,359,168: the image encoder's blocks gained the self-attention and layer norms it lacked (review of #2852).
+        ["AiDotNet.Diffusion.Control.IPAdapterModel"] = 732364323L,
         ["AiDotNet.Diffusion.Control.IPAdapterPlusModel"] = 644579619L,
         ["AiDotNet.Diffusion.Control.InstantIDModel"] = 444834339L,
         ["AiDotNet.Diffusion.Control.PhotoMakerModel"] = 444834339L,
@@ -291,8 +292,9 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.ThreeD.SyncDreamerModel"] = 643792419L,
         ["AiDotNet.Diffusion.ThreeD.TripoSRModel"] = 407519907L,
         ["AiDotNet.Diffusion.ThreeD.Wonder3DModel"] = 643792419L,
-        // Includes the camera projection, (768 + 4) x 768 + 768 = 593,664 (Liu et al. 2023, section 3.2).
-        ["AiDotNet.Diffusion.ThreeD.Zero123Model"] = 701657379L,
+        // Includes the camera projection, (768 + 4) x 768 + 768 = 593,664 (Liu et al. 2023, section 3.2), and the
+        // image encoder's self-attention and layer norms, +28,359,168 (review of #2852).
+        ["AiDotNet.Diffusion.ThreeD.Zero123Model"] = 730016547L,
         ["AiDotNet.Diffusion.Video.AllegroModel"] = 2857885083L,
         ["AiDotNet.Diffusion.Video.AnimateDiffModel"] = 643792419L,
         ["AiDotNet.Diffusion.Video.AudioVisual.EmuVideo2Model"] = 4829918179L,

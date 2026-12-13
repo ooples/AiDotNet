@@ -225,6 +225,8 @@ public partial class UdioModel<T> : AudioDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
+        EnsureInitialized();
+        var dit = _dit;
         var metadata = new ModelMetadata<T>
         {
             Name = "Udio-Suno",
@@ -234,9 +236,9 @@ public partial class UdioModel<T> : AudioDiffusionModelBase<T>
             Complexity = ParameterCount
         };
         metadata.SetProperty("architecture", "dit-structural-conditioning");
-        metadata.SetProperty("hidden_dim", HIDDEN_DIM);
-        metadata.SetProperty("num_layers", NUM_LAYERS);
-        metadata.SetProperty("num_heads", NUM_HEADS);
+        metadata.SetProperty("hidden_dim", dit.HiddenSize);
+        metadata.SetProperty("num_layers", dit.NumLayers);
+        metadata.SetProperty("num_heads", dit.NumHeads);
         metadata.SetProperty("sample_rate", SAMPLE_RATE);
         metadata.SetProperty("max_duration_seconds", 300);
         metadata.SetProperty("full_song_structure", true);

@@ -18,7 +18,7 @@ namespace AiDotNet.Models.Options;
 /// <para><b>For Beginners:</b> Leave these empty for the published encoder. Set them to build a smaller or larger
 /// encoder of the same design.</para>
 /// </remarks>
-public class DiffusionImageEncoderOptions
+public class DiffusionImageEncoderOptions : ModelOptions
 {
     private int? _hiddenSize;
     private int? _numLayers;
@@ -33,8 +33,8 @@ public class DiffusionImageEncoderOptions
     /// <param name="other">The settings to copy.</param>
     /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
     public DiffusionImageEncoderOptions(DiffusionImageEncoderOptions other)
+        : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
         _hiddenSize = other._hiddenSize;
         _numLayers = other._numLayers;
         _numHeads = other._numHeads;

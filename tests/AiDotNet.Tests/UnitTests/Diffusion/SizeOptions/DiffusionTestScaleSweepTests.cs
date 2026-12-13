@@ -90,7 +90,7 @@ public class DiffusionTestScaleSweepTests
 
         Assert.Equal(expectedOutput, predicted.Shape.ToArray());
         for (int i = 0; i < predicted.Length; i++)
-            Assert.True(float.IsFinite(predicted[i]), $"{modelName} predicted a non-finite value at {i}.");
+            Assert.True(!float.IsNaN(predicted[i]) && !float.IsInfinity(predicted[i]), $"{modelName} predicted a non-finite value at {i}.");
     }
 
     [Fact]

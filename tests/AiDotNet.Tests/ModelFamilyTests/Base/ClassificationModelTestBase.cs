@@ -4,6 +4,7 @@ using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using System.Threading.Tasks;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.Tests.ModelFamilyTests.Base.Reference;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Base;
 
@@ -83,14 +84,24 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     protected virtual int TrainSamples => 120;
     protected virtual int TestSamples => 30;
     protected virtual int Features => 3;
-    protected virtual int NumClasses => 2;
+
+    /// <summary>
+    /// Number of classes in the shared invariant data. Three by default, so a classifier that silently fits one
+    /// binary decision whatever its labels hold fails here (issue #2809). A model that is binary by design
+    /// overrides this to 2 and says why.
+    /// </summary>
+    protected virtual int NumClasses => 3;
 
     /// <summary>
     /// Generates training/test data. Override for models requiring specific data distributions
-    /// (e.g., non-negative counts for MultinomialNB).
+    /// (e.g., non-negative counts for MultinomialNB). Three classes use <see cref="GenerateThreeClassData"/>, whose
+    /// classes each own a feature as well as a level, because three clusters on one line leave a one-vs-rest
+    /// linear model no plane for the middle class.
     /// </summary>
     protected virtual (Matrix<double> X, Vector<double> Y) GenerateData(int samples, int features, int nClasses, Random rng)
-        => ModelTestHelpers.GenerateClassificationData(samples, features, nClasses, rng);
+        => nClasses == 3
+            ? GenerateThreeClassData(samples, features, rng)
+            : ModelTestHelpers.GenerateClassificationData(samples, features, nClasses, rng);
 
     /// <summary>
     /// Whether this model exposes flat parameter vectors. Meta/ensemble/tree classifiers
@@ -677,6 +688,284 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
             "The model fits fewer classes than its labels hold and does not say so.");
         Assert.True(accuracy >= 0.8,
             $"Accuracy {accuracy:F3} on three well-separated classes is below 0.8.");
+    }
+
+    // =====================================================
+    // REFERENCE ORACLE (issue #2809)
+    // Every invariant above holds for a classifier running the wrong algorithm. This one compares the model,
+    // row by row, with the reference implementation of the same algorithm on a stored public dataset: the
+    // fixture ReferenceData/<type>.json holds the reference's label for every held-out row and its class
+    // probabilities, written by scripts/reference-fixtures/classification.py. A label may differ from the
+    // reference only on as many rows as the reference itself differs from its own runs (other solvers, or other
+    // seeds for a randomized model), and probabilities only by the stored tolerance, whose reason is stored with it.
+    // =====================================================
+
+    /// <summary>
+    /// The reference estimator and its settings, e.g. <c>sklearn.svm.LinearSVC(C=1.0)</c>. It must equal the
+    /// fixture's own <c>reference</c> entry, which the generator evaluates to produce the expected answers.
+    /// </summary>
+    protected abstract string Reference { get; }
+
+    /// <summary>
+    /// The model configured to match <see cref="Reference"/>. Defaults to <see cref="CreateModel"/>; override it
+    /// to set every AiDotNet option the reference settings name, rather than relying on matching defaults.
+    /// </summary>
+    protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateReferenceModel() => CreateModel();
+
+    /// <summary>
+    /// Seeds a model for one reference run: its <c>Seed</c> option, a seed field, and a generator drawn at
+    /// construction. With <paramref name="onlyWhenUnset"/> only an unset seed is filled in, so a model with no seed
+    /// freedom in its reference stays as its test configured it and still fits the same way on every run.
+    /// </summary>
+    private static void SetSeed(object model, int seed, bool onlyWhenUnset)
+    {
+        const System.Reflection.BindingFlags Instance =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        bool seededByOption = false;
+        for (var type = model.GetType(); type is not null; type = type.BaseType)
+        {
+            foreach (var property in type.GetProperties(Instance | System.Reflection.BindingFlags.DeclaredOnly))
+            {
+                if (property.Name != "Options" || property.GetIndexParameters().Length != 0) continue;
+                var options = property.GetValue(model);
+                var option = options?.GetType().GetProperty("Seed");
+                if (option is null || !option.CanWrite) continue;
+                if (option.PropertyType == typeof(int?) && (!onlyWhenUnset || option.GetValue(options) is null))
+                {
+                    option.SetValue(options, seed);
+                    seededByOption = true;
+                }
+                else if (option.PropertyType == typeof(int) && !onlyWhenUnset)
+                {
+                    option.SetValue(options, seed);
+                    seededByOption = true;
+                }
+            }
+
+            foreach (var field in type.GetFields(Instance | System.Reflection.BindingFlags.DeclaredOnly))
+            {
+                if (field.FieldType == typeof(Random) && field.Name is "_random" or "_rng")
+                {
+                    if (!onlyWhenUnset || !seededByOption) field.SetValue(model, RandomHelper.CreateSeededRandom(seed));
+                }
+                else if (!onlyWhenUnset && field.Name is "_seed" && (field.FieldType == typeof(int?) || field.FieldType == typeof(int)))
+                {
+                    field.SetValue(model, seed);
+                }
+            }
+        }
+    }
+
+    /// <summary>The fixture this class is checked against: the model type's name.</summary>
+    protected virtual string ReferenceFixtureName
+    {
+        get
+        {
+            using var model = CreateReferenceModel();
+            string name = model.GetType().Name;
+            int tick = name.IndexOf('`');
+            return tick < 0 ? name : name.Substring(0, tick);
+        }
+    }
+
+    /// <summary>
+    /// Trains on the stored training split. Rows labelled -1 are unlabeled (semi-supervised fixtures) and go to
+    /// <see cref="ISemiSupervisedClassifier{T}.TrainSemiSupervised"/>.
+    /// </summary>
+    protected virtual void TrainOnReferenceSplit(IFullModel<T, Matrix<T>, Vector<T>> model, Matrix<double> x, Vector<double> y)
+    {
+        var unlabeled = Enumerable.Range(0, y.Length).Where(i => y[i] < 0).ToArray();
+        if (unlabeled.Length == 0)
+        {
+            model.Train(ToT(x), ToT(y));
+            return;
+        }
+
+        var semiSupervised = Assert.IsAssignableFrom<ISemiSupervisedClassifier<T>>(model);
+        var labeled = Enumerable.Range(0, y.Length).Where(i => y[i] >= 0).ToArray();
+        semiSupervised.TrainSemiSupervised(ToT(SelectRows(x, labeled)), ToT(SelectEntries(y, labeled)), ToT(SelectRows(x, unlabeled)));
+    }
+
+    /// <summary>
+    /// The model's class probabilities, rows by classes in ascending label order, or null when it has none.
+    /// Defaults to <see cref="IProbabilisticClassifier{T}.PredictProbabilities"/>.
+    /// </summary>
+    protected virtual Matrix<T>? PredictReferenceProbabilities(IFullModel<T, Matrix<T>, Vector<T>> model, Matrix<T> x)
+    {
+        if (model is IProbabilisticClassifier<T> probabilistic) return probabilistic.PredictProbabilities(x);
+
+        // A classifier outside the interface that still publishes PredictProbabilities(Matrix) (the ordinal ones).
+        var method = model.GetType().GetMethod("PredictProbabilities", new[] { typeof(Matrix<T>) });
+        return method is not null && method.ReturnType == typeof(Matrix<T>)
+            ? (Matrix<T>?)method.Invoke(model, new object[] { x })
+            : null;
+    }
+
+    /// <summary>
+    /// Puts probability columns in ascending label order, the reference's order. A model that publishes its class
+    /// labels in another order (an online model lists them as first seen) keeps its columns in that order.
+    /// </summary>
+    private static Matrix<T>? InAscendingLabelOrder(IFullModel<T, Matrix<T>, Vector<T>> model, Matrix<T>? probabilities)
+    {
+        if (probabilities is null) return null;
+        var labels = model.GetType().GetProperty("ClassLabels")?.GetValue(model) as IEnumerable<T>;
+        var order = labels?.Select(NumOps.ToDouble).ToArray();
+        if (order is null || order.Length != probabilities.Columns) return probabilities;
+
+        var columns = Enumerable.Range(0, order.Length).OrderBy(c => order[c]).ToArray();
+        var sorted = new Matrix<T>(probabilities.Rows, probabilities.Columns);
+        for (int i = 0; i < probabilities.Rows; i++)
+            for (int c = 0; c < columns.Length; c++)
+                sorted[i, c] = probabilities[i, columns[c]];
+        return sorted;
+    }
+
+    /// <summary>Stacks a per-row probability vector into the rows-by-classes matrix the reference check compares.</summary>
+    protected static Matrix<T> PerRow(Matrix<T> x, Func<Vector<T>, Vector<T>> probabilities)
+    {
+        Matrix<T>? result = null;
+        for (int i = 0; i < x.Rows; i++)
+        {
+            var row = probabilities(x.GetRow(i));
+            result ??= new Matrix<T>(x.Rows, row.Length);
+            for (int c = 0; c < row.Length; c++) result[i, c] = row[c];
+        }
+
+        return result ?? new Matrix<T>(0, 0);
+    }
+
+    private static Matrix<double> SelectRows(Matrix<double> x, int[] rows)
+    {
+        var selected = new Matrix<double>(rows.Length, x.Columns);
+        for (int i = 0; i < rows.Length; i++)
+            for (int j = 0; j < x.Columns; j++)
+                selected[i, j] = x[rows[i], j];
+        return selected;
+    }
+
+    private static Vector<double> SelectEntries(Vector<double> y, int[] rows)
+    {
+        var selected = new Vector<double>(rows.Length);
+        for (int i = 0; i < rows.Length; i++) selected[i] = y[rows[i]];
+        return selected;
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task Reference_HeldOutLabelsAndProbabilities_MatchReferenceImplementation()
+    {
+        await Task.Yield();
+        var fixture = ClassificationReferenceFixture.Load(ReferenceFixtureName);
+        Assert.Equal(fixture.Reference, Reference);
+
+        if (fixture.LabelMode != "seed_spread")
+        {
+            // A reference with no seed freedom: one run, every bound checked directly.
+            var run = RunReference(fixture, seed: null);
+            Assert.True(run.Disagreeing.Length <= fixture.MaxLabelDisagreements, run.LabelMessage);
+            if (run.Statistic is double statistic)
+                Assert.True(statistic <= fixture.ProbabilityTolerance, run.ProbabilityMessage);
+            return;
+        }
+
+        // A randomized reference: AiDotNet runs seeds 0..9, each measured against the fixture's anchor (the
+        // reference's seed-0 output); the median must lie within the 5th..95th percentile of the reference's own
+        // seeds 1..50 measured against the same anchor.
+        var runs = Enumerable.Range(0, SeedDistribution.AiDotNetSeedCount).Select(seed => RunReference(fixture, seed)).ToArray();
+        var medianRun = runs.OrderBy(r => r.Disagreeing.Length).ElementAt(runs.Length / 2);
+        SeedDistribution.AssertMedianWithinReferenceInterval(
+            $"{GetType().Name}: held-out labels differing from the anchor of {fixture.Reference}",
+            runs.Select(r => (double)r.Disagreeing.Length).ToArray(),
+            fixture.ReferenceSeedDisagreements.Select(v => (double)v).ToArray(),
+            $"({fixture.LabelReason}) Median-seed run: {medianRun.LabelMessage}");
+
+        if (runs[0].Statistic is null) return;
+        SeedDistribution.AssertMedianWithinReferenceInterval(
+            $"{GetType().Name}: probability {fixture.ProbabilityStatistic} against the anchor of {fixture.Reference}",
+            runs.Select(r => r.Statistic!.Value).ToArray(),
+            fixture.ReferenceSeedProbabilityStatistics,
+            $"({fixture.ProbabilityReason})");
+    }
+
+    private sealed class ReferenceRun
+    {
+        public int[] Disagreeing { get; set; } = Array.Empty<int>();
+        public string LabelMessage { get; set; } = "";
+        public double? Statistic { get; set; }
+        public string ProbabilityMessage { get; set; } = "";
+    }
+
+    /// <summary>One fit of the reference-configured model on the reference split, compared with the fixture.</summary>
+    /// <param name="seed">The seed to fit with, or null to keep the test's configuration (an unset seed becomes 0).</param>
+    private ReferenceRun RunReference(ClassificationReferenceFixture fixture, int? seed)
+    {
+        var data = fixture.Dataset;
+        using var model = CreateReferenceModel();
+        if (seed is int s) SetSeed(model, s, onlyWhenUnset: false);
+        else SetSeed(model, 0, onlyWhenUnset: true);
+        Assert.Equal(fixture.AiDotNetType, model.GetType().IsGenericType
+            ? model.GetType().GetGenericTypeDefinition().FullName
+            : model.GetType().FullName);
+
+        TrainOnReferenceSplit(model, data.TrainX, data.TrainY);
+        var predicted = ToD(model.Predict(ToT(data.TestX)));
+        int[] expected = fixture.ExpectedLabels;
+        Assert.Equal(expected.Length, predicted.Length);
+
+        var run = new ReferenceRun();
+        run.Disagreeing = Enumerable.Range(0, expected.Length)
+            .Where(i => (int)Math.Round(predicted[i]) != expected[i])
+            .ToArray();
+        double accuracy = Enumerable.Range(0, expected.Length).Count(i => (int)Math.Round(predicted[i]) == (int)data.TestY[i]) / (double)expected.Length;
+        double referenceAccuracy = Enumerable.Range(0, expected.Length).Count(i => expected[i] == (int)data.TestY[i]) / (double)expected.Length;
+        run.LabelMessage =
+            $"{run.Disagreeing.Length} of {expected.Length} held-out labels differ from {fixture.Reference} " +
+            $"(held-out accuracy {accuracy:F3}, reference {referenceAccuracy:F3}) " +
+            (fixture.LabelMode == "seed_spread" ? "" : $"({fixture.LabelMode}; allowed {fixture.MaxLabelDisagreements}: {fixture.LabelReason}) ") +
+            "Rows: " +
+            string.Join(", ", run.Disagreeing.Select(i => $"#{i} expected {expected[i]} got {ClassificationReferenceFixture.Format(predicted[i])}"));
+
+        if (!fixture.HasProbabilities)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(fixture.ProbabilitiesOmittedReason),
+                "A fixture without reference probabilities must say why they are not compared.");
+            return run;
+        }
+
+        var probabilities = InAscendingLabelOrder(model, PredictReferenceProbabilities(model, ToT(data.TestX)));
+        Assert.True(probabilities is not null,
+            $"The reference {fixture.Reference} has class probabilities but {model.GetType().Name} exposes none to compare.");
+        double[][] reference = fixture.ExpectedProbabilities;
+        Assert.Equal(reference.Length, probabilities!.Rows);
+        Assert.Equal(reference[0].Length, probabilities.Columns);
+
+        double largest = 0.0, rowMaxSum = 0.0;
+        int worstRow = 0;
+        for (int i = 0; i < reference.Length; i++)
+        {
+            double rowMax = 0.0;
+            for (int c = 0; c < reference[i].Length; c++)
+                rowMax = Math.Max(rowMax, Math.Abs(NumOps.ToDouble(probabilities[i, c]) - reference[i][c]));
+            rowMaxSum += rowMax;
+            if (rowMax > largest)
+            {
+                largest = rowMax;
+                worstRow = i;
+            }
+        }
+
+        double statistic = fixture.ProbabilityStatistic switch
+        {
+            "max_abs" => largest,
+            "mean_row_max_abs" => rowMaxSum / reference.Length,
+            _ => throw new InvalidOperationException($"Unknown probability statistic {fixture.ProbabilityStatistic}."),
+        };
+        run.Statistic = statistic;
+        run.ProbabilityMessage =
+            $"Probability {fixture.ProbabilityStatistic} = {ClassificationReferenceFixture.Format(statistic)} against {fixture.Reference} " +
+            (fixture.LabelMode == "seed_spread" ? "" : $"exceeds {ClassificationReferenceFixture.Format(fixture.ProbabilityTolerance)} ({fixture.ProbabilityReason}). ") +
+            $"Worst row #{worstRow}: expected [{string.Join(", ", reference[worstRow].Select(ClassificationReferenceFixture.Format))}], got [" +
+            string.Join(", ", Enumerable.Range(0, probabilities.Columns).Select(c => ClassificationReferenceFixture.Format(NumOps.ToDouble(probabilities[worstRow, c])))) + "].";
+        return run;
     }
 
     /// <summary>Accuracy a classifier must reach on the separable-blobs toy task.</summary>
