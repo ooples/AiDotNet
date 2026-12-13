@@ -138,8 +138,8 @@ A seat is a **lease** per `machine_id_hash`, renewed by every validation (`valid
 - **Ephemeral** activations hold it for `license_keys.ephemeral_activation_lease` (default 2 hours, capped at
   `activation_lease`). The SDK reports `seat_mode=ephemeral` on CI systems (`CI`, `GITHUB_ACTIONS`, `TF_BUILD`,
   `GITLAB_CI`, `BUILDKITE`, `JENKINS_URL`, `TEAMCITY_VERSION`) and in containers with no `/etc/machine-id`
-  (`/.dockerenv`, `/run/.containerenv`). A running process revalidates at least hourly, so its seat stays held
-  while it works and frees itself about 2 hours after the container exits. Concurrent use is still bounded by
+  (`/.dockerenv`, `/run/.containerenv`). A running process with an ephemeral seat revalidates in the background every 30 minutes (the lease
+  is at least 1 hour), so its seat stays held while it works, even between saves and loads, and frees itself about 2 hours after the container exits. Concurrent use is still bounded by
   `max_activations`.
 
 Why: a container usually has no `/etc/machine-id`, so the machine id falls back to `hostname|user|os`, and the

@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using System.Collections.Generic;
 using AiDotNet.Helpers;
 using AiDotNet.Models;
@@ -129,5 +130,135 @@ public class LicenseSeatIdentityTests
 
         Assert.True(body.TryGetValue("seat_mode", out var mode));
         Assert.Equal(LicenseSeatIdentity.ToWireValue(LicenseSeatIdentity.GetSeatMode()), mode);
+    }
+
+    // Ephemeral seat renewal: a CI process must keep its short lease while it computes between saves.
+
+    private static string RenewalId() => "test-" + System.Guid.NewGuid().ToString("N");
+
+    [Fact]
+    public void Renewal_TracksOncePerKey_AndRenewsUntilADefinitiveDenial()
+    {
+        string id = RenewalId();
+        var statuses = new Queue<LicenseKeyStatus>(new[]
+        {
+            LicenseKeyStatus.Active, LicenseKeyStatus.ValidationPending, LicenseKeyStatus.SeatLimitReached
+        });
+        int calls = 0;
+        try
+        {
+            Assert.True(EphemeralSeatRenewal.Track(id, () => { calls++; return statuses.Dequeue(); }, System.TimeSpan.FromHours(1)));
+            Assert.False(EphemeralSeatRenewal.Track(id, () => LicenseKeyStatus.Active, System.TimeSpan.FromHours(1)));
+
+            Assert.True(EphemeralSeatRenewal.RenewNow(id));
+            Assert.True(EphemeralSeatRenewal.IsTracked(id));
+            Assert.True(EphemeralSeatRenewal.RenewNow(id)); // server unreachable: keep trying
+            Assert.True(EphemeralSeatRenewal.IsTracked(id));
+            Assert.True(EphemeralSeatRenewal.RenewNow(id)); // seat lost: stop
+            Assert.False(EphemeralSeatRenewal.IsTracked(id));
+            Assert.False(EphemeralSeatRenewal.RenewNow(id));
+            Assert.Equal(3, calls);
+        }
+        finally
+        {
+            EphemeralSeatRenewal.Stop(id);
+        }
+    }
+
+    [Theory]
+    [InlineData(LicenseKeyStatus.Revoked)]
+    [InlineData(LicenseKeyStatus.Expired)]
+    [InlineData(LicenseKeyStatus.Invalid)]
+    [InlineData(LicenseKeyStatus.SeatLimitReached)]
+    public void Renewal_StopsOnEveryDefinitiveDenial(LicenseKeyStatus denial)
+    {
+        string id = RenewalId();
+        try
+        {
+            EphemeralSeatRenewal.Track(id, () => denial, System.TimeSpan.FromHours(1));
+            EphemeralSeatRenewal.RenewNow(id);
+            Assert.False(EphemeralSeatRenewal.IsTracked(id));
+        }
+        finally
+        {
+            EphemeralSeatRenewal.Stop(id);
+        }
+    }
+
+    [Fact]
+    public void Renewal_AFailingRenewalKeepsTheSeatTracked()
+    {
+        string id = RenewalId();
+        try
+        {
+            EphemeralSeatRenewal.Track(id, () => throw new System.InvalidOperationException("offline"), System.TimeSpan.FromHours(1));
+            Assert.True(EphemeralSeatRenewal.RenewNow(id));
+            Assert.True(EphemeralSeatRenewal.IsTracked(id));
+        }
+        finally
+        {
+            EphemeralSeatRenewal.Stop(id);
+        }
+    }
+
+    [Fact]
+    public void Renewal_CallbacksNeverOverlap()
+    {
+        string id = RenewalId();
+        using var entered = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        try
+        {
+            EphemeralSeatRenewal.Track(id, () =>
+            {
+                entered.Set();
+                release.Wait(System.TimeSpan.FromSeconds(30));
+                return LicenseKeyStatus.Active;
+            }, System.TimeSpan.FromHours(1));
+
+            var first = System.Threading.Tasks.Task.Run(() => EphemeralSeatRenewal.RenewNow(id));
+            Assert.True(entered.Wait(System.TimeSpan.FromSeconds(30)));
+            Assert.False(EphemeralSeatRenewal.RenewNow(id)); // the first renewal is still running
+            release.Set();
+            Assert.True(first.Wait(System.TimeSpan.FromSeconds(30)) && first.Result);
+        }
+        finally
+        {
+            release.Set();
+            EphemeralSeatRenewal.Stop(id);
+        }
+    }
+
+    [Fact]
+    public void Renewal_RunsOnItsTimerWithoutAnyCaller()
+    {
+        string id = RenewalId();
+        int calls = 0;
+        using var renewedTwice = new System.Threading.ManualResetEventSlim();
+        try
+        {
+            EphemeralSeatRenewal.Track(id, () =>
+            {
+                if (System.Threading.Interlocked.Increment(ref calls) >= 2) renewedTwice.Set();
+                return LicenseKeyStatus.Active;
+            }, System.TimeSpan.FromMilliseconds(20));
+
+            Assert.True(renewedTwice.Wait(System.TimeSpan.FromSeconds(30)), "the timer did not renew the seat");
+        }
+        finally
+        {
+            EphemeralSeatRenewal.Stop(id);
+        }
+
+        int afterStop = System.Threading.Volatile.Read(ref calls);
+        System.Threading.Thread.Sleep(200);
+        Assert.True(System.Threading.Volatile.Read(ref calls) <= afterStop + 1, "renewal continued after Stop");
+    }
+
+    [Fact]
+    public void Renewal_IntervalIsWellInsideTheMinimumLease()
+    {
+        // The server enforces ephemeral_activation_lease >= 1 hour; two renewals must fit in it.
+        Assert.True(EphemeralSeatRenewal.RenewalInterval <= System.TimeSpan.FromMinutes(30));
     }
 }

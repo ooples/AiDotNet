@@ -187,6 +187,8 @@ internal sealed class LicenseValidator
             if (!OnlineValidationAttestation.RecordUnlessRevoked(_licenseKey.Key))
                 return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
             OnlineLicenseServices.RefreshInBackground(ResolveValidateUrls(), _licenseKey.Key, GetMachineIdHash());
+            // A short ephemeral lease must be renewed while the process works, not only when it next saves or loads.
+            EphemeralSeatRenewal.TrackIfEphemeral(_licenseKey);
         }
         else if (result.Status == LicenseKeyStatus.Revoked)
         {
