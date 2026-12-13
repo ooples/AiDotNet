@@ -63,11 +63,17 @@ jobs:
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y ocl-icd-opencl-dev pocl-opencl-icd clinfo
           clinfo
+      # NuGetAudit=false: built from source, the companion restores with its own Directory.Packages.props, which this
+      # repository's System.Text.Json pin (#2810) does not reach, and its release pins 10.0.14. Its advisories (NU1903,
+      # warnings as errors there) failed this job on every pull request before a single foundation test ran. This job
+      # checks the kernels, not the companion's dependency audit, which its own CI owns; the library's audit still runs
+      # in the main build.
       - name: Run CPU and OpenCL foundation regressions against companion kernels
         run: >-
           dotnet test tests/AiDotNet.FoundationReview/AiDotNet.FoundationReview.csproj
           -c Release -f net10.0 -p:UseLocalTensors=${{ steps.validation-feed.outputs.active != 'true' }}
           -p:LocalTensorsRoot=${{ github.workspace }}/companion-tensors
+          -p:NuGetAudit=false
           -p:GeneratePackageOnBuild=false --logger 'trx;LogFileName=foundations.trx'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
