@@ -680,8 +680,15 @@ internal static class ArimaEstimation
         return (period, Math.Max(0, d), Math.Max(0, seasonalD));
     }
 
-    /// <summary>Assembles the recursion from a model's stored coefficients.</summary>
-    internal static ArmaFit Compose(double[] ar, double[] seasonalAr, double[] ma, double[] seasonalMa, double constant, int period)
+    /// <summary>
+    /// Assembles the recursion from a model's stored coefficients. With <paramref name="multiplicative"/> (an exact
+    /// maximum-likelihood fit) the regular and seasonal polynomials multiply, <c>φ(L) Φ(L^s)</c> and
+    /// <c>θ(L) Θ(L^s)</c>, so the product holds the cross lags <c>i + j s</c> as well. Without it (the Hannan-Rissanen
+    /// fallback, which regresses on the regular and seasonal lags side by side) the terms add, on lags
+    /// <c>1 … p</c> and <c>s … P s</c> only. The two are different equations for the same coefficients.
+    /// </summary>
+    internal static ArmaFit Compose(
+        double[] ar, double[] seasonalAr, double[] ma, double[] seasonalMa, double constant, int period, bool multiplicative)
     {
         if (period < 2)
         {
@@ -689,12 +696,28 @@ internal static class ArimaEstimation
             seasonalMa = Array.Empty<double>();
         }
 
+        if (!multiplicative)
+        {
+            return new ArmaFit
+            {
+                ArLags = Lags(ar.Length, seasonalAr.Length, period),
+                Ar = ar.Concat(seasonalAr).ToArray(),
+                MaLags = Lags(ma.Length, seasonalMa.Length, period),
+                Ma = ma.Concat(seasonalMa).ToArray(),
+                Constant = constant,
+            };
+        }
+
+        int[] arLags = ArimaMaximumLikelihood.ProductLags(ar.Length, seasonalAr.Length, period);
+        int[] maLags = ArimaMaximumLikelihood.ProductLags(ma.Length, seasonalMa.Length, period);
+        double[] arProduct = ArimaMaximumLikelihood.Expand(ar, seasonalAr, period, autoregressive: true);
+        double[] maProduct = ArimaMaximumLikelihood.Expand(ma, seasonalMa, period, autoregressive: false);
         return new ArmaFit
         {
-            ArLags = Lags(ar.Length, seasonalAr.Length, period),
-            Ar = ar.Concat(seasonalAr).ToArray(),
-            MaLags = Lags(ma.Length, seasonalMa.Length, period),
-            Ma = ma.Concat(seasonalMa).ToArray(),
+            ArLags = arLags,
+            Ar = arLags.Select(lag => arProduct[lag - 1]).ToArray(),
+            MaLags = maLags,
+            Ma = maLags.Select(lag => maProduct[lag - 1]).ToArray(),
             Constant = constant,
         };
     }
@@ -704,13 +727,13 @@ internal static class ArimaEstimation
     /// the series the one-step prediction from the values before it, past its end the forecast that many steps
     /// ahead.
     /// </summary>
-    internal static double[] PredictAt(ArmaFit fit, double[] polynomial, double[] series, int[] positions)
+    internal static double[] PredictAt(ArmaFit fit, double[] polynomial, double[] series, int[] positions, bool exact = false)
     {
         int n = series.Length;
         int furthest = positions.Length == 0 ? -1 : positions.Max();
-        double[] fitted = positions.Any(position => position < n) ? FittedSeries(fit, polynomial, series) : Array.Empty<double>();
+        double[] fitted = positions.Any(position => position < n) ? FittedSeries(fit, polynomial, series, exact) : Array.Empty<double>();
         double[] forecast = furthest >= n
-            ? ForecastSeries(fit, polynomial, series, EnsureHorizon((long)furthest - n + 1))
+            ? ForecastSeries(fit, polynomial, series, EnsureHorizon((long)furthest - n + 1), exact)
             : Array.Empty<double>();
         var values = new double[positions.Length];
         for (int i = 0; i < positions.Length; i++)
@@ -723,10 +746,13 @@ internal static class ArimaEstimation
 
     /// <summary>
     /// Forecasts <paramref name="steps"/> values past the end of <paramref name="history"/>: difference, run the
-    /// fitted recursion forward from the innovations the history implies, and integrate back.
+    /// fitted recursion forward from the innovations the history implies, and integrate back. With
+    /// <paramref name="exact"/> a stationary recursion is run forward from the Kalman-filtered state instead, the
+    /// exact forecast that goes with a maximum-likelihood fit (the conditional innovations start from zero and
+    /// differ from it while a moving-average root lies near the unit circle).
     /// </summary>
     /// <exception cref="ArgumentException">The history is not longer than the differencing reaches back.</exception>
-    internal static double[] ForecastSeries(ArmaFit fit, double[] polynomial, double[] history, int steps)
+    internal static double[] ForecastSeries(ArmaFit fit, double[] polynomial, double[] history, int steps, bool exact = false)
     {
         // Integration reaches back as far as the polynomial's degree, and that much history is enough: with
         // exactly that much the differenced series is empty and the recursion starts from its constant.
@@ -739,8 +765,8 @@ internal static class ArimaEstimation
         }
 
         double[] w = ApplyDifferencing(history, polynomial);
-        double[] innovations = InnovationsOf(fit, w);
-        return Integrate(ForecastArma(fit, w, innovations, steps), history, polynomial);
+        double[]? filtered = exact ? ArimaMaximumLikelihood.Forecast(fit, w, steps) : null;
+        return Integrate(filtered ?? ForecastArma(fit, w, InnovationsOf(fit, w), steps), history, polynomial);
     }
 
     /// <summary>
@@ -748,14 +774,30 @@ internal static class ArimaEstimation
     /// differencing and the lags have enough history there is no model prediction, and the previous value stands in
     /// (the first value stands for itself).
     /// </summary>
-    internal static double[] FittedSeries(ArmaFit fit, double[] polynomial, double[] y)
+    /// <remarks>
+    /// With <paramref name="exact"/> the differenced values are predicted by the Kalman filter that
+    /// <see cref="ForecastSeries"/> continues in exact mode, so the in-sample prediction of a value is the one-step
+    /// forecast from the history before it; the filter needs no autoregressive warm-up, only the differencing. When
+    /// that filter cannot run (a non-stationary recursion) the conditional recursion is used, as the forecast does.
+    /// </remarks>
+    internal static double[] FittedSeries(ArmaFit fit, double[] polynomial, double[] y, bool exact = false)
     {
         int n = y.Length;
         int degree = polynomial.Length - 1;
         var fitted = new double[n];
         double[] w = ApplyDifferencing(y, polynomial);
-        Recursion(fit, w, out double[] predicted);
-        int warmup = FirstModelledIndex(fit, polynomial);
+        double[]? filtered = exact ? ArimaMaximumLikelihood.OneStepPredictions(fit, w) : null;
+        double[] predicted;
+        if (filtered is null)
+        {
+            Recursion(fit, w, out predicted);
+        }
+        else
+        {
+            predicted = filtered;
+        }
+
+        int warmup = filtered is null ? FirstModelledIndex(fit, polynomial) : degree;
         for (int t = 0; t < n; t++)
         {
             if (t >= warmup && t - degree < predicted.Length)
