@@ -289,6 +289,10 @@ public partial class DecisionTreeClassifier<T>
         double bestGainDouble = 0.0;
 
         var best = (Feature: -1, Threshold: NumOps.Zero, ThresholdRank: 0, Gain: NumOps.Zero, Found: false);
+        bool randomThresholds = Options.RandomThresholds;
+        var thresholdRandom = randomThresholds
+            ? _random ?? throw new InvalidOperationException("_random has not been initialized.")
+            : null;
         for (int s = 0; s < featureCount; s++)
         {
             int feature = _selectedFeatures[s];
@@ -308,6 +312,24 @@ public partial class DecisionTreeClassifier<T>
                 continue;
 
             int offset = _denseData.ValueOffsets[feature];
+
+            // Extremely randomized trees: one threshold drawn uniformly in [min, max) of the node's values (a draw
+            // that lands on max is moved to min, as scikit-learn's random splitter does); only the boundary it falls
+            // in is scored. A feature constant in the node cannot split.
+            T drawn = NumOps.Zero;
+            if (randomThresholds)
+            {
+                int minRank = (int)(_sortKeys[0] >> 32);
+                int maxRank = (int)(_sortKeys[count - 1] >> 32);
+                if (minRank == maxRank)
+                    continue;
+
+                double low = NumOps.ToDouble(values[offset + minRank]);
+                double high = NumOps.ToDouble(values[offset + maxRank]);
+                double draw = low + thresholdRandom!.NextDouble() * (high - low);
+                drawn = NumOps.FromDouble(draw >= high ? low : draw);
+            }
+
             Array.Clear(left, 0, classes);
             int leftSize = 0;
             for (int i = 0; i < count;)
@@ -327,6 +349,14 @@ public partial class DecisionTreeClassifier<T>
                 int rightSize = count - leftSize;
                 if (leftSize < minLeaf || rightSize < minLeaf)
                     continue;
+
+                if (randomThresholds)
+                {
+                    T runValue = values[offset + rank];
+                    T nextValue = values[offset + (int)(_sortKeys[i] >> 32)];
+                    if (NumOps.Compare(runValue, drawn) > 0 || NumOps.Compare(drawn, nextValue) >= 0)
+                        continue;
+                }
 
                 for (int c = 0; c < classes; c++)
                     right[c] = totalCounts[c] - left[c];
@@ -366,7 +396,7 @@ public partial class DecisionTreeClassifier<T>
                 T lower = values[offset + rank];
                 T upper = values[offset + (int)(_sortKeys[i] >> 32)];
                 T midpoint = NumOps.Add(NumOps.Multiply(lower, half), NumOps.Multiply(upper, half));
-                T threshold = NumOps.GreaterThanOrEquals(midpoint, upper) ? lower : midpoint;
+                T threshold = randomThresholds ? drawn : NumOps.GreaterThanOrEquals(midpoint, upper) ? lower : midpoint;
                 best = (feature, threshold, rank, gain, true);
             }
         }
