@@ -7,6 +7,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class RocketClassifierTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sktime.classification.kernel_based.RocketClassifier(num_kernels=10000)";
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new RocketClassifier<double>();
 

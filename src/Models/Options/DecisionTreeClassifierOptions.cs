@@ -146,6 +146,13 @@ public class DecisionTreeClassifierOptions<T> : ClassifierOptions<T>
     /// </para>
     /// </remarks>
     public double MinImpurityDecrease { get; set; } = 0.0;
+
+    /// <summary>
+    /// Whether each considered feature is split at one threshold drawn uniformly between its smallest and largest
+    /// value in the node, instead of at the best of all thresholds: the extremely randomized trees splitter
+    /// (Geurts, Ernst and Wehenkel 2006). Set by <see cref="AiDotNet.Classification.Ensemble.ExtraTreesClassifier{T}"/>.
+    /// </summary>
+    internal bool RandomThresholds { get; set; }
 }
 
 /// <summary>

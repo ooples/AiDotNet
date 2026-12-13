@@ -42,7 +42,7 @@ namespace AiDotNet.Classification.Linear;
 /// <example>
 /// <code>
 /// // Create ridge classifier with L2 regularized least squares
-/// var options = new LinearClassifierOptions&lt;double&gt;();
+/// var options = new RidgeClassifierOptions&lt;double&gt;(); // Alpha = 1.0
 ///
 /// // Prepare training data
 /// var features = new Matrix&lt;double&gt;(new double[,] { { 1.0, 1.1 }, { 1.2, 0.9 }, { 0.8, 1.0 }, { 5.0, 5.1 }, { 5.2, 4.9 }, { 4.8, 5.0 } });
@@ -71,11 +71,15 @@ public partial class RidgeClassifier<T> : LinearClassifierBase<T>
     /// <summary>
     /// Initializes a new instance of the RidgeClassifier class.
     /// </summary>
-    /// <param name="options">Configuration options for the classifier.</param>
+    /// <param name="options">
+    /// Configuration options for the classifier. Defaults to <see cref="RidgeClassifierOptions{T}"/>, whose Alpha is
+    /// 1.0 as in RidgeRegression and scikit-learn's RidgeClassifier; a plain <see cref="LinearClassifierOptions{T}"/>
+    /// carries the SGD classifiers' Alpha of 0.0001, which leaves the ridge solve almost unregularized.
+    /// </param>
     /// <param name="regularization">Optional regularization strategy.</param>
     public RidgeClassifier(LinearClassifierOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ?? new RidgeClassifierOptions<T>(), regularization)
     {
     }
 
@@ -255,5 +259,25 @@ public partial class RidgeClassifier<T> : LinearClassifierBase<T>
 
         // Tiny pivots are clamped to +/-1e-12 so a singular system still returns a finite solution
         return SolveByElimination(Tensor<T>.FromMatrix(a), b, SmallPivotHandling.ClampToMinimum);
+    }
+}
+
+/// <summary>
+/// Configuration options for <see cref="RidgeClassifier{T}"/>.
+/// </summary>
+/// <typeparam name="T">The data type used for calculations.</typeparam>
+/// <remarks>
+/// The same options as every linear classifier, with the ridge default regularization strength: Alpha = 1.0, as in
+/// <c>RidgeRegressionOptions</c> and scikit-learn's <c>RidgeClassifier</c> (issue #2821). The shared
+/// <see cref="LinearClassifierOptions{T}"/> default of 0.0001 suits the SGD-trained classifiers.
+/// </remarks>
+public class RidgeClassifierOptions<T> : LinearClassifierOptions<T>
+{
+    /// <summary>
+    /// Initializes the options with Alpha = 1.0.
+    /// </summary>
+    public RidgeClassifierOptions()
+    {
+        Alpha = 1.0;
     }
 }
