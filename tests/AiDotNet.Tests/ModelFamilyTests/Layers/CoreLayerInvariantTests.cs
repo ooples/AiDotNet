@@ -171,3 +171,12 @@ public sealed class WhisperConvStemLayerInvariantTests : LayerTestBase<double>
     protected override int[] InputShape => [1, 6, 4];
     protected override ILayer<double> CreateLayer() => new WhisperConvStemLayer<double>(numMels: 4, width: 4);
 }
+
+public sealed class TemporalResnetBlock3DLayerInvariantTests : DualInputLayerTestBase<double>
+{
+    // [batch, channels, frames, height, width] video and a [batch, D] timestep embedding; Forward(video, embedding).
+    protected override int[] PrimaryInputShape => [1, 4, 3, 2, 2];
+    protected override int[] SecondaryInputShape => [1, 8];
+    protected override ILayer<double> CreateLayer() =>
+        new AiDotNet.Diffusion.NoisePredictors.TemporalResnetBlock3DLayer<double>(channels: 4, timeEmbeddingDim: 8);
+}

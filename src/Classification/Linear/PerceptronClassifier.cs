@@ -101,23 +101,31 @@ public class PerceptronClassifier<T> : LinearClassifierBase<T>
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(y);
 
-        InitializeWeights();
+        ClearClassMachines();
+        if (NumClasses < 2)
+        {
+            throw new ArgumentException(
+                $"PerceptronClassifier needs at least two classes to separate; the labels hold {NumClasses}.", nameof(y));
+        }
 
+        // More than two classes: one perceptron per class against the rest, as scikit-learn's Perceptron.
+        if (NumClasses > 2)
+        {
+            FitOneVsRest(y, signed => FitBinary(x, signed.ToArray()));
+            return;
+        }
+
+        FitBinary(x, SignedBinaryTargets(y).ToArray());
+    }
+
+    // Fits one perceptron on +1/-1 targets, leaving it in Weights and Intercept.
+    private void FitBinary(Matrix<T> x, T[] yBinary)
+    {
+        InitializeWeights();
         if (Weights is null)
         {
             throw new InvalidOperationException("Failed to initialize weights.");
         }
-
-        // Validate binary classification
-        if (NumClasses != 2)
-        {
-            throw new NotSupportedException(
-                "PerceptronClassifier only supports binary classification. " +
-                "Use OneVsRestClassifier for multi-class problems.");
-        }
-
-        // Convert labels to +1/-1 for binary classification
-        var yBinary = SignedBinaryTargets(y).ToArray();
 
         T eta = NumOps.FromDouble(Options.LearningRate);
         T alpha = NumOps.FromDouble(Options.Alpha);
