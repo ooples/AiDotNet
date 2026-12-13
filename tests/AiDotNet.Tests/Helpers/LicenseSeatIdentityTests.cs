@@ -6,7 +6,7 @@ using Xunit;
 namespace AiDotNet.Tests.Helpers;
 
 /// <summary>
-/// Seat identity and seat mode sent to the license server. Regression for CI containers each taking a 7-day
+/// Seat mode sent to the license server. Regression for CI containers each taking a 7-day
 /// developer seat: a container without /etc/machine-id fell back to its random hostname, so every container was a
 /// new machine and a day of CI filled a 10-seat key.
 /// </summary>
@@ -17,38 +17,6 @@ public class LicenseSeatIdentityTests
 
     private static readonly System.Func<string, bool> NoFiles = _ => false;
     private static readonly System.Func<string?> PersistentMachineId = () => "4c4c4544004d3610804bc4c04f4e3732";
-
-    [Fact]
-    public void SeatId_Set_EveryMachineSharesOneIdentity()
-    {
-        var env = Env(new Dictionary<string, string> { ["AIDOTNET_SEAT_ID"] = "  adminclient-ci " });
-
-        string a = LicenseSeatIdentity.GetSeatIdentity(env, () => "container-a");
-        string b = LicenseSeatIdentity.GetSeatIdentity(env, () => "container-b");
-
-        Assert.Equal("seat:adminclient-ci", a);
-        Assert.Equal(a, b);
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void SeatId_UnsetOrBlank_UsesMachineFingerprint(string? value)
-    {
-        var vars = new Dictionary<string, string>();
-        if (value is not null) vars["AIDOTNET_SEAT_ID"] = value;
-
-        Assert.Equal("machine-xyz", LicenseSeatIdentity.GetSeatIdentity(Env(vars), () => "machine-xyz"));
-    }
-
-    [Fact]
-    public void SeatId_CannotCollideWithAMachineFingerprint()
-    {
-        // A seat id equal to some machine's raw id must still be a different seat.
-        var env = Env(new Dictionary<string, string> { ["AIDOTNET_SEAT_ID"] = "abc" });
-        Assert.NotEqual("abc", LicenseSeatIdentity.GetSeatIdentity(env, () => "abc"));
-    }
 
     [Fact]
     public void Mode_Workstation_IsPersistent()
@@ -106,31 +74,38 @@ public class LicenseSeatIdentityTests
     }
 
     [Fact]
-    public void Mode_ExplicitSetting_OverridesDetection()
+    public void Mode_CiAndContainer_IsEphemeral()
     {
-        var persistentInCi = Env(new Dictionary<string, string>
-        {
-            ["CI"] = "true",
-            ["AIDOTNET_SEAT_MODE"] = "Persistent"
-        });
-        Assert.Equal(LicenseSeatMode.Persistent,
-            LicenseSeatIdentity.GetSeatMode(persistentInCi, NoFiles, PersistentMachineId));
-
-        var ephemeralOnWorkstation = Env(new Dictionary<string, string> { ["AIDOTNET_SEAT_MODE"] = " ephemeral " });
+        var env = Env(new Dictionary<string, string> { ["GITHUB_ACTIONS"] = "true" });
         Assert.Equal(LicenseSeatMode.Ephemeral,
-            LicenseSeatIdentity.GetSeatMode(ephemeralOnWorkstation, NoFiles, PersistentMachineId));
+            LicenseSeatIdentity.GetSeatMode(env, path => path == "/.dockerenv", () => null));
     }
 
-    [Theory]
-    [InlineData("bogus")]
-    [InlineData("7")]
-    public void Mode_UnrecognisedSetting_FallsBackToDetection(string value)
+    [Fact]
+    public void Mode_HasNoOverrideVariable()
     {
-        var env = Env(new Dictionary<string, string> { ["AIDOTNET_SEAT_MODE"] = value, ["CI"] = "true" });
+        // The mode is detected only: no AiDotNet-specific variable can turn a CI job into a 7-day seat.
+        var env = Env(new Dictionary<string, string>
+        {
+            ["CI"] = "true",
+            ["AIDOTNET_SEAT_MODE"] = "persistent"
+        });
         Assert.Equal(LicenseSeatMode.Ephemeral, LicenseSeatIdentity.GetSeatMode(env, NoFiles, PersistentMachineId));
+    }
 
-        env = Env(new Dictionary<string, string> { ["AIDOTNET_SEAT_MODE"] = value });
-        Assert.Equal(LicenseSeatMode.Persistent, LicenseSeatIdentity.GetSeatMode(env, NoFiles, PersistentMachineId));
+    [Fact]
+    public void MachineIdHash_IsTheMachineFingerprintHash()
+    {
+        // Every process on one machine is one seat; the seat identity is the machine fingerprint only.
+        byte[] expected;
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        {
+            expected = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(
+                "license-validation:" + MachineFingerprint.GetMachineId()));
+        }
+
+        Assert.Equal(System.BitConverter.ToString(expected).Replace("-", string.Empty).ToLowerInvariant(),
+            LicenseValidator.GetMachineIdHash());
     }
 
     [Fact]

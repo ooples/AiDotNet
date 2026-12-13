@@ -146,11 +146,8 @@ Why: a container usually has no `/etc/machine-id`, so the machine id falls back 
 hostname is the random container id. Each CI container used to take a fresh 7-day seat; one day of containerised
 CI filled a 10-seat key ("maximum number of developer seats").
 
-**Client settings** (environment variables):
-- `AIDOTNET_SEAT_ID=<name>` — an explicit, stable seat identity. Every process with the same value is ONE seat,
-  on any machine. Set it in CI (e.g. `AIDOTNET_SEAT_ID=<repo>-ci`) so every container shares a single seat.
-- `AIDOTNET_SEAT_MODE=ephemeral|persistent` — overrides the detection above.
-- Prefer a dedicated CI key (Step 6) over a developer's key in CI at all.
+**Client side:** nothing to configure; the mode is detected as above. Prefer a dedicated CI key (Step 6) over a
+developer's key in CI at all.
 
 **Freeing stale seats**
 - Users: a seat frees itself when its lease lapses (7 days persistent, 2 hours ephemeral). Nothing to do.

@@ -552,12 +552,10 @@ internal sealed class LicenseValidator
     /// <summary>
     /// Generates a one-way SHA-256 hash of the machine fingerprint for license activation tracking.
     /// Uses a different salt than telemetry to prevent correlation between the two systems.
-    /// When <c>AIDOTNET_SEAT_ID</c> is set, the hash is derived from that explicit seat id instead, so every
-    /// process that shares the value (for example all CI containers of one repository) holds ONE seat.
     /// </summary>
     internal static string GetMachineIdHash()
     {
-        string rawId = LicenseSeatIdentity.GetSeatIdentity();
+        string rawId = MachineFingerprint.GetMachineId();
         byte[] bytes = Encoding.UTF8.GetBytes("license-validation:" + rawId);
 
 #if AIDN_LEGACY_TFM

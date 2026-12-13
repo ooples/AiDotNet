@@ -17,7 +17,7 @@ internal enum LicenseSeatMode
 }
 
 /// <summary>
-/// The seat identity and seat mode this process presents to the license server.
+/// The seat mode this process presents to the license server.
 /// </summary>
 /// <remarks>
 /// <para><b>Why:</b> the server counts one seat per <c>machine_id_hash</c>, leased for 7 days after the last
@@ -26,21 +26,14 @@ internal enum LicenseSeatMode
 /// <c>hostname|user|os</c>, and a container's hostname is its random container id. Every CI container was therefore a
 /// brand-new machine holding a seat for a week, and a few days of CI exhausted a 10-seat key
 /// ("The configured license key has reached its maximum number of developer seats").</para>
-/// <para><b>AIDOTNET_SEAT_ID:</b> an explicit, stable seat identity. Every process that sets the same value is ONE
-/// seat, whatever machine or container it runs on. Set it in CI (for example <c>AIDOTNET_SEAT_ID=myrepo-ci</c>) so
-/// all CI containers share a single seat.</para>
-/// <para><b>AIDOTNET_SEAT_MODE:</b> <c>ephemeral</c> or <c>persistent</c>. When unset, the mode is
-/// <see cref="LicenseSeatMode.Ephemeral"/> on a recognised CI system (the <c>CI</c>, <c>GITHUB_ACTIONS</c>,
-/// <c>TF_BUILD</c>, <c>GITLAB_CI</c>, <c>BUILDKITE</c>, <c>JENKINS_URL</c> or <c>TEAMCITY_VERSION</c> variables)
-/// and inside a container that has no persistent machine id; otherwise
-/// <see cref="LicenseSeatMode.Persistent"/>. An ephemeral seat still counts toward the limit while it is in use;
-/// it simply stops counting shortly after the process stops validating.</para>
+/// <para>The mode is <see cref="LicenseSeatMode.Ephemeral"/> on a recognised CI system (the <c>CI</c>,
+/// <c>GITHUB_ACTIONS</c>, <c>TF_BUILD</c>, <c>GITLAB_CI</c>, <c>BUILDKITE</c>, <c>JENKINS_URL</c> or
+/// <c>TEAMCITY_VERSION</c> variables those systems set) and inside a container that has no persistent machine id;
+/// otherwise it is <see cref="LicenseSeatMode.Persistent"/>. An ephemeral seat still counts toward the limit while it
+/// is in use; it simply stops counting shortly after the process stops validating.</para>
 /// </remarks>
 internal static class LicenseSeatIdentity
 {
-    internal const string SeatIdEnvVar = "AIDOTNET_SEAT_ID";
-    internal const string SeatModeEnvVar = "AIDOTNET_SEAT_MODE";
-
     private const string LinuxMachineIdPath = "/etc/machine-id";
     private static readonly string[] ContainerMarkerPaths = { "/.dockerenv", "/run/.containerenv" };
 
@@ -49,28 +42,6 @@ internal static class LicenseSeatIdentity
 
     // Variables whose mere presence identifies a CI system.
     private static readonly string[] CiPresenceVariables = { "JENKINS_URL", "TEAMCITY_VERSION" };
-
-    /// <summary>
-    /// The raw identity the seat hash is derived from: <c>seat:{AIDOTNET_SEAT_ID}</c> when that variable is set,
-    /// otherwise the machine fingerprint.
-    /// </summary>
-    internal static string GetSeatIdentity() =>
-        GetSeatIdentity(System.Environment.GetEnvironmentVariable, MachineFingerprint.GetMachineId);
-
-    internal static string GetSeatIdentity(Func<string, string?> readEnv, Func<string> machineId)
-    {
-        if (readEnv is null) throw new ArgumentNullException(nameof(readEnv));
-        if (machineId is null) throw new ArgumentNullException(nameof(machineId));
-
-        string? explicitSeat = readEnv(SeatIdEnvVar);
-        if (explicitSeat is not null && explicitSeat.Trim().Length > 0)
-        {
-            // Prefixed so an explicit seat id can never collide with a real machine fingerprint (a hex hash).
-            return "seat:" + explicitSeat.Trim();
-        }
-
-        return machineId();
-    }
 
     /// <summary>The seat mode of this process (see the class remarks for how it is resolved).</summary>
     internal static LicenseSeatMode GetSeatMode() =>
@@ -84,19 +55,6 @@ internal static class LicenseSeatIdentity
         if (readEnv is null) throw new ArgumentNullException(nameof(readEnv));
         if (fileExists is null) throw new ArgumentNullException(nameof(fileExists));
         if (readLinuxMachineId is null) throw new ArgumentNullException(nameof(readLinuxMachineId));
-
-        string? configured = readEnv(SeatModeEnvVar);
-        if (configured is not null && configured.Trim().Length > 0)
-        {
-            if (Enum.TryParse(configured.Trim(), ignoreCase: true, out LicenseSeatMode parsed)
-                && Enum.IsDefined(typeof(LicenseSeatMode), parsed))
-            {
-                return parsed;
-            }
-
-            System.Diagnostics.Trace.TraceWarning(
-                "LicenseSeatIdentity: ignoring unrecognised " + SeatModeEnvVar + " value; expected 'ephemeral' or 'persistent'.");
-        }
 
         if (IsCi(readEnv))
         {
