@@ -78,7 +78,7 @@ namespace AiDotNet.Classification;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Regression Models for Ordinal Data", "https://doi.org/10.1111/j.2517-6161.1980.tb01109.x", Year = 1980, Authors = "Peter McCullagh")]
-public partial class OrdinalRegression<T> : ClassifierBase<T>,
+public partial class OrdinalRegression<T> : ClassifierBase<T>, IProbabilisticClassifier<T>,
     IParameterizable<T, Matrix<T>, Vector<T>>, IGradientComputable<T, Matrix<T>, Vector<T>>
 {
 
@@ -685,6 +685,13 @@ public partial class OrdinalRegression<T> : ClassifierBase<T>,
 
         return input.Rows == 0 ? new Matrix<T>(0, NumClasses) : ComputeClassProbabilities(input).ToMatrix();
     }
+
+    /// <summary>
+    /// Predicts the log of each class probability, log(max(p, 1e-15)) of <see cref="PredictProbabilities"/>.
+    /// </summary>
+    /// <param name="input">The feature matrix.</param>
+    /// <returns>A matrix of log-probabilities, one row per sample and one column per class.</returns>
+    public Matrix<T> PredictLogProbabilities(Matrix<T> input) => LogOfProbabilities(PredictProbabilities(input));
 
 
     /// <summary>

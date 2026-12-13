@@ -51,7 +51,7 @@ namespace AiDotNet.TimeSeries;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Time Series Analysis: Forecasting and Control", "https://doi.org/10.1002/9781118619193", Year = 1970, Authors = "George E. P. Box, Gwilym M. Jenkins")]
-public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
+public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorModel
 {
     /// <summary>
     /// Initializes a new instance with default settings.
@@ -190,6 +190,12 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>
                 "would forecast with a different equation than it was estimated under. Retrain the model and save it again.");
         }
     }
+
+    /// <inheritdoc />
+    double[] IRegressionErrorModel.EstimateRegression(double[][] columns, double[] y)
+        => ArimaMaximumLikelihood.FitRegressionWithOrders(
+            y, columns, _m, _sarimaOptions.AutoDetectSeasonality, _sarimaOptions.D, _sarimaOptions.SeasonalD,
+            _p, _q, _P, _Q, fitIntercept: true, _sarimaOptions.MaxIterations, _sarimaOptions.Tolerance);
 
     private double[] DifferencingPolynomial() => ArimaEstimation.DifferencingPolynomial(_fitD, _fitSeasonalD, _fitPeriod);
 
