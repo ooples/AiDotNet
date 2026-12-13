@@ -99,9 +99,16 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         public bool IsLeaf { get; set; } = true;
         public int Depth { get; set; }
 
-        // Leaf statistics
-        public Dictionary<int, long> ClassCounts { get; } = new();
-        public long TotalCount { get; set; }
+        // Leaf statistics: the class weights seen at the leaf. A leaf made by a streaming split starts from the
+        // weights its parent's Gaussian estimators assigned to its side, so they need not be whole numbers.
+        public Dictionary<int, double> ClassCounts { get; } = new();
+        public double TotalCount { get; set; }
+
+        // Streaming state (river's HTLeaf): whether the leaf may still split, the weight seen at the last split
+        // attempt, and per feature a Gaussian estimator of each class's values (river's GaussianSplitter).
+        public bool Active { get; set; } = true;
+        public double LastSplitAttemptAt { get; set; }
+        public Dictionary<int, Dictionary<int, GaussianObserver>>? Splitters { get; set; }
 
         // Split information (for internal nodes)
         public int SplitFeature { get; set; } = -1;
@@ -137,6 +144,79 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     }
 
     /// <summary>
+    /// A weighted Gaussian estimate of one class's values of one feature, with the smallest and largest value seen
+    /// (river's GaussianSplitter keeps one per class; its variance uses ddof = 1).
+    /// </summary>
+    private sealed class GaussianObserver
+    {
+        public double Weight { get; set; }
+        public double Mean { get; set; }
+        public double SumSquares { get; set; }
+        public double Min { get; set; }
+        public double Max { get; set; }
+
+        public void Update(double value, double weight)
+        {
+            if (Weight <= 0)
+            {
+                Min = value;
+                Max = value;
+            }
+            else
+            {
+                if (value < Min) Min = value;
+                if (value > Max) Max = value;
+            }
+
+            double oldMean = Mean;
+            Weight += weight;
+            Mean = oldMean + weight / Weight * (value - oldMean);
+            SumSquares += weight * (value - oldMean) * (value - Mean);
+        }
+
+        // The normal CDF at x; a zero standard deviation gives 0, as river's estimator does.
+        public double Cdf(double x)
+        {
+            double variance = Weight > 1 ? SumSquares / (Weight - 1) : 0;
+            double sigma = Math.Sqrt(Math.Max(variance, 0));
+            if (sigma <= 0)
+            {
+                return 0;
+            }
+
+            return 0.5 * (1.0 + Erf((x - Mean) / (sigma * Math.Sqrt(2.0))));
+        }
+    }
+
+    // erf(x) = 2/sqrt(pi) * exp(-x^2) * sum_n 2^n x^(2n+1) / (1*3*...*(2n+1)): every term is positive, so the
+    // sum carries no cancellation and is accurate to a few ulps (erf is +-1 to double precision beyond |x| = 6).
+    private static double Erf(double x)
+    {
+        double ax = Math.Abs(x);
+        if (ax >= 6.0)
+        {
+            return x < 0 ? -1.0 : 1.0;
+        }
+
+        double x2 = ax * ax;
+        double term = ax;
+        double sum = ax;
+        for (int n = 1; n < 500; n++)
+        {
+            term *= 2.0 * x2 / (2 * n + 1);
+            sum += term;
+            if (term < sum * 1e-17)
+            {
+                break;
+            }
+        }
+
+        double result = 2.0 / Math.Sqrt(Math.PI) * Math.Exp(-x2) * sum;
+        result = Math.Min(result, 1.0);
+        return x < 0 ? -result : result;
+    }
+
+    /// <summary>
     /// Creates a new Hoeffding Tree classifier.
     /// </summary>
     /// <param name="options">Configuration options.</param>
@@ -166,11 +246,9 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     {
         var root = _root ?? throw new InvalidOperationException("Root node has not been initialized.");
 
-        // Initialize feature statistics on first sample
         if (NumFeatures == 0)
         {
             NumFeatures = features.Length;
-            InitializeFeatureStats(root, NumFeatures);
         }
         else if (features.Length != NumFeatures)
         {
@@ -185,15 +263,27 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         // Sort sample to appropriate leaf
         var leaf = SortToLeaf(root, features);
 
-        // Update leaf statistics
-        UpdateLeafStats(leaf, features, classIdx);
+        // Update the leaf's class weights and, while it may still split, its Gaussian estimators
+        LearnAtLeaf(leaf, features, classIdx, 1.0);
         SamplesSeen++;
 
-        // Check if we should attempt a split
-        if (leaf.TotalCount >= _options.GracePeriod &&
-            leaf.TotalCount % _options.GracePeriod == 0)
+        // As river's VFDT: a leaf at the depth limit stops growing; otherwise it attempts a split each time the
+        // weight it has seen grows by a grace period since its last attempt.
+        if (leaf.Active)
         {
-            AttemptSplit(leaf);
+            if (_options.MaxDepth > 0 && leaf.Depth >= _options.MaxDepth)
+            {
+                Deactivate(leaf);
+            }
+            else
+            {
+                double weightSeen = leaf.TotalCount;
+                if (weightSeen - leaf.LastSplitAttemptAt >= _options.GracePeriod)
+                {
+                    AttemptSplit(leaf);
+                    leaf.LastSplitAttemptAt = weightSeen;
+                }
+            }
         }
     }
 
@@ -217,55 +307,9 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        // Two-pass batch training:
-        // Pass 1: Feed all data to establish accurate Min/Max ranges for all features.
-        //         This prevents the bin drift problem where early samples get incorrect
-        //         bin assignments because the range hasn't stabilized yet.
-        // Pass 2: Reset statistics and re-feed data with the correct, stable bin ranges.
-        //         Then force splits using greedy criterion (no Hoeffding bound needed
-        //         since we've seen all the data).
-
-        // Pass 1: Establish ranges
+        // Batch training: one streaming pass (the splits the Hoeffding bound already supports), then every leaf is
+        // grown greedily from the rows that reach it, since the whole batch has been seen.
         PartialFit(x, y);
-
-        // Pass 2: Reset and re-fit with stable ranges (preserve the established Min/Max)
-        if (_root != null && _root.FeatureStatistics != null)
-        {
-            // Save the established ranges
-            var savedRanges = new (double Min, double Max)[NumFeatures];
-            for (int f = 0; f < NumFeatures; f++)
-            {
-                var stats = _root.FeatureStatistics[f];
-                savedRanges[f] = (stats.Min, stats.Max);
-            }
-
-            // Reset the tree but keep known classes
-            var savedClasses = new List<T>(_knownClasses);
-            _root = CreateLeaf(0);
-            SamplesSeen = 0;
-
-            // Re-initialize with saved ranges and freeze them so bin assignment is
-            // consistent for ALL samples in pass 2 (no range drift).
-            InitializeFeatureStats(_root, NumFeatures);
-            var featureStats = _root.FeatureStatistics ?? throw new InvalidOperationException("Feature statistics not initialized.");
-            for (int f = 0; f < NumFeatures; f++)
-            {
-                var stats = featureStats[f];
-                stats.Min = savedRanges[f].Min;
-                stats.Max = savedRanges[f].Max;
-                stats.RangeFrozen = true;
-            }
-
-            // Restore known classes
-            _knownClasses.Clear();
-            _knownClasses.AddRange(savedClasses);
-            NumClasses = _knownClasses.Count;
-            ClassLabels = Vector<T>.Wrap(_knownClasses.ToArray());
-
-            // Re-feed all data with stable bin ranges
-            PartialFit(x, y);
-        }
-
         GrowBatch(x, y);
     }
 
@@ -309,6 +353,7 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
             // row is binned against the same boundaries and a deeper leaf gets thresholds as fine as its rows.
             node.ClassCounts.Clear();
             node.TotalCount = 0;
+            node.Splitters = null;
             InitializeFeatureStats(node, NumFeatures);
             if (node.FeatureStatistics is not null)
             {
@@ -494,7 +539,7 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         }
 
         int majorityIdx = 0;
-        long maxCount = 0;
+        double maxCount = 0;
         foreach (var kv in node.ClassCounts)
         {
             if (kv.Value > maxCount)
@@ -604,61 +649,268 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         return Math.Max(0, Math.Min(_options.NumBins - 1, bin));
     }
 
-    private void AttemptSplit(HoeffdingNode leaf)
+    // Updates a leaf with one sample: its class weights, and while it is active the Gaussian estimator of the
+    // sample's class for every feature (river's HTLeaf.learn_one).
+    [AiDotNet.Attributes.ScalarKernel("Streams one sample into per-feature, per-class Gaussian estimators; each feature updates a separate estimator.")]
+    private void LearnAtLeaf(HoeffdingNode leaf, Vector<T> features, int classIdx, double weight)
     {
-        if (_options.MaxDepth > 0 && leaf.Depth >= _options.MaxDepth)
+        leaf.ClassCounts.TryGetValue(classIdx, out double current);
+        leaf.ClassCounts[classIdx] = current + weight;
+        leaf.TotalCount += weight;
+
+        if (!leaf.Active)
         {
             return;
         }
 
-        if (leaf.FeatureStatistics is null || NumFeatures == 0)
+        leaf.Splitters ??= new Dictionary<int, Dictionary<int, GaussianObserver>>();
+        for (int f = 0; f < features.Length; f++)
         {
-            return;
-        }
-
-        // Calculate information gain for each feature/threshold combination
-        var splitCandidates = new List<(int Feature, double Threshold, double Gain)>();
-        double currentEntropy = CalculateEntropy(leaf.ClassCounts, leaf.TotalCount);
-
-        for (int f = 0; f < NumFeatures; f++)
-        {
-            var stats = leaf.FeatureStatistics[f];
-            if (Math.Abs(stats.Max - stats.Min) < 1e-10) continue;
-
-            // Try bin boundaries as thresholds
-            for (int b = 1; b < _options.NumBins; b++)
+            if (!leaf.Splitters.TryGetValue(f, out var perClass))
             {
-                double threshold = stats.Min + (stats.Max - stats.Min) * b / _options.NumBins;
-                double gain = CalculateInformationGain(leaf, f, threshold, currentEntropy);
-                splitCandidates.Add((f, threshold, gain));
+                perClass = new Dictionary<int, GaussianObserver>();
+                leaf.Splitters[f] = perClass;
             }
-        }
 
-        if (splitCandidates.Count < 2)
-        {
-            return;
-        }
+            if (!perClass.TryGetValue(classIdx, out var observer))
+            {
+                observer = new GaussianObserver();
+                perClass[classIdx] = observer;
+            }
 
-        // Sort by gain
-        splitCandidates.Sort((a, b) => b.Gain.CompareTo(a.Gain));
-        var best = splitCandidates[0];
-        var secondBest = splitCandidates[1];
-
-        // Calculate Hoeffding bound
-        double r = Math.Log(Math.Max(2, NumClasses)) / Math.Log(2); // Range of information gain
-        double epsilon = Math.Sqrt(r * r * Math.Log(1.0 / _options.Delta) / (2.0 * leaf.TotalCount));
-
-        // Check if we should split
-        bool shouldSplit = (best.Gain - secondBest.Gain > epsilon) ||
-                          (epsilon < _options.TieThreshold && best.Gain > secondBest.Gain);
-
-        if (shouldSplit && best.Gain > 0)
-        {
-            PerformSplit(leaf, best.Feature, best.Threshold);
+            observer.Update(NumOps.ToDouble(features[f]), weight);
         }
     }
 
-    private double CalculateEntropy(Dictionary<int, long> classCounts, long total)
+    private static void Deactivate(HoeffdingNode leaf)
+    {
+        leaf.Active = false;
+        leaf.Splitters = null;
+    }
+
+    // A split candidate (river's BranchFactory): feature -1 is the null split, which keeps the leaf as it is.
+    private sealed class SplitSuggestion
+    {
+        public double Merit { get; set; } = double.NegativeInfinity;
+        public int Feature { get; set; } = -1;
+        public double Threshold { get; set; }
+        public Dictionary<int, double>? Left { get; set; }
+        public Dictionary<int, double>? Right { get; set; }
+    }
+
+    /// <summary>
+    /// River's VFDT split attempt: each feature proposes its best of the GaussianSplitter's candidate thresholds
+    /// by information gain, a null split is added (merit pre-pruning), and the leaf splits on the best proposal
+    /// when it beats the runner-up by the Hoeffding bound (range log2 of the classes seen at the leaf) or the bound
+    /// has fallen below the tie threshold. Choosing the null split stops the leaf from growing.
+    /// </summary>
+    private void AttemptSplit(HoeffdingNode leaf)
+    {
+        if (IsPure(leaf))
+        {
+            return;
+        }
+
+        var suggestions = new List<SplitSuggestion>();
+        double majority = leaf.ClassCounts.Count > 0 ? leaf.ClassCounts.Values.Max() : 0;
+        if (majority > 0 && majority / leaf.TotalCount > MaxShareToSplit)
+        {
+            // The majority class dominates the leaf: only the null split is proposed.
+            suggestions.Add(new SplitSuggestion());
+        }
+        else
+        {
+            suggestions.Add(new SplitSuggestion());
+            if (leaf.Splitters is not null)
+            {
+                foreach (var entry in leaf.Splitters)
+                {
+                    suggestions.Add(BestGaussianSplit(leaf.ClassCounts, entry.Key, entry.Value));
+                }
+            }
+        }
+
+        // Stable ascending sort by merit, as Python's list.sort: among equal merits the later proposal is best.
+        var sorted = suggestions.OrderBy(s => s.Merit).ToList();
+        bool shouldSplit;
+        if (sorted.Count < 2)
+        {
+            shouldSplit = sorted.Count > 0;
+        }
+        else
+        {
+            int classesSeen = Math.Max(leaf.ClassCounts.Count, 2);
+            double range = Math.Log(classesSeen) / Math.Log(2.0);
+            double bound = Math.Sqrt(range * range * Math.Log(1.0 / _options.Delta) / (2.0 * leaf.TotalCount));
+            var best = sorted[sorted.Count - 1];
+            var second = sorted[sorted.Count - 2];
+            shouldSplit = best.Merit - second.Merit > bound || bound < _options.TieThreshold;
+        }
+
+        if (!shouldSplit)
+        {
+            return;
+        }
+
+        var decision = sorted[sorted.Count - 1];
+        if (decision.Feature < 0 || decision.Left is null || decision.Right is null)
+        {
+            Deactivate(leaf);
+            return;
+        }
+
+        leaf.IsLeaf = false;
+        leaf.SplitFeature = decision.Feature;
+        leaf.SplitThreshold = decision.Threshold;
+        leaf.Left = CreateStreamingLeaf(leaf.Depth + 1, decision.Left);
+        leaf.Right = CreateStreamingLeaf(leaf.Depth + 1, decision.Right);
+        leaf.Splitters = null;
+        leaf.FeatureStatistics = null;
+    }
+
+    // River's default max_share_to_split: a leaf whose majority class holds more than this share does not split.
+    private const double MaxShareToSplit = 0.99;
+
+    // River's default min_branch_fraction: a split must send more than this share of the weight to two branches.
+    private const double MinBranchFraction = 0.01;
+
+    // River's GaussianSplitter.n_splits: candidate thresholds evenly spaced strictly inside the observed range.
+    private const int GaussianSplitPoints = 10;
+
+    private HoeffdingNode CreateStreamingLeaf(int depth, Dictionary<int, double> initialStats)
+    {
+        var node = CreateLeaf(depth);
+        double total = 0;
+        foreach (var kv in initialStats)
+        {
+            node.ClassCounts[kv.Key] = kv.Value;
+            total += kv.Value;
+        }
+
+        node.TotalCount = total;
+        node.LastSplitAttemptAt = total;
+        return node;
+    }
+
+    private static bool IsPure(HoeffdingNode leaf)
+    {
+        int nonZero = 0;
+        foreach (double weight in leaf.ClassCounts.Values)
+        {
+            if (weight != 0 && ++nonZero == 2)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // River's GaussianSplitter.best_evaluated_split_suggestion for one feature.
+    private static SplitSuggestion BestGaussianSplit(Dictionary<int, double> preSplit, int feature, Dictionary<int, GaussianObserver> perClass)
+    {
+        var best = new SplitSuggestion();
+        double min = double.PositiveInfinity, max = double.NegativeInfinity;
+        foreach (var observer in perClass.Values)
+        {
+            if (observer.Min < min) min = observer.Min;
+            if (observer.Max > max) max = observer.Max;
+        }
+
+        if (double.IsPositiveInfinity(min))
+        {
+            return best;
+        }
+
+        double binSize = (max - min) / (GaussianSplitPoints + 1.0);
+        double preEntropy = DistributionEntropy(preSplit);
+        for (int i = 0; i < GaussianSplitPoints; i++)
+        {
+            double splitValue = min + binSize * (i + 1);
+            if (!(min < splitValue && splitValue < max))
+            {
+                continue;
+            }
+
+            var left = new Dictionary<int, double>();
+            var right = new Dictionary<int, double>();
+            foreach (var entry in perClass)
+            {
+                var observer = entry.Value;
+                if (splitValue < observer.Min)
+                {
+                    right[entry.Key] = observer.Weight;
+                }
+                else if (splitValue >= observer.Max)
+                {
+                    left[entry.Key] = observer.Weight;
+                }
+                else
+                {
+                    double leftWeight = observer.Cdf(splitValue) * observer.Weight;
+                    left[entry.Key] = leftWeight;
+                    right[entry.Key] = observer.Weight - leftWeight;
+                }
+            }
+
+            double merit = InfoGainMerit(preEntropy, left, right);
+            if (merit > best.Merit)
+            {
+                best = new SplitSuggestion { Merit = merit, Feature = feature, Threshold = splitValue, Left = left, Right = right };
+            }
+        }
+
+        return best;
+    }
+
+    // River's InfoGainSplitCriterion.merit_of_split for a binary split.
+    private static double InfoGainMerit(double preEntropy, Dictionary<int, double> left, Dictionary<int, double> right)
+    {
+        double leftWeight = left.Values.Sum();
+        double rightWeight = right.Values.Sum();
+        double total = leftWeight + rightWeight;
+        int branches = 0;
+        if (total > 0)
+        {
+            if (leftWeight / total > MinBranchFraction) branches++;
+            if (rightWeight / total > MinBranchFraction) branches++;
+        }
+
+        if (branches < 2)
+        {
+            return double.NegativeInfinity;
+        }
+
+        double postEntropy = (leftWeight * DistributionEntropy(left) + rightWeight * DistributionEntropy(right)) / total;
+        return preEntropy - postEntropy;
+    }
+
+    // Entropy in bits of a weighted class distribution, computed as river does.
+    private static double DistributionEntropy(Dictionary<int, double> distribution)
+    {
+        double entropy = 0, sum = 0;
+        foreach (double d in distribution.Values)
+        {
+            if (d > 0)
+            {
+                entropy -= d * Log2(d);
+                sum += d;
+            }
+        }
+
+        return sum > 0 ? (entropy + sum * Log2(sum)) / sum : 0;
+    }
+
+    private static double Log2(double value)
+    {
+#if AIDN_LEGACY_TFM
+        return Math.Log(value) / Math.Log(2.0);
+#else
+        return Math.Log2(value);
+#endif
+    }
+
+    private double CalculateEntropy(Dictionary<int, double> classCounts, double total)
     {
         if (total == 0) return 0;
 
@@ -679,8 +931,8 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     {
         var leafFeatureStats = leaf.FeatureStatistics ?? throw new InvalidOperationException("FeatureStatistics has not been initialized.");
         var stats = leafFeatureStats[feature];
-        var leftCounts = new Dictionary<int, long>();
-        var rightCounts = new Dictionary<int, long>();
+        var leftCounts = new Dictionary<int, double>();
+        var rightCounts = new Dictionary<int, double>();
         long leftTotal = 0, rightTotal = 0;
 
         // Estimate split using bin statistics

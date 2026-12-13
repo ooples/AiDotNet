@@ -338,9 +338,8 @@ public abstract partial class SemiSupervisedClassifierBase<T> : ClassifierBase<T
 
         if (totalSamples > labeled)
         {
-            var uniform = new Tensor<T>(new[] { totalSamples - labeled, NumClasses });
-            engine.TensorFill(uniform, NumOps.Divide(NumOps.One, NumOps.FromDouble(NumClasses)));
-            parts.Add(uniform);
+            // Unlabeled samples start with no class mass (Zhou et al. 2004's Y; scikit-learn's initial distributions).
+            parts.Add(new Tensor<T>(new[] { totalSamples - labeled, NumClasses }));
         }
 
         if (parts.Count == 0)
@@ -354,9 +353,10 @@ public abstract partial class SemiSupervisedClassifierBase<T> : ClassifierBase<T
     /// <summary>
     /// The largest |a - b| over all entries (0 when empty).
     /// </summary>
-    private protected T MaxAbsoluteChange(Tensor<T> a, Tensor<T> b)
+    private protected T TotalAbsoluteChange(Tensor<T> a, Tensor<T> b)
     {
-        return a.Length == 0 ? NumOps.Zero : Engine.TensorMaxValue(Engine.TensorAbs(Engine.TensorSubtract(a, b)));
+        // The stopping statistic of scikit-learn's label propagation and spreading: the sum of every entry's change.
+        return a.Length == 0 ? NumOps.Zero : Engine.TensorSum(Engine.TensorAbs(Engine.TensorSubtract(a, b)));
     }
 
     /// <summary>
