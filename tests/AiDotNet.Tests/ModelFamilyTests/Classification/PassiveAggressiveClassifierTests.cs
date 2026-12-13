@@ -7,6 +7,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class PassiveAggressiveClassifierTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sklearn.linear_model.SGDClassifier(loss='hinge', penalty=None, learning_rate='pa1', eta0=1.0, max_iter=1000, tol=None)";
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new PassiveAggressiveClassifier<double>();
 }

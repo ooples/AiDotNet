@@ -12,6 +12,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class AdaptiveRandomForestClassifierTests : ClassificationModelTestBase
 {
+    protected override string Reference => "river.forest.ARFClassifier(n_models=10, lambda_value=6, grace_period=200, delta=1e-07, tau=0.05, max_depth=20)";
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new AdaptiveRandomForestClassifier<double>();
 
