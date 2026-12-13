@@ -120,115 +120,138 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
             : RandomHelper.CreateSeededRandom(42);
 
-        // Clear existing estimators
         Estimators.Clear();
-        var estimatorWeights = new T[Options.NEstimators];
-        var engine = Engine;
+        int n = x.Rows, classes = NumClasses;
+        bool real = Options.Algorithm == AdaBoostAlgorithm.SAMME_R;
+        var classIndex = ClassIndexOf(y);
+        var estimatorWeights = new List<double>(Options.NEstimators);
 
-        // Initialize sample weights uniformly
-        int n = x.Rows;
-        var sampleWeights = FilledVector(n, NumOps.Divide(NumOps.One, NumOps.FromDouble(n)));
-
-        // Train estimators
+        // Boosting by reweighting (Zhu, Zou, Rosset and Hastie 2009, as scikit-learn): every stump sees every row,
+        // each counted with its weight, starting uniform.
+        var sampleWeights = Enumerable.Repeat(1.0 / n, n).ToArray();
         for (int m = 0; m < Options.NEstimators; m++)
         {
-            // Create and train a weak learner (decision stump)
-            var stumpOptions = new DecisionTreeClassifierOptions<T>
+            // Keep tiny positive weights representable (scikit-learn clips them at machine epsilon).
+            for (int i = 0; i < n; i++)
+                if (sampleWeights[i] > 0 && sampleWeights[i] < DoubleEpsilon) sampleWeights[i] = DoubleEpsilon;
+
+            var stump = new DecisionTreeClassifier<T>(new DecisionTreeClassifierOptions<T>
             {
-                MaxDepth = 1, // Decision stump
+                MaxDepth = 1,
                 Seed = _random.Next()
-            };
+            });
+            stump.TrainWeightedStump(x, ClassLabels, classIndex, sampleWeights);
 
-            var stump = new DecisionTreeClassifier<T>(stumpOptions);
-
-            // Sample with replacement based on weights
-            var (xSample, ySample) = SampleWithWeights(x, y, sampleWeights);
-            stump.Train(xSample, ySample);
-
-            // Get predictions on full training set
-            var predictions = stump.Predict(x);
-
-            // Calculate weighted error (1 where the prediction is wrong)
-            var wrong = engine.TensorNotEquals(predictions.AsTensor(), y.AsTensor());
-            T error = engine.TensorSum(engine.TensorMultiply(wrong, sampleWeights.AsTensor()));
-
-            // Check if error is too high (random guessing or worse); otherwise
-            // alpha = learningRate * 0.5 * ln((1 - error) / error)
-            if (!TryComputeEstimatorWeight(error, out T alpha))
+            var probabilities = ToDoubles(stump.PredictProbabilities(x));
+            double weightSum = 0.0, wrongWeight = 0.0;
+            var incorrect = new bool[n];
+            for (int i = 0; i < n; i++)
             {
-                // Skip this estimator - it's not better than random
-                continue;
+                incorrect[i] = ArgMax(probabilities, i, classes) != classIndex[i];
+                weightSum += sampleWeights[i];
+                if (incorrect[i]) wrongWeight += sampleWeights[i];
             }
 
-            estimatorWeights[Estimators.Count] = alpha;
+            double error = wrongWeight / weightSum;
+            if (error <= 0)
+            {
+                // A perfect stump ends boosting with weight 1.
+                Estimators.Add(stump);
+                estimatorWeights.Add(1.0);
+                break;
+            }
+
+            bool last = m == Options.NEstimators - 1;
+            double estimatorWeight;
+            if (real)
+            {
+                // SAMME.R: w_i *= exp(-lr (K - 1) / K * y_i . log p(x_i)), y coded 1 for the class, -1/(K - 1) else.
+                estimatorWeight = 1.0;
+                if (!last)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dot = 0.0;
+                        for (int c = 0; c < classes; c++)
+                        {
+                            double coding = c == classIndex[i] ? 1.0 : -1.0 / (classes - 1);
+                            dot += coding * Math.Log(Math.Max(probabilities[i, c], DoubleEpsilon));
+                        }
+
+                        double exponent = -Options.LearningRate * (classes - 1.0) / classes * dot;
+                        if (sampleWeights[i] > 0 || exponent < 0) sampleWeights[i] *= Math.Exp(exponent);
+                    }
+                }
+            }
+            else
+            {
+                // SAMME stops when the stump is no better than guessing among K classes.
+                if (error >= 1.0 - 1.0 / classes)
+                {
+                    if (Estimators.Count == 0)
+                    {
+                        throw new InvalidOperationException(
+                            "The first AdaBoost stump is no better than random guessing; the ensemble cannot be fit.");
+                    }
+
+                    break;
+                }
+
+                // alpha = lr (ln((1 - err) / err) + ln(K - 1)); misclassified rows gain a factor exp(alpha).
+                estimatorWeight = Options.LearningRate * (Math.Log((1.0 - error) / error) + Math.Log(classes - 1.0));
+                if (!last)
+                {
+                    double factor = Math.Exp(estimatorWeight);
+                    for (int i = 0; i < n; i++)
+                        if (incorrect[i] && sampleWeights[i] > 0) sampleWeights[i] *= factor;
+                }
+            }
+
             Estimators.Add(stump);
+            estimatorWeights.Add(estimatorWeight);
 
-            // Update sample weights: w *= exp(alpha * indicator), indicator = -1 when correct, +1 when wrong
-            var indicator = engine.TensorSubtractScalar(engine.TensorMultiplyScalar(wrong, NumOps.FromDouble(2)), NumOps.One);
-            var updated = engine.TensorMultiply(sampleWeights.AsTensor(),
-                engine.TensorExp(engine.TensorMultiplyScalar(indicator, alpha)));
-
-            // Normalize weights
-            sampleWeights = engine.TensorDivideScalar(updated, engine.TensorSum(updated)).ToVector();
+            double total = sampleWeights.Sum();
+            if (double.IsNaN(total) || double.IsInfinity(total) || total <= 0) break;
+            if (!last)
+                for (int i = 0; i < n; i++) sampleWeights[i] /= total;
         }
 
-        _estimatorWeights = Vector<T>.Wrap(estimatorWeights);
+        _estimatorWeights = new Vector<T>(estimatorWeights.Select(w => NumOps.FromDouble(w)).ToArray());
 
-        // Aggregate feature importances
         AggregateFeatureImportances();
     }
 
-    /// <summary>
-    /// Samples data with replacement based on weights.
-    /// </summary>
-    private (Matrix<T> x, Vector<T> y) SampleWithWeights(Matrix<T> x, Vector<T> y, Vector<T> weights)
+    private const double DoubleEpsilon = 2.220446049250313e-16;
+
+    /// <summary>The index into <see cref="ClassifierBase{T}.ClassLabels"/> of each label.</summary>
+    [AiDotNet.Attributes.ScalarKernel("One dictionary lookup per training label, once per fit.")]
+    private int[] ClassIndexOf(Vector<T> y)
     {
-        if (_random is null)
-        {
-            throw new InvalidOperationException("Random number generator not initialized.");
-        }
-
-        int n = x.Rows;
-        var indices = new int[n];
-
-        // Build cumulative distribution
-        var cumWeights = new double[n];
-        cumWeights[0] = NumOps.ToDouble(weights[0]);
-        for (int i = 1; i < n; i++)
-        {
-            cumWeights[i] = cumWeights[i - 1] + NumOps.ToDouble(weights[i]);
-        }
-
-        // Sample indices
-        for (int i = 0; i < n; i++)
-        {
-            double r = _random.NextDouble();
-            int idx = Array.BinarySearch(cumWeights, r);
-            if (idx < 0) idx = ~idx;
-            if (idx >= n) idx = n - 1;
-            indices[i] = idx;
-        }
-
-        // Create sampled data
-        return SelectSamples(x, y, indices);
+        var labels = ClassLabels ?? throw new InvalidOperationException("Class labels are not set.");
+        var index = new Dictionary<double, int>();
+        for (int c = 0; c < labels.Length; c++) index[NumOps.ToDouble(labels[c])] = c;
+        var result = new int[y.Length];
+        for (int i = 0; i < y.Length; i++) result[i] = index[NumOps.ToDouble(y[i])];
+        return result;
     }
 
-    /// <summary>
-    /// alpha = learningRate * 0.5 * ln((1 - error) / (error + 1e-10)); false when error &gt;= 0.5.
-    /// </summary>
-    private bool TryComputeEstimatorWeight(T error, out T alpha)
+    [AiDotNet.Attributes.ScalarKernel("Copies a probability matrix out once per stump for the double-precision boosting arithmetic.")]
+    private double[,] ToDoubles(Matrix<T> matrix)
     {
-        alpha = NumOps.Zero;
-        if (NumOps.ToDouble(error) >= 0.5)
-        {
-            return false;
-        }
+        var result = new double[matrix.Rows, matrix.Columns];
+        for (int i = 0; i < matrix.Rows; i++)
+            for (int c = 0; c < matrix.Columns; c++)
+                result[i, c] = NumOps.ToDouble(matrix[i, c]);
+        return result;
+    }
 
-        T oneMinusError = NumOps.Subtract(NumOps.One, error);
-        T ratio = NumOps.Divide(oneMinusError, NumOps.Add(error, Tolerance(1e-10)));
-        alpha = NumOps.Multiply(NumOps.Multiply(NumOps.FromDouble(0.5), NumOps.Log(ratio)),
-            NumOps.FromDouble(Options.LearningRate));
-        return true;
+    /// <summary>The first column holding the row's largest value, as numpy's argmax.</summary>
+    private static int ArgMax(double[,] values, int row, int columns)
+    {
+        int best = 0;
+        for (int c = 1; c < columns; c++)
+            if (values[row, c] > values[row, best]) best = c;
+        return best;
     }
 
     /// <inheritdoc/>
@@ -245,7 +268,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
         }
 
         // Class with the maximum weighted vote
-        return ClassIndicesToLabels(ArgMaxRows(ComputeWeightedVotes(input).ToMatrix()));
+        return ClassIndicesToLabels(ArgMaxRows(ComputeDecision(input).ToMatrix()));
     }
 
     /// <inheritdoc/>
@@ -261,37 +284,61 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             return new Matrix<T>(0, NumClasses);
         }
 
-        var engine = Engine;
-        var votes = ComputeWeightedVotes(input);
-        T totalWeight = engine.TensorSum(engine.TensorAbs(_estimatorWeights.GetSubVector(0, Estimators.Count).AsTensor()));
-
-        // Normalize to get probabilities (non-negative); uniform when no estimator carries weight
-        if (NumOps.Compare(totalWeight, NumOps.Zero) > 0)
+        // softmax(decision / (K - 1)), scikit-learn's AdaBoost probabilities (with K = 2 the same as its binary form).
+        var decision = ComputeDecision(input);
+        if (NumClasses == 1)
         {
-            return engine.TensorClampMin(engine.TensorDivideScalar(votes, totalWeight), NumOps.Zero).ToMatrix();
+            var ones = new Tensor<T>(new[] { input.Rows, 1 });
+            Engine.TensorFill(ones, NumOps.One);
+            return ones.ToMatrix();
         }
 
-        var uniform = new Tensor<T>(new[] { input.Rows, NumClasses });
-        engine.TensorFill(uniform, NumOps.Divide(NumOps.One, NumOps.FromDouble(NumClasses)));
-        return uniform.ToMatrix();
+        return Engine.Softmax(Engine.TensorDivideScalar(decision, NumOps.FromDouble(NumClasses - 1.0)), 1).ToMatrix();
     }
 
     /// <summary>
-    /// votes[i, c] = sum of the weights of the estimators that predict class c for sample i.
+    /// The SAMME decision: per class, the weighted share of stumps voting for it, minus 1 / (K - 1) of the weighted
+    /// share voting against it, over the total weight. SAMME.R: the mean over stumps of
+    /// (K - 1) (log p_c - mean_k log p_k), probabilities clipped at machine epsilon.
     /// </summary>
-    private Tensor<T> ComputeWeightedVotes(Matrix<T> input)
+    [AiDotNet.Attributes.ScalarKernel("Per-stump vote accumulation in double over a handful of classes.")]
+    private Tensor<T> ComputeDecision(Matrix<T> input)
     {
-        var engine = Engine;
         var weights = _estimatorWeights ?? throw new InvalidOperationException("Model has not been trained.");
-        var weightValues = weights.ToArray();
-        var votes = new Tensor<T>(new[] { input.Rows, NumClasses });
-        for (int m = 0; m < Estimators.Count; m++)
+        int n = input.Rows, classes = NumClasses, count = Estimators.Count;
+        bool real = Options.Algorithm == AdaBoostAlgorithm.SAMME_R;
+        var decision = new double[n, classes];
+        double totalWeight = 0.0;
+        for (int m = 0; m < count; m++)
         {
-            var predicted = ClassMembership(Estimators[m].Predict(input));
-            votes = engine.TensorAdd(votes, engine.TensorMultiplyScalar(predicted, weightValues[m]));
+            double w = NumOps.ToDouble(weights[m]);
+            totalWeight += w;
+            var probabilities = ToDoubles(((DecisionTreeClassifier<T>)Estimators[m]).PredictProbabilities(input));
+            for (int i = 0; i < n; i++)
+            {
+                if (real)
+                {
+                    double meanLog = 0.0;
+                    for (int c = 0; c < classes; c++) meanLog += Math.Log(Math.Max(probabilities[i, c], DoubleEpsilon));
+                    meanLog /= classes;
+                    for (int c = 0; c < classes; c++)
+                        decision[i, c] += (classes - 1) * (Math.Log(Math.Max(probabilities[i, c], DoubleEpsilon)) - meanLog);
+                }
+                else
+                {
+                    int vote = ArgMax(probabilities, i, classes);
+                    for (int c = 0; c < classes; c++)
+                        decision[i, c] += c == vote ? w : -w / Math.Max(1, classes - 1);
+                }
+            }
         }
 
-        return votes;
+        double scale = real ? count : totalWeight;
+        var result = new T[n * classes];
+        for (int i = 0; i < n; i++)
+            for (int c = 0; c < classes; c++)
+                result[i * classes + c] = NumOps.FromDouble(scale > 0 ? decision[i, c] / scale : 0.0);
+        return new Tensor<T>(result, new[] { n, classes });
     }
 
     /// <inheritdoc/>

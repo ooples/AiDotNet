@@ -4274,7 +4274,9 @@ jobs:
   # disappearing during either quality job must not force the landed tree to repeat 100+ shards.
   required-gpu-contracts:
     name: Required GPU recovery and concurrency
-    runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
+    # Any of this repository's CUDA runners (rtx3080-aidotnet sm86, rtx1000ada-aidotnet sm89): the contracts are not
+    # architecture-specific, and pinning sm86 queued every PR behind a single GPU.
+    runs-on: [self-hosted, Windows, X64, gpu, cuda]
     timeout-minutes: 60
     needs: [validation-source, select-shards, build]
     permissions:
