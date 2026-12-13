@@ -283,12 +283,14 @@ public partial class OnlineNaiveBayesClassifier<T> : ClassifierBase<T>, IOnlineC
     }
 
     /// <summary>
-    /// M2 / (n - 1), or null before two samples of the class were seen.
+    /// M2 / n, the maximum-likelihood variance Gaussian naive Bayes uses (as this library's batch
+    /// <see cref="AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes{T}"/>, scikit-learn and river do), so the model
+    /// after a stream equals the batch model on the same rows. Null before two samples of the class were seen.
     /// </summary>
     private Vector<T>? GetVariances(ClassStatistics stats)
     {
         if (stats.M2 is null || stats.Count < 2) return null;
-        return Engine.Divide(Vector<T>.Wrap(stats.M2), NumOps.FromDouble(stats.Count - 1));
+        return Engine.Divide(Vector<T>.Wrap(stats.M2), NumOps.FromDouble(stats.Count));
     }
 
     /// <summary>
@@ -371,7 +373,7 @@ public partial class OnlineNaiveBayesClassifier<T> : ClassifierBase<T>, IOnlineC
                 {
                     Means = new T[NumFeatures],
                     M2 = new T[NumFeatures],
-                    Count = 2 // Minimum count so Variances is defined (variance = M2 / (Count - 1))
+                    Count = 2 // Minimum count so Variances is defined (variance = M2 / Count)
                 };
             }
 
@@ -381,7 +383,7 @@ public partial class OnlineNaiveBayesClassifier<T> : ClassifierBase<T>, IOnlineC
             idx += NumFeatures;
 
             // Set M2 based on variance (reverse Welford)
-            stats.M2 = Engine.Multiply(parameters.GetSubVector(idx, NumFeatures), NumOps.FromDouble(stats.Count - 1)).ToArray();
+            stats.M2 = Engine.Multiply(parameters.GetSubVector(idx, NumFeatures), NumOps.FromDouble(stats.Count)).ToArray();
             idx += NumFeatures;
         }
 

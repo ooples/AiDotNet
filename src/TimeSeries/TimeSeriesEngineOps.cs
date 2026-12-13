@@ -124,6 +124,35 @@ internal static class TimeSeriesEngineOps<T>
         return result;
     }
 
+    /// <summary>
+    /// Applies the lag-1 row difference <c>x[t, :] - x[t-1, :]</c> <paramref name="order"/> times; each pass drops the
+    /// first row, so the result has <c>x.Rows - order</c> rows (none when that is not positive).
+    /// </summary>
+    public static Matrix<T> DifferenceRows(Matrix<T> x, int order)
+    {
+        if (order == 0)
+        {
+            return x;
+        }
+
+        int columns = x.Columns;
+        if (x.Rows <= order)
+        {
+            return new Matrix<T>(0, columns);
+        }
+
+        var current = Tensor<T>.FromMatrix(x);
+        for (int d = 0; d < order; d++)
+        {
+            int rows = current.Shape[0] - 1;
+            var later = Engine.TensorSlice(current, new[] { 1, 0 }, new[] { rows, columns });
+            var earlier = Engine.TensorSlice(current, new[] { 0, 0 }, new[] { rows, columns });
+            current = Engine.TensorSubtract(later, earlier);
+        }
+
+        return current.ToMatrix();
+    }
+
     /// <summary>Running sum of <paramref name="v"/> (<c>out[i] = v[0] + ... + v[i]</c>).</summary>
     public static Vector<T> CumulativeSum(Vector<T> v)
     {
