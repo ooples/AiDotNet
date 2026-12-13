@@ -3,6 +3,7 @@ import { withCors } from "../_shared/cors.ts";
 const serve = (handler: (req: Request) => Response | Promise<Response>) => serveHttp(withCors(handler));
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 import { Aidn2Claims, capsForTier, signAidn2Token } from "../_shared/aidn2.ts";
+import { normalizeSeatMode } from "../_shared/seat-mode.ts";
 
 // issue-license — the online→offline bridge of the v2 hybrid model.
 //
@@ -40,6 +41,8 @@ interface IssueRequest {
   os_description?: string;
   /** Optional audience binding (e.g. "ci") — the SDK must set AIDOTNET_LICENSE_SCOPE to the same value. */
   scope?: string;
+  /** "ephemeral" or "persistent"; see _shared/seat-mode.ts. */
+  seat_mode?: string;
 }
 
 serve(async (req: Request) => {
@@ -90,6 +93,7 @@ serve(async (req: Request) => {
       hostname: r.hostname,
       os_description: r.os_description,
       scope: r.scope,
+      seat_mode: r.seat_mode,
     };
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
@@ -112,6 +116,7 @@ serve(async (req: Request) => {
       p_hostname: body.hostname ?? null,
       p_os_description: body.os_description ?? null,
       p_package: "offline-issue",
+      p_seat_mode: normalizeSeatMode(body.seat_mode),
     });
 
     if (error) {

@@ -130,6 +130,48 @@ offline; fall back to the synthetic license when it doesn't verify Active) alrea
 is missing" for CI, and real users keep their durable `AIDN-*` online key — so a dedicated high-activation
 fallback key isn't provisioned.
 
+## Seats — leases, CI containers, and freeing stale seats
+
+A seat is a **lease** per `machine_id_hash`, renewed by every validation (`validate_license_key`):
+- **Persistent** activations (workstations, servers) hold their seat for `license_keys.activation_lease`
+  (default 7 days) after their last validation.
+- **Ephemeral** activations hold it for `license_keys.ephemeral_activation_lease` (default 2 hours, capped at
+  `activation_lease`). The SDK reports `seat_mode=ephemeral` on CI systems (`CI`, `GITHUB_ACTIONS`, `TF_BUILD`,
+  `GITLAB_CI`, `BUILDKITE`, `JENKINS_URL`, `TEAMCITY_VERSION`) and in containers with no `/etc/machine-id`
+  (`/.dockerenv`, `/run/.containerenv`). A running process revalidates at least hourly, so its seat stays held
+  while it works and frees itself about 2 hours after the container exits. Concurrent use is still bounded by
+  `max_activations`.
+
+Why: a container usually has no `/etc/machine-id`, so the machine id falls back to `hostname|user|os`, and the
+hostname is the random container id. Each CI container used to take a fresh 7-day seat; one day of containerised
+CI filled a 10-seat key ("maximum number of developer seats").
+
+**Client settings** (environment variables):
+- `AIDOTNET_SEAT_ID=<name>` — an explicit, stable seat identity. Every process with the same value is ONE seat,
+  on any machine. Set it in CI (e.g. `AIDOTNET_SEAT_ID=<repo>-ci`) so every container shares a single seat.
+- `AIDOTNET_SEAT_MODE=ephemeral|persistent` — overrides the detection above.
+- Prefer a dedicated CI key (Step 6) over a developer's key in CI at all.
+
+**Freeing stale seats**
+- Users: a seat frees itself when its lease lapses (7 days persistent, 2 hours ephemeral). Nothing to do.
+- Admins, now: `/admin/licenses` → the key → *Activations* → **Deactivate** (sets `is_active = false`). Or in SQL:
+  ```sql
+  -- inspect (never select license_key itself)
+  select a.id, a.hostname, a.is_ephemeral, a.first_seen_at, a.last_seen_at
+  from public.license_activations a
+  where a.license_key_id = '<license_id>' and a.is_active
+  order by a.last_seen_at desc;
+
+  -- release chosen activations
+  update public.license_activations set is_active = false, deactivated_at = now()
+  where license_key_id = '<license_id>' and id in ('<activation_id>', ...);
+  ```
+  Docker-container activations are recognisable by a 12-hex-character hostname (the container id).
+
+**Deploy order:** apply `20261213000000_license_ephemeral_seat_lease.sql` before redeploying the
+`validate-license` and `issue-license` functions (they pass the new `p_seat_mode` argument). The migration keeps
+5-argument calls working, so the old functions keep running during the window.
+
 ## Step 7 — rollout status + retire AIDN-*
 
 - **Community bootstrap issuance — DONE:** `register-community-license` now also mints a short-exp,
