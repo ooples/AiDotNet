@@ -97,6 +97,14 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
     [FittedParameter]
     private Vector<T>? _internalWeights;
 
+    // The drawn kernels as flat tables: every kernel's weights in order, its bias, and its (length, dilation, padding).
+    [FittedParameter]
+    private double[]? _kernelWeightTable;
+    [FittedParameter]
+    private double[]? _kernelBiasTable;
+    [FittedParameter]
+    private int[]? _kernelShapeTable;
+
     /// <summary>
     /// Gets or sets the expected sequence length.
     /// </summary>
@@ -166,6 +174,7 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         SequenceLength = seqLen;
 
         // Generate random kernels if not already done
+        EnsureKernels();
         if (_kernels.Count == 0)
         {
             GenerateKernels(seqLen);
@@ -186,13 +195,23 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         NumClasses = ClassLabels.Length;
         NumFeatures = transformedData.Columns;
 
-        Train(transformedData, labels);
+        FitHead(transformedData, labels);
     }
 
     /// <summary>
-    /// Trains the classifier on feature matrix (used after transform).
+    /// Trains the classifier on a matrix whose rows are univariate time series [samples, sequence_length].
     /// </summary>
+    /// <remarks>
+    /// Each row is one series: it goes through the ROCKET transform and the ridge head, as sktime's
+    /// <c>RocketClassifier</c> does with a 2-D panel. Before, the matrix was taken as already-transformed features and
+    /// only the ridge head was fitted on the raw time steps.
+    /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
+    {
+        TrainOnSequences(new Tensor<T>(new[] { x.Rows, x.Columns }, x), y);
+    }
+
+    private void FitHead(Matrix<T> x, Vector<T> y)
     {
         NumFeatures = x.Columns;
         ClassLabels = ExtractClassLabels(y);
@@ -210,21 +229,21 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
     public Vector<T> PredictSequences(Tensor<T> sequences)
     {
         ValidateSequenceInput(sequences, null);
-        var transformed = TransformSequences(sequences);
-        return Predict(transformed);
-    }
-
-    /// <summary>
-    /// Predicts class labels for feature matrix.
-    /// </summary>
-    public override Vector<T> Predict(Matrix<T> input)
-    {
         if (_internalWeights is null)
         {
             throw new InvalidOperationException("Model has not been trained.");
         }
 
-        return RidgeClassifierCv<T>.Predict(input, _internalWeights, ClassLabels ?? ClassIndexLabels(), NumFeatures);
+        var transformed = TransformSequences(sequences);
+        return RidgeClassifierCv<T>.Predict(transformed, _internalWeights, ClassLabels ?? ClassIndexLabels(), NumFeatures);
+    }
+
+    /// <summary>
+    /// Predicts class labels for a matrix whose rows are univariate time series [samples, sequence_length].
+    /// </summary>
+    public override Vector<T> Predict(Matrix<T> input)
+    {
+        return PredictSequences(new Tensor<T>(new[] { input.Rows, input.Columns }, input));
     }
 
     private Vector<T> ClassIndexLabels() => AiDotNetEngine.Current.TensorArange<T>(0, NumClasses, 1).ToVector();
@@ -260,6 +279,9 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         copy.ClassLabels = ClassLabels?.Clone();
         copy.SequenceLength = SequenceLength;
         copy.NumChannels = NumChannels;
+        copy._kernelWeightTable = _kernelWeightTable;
+        copy._kernelBiasTable = _kernelBiasTable;
+        copy._kernelShapeTable = _kernelShapeTable;
 
         // Copy kernels
         foreach (var kernel in _kernels)
@@ -350,6 +372,30 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
 
             _kernels.Add(new RocketKernel(weights, dilation, bias, padding));
         }
+
+        // The kernels are drawn once and are part of the fitted model: kept as flat tables the model state carries.
+        _kernelWeightTable = _kernels.SelectMany(kernel => kernel.Weights).ToArray();
+        _kernelBiasTable = _kernels.Select(kernel => kernel.Bias).ToArray();
+        _kernelShapeTable = _kernels.SelectMany(kernel => new[] { kernel.Length, kernel.Dilation, kernel.Padding }).ToArray();
+    }
+
+    // Rebuilds the kernel list from the fitted tables of a restored model.
+    private void EnsureKernels()
+    {
+        if (_kernels.Count > 0 || _kernelShapeTable is null || _kernelWeightTable is null || _kernelBiasTable is null)
+        {
+            return;
+        }
+
+        int offset = 0;
+        for (int k = 0; k < _kernelBiasTable.Length; k++)
+        {
+            int length = _kernelShapeTable[3 * k];
+            var weights = new double[length];
+            Array.Copy(_kernelWeightTable, offset, weights, 0, length);
+            offset += length;
+            _kernels.Add(new RocketKernel(weights, _kernelShapeTable[(3 * k) + 1], _kernelBiasTable[k], _kernelShapeTable[(3 * k) + 2]));
+        }
     }
 
     // Elements of convolution output one transform call materializes at a time (128 MB of double).
@@ -360,6 +406,7 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
     /// </summary>
     internal Matrix<T> TransformSequences(Tensor<T> sequences)
     {
+        EnsureKernels();
         var engine = AiDotNetEngine.Current;
         int numSamples = sequences.Shape[0];
         int seqLen = sequences.Shape[1];
@@ -371,6 +418,21 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         var series = numChannels > 1
             ? engine.Reshape(engine.TensorPermute(sequences, new[] { 0, 2, 1 }), new[] { rows, 1, seqLen })
             : engine.Reshape(sequences, new[] { rows, 1, seqLen });
+        if (_rocketOptions.Normalize)
+        {
+            // Dempster et al. 2020 / sktime's Rocket(normalise=True): every series to zero mean and unit (population)
+            // standard deviation, (x - mean) / (std + 1e-8), before the kernels see it.
+            var seriesShape = new[] { rows, 1, seqLen };
+            var seriesMean = engine.ReduceMean(series, new[] { 2 }, true);
+            var centered = engine.TensorSubtract(series, engine.TensorBroadcastTo(seriesMean, seriesShape));
+            var seriesStd = engine.TensorSqrt(engine.ReduceMean(engine.TensorMultiply(centered, centered), new[] { 2 }, true));
+            // A constant series has std 0; where std + 1e-8 rounds to zero (Half) it divides by one instead, so the
+            // centered zeros stay zeros as they do in the reference.
+            var denominator = engine.TensorAddScalar(seriesStd, NumOps.FromDouble(1e-8));
+            var ones = engine.TensorOnesLike(denominator);
+            denominator = engine.TensorWhere(engine.TensorLessEqual(denominator, engine.TensorMultiplyScalar(ones, NumOps.Zero)), ones, denominator);
+            series = engine.TensorDivide(centered, engine.TensorBroadcastTo(denominator, seriesShape));
+        }
 
         // Kernels that share a length, dilation and padding run as one multi-channel convolution. Each kernel
         // yields max(W * x + b) and the proportion of positive values (PPV) over its output.
@@ -457,6 +519,17 @@ public class RocketOptions<T> : ClassifierOptions<T>
     /// Gets or sets the random seed for reproducibility.
     /// </summary>
     public int? RandomSeed { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether every series is normalized to zero mean and unit standard deviation before the kernels
+    /// are applied.
+    /// </summary>
+    /// <remarks>
+    /// <para>Dempster et al. (2020) and sktime's <c>Rocket(normalise=True)</c> normalize each series first, so a
+    /// kernel's bias in U(-1, 1) is on the scale of the data.</para>
+    /// <para>Default: true</para>
+    /// </remarks>
+    public bool Normalize { get; set; } = true;
 
     /// <summary>
     /// Validates the options.

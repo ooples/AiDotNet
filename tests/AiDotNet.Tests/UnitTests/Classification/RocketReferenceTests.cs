@@ -143,11 +143,21 @@ public class RocketReferenceTests
             Assert.True(kernel.Padding == 0 || kernel.Padding == ((l - 1) * kernel.Dilation) / 2);
         }
 
+        // The kernels see each series normalized first (sktime's Rocket(normalise=True)): (x - mean) / (std + 1e-8).
+        var normalized = new Tensor<double>(new[] { samples, length });
+        for (int s = 0; s < samples; s++)
+        {
+            double mean = 0, variance = 0;
+            for (int t = 0; t < length; t++) mean += sequences[s, t] / length;
+            for (int t = 0; t < length; t++) variance += (sequences[s, t] - mean) * (sequences[s, t] - mean) / length;
+            for (int t = 0; t < length; t++) normalized[s, t] = (sequences[s, t] - mean) / (Math.Sqrt(variance) + 1e-8);
+        }
+
         for (int s = 0; s < samples; s++)
         {
             for (int k = 0; k < kernels.Count; k++)
             {
-                var (max, ppv) = ApplyKernelReference(sequences, s, length, kernels[k]);
+                var (max, ppv) = ApplyKernelReference(normalized, s, length, kernels[k]);
                 Assert.Equal(max, features[s, 2 * k], Tolerance);
                 Assert.Equal(ppv, features[s, (2 * k) + 1], Tolerance);
             }
