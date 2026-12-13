@@ -666,6 +666,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
 
         int bestFeatureIndex = -1;
         T bestSplitValue = NumOps.Zero;
+        T bestThreshold = NumOps.Zero;
 
         int featuresToConsider = (int)Math.Min(x.Columns, Math.Max(1, _options.MaxFeatures * x.Columns));
         var featureIndices = Enumerable.Range(0, x.Columns).OrderBy(_ => _random.Next()).Take(featuresToConsider).ToList();
@@ -674,20 +675,23 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         // dispatched in Train; this path serves the other split criteria).
         var candidateFeatures = new List<int>();
         var candidateValues = new List<T>();
+        var candidateLowerValues = new List<T>();
         var candidateScores = new List<T>();
         foreach (int featureIndex in featureIndices)
         {
             var featureValues = x.GetColumn(featureIndex);
             var uniqueValues = featureValues.Distinct().OrderBy(v => v).ToList();
 
-            foreach (var splitValue in uniqueValues.Skip(1))
+            for (int u = 1; u < uniqueValues.Count; u++)
             {
+                var splitValue = uniqueValues[u];
                 var (leftIndices, rightIndices) = PartitionStrictlyBelow(featureValues, splitValue);
 
                 if (leftIndices.Count == 0 || rightIndices.Count == 0) continue;
 
                 candidateFeatures.Add(featureIndex);
                 candidateValues.Add(splitValue);
+                candidateLowerValues.Add(uniqueValues[u - 1]);
                 candidateScores.Add(StatisticsHelper<T>.CalculateSplitScore(y, leftIndices, rightIndices, _options.SplitCriterion));
             }
         }
@@ -698,6 +702,8 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         {
             bestFeatureIndex = candidateFeatures[bestCandidate];
             bestSplitValue = candidateValues[bestCandidate];
+            bestThreshold = NumOps.FromDouble(SplitBetween(
+                NumOps.ToDouble(candidateLowerValues[bestCandidate]), NumOps.ToDouble(bestSplitValue)));
         }
 
         if (bestFeatureIndex == -1)
@@ -730,7 +736,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         var node = new DecisionTreeNode<T>
         {
             FeatureIndex = bestFeatureIndex,
-            SplitValue = bestSplitValue,
+            SplitValue = bestThreshold,
             IsLeaf = false, // Mark as internal node - required since default is true
             Left = BuildTree(x.GetRows(bestLeft), RegressionEngineOps.Gather(y, bestLeft.ToArray()), depth + 1),
             Right = BuildTree(x.GetRows(bestRight), RegressionEngineOps.Gather(y, bestRight.ToArray()), depth + 1),
@@ -1033,7 +1039,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
                     {
                         bestReduction = red;
                         bestFeature = f;
-                        bestThreshold = keys[k];
+                        bestThreshold = SplitBetween(keys[k - 1], keys[k]);
                     }
                 }
                 // A missing value is routed right when the tree is built and when it predicts, so it never joins the
@@ -1048,6 +1054,19 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         }
 
         return (bestFeature, bestThreshold, bestReduction, totalVar);
+    }
+
+    /// <summary>
+    /// The threshold between two adjacent distinct values: their midpoint, as CART (Breiman et al. 1984) and
+    /// scikit-learn place it. Rows strictly below it go left, which puts every row at the lower value left and every
+    /// row at the upper value right. The upper value itself was used before, which sent a new point between the
+    /// midpoint and the upper value left where the reference sends it right. When rounding lands the midpoint on the
+    /// lower value (adjacent doubles), the upper value is the only threshold that still separates the two.
+    /// </summary>
+    private static double SplitBetween(double lower, double upper)
+    {
+        double midpoint = lower / 2 + upper / 2;
+        return midpoint > lower ? midpoint : upper;
     }
 
     /// <summary>The prediction for row <paramref name="row"/> of <paramref name="input"/>, as <see cref="Predict"/> makes it.</summary>
