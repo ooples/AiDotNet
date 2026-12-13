@@ -1,4 +1,4 @@
-namespace AiDotNet.Models.Options;
+﻿namespace AiDotNet.Models.Options;
 
 /// <summary>
 /// Configuration options for the Time Series Forest classifier.
@@ -30,6 +30,17 @@ public class TimeSeriesForestOptions<T> : TimeSeriesClassifierOptions<T>
     /// <para>Default: 0.05 (5% of sequence length)</para>
     /// </remarks>
     public double MinIntervalFraction { get; set; } = 0.05;
+
+    /// <summary>
+    /// Gets or sets the minimum interval length in time steps.
+    /// </summary>
+    /// <remarks>
+    /// <para>The shortest interval is the larger of this and <see cref="MinIntervalFraction"/> of the sequence length
+    /// (never longer than the sequence). Deng et al. (2013) and sktime's <c>TimeSeriesForestClassifier</c> use 3, the
+    /// fewest points with a meaningful standard deviation and slope.</para>
+    /// <para>Default: 3</para>
+    /// </remarks>
+    public int MinIntervalLength { get; set; } = 3;
 
     /// <summary>
     /// Gets or sets the maximum interval length as a fraction of sequence length.

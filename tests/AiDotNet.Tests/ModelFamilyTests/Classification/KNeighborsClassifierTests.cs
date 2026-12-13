@@ -7,6 +7,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class KNeighborsClassifierTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sklearn.neighbors.KNeighborsClassifier(n_neighbors=5, weights='uniform')";
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new KNeighborsClassifier<double>();
 
