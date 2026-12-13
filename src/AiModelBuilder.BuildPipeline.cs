@@ -3400,9 +3400,69 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     streamingDistillationMetrics is not null ? () => streamingDistillationMetrics.TakeInterval() : null,
                     startEpoch,
                     cursorSamplesInEpoch);
+                // Variance reduction (SVRG, GradientBasedOptimizerOptions.VarianceReduction): the network's eager tape step
+                // applies the correction, so only the plain per-batch neural-network step supports it.
+                var varianceReductionOptimizer = _optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
+                if (varianceReductionOptimizer is not { VarianceReductionConfigured: true })
+                {
+                    varianceReductionOptimizer = null;
+                }
+                var varianceReductionNetwork = _model as NeuralNetworks.NeuralNetworkBase<T>;
+                if (varianceReductionOptimizer is not null
+                    && (varianceReductionNetwork is null
+                        || typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>)
+                        || gradientAccumulationSteps > 1
+                        || distBackend is { WorldSize: > 1 } || distCoordinator is not null
+                        || distillationStep is not null || rankInvariant))
+                {
+                    throw new NotSupportedException(
+                        "Variance reduction on the streaming path needs a NeuralNetworkBase model with Tensor inputs and "
+                        + "targets, trained one batch per step: no gradient accumulation, data parallelism, distillation or "
+                        + "rank-invariant gradients.");
+                }
+
                 // Train for the specified number of epochs
                 for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
                 {
+                    if (varianceReductionOptimizer is not null && varianceReductionNetwork is not null
+                        && varianceReductionOptimizer.BeginVarianceReductionEpoch(epoch))
+                    {
+                        // Anchor refresh: the full-training-set mean gradient at the current parameters, one unshuffled
+                        // pass over the loader at its batch size with the training step's preprocessing, no step taken.
+                        using var refresh = varianceReductionNetwork.BeginVarianceReductionRefresh(varianceReductionOptimizer);
+                        await foreach (var (refreshInputs, refreshOutputs) in activeLoader.GetBatchesAsync(shuffle: false, seed: null, cancellationToken: cancellationToken).ConfigureAwait(false))
+                        {
+                            if (refreshInputs.Length == 0) continue;
+                            using var refreshCompilation = new SuspendableCompilationScope(PushCompilationSettings);
+                            FitStreamingPipelines(refreshInputs, refreshOutputs);
+                            var refreshTargets = new Tensor<T>[refreshOutputs.Length];
+                            var refreshFeatures = new Tensor<T>[refreshInputs.Length];
+                            for (int i = 0; i < refreshInputs.Length; i++)
+                            {
+                                TInput sample = refreshInputs[i];
+                                if (_preprocessingPipeline is not null && pipelineFitted
+                                    && _preprocessingPipeline.Transform(sample) is TInput transformed)
+                                {
+                                    sample = transformed;
+                                }
+                                TOutput label = _targetPipeline is not null ? _targetPipeline.Transform(refreshOutputs[i]) : refreshOutputs[i];
+                                refreshFeatures[i] = sample as Tensor<T>
+                                    ?? throw new NotSupportedException("Variance reduction needs Tensor inputs.");
+                                refreshTargets[i] = label as Tensor<T>
+                                    ?? throw new NotSupportedException("Variance reduction needs Tensor targets.");
+                            }
+                            if (!TryStackTensorBatch(refreshFeatures, out var refreshBatchInput)
+                                || !TryStackTensorBatch(refreshTargets, out var refreshBatchTarget)
+                                || refreshBatchInput is null || refreshBatchTarget is null)
+                            {
+                                throw new NotSupportedException(
+                                    "Variance reduction needs batches whose samples share one shape (they are stacked into one tensor).");
+                            }
+                            refresh.Accumulate(refreshBatchInput, refreshBatchTarget, refreshInputs.Length);
+                        }
+                        refresh.Complete();
+                    }
+
                     T epochLoss = numOps.Zero;
                     // Step losses of this epoch still on the device (owned copies of compiled steps' losses), summed into
                     // epochLoss when something reads it. Reading each as its step finished made the host wait for the
@@ -4296,8 +4356,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int configuredBatchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
         int batchSize = Math.Min(Math.Max(1, configuredBatchSize), Math.Max(1, rows));
         int iterations = 0;
+        var varianceReductionOptimizer = effectiveOpt as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            if (varianceReductionOptimizer is { VarianceReductionConfigured: true }
+                && varianceReductionOptimizer.BeginVarianceReductionEpoch(epoch))
+            {
+                // Anchor refresh: the full-training-set mean gradient at the current parameters, at the training batch size.
+                var refreshNetwork = neuralNetwork as NeuralNetworks.NeuralNetworkBase<T>
+                    ?? throw new NotSupportedException("Variance reduction needs a NeuralNetworkBase model.");
+                using var refresh = refreshNetwork.BeginVarianceReductionRefresh(varianceReductionOptimizer);
+                for (int start = 0; start < rows; start += batchSize)
+                {
+                    int end = Math.Min(start + batchSize, rows);
+                    var refreshRows = new int[end - start];
+                    for (int j = 0; j < refreshRows.Length; j++) refreshRows[j] = start + j;
+                    refresh.Accumulate(GatherRows(xTrain, refreshRows), GatherRows(yTrain, refreshRows), refreshRows.Length);
+                }
+                refresh.Complete();
+            }
+
             for (int start = 0; start < rows; start += batchSize)
             {
                 int end = Math.Min(start + batchSize, rows);

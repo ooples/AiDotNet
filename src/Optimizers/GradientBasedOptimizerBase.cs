@@ -1584,6 +1584,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         int batchSize,
         int epoch = 0)
     {
+        AnnounceVarianceReductionEpoch(inputData, batchSize, epoch);
         return new OptimizationDataBatcher<T, TInput, TOutput>(
             inputData,
             batchSize,
@@ -1623,6 +1624,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         IDataSampler sampler,
         int epoch = 0)
     {
+        AnnounceVarianceReductionEpoch(inputData, batchSize, epoch);
         return new OptimizationDataBatcher<T, TInput, TOutput>(
             inputData,
             batchSize,
@@ -4335,6 +4337,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </remarks>
     public void Step(TapeStepContext<T> context)
     {
+        // An active variance-reduction epoch requires the correction on exactly these gradients, applied before any clip.
+        ConsumeVarianceReductionCorrection(context.Gradients);
         // Only the dictionary ClipTapeGradientsAhead clipped counts, so a clip-ahead whose step never ran cannot leave
         // a later step unclipped.
         bool matchedClippedAhead = _gradientsClippedAhead is not null && ReferenceEquals(_gradientsClippedAhead, context.Gradients);
@@ -4425,6 +4429,240 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             gpuStepBatch.Dispose();
         }
     }
+
+    #region Variance reduction (SVRG; Johnson & Zhang, 2013)
+
+    // The optimizer owns the anchor parameters, the full-training-set gradient at them and whether the current epoch is
+    // active; the network computes the gradients (the full gradient at a refresh, each step's anchor gradient) because
+    // only it can run the forward pass at the anchor weights (NeuralNetworkBase.BeginVarianceReductionRefresh and
+    // ApplyVarianceReductionStepCorrection). Training loops announce epochs through BeginVarianceReductionEpoch. The
+    // correction g + g_full - g_anchor is applied to the step's gradient dictionary before any clipping, which records
+    // the dictionary as corrected; Step refuses an active step whose gradients carry no correction, so a training path
+    // that cannot compute the anchor gradient fails loudly instead of silently training without it.
+    // Anchor parameter values, keyed by the live parameter tensor.
+    private Dictionary<Tensor<T>, Tensor<T>>? _varianceReductionAnchor;
+
+    // Full-training-set mean gradient at the anchor, keyed by the live parameter tensor.
+    private Dictionary<Tensor<T>, Tensor<T>>? _varianceReductionFullGradient;
+
+    // The gradient dictionary the correction was last applied to, until the step that consumes it.
+    private Dictionary<Tensor<T>, Tensor<T>>? _varianceReductionCorrected;
+
+    // Whether a training loop has announced an epoch (the correction cannot engage without one).
+    private bool _varianceReductionEpochAnnounced;
+
+    // The last epoch announced.
+    private int _varianceReductionLastEpoch = -1;
+
+    /// <summary>Whether <see cref="GradientBasedOptimizerOptions{T, TInput, TOutput}.VarianceReduction"/> is set.</summary>
+    internal bool VarianceReductionConfigured => GradientOptions.VarianceReduction is not null;
+
+    /// <summary>Whether the current epoch applies the correction (the epoch is at or past the start epoch).</summary>
+    internal bool VarianceReductionActive { get; private set; }
+
+    /// <summary>Whether an anchor and its full gradient are in place.</summary>
+    internal bool HasVarianceReductionAnchor => _varianceReductionAnchor is not null && _varianceReductionFullGradient is not null;
+
+    /// <summary>
+    /// Announces the start of training epoch <paramref name="epoch"/> (zero-based) and returns whether the caller must
+    /// refresh the anchor before the epoch's first step.
+    /// </summary>
+    /// <remarks>
+    /// The first active epoch hands a live compiled plan's optimizer state (moments, step count) to the eager step: an
+    /// active step needs the anchor gradient of its batch, which only the eager tape computes, and dropping the plan's
+    /// state would restart the optimizer.
+    /// </remarks>
+    internal bool BeginVarianceReductionEpoch(int epoch)
+    {
+        var settings = GradientOptions.VarianceReduction;
+        if (settings is null)
+        {
+            VarianceReductionActive = false;
+            return false;
+        }
+
+        settings.Validate();
+        // An epoch at or before the last one announced starts a new run: its anchor and activity are not this run's.
+        if (_varianceReductionEpochAnnounced && epoch <= _varianceReductionLastEpoch) ResetVarianceReduction();
+        _varianceReductionEpochAnnounced = true;
+        _varianceReductionLastEpoch = epoch;
+        bool active = epoch >= settings.StartEpoch;
+        bool wasActive = VarianceReductionActive;
+        VarianceReductionActive = active;
+        if (!active) return false;
+        if (!wasActive) CarryLiveFusedStateToNextPlan();
+        return !HasVarianceReductionAnchor || (epoch - settings.StartEpoch) % settings.RefreshEveryEpochs == 0;
+    }
+
+    /// <summary>Installs a new anchor and the full-training-set mean gradient at it.</summary>
+    /// <param name="parameters">The live parameter tensors.</param>
+    /// <param name="anchorWeights">Independent copies of <paramref name="parameters"/>' values, in the same order.</param>
+    /// <param name="fullGradient">The mean gradient at the anchor, in the same order (zeros for a parameter with none).</param>
+    internal void SetVarianceReductionAnchor(
+        IReadOnlyList<Tensor<T>> parameters,
+        IReadOnlyList<Tensor<T>> anchorWeights,
+        IReadOnlyList<Tensor<T>> fullGradient)
+    {
+        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+        if (anchorWeights is null) throw new ArgumentNullException(nameof(anchorWeights));
+        if (fullGradient is null) throw new ArgumentNullException(nameof(fullGradient));
+        if (anchorWeights.Count != parameters.Count || fullGradient.Count != parameters.Count)
+            throw new ArgumentException("The anchor, its full gradient and the parameters must have the same count.");
+
+        var anchor = new Dictionary<Tensor<T>, Tensor<T>>(parameters.Count, TensorReferenceComparer<Tensor<T>>.Instance);
+        var full = new Dictionary<Tensor<T>, Tensor<T>>(parameters.Count, TensorReferenceComparer<Tensor<T>>.Instance);
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (anchorWeights[i].Length != parameters[i].Length || fullGradient[i].Length != parameters[i].Length)
+                throw new ArgumentException($"Anchor entry {i} does not match its parameter's length.");
+            anchor[parameters[i]] = anchorWeights[i];
+            full[parameters[i]] = fullGradient[i];
+        }
+
+        _varianceReductionAnchor = anchor;
+        _varianceReductionFullGradient = full;
+        _varianceReductionCorrected = null;
+    }
+
+    /// <summary>The anchor values of <paramref name="parameters"/>, in their order.</summary>
+    /// <exception cref="InvalidOperationException">No anchor is in place, or a parameter is not part of it (the
+    /// model's parameter set changed after the refresh).</exception>
+    internal Tensor<T>[] VarianceReductionAnchorWeights(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+        var anchor = _varianceReductionAnchor ?? throw new InvalidOperationException(
+            "Variance reduction is active but no anchor has been computed; the training loop must refresh it at the "
+            + "start of the first active epoch.");
+        var weights = new Tensor<T>[parameters.Count];
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (!anchor.TryGetValue(parameters[i], out var w))
+                throw new InvalidOperationException(
+                    $"Parameter {i} of the training step is not part of the variance-reduction anchor; the model's "
+                    + "parameter set changed after the anchor was taken.");
+            weights[i] = w;
+        }
+
+        return weights;
+    }
+
+    /// <summary>
+    /// Replaces each gradient <c>g</c> in <paramref name="gradients"/> by <c>g + g_full - g_anchor</c> and marks the
+    /// dictionary as corrected for the next <see cref="Step(TapeStepContext{T})"/>.
+    /// </summary>
+    /// <param name="gradients">The step's mini-batch gradients, keyed by parameter; rewritten in place (new tensors, the
+    /// originals are not mutated).</param>
+    /// <param name="anchorGradients">The gradients of the same batch's loss at the anchor parameters; a parameter missing
+    /// here had no gradient at the anchor and contributes zero.</param>
+    internal void ApplyVarianceReductionCorrection(
+        Dictionary<Tensor<T>, Tensor<T>> gradients,
+        IReadOnlyDictionary<Tensor<T>, Tensor<T>> anchorGradients)
+    {
+        if (gradients is null) throw new ArgumentNullException(nameof(gradients));
+        if (anchorGradients is null) throw new ArgumentNullException(nameof(anchorGradients));
+        var full = _varianceReductionFullGradient ?? throw new InvalidOperationException(
+            "Variance reduction has no full gradient; the training loop must refresh the anchor first.");
+
+        using var noGrad = new NoGradScope<T>();
+        var keys = new List<Tensor<T>>(gradients.Keys);
+        foreach (var parameter in keys)
+        {
+            var g = gradients[parameter];
+            if (g is null) continue;
+            if (!full.TryGetValue(parameter, out var gFull))
+                throw new InvalidOperationException(
+                    "A gradient of the training step belongs to a parameter that is not part of the variance-reduction "
+                    + "anchor; the model's parameter set changed after the anchor was taken.");
+            var drift = anchorGradients.TryGetValue(parameter, out var gAnchor) && gAnchor is not null
+                ? Engine.TensorSubtract(gFull, ShapedLike(gAnchor, gFull))
+                : gFull;
+            gradients[parameter] = Engine.TensorAdd(g, ShapedLike(drift, g));
+        }
+
+        _varianceReductionCorrected = gradients;
+    }
+
+    /// <summary>Drops the anchor, its full gradient and the epoch state (a fresh run starts without them).</summary>
+    internal void ResetVarianceReduction()
+    {
+        _varianceReductionAnchor = null;
+        _varianceReductionFullGradient = null;
+        _varianceReductionCorrected = null;
+        _varianceReductionEpochAnnounced = false;
+        VarianceReductionActive = false;
+    }
+
+    /// <summary>
+    /// Called at the top of <see cref="Step(TapeStepContext{T})"/>: an active step must carry the correction, applied
+    /// to exactly this gradient dictionary before any clipping.
+    /// </summary>
+    private void ConsumeVarianceReductionCorrection(Dictionary<Tensor<T>, Tensor<T>> gradients)
+    {
+        if (GradientOptions.VarianceReduction is null) return;
+        RequireVarianceReductionEpochAnnounced();
+        if (!VarianceReductionActive) return;
+        if (ReferenceEquals(_varianceReductionCorrected, gradients))
+        {
+            _varianceReductionCorrected = null;
+            return;
+        }
+
+        _varianceReductionCorrected = null;
+        throw new NotSupportedException(
+            $"Variance reduction is active, but this {GetType().Name} step's gradients carry no correction: the training "
+            + "path that produced them cannot compute the anchor gradient (supported: the network's eager tape step, "
+            + "without gradient accumulation, data parallelism, the flat in-memory optimizer path, or a non-backprop "
+            + "credit rule).");
+    }
+
+    /// <summary>
+    /// Throws when variance reduction is configured but no training loop has announced an epoch, so a step that cannot
+    /// apply it (any training outside the builder's loops, including a compiled step that never reaches
+    /// <see cref="Step(TapeStepContext{T})"/>) fails instead of silently training without it.
+    /// </summary>
+    internal void RequireVarianceReductionEpochAnnounced()
+    {
+        if (GradientOptions.VarianceReduction is null) return;
+        if (!_varianceReductionEpochAnnounced)
+            throw new NotSupportedException(
+                $"{GetType().Name} has VarianceReduction configured, but no training loop announced epochs to it. "
+                + "Variance reduction runs through AiModelBuilder training (a streaming data loader, or in-memory tensor "
+                + "data with an optimizer that trains through the network's own step).");
+    }
+
+    /// <summary>
+    /// The in-memory epoch hook (every batched <c>Optimize</c> loop builds its epoch's batcher through
+    /// <c>CreateBatcher</c>): announces the epoch and, at a refresh epoch, computes the full gradient with one unshuffled
+    /// pass over the training data at the configured batch size.
+    /// </summary>
+    private void AnnounceVarianceReductionEpoch(OptimizationInputData<T, TInput, TOutput> inputData, int batchSize, int epoch)
+    {
+        if (GradientOptions.VarianceReduction is null) return;
+        if (!BeginVarianceReductionEpoch(epoch)) return;
+        if (Model is not NeuralNetworks.NeuralNetworkBase<T> network
+            || (object)this is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> tensorOptimizer)
+            throw new NotSupportedException(
+                "Variance reduction needs a neural network (NeuralNetworkBase) trained on Tensor inputs and targets.");
+
+        var batcher = new OptimizationDataBatcher<T, TInput, TOutput>(
+            inputData, batchSize, shuffle: false, dropLast: false, seed: null, sampler: null, epoch: 0);
+        using var refresh = network.BeginVarianceReductionRefresh(tensorOptimizer);
+        foreach (var (xBatch, yBatch, indices) in batcher.GetBatches())
+        {
+            if (xBatch is not Tensor<T> input || yBatch is not Tensor<T> target)
+                throw new NotSupportedException("Variance reduction needs Tensor inputs and targets.");
+            refresh.Accumulate(input, target, indices.Length);
+        }
+
+        refresh.Complete();
+    }
+
+    private Tensor<T> ShapedLike(Tensor<T> source, Tensor<T> like)
+        => source.Rank == like.Rank && source._shape.AsSpan().SequenceEqual(like._shape)
+            ? source
+            : Engine.Reshape(source, like._shape);
+
+    #endregion
 
     private LayerStatisticsCapture<T>? _layerStatistics;
     private readonly HashSet<Tensor<T>> _layerStatisticsCandidates = new(TensorReferenceComparer<Tensor<T>>.Instance);

@@ -71,6 +71,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         WolfeCurvatureConstant = other.WolfeCurvatureConstant;
         LineSearchMaxZoomSteps = other.LineSearchMaxZoomSteps;
         LineSearchMaxStep = other.LineSearchMaxStep;
+        VarianceReduction = other.VarianceReduction;
     }
 
     /// <summary>
@@ -164,6 +165,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         WolfeCurvatureConstant = other.WolfeCurvatureConstant;
         LineSearchMaxZoomSteps = other.LineSearchMaxZoomSteps;
         LineSearchMaxStep = other.LineSearchMaxStep;
+        VarianceReduction = other.VarianceReduction;
     }
 
     /// <summary>
@@ -686,6 +688,26 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// </para>
     /// </remarks>
     public double LineSearchMaxStep { get; set; } = 1e10;
+
+    /// <summary>
+    /// Gets or sets the stochastic variance-reduced gradient (SVRG; Johnson &amp; Zhang, 2013) correction, or null for none.
+    /// </summary>
+    /// <value>Null by default: training is unchanged.</value>
+    /// <remarks>
+    /// <para>
+    /// When set, the training loops of <c>AiModelBuilder</c> (streaming data loaders and in-memory tensor data) keep an
+    /// anchor copy of the parameters and the full-training-set gradient at it, refreshed as
+    /// <see cref="VarianceReductionOptions"/> describes, and every step of an active epoch replaces its mini-batch
+    /// gradient <c>g</c> by <c>g + g_full - g_anchor</c> before clipping and the optimizer's update. It is applied by the
+    /// shared optimizer step, so every gradient-based optimizer supports it. A step costs about one extra forward and
+    /// backward pass; an active step always runs on the eager tape (a compiled fused plan hands its optimizer state to
+    /// the eager step when the correction starts).
+    /// </para>
+    /// <para><b>For Beginners:</b> Turns on a noise-reducing gradient correction for the later part of training, e.g.
+    /// <c>options.VarianceReduction = new VarianceReductionOptions { StartEpoch = 250, RefreshEveryEpochs = 5 }</c>.
+    /// </para>
+    /// </remarks>
+    public VarianceReductionOptions? VarianceReduction { get; set; }
 }
 
 /// <summary>
