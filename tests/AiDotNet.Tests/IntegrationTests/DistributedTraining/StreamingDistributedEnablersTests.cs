@@ -525,7 +525,14 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                     .ConfigureGpuAcceleration(CpuOnlyConfig())
                     .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
                     .BuildAsync();
-                return model.GetParameters().ToArray();
+                var trained = model.GetParameters().ToArray();
+                // Dropping the lifecycle on a thread whose last step engaged the in-plan update must not throw, then or
+                // after: Invalidate used to dispose the plan before detaching its gradient exchange, so the detach threw
+                // ObjectDisposedException and left the engagement behind, failing every later Invalidate on the thread
+                // (every model-family test's setup calls it).
+                AiDotNet.Training.CompiledTapeTrainingStep<float>.Invalidate();
+                AiDotNet.Training.CompiledTapeTrainingStep<float>.Invalidate();
+                return trained;
             })).ToArray();
             long inPlanStepsBefore = AiDotNet.Training.CompiledTapeTrainingStep<float>.DistributedCompiledUpdateDiagnostics.Steps;
             var all = Task.WhenAll(tasks);
