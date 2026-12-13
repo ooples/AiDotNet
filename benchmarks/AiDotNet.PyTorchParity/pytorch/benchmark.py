@@ -2358,7 +2358,8 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
     if args.compile:
         torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, 8 + 2 * len(inference_batches))
     # CUDA graphs only exist on a CUDA device; reduce-overhead on the CPU runs the default Inductor code.
-    cuda_graphs = args.compile and device.type == "cuda" and args.compile_mode == "reduce-overhead"
+    # max-autotune captures CUDA graphs as reduce-overhead does (max-autotune-no-cudagraphs is the mode without them).
+    cuda_graphs = args.compile and device.type == "cuda" and args.compile_mode in ("reduce-overhead", "max-autotune")
 
     model_results: list[ModelResult] = []
     dataset = None

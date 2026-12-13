@@ -27,9 +27,10 @@ namespace AiDotNet.Optimizers;
 /// depend on the loss normalization.</description></item>
 /// <item><description><c>S</c>: the output-gradient second moment, normalized to mean diagonal 1 and damped by 0.1, refreshed
 /// every 20 steps from the full-batch <c>G^T G</c>, for outputs up to 512 wide (identity above).</description></item>
-/// <item><description>The inverse of <c>A + lambda I</c> is refactorized every
-/// <see cref="ExactWriteOptimizerOptions{T, TInput, TOutput}.FactorRefreshEvery"/> steps; in between it is rescaled by
-/// <c>rsc = hbar_0 / hbar_t</c>, the ratio of mean diagonals.</description></item>
+/// <item><description>The inverse of <c>A + lambda I</c> is refreshed every
+/// <see cref="ExactWriteOptimizerOptions{T, TInput, TOutput}.FactorRefreshEvery"/> steps (during warm-up every t / 20
+/// steps, at least 1), by three Newton-Schulz steps from the previous inverse with an exact Cholesky inverse every tenth
+/// refresh; in between it is rescaled by <c>rsc = hbar_0 / hbar_t</c>, the ratio of mean diagonals.</description></item>
 /// <item><description>The relative change of each weight is capped at
 /// <see cref="ExactWriteOptimizerOptions{T, TInput, TOutput}.TrustRegion"/>.</description></item>
 /// <item><description>Transport: when a layer's input is the output of another written layer's op (two projections of an
@@ -284,13 +285,19 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         }
 
         bool warm = st.Seen >= WarmupRefreshMultiple * _ewOptions.FactorRefreshEvery;
-        bool refresh = st.HInv is null || transportNow || !warm || st.Seen % _ewOptions.FactorRefreshEvery == 0;
+        // Warm: every FactorRefreshEvery steps, when the factor moves at most 1/WarmupRefreshMultiple of itself between
+        // refreshes (A grows linearly in the step count). Warming up, the same bound sets the interval: Seen /
+        // WarmupRefreshMultiple steps, so the first WarmupRefreshMultiple steps refresh every step and the interval grows
+        // to FactorRefreshEvery. A pure function of Seen, so a resumed run refreshes on the same steps.
+        int warmupInterval = Math.Max(1, st.Seen / WarmupRefreshMultiple);
+        bool refresh = st.HInv is null || transportNow
+            || (warm ? st.Seen % _ewOptions.FactorRefreshEvery == 0 : st.Seen % warmupInterval == 0);
         bool newtonSchulz = false;
         if (refresh)
         {
-            // Newton-Schulz from the previous inverse only after warmup and between exact re-anchors; never right after a
-            // transport (the factor jumped).
-            if (!_ewOptions.UseNewtonSchulzRefresh || transportNow || st.HInv is null || typeof(T) != typeof(float) || !warm
+            // Newton-Schulz from the previous inverse between exact re-anchors; never right after a transport (the factor
+            // jumped).
+            if (!_ewOptions.UseNewtonSchulzRefresh || transportNow || st.HInv is null || typeof(T) != typeof(float)
                 || ++st.HNewtonSchulzRun >= NewtonSchulzReanchorEvery)
                 st.HNewtonSchulzRun = 0;
             else
@@ -313,6 +320,8 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             }
         }
 
+        // The first inverse of each factor forms its regularized fallback too (SpdInverseOnDevice): a different sequence.
+        _planKey.Append(st.HInv is null ? 'h' : '-').Append(gram is not null && st.SInv is null ? 's' : '-');
         _planKey.Append(refresh ? 'R' : '-').Append(newtonSchulz ? 'N' : '-').Append(gram is null ? '-' : 'S')
             .Append(below is null ? '-' : transportNow ? 'T' : 'K').Append(st.SInv is null ? '-' : 'I')
             .Append(x.Shape[0]).Append(':').Append(sw.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
@@ -376,7 +385,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
         if (refresh)
         {
             var h = e.TensorAdd(st.A, e.TensorMultiply(Eye(inF), lambda));
-            st.HInv = Persist(st.HInv, newtonSchulz && st.HInv is { } previous ? NewtonSchulzInverse(h, inF, previous) : SpdInverse(h, inF));
+            st.HInv = Persist(st.HInv, newtonSchulz && st.HInv is { } previous ? NewtonSchulzInverse(h, inF, previous) : SpdInverse(h, inF, st.HInv));
             st.HBar0 = Persist(st.HBar0, hbar);
         }
         var rsc = e.TensorDivide(st.HBar0 ?? hbar, hbar);
@@ -390,7 +399,7 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
             st.S = Accumulate(st.S, add);
             var sMean = MeanDiagonal(st.S, outF);
             var sn = e.TensorDivide(st.S, e.TensorAddScalar(sMean, NumOps.FromDouble(1e-30)));
-            st.SInv = Persist(st.SInv, SpdInverse(e.TensorAdd(sn, e.TensorMultiplyScalar(Eye(outF), NumOps.FromDouble(OutputFactorDamping))), outF));
+            st.SInv = Persist(st.SInv, SpdInverse(e.TensorAdd(sn, e.TensorMultiplyScalar(Eye(outF), NumOps.FromDouble(OutputFactorDamping))), outF, st.SInv));
         }
 
         // dW = eta t0 lrScale rsc gsc HInv (dL/dW) SInv, capped at TrustRegion ||W||
@@ -622,11 +631,12 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     }
 
     // Inverse of a symmetric positive-definite matrix through its Cholesky factor; on a failed factorization the matrix
-    // is regularized by 1e-3 of its mean diagonal and refactorized.
-    private Tensor<T> SpdInverse(Tensor<T> h, int n)
+    // is regularized by 1e-3 of its mean diagonal and refactorized (on the device: the previous inverse is kept instead,
+    // when there is one).
+    private Tensor<T> SpdInverse(Tensor<T> h, int n, Tensor<T>? previous)
     {
         if (typeof(T) == typeof(float) && Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine)
-            return SpdInverseOnDevice(h, n);
+            return SpdInverseOnDevice(h, n, previous);
         for (int attempt = 0; ; attempt++)
         {
             if (typeof(T) == typeof(float))
@@ -648,18 +658,29 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
     }
 
     // The device form of SpdInverse with no host read: reading the factorization's info would synchronize the stream and
-    // stall the step behind every queued kernel. Both the plain and the regularized inverse are formed on the device; a
-    // failed factor leaves a zero pivot, which makes its inverse non-finite, and the selection then takes the
-    // regularized one (the same matrix the retry loop would return).
-    private Tensor<T> SpdInverseOnDevice(Tensor<T> h, int n)
+    // stall the step behind every queued kernel. A failed factor leaves a zero pivot, which makes its inverse non-finite,
+    // and a device-side selection then takes the fallback. The fallback is the previous inverse when there is one (the
+    // same rule as a rejected Newton-Schulz refresh): the factor moves little between refreshes, and the prior keeps it
+    // positive definite, so a failure is rare and a second factorization on every refresh would double the cost of the
+    // most expensive part of the step. Only the first inverse of a factor, with nothing to keep, forms the regularized
+    // inverse (the same matrix the retry loop would return) alongside.
+    private Tensor<T> SpdInverseOnDevice(Tensor<T> h, int n, Tensor<T>? previous)
     {
         var e = Engine;
         var inverse = FloatSpdInverse(h);
-        var md = e.TensorMultiplyScalar(MeanDiagonal(h, n), NumOps.FromDouble(1e-3));
-        var regularized = FloatSpdInverse(e.TensorAdd(h, e.TensorMultiply(Eye(n), md)));
+        Tensor<T> fallback;
+        if (previous is not null)
+        {
+            fallback = previous;
+        }
+        else
+        {
+            var md = e.TensorMultiplyScalar(MeanDiagonal(h, n), NumOps.FromDouble(1e-3));
+            fallback = FloatSpdInverse(e.TensorAdd(h, e.TensorMultiply(Eye(n), md)));
+        }
         // 0 when every entry of the inverse is finite, NaN otherwise; where() takes its first branch on a nonzero (NaN).
         var failed = e.TensorMultiplyScalar(e.ReduceSum(inverse, null), NumOps.Zero);
-        return e.TensorWhere(e.TensorMultiply(OnesSquare(n), failed), regularized, inverse);
+        return e.TensorWhere(e.TensorMultiply(OnesSquare(n), failed), fallback, inverse);
     }
 
     // Newton-Schulz steps per refresh: from a warm start with residual r = ||I - H X0|| the residual after k steps is
@@ -676,8 +697,13 @@ public class ExactWriteOptimizer<T, TInput, TOutput> : AdamWOptimizer<T, TInput,
 
     // Newton-Schulz refreshes the input factor only: the output factor, refreshed every OutputFactorRefreshEvery steps and
     // lightly damped, moves ||I - S X|| = 3..20 between refreshes even after warmup, outside the convergence region, so it
-    // keeps Cholesky. During warmup the factor moves O(1) per refresh (the prior term scales as 1/t), outside Newton-Schulz's
-    // convergence region (r < 1): the warm start is used only once the factor moves O(k/t) per refresh.
+    // keeps Cholesky. The input factor H = A + lambda I moves little between refreshes from the first step on: A sums
+    // the steps' statistics and lambda = t0 mean(diag A) / t stays near t0 times one step's mean, so a refresh k steps
+    // after the last moves H by about k / (t + t0) of itself, and the refresh schedule keeps k <= t / WarmupRefreshMultiple.
+    // Measured over 264 steps of a 256-512-512-512-64 regression MLP (361 refreshes), the warm start's
+    // residual ||I - a H X0||_F stayed below 5 before and 3e-5 after the three steps, and no refresh was rejected.
+    // A refresh is a dozen fp32 GEMMs, against a Cholesky factorization whose one-block leaf kernels make it four times as
+    // long on the device.
 
     // X <- X (2I - H X) from the previous inverse, in true fp32 (TF32 GEMMs would floor the residual near 1e-3 times
     // the condition number). The accept test runs on the device: no host read, so no stream synchronization.

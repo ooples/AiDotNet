@@ -1265,11 +1265,14 @@ def run_models(dest, info, env, allow_battery):
         if not succeeded(dest / "reference-export"):
             run([sys.executable, str(HERE / "pytorch/export_reference.py"), "--models", ",".join(refs), "--out", str(ref)],
                 dest / "reference-export", env, allow_battery=allow_battery)
+        # The reference is PyTorch's AdamW update, so the check runs the AdamW row whatever --aidotnet-optimizer selects:
+        # it verifies this build's forward, gradients and update plumbing, which every optimizer row shares.
+        reference_env = {**env, "AIDOTNET_PARITY_OPTIMIZER": "adamw"}
         for device in info["devices"]:
             stem = dest / f"reference-{device}"
             if not succeeded(stem):
-                run(["dotnet", str(dll), "--verify-step1", str(ref), "--models", ",".join(refs), "--device", device], stem, env,
-                    device, allow_battery)
+                run(["dotnet", str(dll), "--verify-step1", str(ref), "--models", ",".join(refs), "--device", device], stem,
+                    reference_env, device, allow_battery)
             lines = stem.with_suffix(".log").read_text(encoding="utf-8", errors="replace").splitlines()
             if not all(any(line.startswith(f"[step1] {m}: PASS") for line in lines) for m in refs):
                 raise RuntimeError(f"Missing first-update verdict. See {stem.with_suffix('.log')}")

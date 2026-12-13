@@ -730,8 +730,8 @@ internal abstract class AiDotNetBenchmarkModel : IBenchmarkModel
         // Same optimizer as the PyTorch twin (torch.optim.AdamW defaults, lr 1e-3). Families differ in which
         // constructor parameter takes an optimizer (LSTM takes none), so it is pinned uniformly here.
         // AIDOTNET_PARITY_OPTIMIZER (run_matrix.py --optimizer) selects the optimizer row; the default is the AdamW twin.
-        // AIDOTNET_PARITY_LR overrides the row's learning rate (tuning sweeps); AIDOTNET_PARITY_EW_NS=1 selects the
-        // exact-write Newton-Schulz inverse-refresh arm; AIDOTNET_PARITY_EW_ETA overrides exact-write's write strength.
+        // AIDOTNET_PARITY_LR overrides the row's learning rate (tuning sweeps); AIDOTNET_PARITY_EW_NS=0 selects the
+        // exact-write all-Cholesky inverse-refresh arm; AIDOTNET_PARITY_EW_ETA overrides exact-write's write strength.
         double? lrOverride = double.TryParse(Environment.GetEnvironmentVariable("AIDOTNET_PARITY_LR"),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var lrValue) ? lrValue : null;
         Network.SetBaseTrainOptimizer(Environment.GetEnvironmentVariable("AIDOTNET_PARITY_OPTIMIZER") switch
@@ -741,7 +741,7 @@ internal abstract class AiDotNetBenchmarkModel : IBenchmarkModel
                 {
                     InitialLearningRate = lrOverride ?? 1e-3,
                     WeightDecay = 0.01,
-                    UseNewtonSchulzRefresh = Environment.GetEnvironmentVariable("AIDOTNET_PARITY_EW_NS") == "1",
+                    UseNewtonSchulzRefresh = Environment.GetEnvironmentVariable("AIDOTNET_PARITY_EW_NS") != "0",
                     Eta = double.TryParse(Environment.GetEnvironmentVariable("AIDOTNET_PARITY_EW_ETA"),
                         System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var eta) ? eta : 0.3,
                 }) { StepGraphsEnabled = Environment.GetEnvironmentVariable("AIDOTNET_PARITY_STEP_GRAPHS") != "0" },
