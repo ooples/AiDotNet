@@ -306,6 +306,19 @@ internal static class ModelTestHelpers
     /// Suitable for MultinomialNB, ComplementNB, and other count-based models.
     /// Each class has a distinct Poisson-like distribution over features.
     /// </summary>
+    private static double SamplePoisson(double rate, Random rng)
+    {
+        double limit = Math.Exp(-rate), product = rng.NextDouble();
+        int count = 0;
+        while (product > limit)
+        {
+            count++;
+            product *= rng.NextDouble();
+        }
+
+        return count;
+    }
+
     public static (Matrix<double> X, Vector<double> Y) GenerateCountClassificationData(
         int samples, int features, int nClasses, Random rng)
     {
@@ -332,9 +345,10 @@ internal static class ModelTestHelpers
             {
                 for (int j = 0; j < features; j++)
                 {
-                    // Poisson-distributed counts (approximate with rounded exponential)
-                    double u = rng.NextDouble();
-                    x[i, j] = Math.Max(0, Math.Round(-rates[j] * Math.Log(1.0 - u + 1e-15)));
+                    // Poisson-distributed counts (Knuth's product of uniforms). A rounded exponential stood in for
+                    // them before, but its heavy tail put a tenth of the rows on the wrong side of the rates, so the
+                    // "well-separated" classes were not.
+                    x[i, j] = SamplePoisson(rates[j], rng);
                 }
                 y[i] = c;
             }

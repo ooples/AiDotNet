@@ -398,7 +398,10 @@ public partial class AttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
     /// This can be more efficient and allows for more complex interactions between attention scores.
     /// </para>
     /// </remarks>
-    public AttentionLayer(int attentionSize, IVectorActivationFunction<T>? activation = null)
+    // No default on activation: with one, new AttentionLayer<T>(size) matched this overload and the scalar-activation
+    // one equally and did not compile (CS0121). A size alone takes the scalar overload; pass a vector activation, or
+    // null for the default softmax, to choose this one.
+    public AttentionLayer(int attentionSize, IVectorActivationFunction<T>? activation)
         : base(new[] { -1 }, new[] { -1 }, activation ?? new SoftmaxActivation<T>())
     {
         if (attentionSize <= 0) throw new ArgumentOutOfRangeException(nameof(attentionSize));

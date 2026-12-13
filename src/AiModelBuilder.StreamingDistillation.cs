@@ -79,6 +79,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return null;
         }
 
+        // Privileged distillation reads the privileged columns of the in-memory training split; a streamed batch has
+        // no such split, and a plain distillation step would train the student on the privileged columns too.
+        if (kd.PrivilegedTeacher is not null || kd.PrivilegedFeatureCount > 0
+            || kd.Strategy is IImitationGapWeightedDistillationStrategy<T>)
+        {
+            throw new NotSupportedException(
+                "Privileged (imitation-gap weighted) distillation runs on in-memory training data; it is not supported "
+                + "with a streaming data loader.");
+        }
+
         var model = _model ?? throw new InvalidOperationException("Streaming training requires a configured model.");
         if (model is not IGradientComputable<T, TInput, TOutput> student)
         {

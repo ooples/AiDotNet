@@ -10,6 +10,15 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class DecisionTreeClassifierTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sklearn.tree.DecisionTreeClassifier(criterion='gini', max_depth=3)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
+        => new DecisionTreeClassifier<double>(new DecisionTreeClassifierOptions<double>
+        {
+            Criterion = ClassificationSplitCriterion.Gini,
+            MaxDepth = 3,
+        });
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new DecisionTreeClassifier<double>();
 
