@@ -348,38 +348,65 @@ $counts = Get-SelfHostedPendingJobCounts -Repository 'o/r' -Token 't' -Labels @(
 Assert-True ($counts['cpu-a'] -eq 2 -and $counts['super-server'] -eq 1 -and $counts.Count -eq 2) 'Pending counts per label are wrong.'
 $counts = Get-SelfHostedPendingJobCounts -Repository 'o/r' -Token 't' -Labels @('cpu-a', 'super-server') -Get $fakeMulti -BudgetSeconds 0
 Assert-True ($counts['cpu-a'] -eq 0 -and $counts['super-server'] -eq 0) 'An exhausted multi-label scan did not fall back to zeros.'
-# Get-ControlRunsOn: aidotnet-control first, then an idle runner of the shard label, then ubuntu-latest.
+# Get-ControlRunsOn: a free aidotnet-control runner, then a free runner of the shard label, then ubuntu-latest. Free is
+# online, idle and fewer jobs queued for or running on the label than it has online runners.
+$controlArray = '["self-hosted","linux","x64","aidotnet-control"]'
+$cpuArray = '["self-hosted","linux","x64","aidotnet-cpu"]'
 $ctl = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-control')
+$ctlBusy = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-control') $true
 $ctlOff = New-Runner 'offline' @('self-hosted', 'Linux', 'X64', 'aidotnet-control')
 $cpuIdle = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu')
 $cpuBusy = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu') $true
+$cpuOff = New-Runner 'offline' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu')
 $gpuIdle = New-Runner 'online' @('self-hosted', 'Windows', 'X64', 'gpu')
 $route = Get-ControlRunsOn -Runners @($ctl, $cpuIdle)
-Assert-True ($route.Tier -ceq 'control' -and $null -eq $route.Value) 'An online control runner did not take the control jobs.'
-$route = Get-ControlRunsOn -Runners @($ctl, $cpuIdle) -ControlPending 4
-Assert-True ($route.Tier -ceq 'cpu' -and $route.Value -ceq '["self-hosted","linux","x64","aidotnet-cpu"]') `
-    "A backlogged control runner did not hand the control jobs to an idle cpu runner ($($route.Value))."
-$route = Get-ControlRunsOn -Config '{"label":"cpu-a","shardsPerRunner":4,"controlJobsPerRunner":10}' -Runners @($ctl) -ControlPending 9
-Assert-True ($route.Tier -ceq 'control') 'controlJobsPerRunner did not raise the control backlog allowance.'
+Assert-True ($route.Tier -ceq 'control' -and $route.Value -ceq $controlArray) "A free control runner did not take the control jobs ($($route.Value))."
+# A busy control runner never takes another job: an idle cpu runner does, else the hosted pool.
+$route = Get-ControlRunsOn -Runners @($ctlBusy, $cpuIdle) -Pending @{ 'aidotnet-control' = 1 }
+Assert-True ($route.Tier -ceq 'cpu' -and $route.Value -ceq $cpuArray) "A busy control runner did not hand the control jobs to an idle cpu runner ($($route.Value))."
+$route = Get-ControlRunsOn -Runners @($ctlBusy, $cpuBusy, $gpuIdle) -Pending @{ 'aidotnet-control' = 1; 'aidotnet-cpu' = 1 }
+Assert-True ($route.Tier -ceq 'hosted' -and $route.Value -ceq '"ubuntu-latest"') "A busy control runner kept the control jobs, or a GPU runner took them ($($route.Value))."
+# Idle but already claimed: a job queued for the label takes the free runner first.
+$route = Get-ControlRunsOn -Runners @($ctl, $cpuIdle) -Pending @{ 'aidotnet-control' = 1; 'aidotnet-cpu' = 1 }
+Assert-True ($route.Tier -ceq 'hosted') "A runner another queued job already targets took the control jobs ($($route.Tier))."
+# Shards queued for the cpu label keep the control jobs off it even while one of its runners is idle.
+$route = Get-ControlRunsOn -Runners @($ctlBusy, $cpuIdle, $cpuBusy) -Pending @{ 'aidotnet-control' = 1; 'aidotnet-cpu' = 7 }
+Assert-True ($route.Tier -ceq 'hosted') 'The control jobs queued behind shards waiting for the cpu runners.'
+# N concurrent runs: each routes one control job, and each job counts as pending for the label it was sent to. The
+# self-hosted runners take no more jobs than they have free slots; everything else goes hosted.
+$fleet = @($ctl, $cpuIdle, $cpuIdle, $cpuBusy)
+$pending = @{ 'aidotnet-control' = 0; 'aidotnet-cpu' = 1 }
+$placed = @{ control = 0; cpu = 0; hosted = 0 }
+for ($run = 0; $run -lt 12; $run++) {
+    $r = Get-ControlRunsOn -Runners $fleet -Pending $pending
+    $placed[$r.Tier]++
+    if ($r.Tier -ceq 'control') { $pending['aidotnet-control']++ } elseif ($r.Tier -ceq 'cpu') { $pending['aidotnet-cpu']++ }
+}
+Assert-True ($placed.control -eq 1 -and $placed.cpu -eq 2 -and $placed.hosted -eq 9) `
+    "Twelve concurrent runs oversubscribed the self-hosted runners: control $($placed.control), cpu $($placed.cpu), hosted $($placed.hosted)."
 $route = Get-ControlRunsOn -Config '{"label":"cpu-a","shardsPerRunner":4}' -Runners @($ctlOff, (New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'cpu-a')))
 Assert-True ($route.Tier -ceq 'cpu' -and $route.Value -ceq '["self-hosted","linux","x64","cpu-a"]') 'The cpu tier ignored the configured shard label.'
-$route = Get-ControlRunsOn -Runners @($ctlOff, $cpuBusy, $gpuIdle)
-Assert-True ($route.Tier -ceq 'hosted' -and $route.Value -ceq '"ubuntu-latest"') 'Busy cpu runners or a GPU runner took the control jobs.'
-$route = Get-ControlRunsOn -Runners @($ctlOff, (New-Runner 'offline' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu')))
-Assert-True ($route.Tier -ceq 'hosted' -and $route.Value -ceq '"ubuntu-latest"') 'With every self-hosted runner offline the control jobs did not fall back to ubuntu-latest.'
+$route = Get-ControlRunsOn -Runners @($ctlOff, $cpuOff, $gpuIdle)
+Assert-True ($route.Tier -ceq 'hosted' -and $route.Value -ceq '"ubuntu-latest"') 'With every Linux self-hosted runner offline the control jobs did not fall back to ubuntu-latest.'
+$route = Get-ControlRunsOn -Runners @()
+Assert-True ($route.Tier -ceq 'hosted') 'An empty fleet did not fall back to ubuntu-latest.'
 $route = Get-ControlRunsOn -Runners $null
 Assert-True ($route.Tier -ceq 'hosted') 'An unreadable runner list did not fall back to ubuntu-latest.'
 Assert-True ((Get-ControlRunsOn -Config 'not json' -Runners @($cpuIdle)).Tier -ceq 'cpu') 'Malformed configuration broke control routing.'
+$labels = Get-ControlRoutingLabels -Config '{"label":"cpu-a"}'
+Assert-True ($labels.Control -ceq 'aidotnet-control' -and $labels.Cpu -ceq 'cpu-a') 'The routing labels ignored the configured shard label.'
 # Ownership: only the exact values the watchdog writes; another self-hosted pool set by hand is an override.
 $cfgRoute = Get-ControlRunsOn -Config '{"label":"cpu-a","shardsPerRunner":4}' -Runners @($ctl)
 Assert-True (Test-ControlRunsOnOwned -Current '"ubuntu-latest"' -Route $cfgRoute) 'The hosted fallback was not owned.'
+Assert-True (Test-ControlRunsOnOwned -Current $controlArray -Route $cfgRoute) 'The control array was not owned.'
 Assert-True (Test-ControlRunsOnOwned -Current '["self-hosted","linux","x64","cpu-a"]' -Route $cfgRoute) 'The tier-2 array was not owned.'
 foreach ($override in @('["self-hosted","linux","x64","custom-pool"]', '["self-hosted","linux","x64","aidotnet-cpu"]',
-        '["self-hosted","linux","x64","aidotnet-control"]', '"ubuntu-24.04"', '["self-hosted","Linux","X64","cpu-a"]')) {
+        '"ubuntu-24.04"', '["self-hosted","Linux","X64","cpu-a"]')) {
     Assert-True (-not (Test-ControlRunsOnOwned -Current $override -Route $cfgRoute)) "Hand override $override was treated as the watchdog's own."
 }
-foreach ($r in @((Get-ControlRunsOn -Runners @($cpuIdle)), (Get-ControlRunsOn -Runners @($cpuBusy)))) {
-    if ($null -ne $r.Value) { $null = $r.Value | ConvertFrom-Json }
+foreach ($r in @((Get-ControlRunsOn -Runners @($ctl)), (Get-ControlRunsOn -Runners @($cpuIdle)), (Get-ControlRunsOn -Runners @($cpuBusy)))) {
+    Assert-True ($null -ne $r.Value) 'A route left the variable to the workflow default.'
+    $null = $r.Value | ConvertFrom-Json
 }
 Write-Host 'Workload partitions passed, including five executions of the shipping workflow emitter, six malformed kinds and six nightly-deferral cases, shard runner routing and self-hosted planning.'
 exit 0

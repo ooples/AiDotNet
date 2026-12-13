@@ -299,62 +299,67 @@ function Get-SelfHostedShardPlan {
     }
 }
 
-# Where the light control and gating jobs run, as the JSON the workflows pass to fromJSON in runs-on: a dedicated
-# aidotnet-control runner first, then an idle runner of the shard label, then the hosted pool. Value $null means
-# "the workflows' own default", which is the aidotnet-control label array. control-runner-watchdog.yml writes the
-# result to CI_CONTROL_RUNS_ON, which every such job reads when it queues.
-#   control: an online aidotnet-control runner whose backlog ($ControlPending, jobs queued for or running on the
-#            label) is under controlJobsPerRunner (optional SELF_HOSTED_RUNNERS field, default 4) per runner. These
-#            jobs take a minute or two, so four each is a wait of minutes, not the hosted pool's hours.
-#   cpu:     an online, idle (busy = false) Linux X64 runner carrying the SELF_HOSTED_RUNNERS label (default
-#            aidotnet-cpu). Idle, not merely online: a busy one is working through shards and would put a gate
-#            behind an hour of tests.
-#   hosted:  '"ubuntu-latest"', always available - the fallback when every self-hosted runner is offline or busy,
-#            or the runner list cannot be read.
-function Get-ControlRunsOn {
-    param([string] $Config, [AllowNull()] [object[]] $Runners, [int] $ControlPending = 0)
+# Where the light control and gating jobs run, as the JSON the workflows pass to fromJSON in runs-on.
+# control-runner-watchdog.yml writes the result to CI_CONTROL_RUNS_ON, which every such job reads when it queues; the
+# workflows' own default, with the variable unset, is '"ubuntu-latest"'.
+#
+# A queued job keeps the runner labels it was queued with, and the variable changes only when the watchdog next runs,
+# so a self-hosted value is only ever chosen for a slot that is free right now: no job waits behind a busy runner.
+#   control: an aidotnet-control runner is online and idle, and the label has fewer jobs queued for or running on it
+#            ($Pending['aidotnet-control'], counted by Get-SelfHostedPendingJobCounts) than it has online runners.
+#   cpu:     the same test for the SELF_HOSTED_RUNNERS label (default aidotnet-cpu) on Linux X64 runners. That label's
+#            count includes the shards queued for it, so while shards wait for those runners the control jobs do not.
+#   hosted:  '"ubuntu-latest"' otherwise: every self-hosted runner busy, backlogged or offline, or the runner list
+#            unreadable.
+# Value is never $null: every tier names its runners, so the variable always says where the jobs go.
+function Get-ControlRoutingLabels {
+    param([string] $Config)
     $label = 'aidotnet-cpu'
-    $perControl = 4
     if (-not [string]::IsNullOrWhiteSpace($Config)) {
         try {
             $parsed = $Config | ConvertFrom-Json -ErrorAction Stop
             if ($parsed.PSObject.Properties['label'] -and [string] $parsed.label -cmatch '^[A-Za-z0-9._-]+$') { $label = [string] $parsed.label }
-            $n = 0
-            if ($parsed.PSObject.Properties['controlJobsPerRunner'] -and
-                [int]::TryParse([string] $parsed.controlJobsPerRunner, [ref] $n) -and $n -ge 1) { $perControl = $n }
         }
         catch { Write-Host 'SELF_HOSTED_RUNNERS is not valid JSON; control routing uses its defaults.' }
     }
-    # CpuValue: the tier-2 value for the configured label, whichever tier is chosen, so the watchdog can tell its own
-    # values from a hand override (Test-ControlRunsOnOwned).
-    $cpuValue = ConvertTo-Json -InputObject @('self-hosted', 'linux', 'x64', $label) -Compress
-    $hosted = { param([string] $Why) [pscustomobject]@{ Tier = 'hosted'; Value = '"ubuntu-latest"'; CpuValue = $cpuValue; Reason = $Why } }
-    if ($null -eq $Runners) { return & $hosted 'the runner list could not be read.' }
-    $labelsOf = { param($r) @($r.labels | ForEach-Object { [string] $_.name }) }
-    $control = @($Runners | Where-Object { $_.status -eq 'online' -and (& $labelsOf $_) -contains 'aidotnet-control' }).Count
-    $pending = [Math]::Max(0, $ControlPending)
-    if ($control -gt 0 -and $pending -lt $control * $perControl) {
-        return [pscustomobject]@{ Tier = 'control'; Value = $null; CpuValue = $cpuValue
-            Reason = "$control online aidotnet-control runner(s), $pending job(s) waiting, under $perControl each." }
-    }
-    $idle = @($Runners | Where-Object {
-        $l = & $labelsOf $_
-        $_.status -eq 'online' -and -not $_.busy -and $l -ccontains $label -and $l -contains 'Linux' -and $l -contains 'X64'
-    }).Count
-    $controlWhy = if ($control -gt 0) { "the $control aidotnet-control runner(s) have $pending job(s) waiting" } else { 'no aidotnet-control runner is online' }
-    if ($idle -gt 0) {
-        return [pscustomobject]@{ Tier = 'cpu'; Value = $cpuValue; CpuValue = $cpuValue
-            Reason = "$controlWhy; $idle idle '$label' runner(s)." }
-    }
-    return & $hosted "$controlWhy and no '$label' runner is idle."
+    return [pscustomobject]@{ Control = 'aidotnet-control'; Cpu = $label }
 }
 
-# True when CI_CONTROL_RUNS_ON holds a value the watchdog itself writes - exactly '"ubuntu-latest"' or the tier-2
-# array for the configured label ($Route.CpuValue) - and so may replace or delete. Any other value, including a
-# self-hosted array naming another pool, is a hand override and is left alone.
+function Get-ControlRunsOn {
+    param([string] $Config, [AllowNull()] [object[]] $Runners, [hashtable] $Pending = @{})
+    $labels = Get-ControlRoutingLabels -Config $Config
+    $controlValue = ConvertTo-Json -InputObject @('self-hosted', 'linux', 'x64', $labels.Control) -Compress
+    $cpuValue = ConvertTo-Json -InputObject @('self-hosted', 'linux', 'x64', $labels.Cpu) -Compress
+    $route = { param([string] $Tier, [string] $Value, [string] $Why)
+        [pscustomobject]@{ Tier = $Tier; Value = $Value; ControlValue = $controlValue; CpuValue = $cpuValue; Reason = $Why } }
+    if ($null -eq $Runners) { return & $route 'hosted' '"ubuntu-latest"' 'the runner list could not be read.' }
+    $labelsOf = { param($r) @($r.labels | ForEach-Object { [string] $_.name }) }
+    # Online runners of the label, how many of them are idle, and how many jobs already wait for or run on the label.
+    $slots = { param([string] $Label, [bool] $LinuxX64)
+        $online = @($Runners | Where-Object {
+            $l = & $labelsOf $_
+            $_.status -eq 'online' -and $l -ccontains $Label -and (-not $LinuxX64 -or ($l -contains 'Linux' -and $l -contains 'X64'))
+        })
+        $waiting = 0
+        if ($Pending.ContainsKey($Label)) { $waiting = [Math]::Max(0, [int] $Pending[$Label]) }
+        [pscustomobject]@{ Online = $online.Count; Idle = @($online | Where-Object { -not $_.busy }).Count; Pending = $waiting
+            Free = ($online.Count -gt 0 -and @($online | Where-Object { -not $_.busy }).Count -gt 0 -and $waiting -lt $online.Count) }
+    }
+    $control = & $slots $labels.Control $false
+    $cpu = & $slots $labels.Cpu $true
+    $describe = { param([string] $Label, $s) "'$Label': $($s.Online) online, $($s.Idle) idle, $($s.Pending) job(s) queued or running" }
+    $why = "$(& $describe $labels.Control $control); $(& $describe $labels.Cpu $cpu)."
+    if ($control.Free) { return & $route 'control' $controlValue $why }
+    if ($cpu.Free) { return & $route 'cpu' $cpuValue $why }
+    return & $route 'hosted' '"ubuntu-latest"' "no self-hosted runner is free: $why"
+}
+
+# True when CI_CONTROL_RUNS_ON holds a value the watchdog itself writes - exactly '"ubuntu-latest"', the
+# aidotnet-control array ($Route.ControlValue) or the array for the configured label ($Route.CpuValue) - and so may
+# replace. Any other value, including a self-hosted array naming another pool, is a hand override and is left alone.
 function Test-ControlRunsOnOwned {
     param([string] $Current, [Parameter(Mandatory)] $Route)
-    return ($Current -ceq '"ubuntu-latest"') -or ($Current -ceq [string] $Route.CpuValue)
+    return ($Current -ceq '"ubuntu-latest"') -or ($Current -ceq [string] $Route.ControlValue) -or ($Current -ceq [string] $Route.CpuValue)
 }
 
 # Counts jobs of unfinished runs that are queued for, or running on, the label. Returns 0 when the count

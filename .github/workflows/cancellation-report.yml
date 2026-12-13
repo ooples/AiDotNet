@@ -30,9 +30,9 @@ jobs:
     # A run that was not cancelled skips this job at once, without a runner. Each cancelled run needs
     # one; on the hosted queue 22 of them sat waiting at once (the per-run group never serializes
     # them), so use the self-hosted pool.
-    # CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool, e.g. '"ubuntu-latest"' while no
-    # aidotnet-control runner is online (control-runner-watchdog.yml maintains it); see cancel-on-pr-close.yml.
-    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') }}
+    # CI_CONTROL_RUNS_ON (a JSON runs-on value) picks the pool: a self-hosted label array only while one of its
+    # runners is free, else and by default '"ubuntu-latest"' (control-runner-watchdog.yml maintains it).
+    runs-on: ${{ fromJSON(vars.CI_CONTROL_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
     steps:
       # workflow_run is privileged: check out the default branch, never the triggering PR's code.

@@ -26,11 +26,11 @@ jobs:
   resume:
     # Self-hosted: a deferred master push waits for this job, which waited about an hour on the
     # hosted queue.
-    # CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool, e.g. '"ubuntu-latest"' while no
-    # aidotnet-control runner is online (control-runner-watchdog.yml maintains it); see cancel-on-pr-close.yml.
+    # CI_CONTROL_RUNS_ON (a JSON runs-on value) picks the pool: a self-hosted label array only while one of its
+    # runners is free, else and by default '"ubuntu-latest"' (control-runner-watchdog.yml maintains it).
     # A dispatch from any other branch runs that branch's Resume-DeferredCi.ps1 (checkout uses github.sha) with an
     # actions: write token, so it stays on ubuntu-latest: only default-branch code runs on the self-hosted runners.
-    runs-on: ${{ fromJSON((github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_CONTROL_RUNS_ON || '"ubuntu-latest"') || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       # workflow_run is privileged: never check out the triggering PR or consume its artifacts.

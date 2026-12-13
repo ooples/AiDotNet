@@ -2,19 +2,20 @@ name: Control runner watchdog
 
 # Keeps the CI control and gating jobs on a runner that exists and has room: the cancel-on-pr-close family
 # (cancel-on-pr-close, cancel-superseded-merged-runs, cancellation-report, resume-deferred-ci) and the light jobs
-# of sonarcloud.yml that say `runs-on: *control-runner` (validation-source, select-shards, the gates and the
-# certificate writers). They all read the repo variable CI_CONTROL_RUNS_ON when they queue, defaulting to the
-# self-hosted aidotnet-control label array. Every 10 minutes this picks, with Get-ControlRunsOn in
+# of sonarcloud.yml that say `runs-on: *control-runner` (select-shards, the gates and the certificate writers;
+# validation-source, the first job, always runs hosted). They all read the repo variable CI_CONTROL_RUNS_ON when they
+# queue, defaulting to '"ubuntu-latest"'. Every 10 minutes this picks, with Get-ControlRunsOn in
 # tools/TestImpact/CiWorkloadKinds.ps1:
-#   1. an online aidotnet-control runner whose backlog is under controlJobsPerRunner (an optional SELF_HOSTED_RUNNERS
-#      field, default 4) per runner: the variable is deleted, so the jobs use their aidotnet-control default;
-#   2. else an idle (online, not busy) runner of the SELF_HOSTED_RUNNERS label (aidotnet-cpu):
-#      '["self-hosted","linux","x64","aidotnet-cpu"]';
-#   3. else '"ubuntu-latest"', so while every self-hosted runner is offline or busy the jobs run hosted instead of
-#      waiting for a runner indefinitely (GitHub picks a job's runner when it queues the job).
+#   1. the aidotnet-control label array, when an aidotnet-control runner is online and idle and fewer jobs are queued
+#      for or running on that label than it has online runners;
+#   2. else the same test for the SELF_HOSTED_RUNNERS label (aidotnet-cpu): '["self-hosted","linux","x64","aidotnet-cpu"]';
+#   3. else '"ubuntu-latest"'.
+# A job keeps the labels it was queued with (GitHub picks a job's runner when it queues the job), so a self-hosted
+# value is only chosen for a runner that is free now: since #2845 the control default sent every run behind the one
+# aidotnet-control runner, and dozens queued there while the hosted pool and other runners had room.
 #
-# Only the watchdog's own values are ever replaced or deleted - exactly '"ubuntu-latest"' and the tier-2 array for
-# the configured label (Test-ControlRunsOnOwned). Any other CI_CONTROL_RUNS_ON set by hand, including a self-hosted
+# Only the watchdog's own values are ever replaced - exactly '"ubuntu-latest"' and the two label arrays
+# (Test-ControlRunsOnOwned). Any other CI_CONTROL_RUNS_ON set by hand, including a self-hosted
 # array naming another pool, is a deliberate override and is left alone.
 #
 # Listing self-hosted runners and writing repo variables need more than GITHUB_TOKEN can be granted, so this uses
@@ -91,8 +92,10 @@ jobs:
           }
           $present = $listed.Count -gt 0
           $current = if ($present) { ($listed -join "`n").Substring('present:'.Length) } else { '' }
-          $pending = Get-SelfHostedPendingJobCounts -Repository $env:REPO -Token $env:GH_TOKEN -Labels @('aidotnet-control') -BudgetSeconds 120
-          $route = Get-ControlRunsOn -Config $env:SELF_HOSTED_RUNNERS -Runners $runners -ControlPending ([int] $pending['aidotnet-control'])
+          $labels = Get-ControlRoutingLabels -Config $env:SELF_HOSTED_RUNNERS
+          # A scan that runs out of budget returns zeros; the idle check still keeps jobs off a busy runner then.
+          $pending = Get-SelfHostedPendingJobCounts -Repository $env:REPO -Token $env:GH_TOKEN -Labels @($labels.Control, $labels.Cpu) -BudgetSeconds 120
+          $route = Get-ControlRunsOn -Config $env:SELF_HOSTED_RUNNERS -Runners $runners -Pending $pending
           # Only the exact values the watchdog writes are its own; anything else is a hand override.
           $owned = $present -and (Test-ControlRunsOnOwned -Current $current -Route $route)
 
@@ -120,7 +123,7 @@ jobs:
             }
           }
 
-          $shown = if ($null -eq $route.Value) { '<unset: the aidotnet-control default>' } else { $route.Value }
+          $shown = $route.Value
           Write-Host "Control jobs: $($route.Tier) -> $shown. $($route.Reason) CI_CONTROL_RUNS_ON now: $(if ($present) { $current } else { '<unset>' })."
           "Control jobs: **$($route.Tier)** ($shown). $($route.Reason)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
@@ -133,14 +136,7 @@ jobs:
             exit 0
           }
 
-          if ($null -eq $route.Value) {
-            if ($present) {
-              gh api -X DELETE "repos/$env:REPO/actions/variables/CI_CONTROL_RUNS_ON" | Out-Null
-              if ($LASTEXITCODE -ne 0) { throw 'Deleting CI_CONTROL_RUNS_ON failed.' }
-              Write-Host 'An aidotnet-control runner has room: removed the watchdog value.'
-            }
-          }
-          elseif (-not $present) {
+          if (-not $present) {
             gh api -X POST "repos/$env:REPO/actions/variables" -f name=CI_CONTROL_RUNS_ON -f "value=$($route.Value)" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Creating CI_CONTROL_RUNS_ON failed.' }
           }

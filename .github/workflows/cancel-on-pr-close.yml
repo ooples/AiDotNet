@@ -30,23 +30,23 @@ concurrency:
 #     2026-12-01 the close run for fix/network-format-v9-compat was created at 15:41:46Z and that
 #     PR's Build & SonarCloud and Codacy runs were cancelled at 15:41:48Z, while the eviction jobs
 #     themselves had no runner until 16:13Z. Their no-op bodies only have to finish somewhere.
-#   - Every job runs on the aidotnet-control runners: self-hosted runner instances that only CI
-#     control jobs target. They carry no aidotnet-cpu label, so these jobs never queue behind the
-#     test shards that select-shards routes to the aidotnet-cpu pool.
+#   - Every job runs where CI_CONTROL_RUNS_ON says: a free self-hosted runner (the aidotnet-control
+#     runners only CI control jobs target, else an idle aidotnet-cpu runner no shard is waiting for)
+#     or ubuntu-latest, never behind a busy runner.
 #   - Fork PRs and bot-authored PRs (Dependabot, release-please, Copilot) stay on ubuntu-latest: a
 #     same-repo PR runs this workflow from its own merge ref, and only human same-repo branches may
 #     run code on a self-hosted machine.
-#   - The repo variable CI_CONTROL_RUNS_ON (a JSON runs-on value) overrides the pool.
-#     control-runner-watchdog.yml sets it to '"ubuntu-latest"' while no aidotnet-control runner is
-#     online and deletes it when one is back. GitHub picks the runner when it queues a job, so no job
-#     can detect an offline pool without itself waiting for a runner.
+#   - The repo variable CI_CONTROL_RUNS_ON (a JSON runs-on value) picks the pool, '"ubuntu-latest"'
+#     when unset. control-runner-watchdog.yml names a self-hosted label array only while one of its
+#     runners is idle and no other job is queued for it. GitHub picks the runner when it queues a
+#     job, so a job queued on a busy label waits for it: the default must be the hosted pool.
 jobs:
   evict-ci-website-group:
     name: Evict ci-website concurrency group
     # Self-hosted control runner (see the routing note above). Fork and bot-authored PRs stay on ubuntu-latest.
     # The one routing expression for every job here (the YAML anchor control-runner; the jobs below reuse it), so the
     # fork/bot gate that keeps untrusted code off self-hosted machines cannot drift between copies.
-    runs-on: &control-runner ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '["self-hosted","linux","x64","aidotnet-control"]') || '"ubuntu-latest"') }}
+    runs-on: &control-runner ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && (vars.CI_CONTROL_RUNS_ON || '"ubuntu-latest"') || '"ubuntu-latest"') }}
     timeout-minutes: 2
     concurrency:
       group: ci-website-${{ github.event.pull_request.head.ref }}
