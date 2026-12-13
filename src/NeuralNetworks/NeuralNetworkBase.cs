@@ -852,7 +852,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     public bool IsGradientCheckpointingEnabled =>
         GradientCheckpointingSegmentSize > 0
         || _autoGradientCheckpointingSegmentSize
-        || (_memoryManager?.IsCheckpointingEnabled ?? false);
+        || (_memoryManager?.IsCheckpointingEnabled ?? false)
+        || _automaticCheckpointSegmentSize > 0;
 
     /// <summary>
     /// Gets whether mixed-precision training is enabled.
@@ -5334,8 +5335,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     internal readonly struct MemorySettingsSnapshot
     {
         internal MemorySettingsSnapshot(int segmentSize, bool autoSegmentSize, bool retainLastStepGradients,
-            bool dropGpuActivationCacheEachStep)
+            bool dropGpuActivationCacheEachStep, bool automaticCheckpointing)
         {
+            AutomaticCheckpointing = automaticCheckpointing;
             SegmentSize = segmentSize;
             AutoSegmentSize = autoSegmentSize;
             RetainLastStepGradients = retainLastStepGradients;
@@ -5346,14 +5348,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         internal bool AutoSegmentSize { get; }
         internal bool RetainLastStepGradients { get; }
         internal bool DropGpuActivationCacheEachStep { get; }
+        internal bool AutomaticCheckpointing { get; }
     }
 
     internal MemorySettingsSnapshot CaptureMemorySettings() => new(_gradientCheckpointingSegmentSize,
-        _autoGradientCheckpointingSegmentSize, RetainLastStepGradients, DropGpuActivationCacheEachStep);
+        _autoGradientCheckpointingSegmentSize, RetainLastStepGradients, DropGpuActivationCacheEachStep,
+        _automaticGradientCheckpointing);
 
     internal void RestoreMemorySettings(MemorySettingsSnapshot settings)
     {
-        SetGradientCheckpointingSegmentSize(settings.SegmentSize, settings.AutoSegmentSize);
+        if (settings.AutomaticCheckpointing)
+            UseAutomaticGradientCheckpointing();
+        else
+            SetGradientCheckpointingSegmentSize(settings.SegmentSize, settings.AutoSegmentSize);
         RetainLastStepGradients = settings.RetainLastStepGradients;
         DropGpuActivationCacheEachStep = settings.DropGpuActivationCacheEachStep;
     }
@@ -11122,6 +11129,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // As ForwardForTraining: a failed earlier step's checkpoint auxiliary term must not reach this forward's objective.
         _checkpointAuxiliaryLoss = null;
         EnsureLayerRandomSeedsWired();
+        RefreshAutomaticGradientCheckpointing(input);
         int prefixCount = Layers.Count - 1;
         int segmentSize = GetEffectiveCheckpointSegmentSize(prefixCount);
         if (segmentSize > 0 && prefixCount > segmentSize && CanUseGradientCheckpointingForCurrentLayerGraph())
@@ -11275,6 +11283,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // wins when both specify a segment size; the memory-manager fallback
         // preserves behavior for users who configured via EnableMemoryManagement
         // directly without touching the builder.
+        RefreshAutomaticGradientCheckpointing(input);
         int segmentSize = GetEffectiveCheckpointSegmentSize(Layers.Count);
         if (segmentSize > 0 && Layers.Count > segmentSize && CanUseGradientCheckpointingForCurrentLayerGraph())
         {
@@ -11380,6 +11389,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private int _gradientCheckpointingSegmentSize;
     private bool _autoGradientCheckpointingSegmentSize;
 
+    // Until checkpointing is set explicitly (Enable/DisableGradientCheckpointing, or a memory configuration that says
+    // true or false), each training step decides it: see RefreshAutomaticGradientCheckpointing.
+    private bool _automaticGradientCheckpointing = true;
+    private int _automaticCheckpointSegmentSize;
+
     /// <summary>
     /// Per-instance gradient-checkpointing segment size. 0 = disabled (unless deferred auto-sizing is active on an unmaterialized layer list).
     /// </summary>
@@ -11452,6 +11466,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (segmentSize < 0)
             throw new ArgumentOutOfRangeException(nameof(segmentSize),
                 "Segment size must be non-negative. Pass 0 to select floor(sqrt(Layers.Count)) automatically.");
+        _automaticGradientCheckpointing = false;
+        _automaticCheckpointSegmentSize = 0;
         if (segmentSize > 0)
         {
             _autoGradientCheckpointingSegmentSize = false;
@@ -11467,6 +11483,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <summary>Disables activation gradient checkpointing previously enabled on this network.</summary>
     public void DisableGradientCheckpointing()
     {
+        _automaticGradientCheckpointing = false;
+        _automaticCheckpointSegmentSize = 0;
         _autoGradientCheckpointingSegmentSize = false;
         GradientCheckpointingSegmentSize = 0;
         if (_memoryManager is not null)
@@ -11478,8 +11496,97 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (segmentSize < 0)
             throw new ArgumentOutOfRangeException(nameof(segmentSize),
                 "Segment size must be non-negative. Use 0 to disable checkpointing.");
+        _automaticGradientCheckpointing = false;
+        _automaticCheckpointSegmentSize = 0;
         _autoGradientCheckpointingSegmentSize = segmentSize == 0 && autoWhenZero;
         GradientCheckpointingSegmentSize = segmentSize;
+    }
+
+    /// <summary>Returns checkpointing to its default: each training step decides it (see
+    /// <see cref="RefreshAutomaticGradientCheckpointing"/>).</summary>
+    internal void UseAutomaticGradientCheckpointing()
+    {
+        // An installed memory manager follows the same mode, so its earlier explicit setting cannot keep checkpointing on
+        // (or off) behind the automatic decision.
+        if (_memoryManager is not null)
+            _memoryManager.Config.CheckpointingMode = AiDotNet.Training.Memory.GradientCheckpointingMode.Automatic;
+        _autoGradientCheckpointingSegmentSize = false;
+        GradientCheckpointingSegmentSize = 0;
+        _automaticGradientCheckpointing = true;
+        _automaticCheckpointSegmentSize = 0;
+    }
+
+    /// <summary>
+    /// Decides automatic checkpointing for the training step about to run on <paramref name="input"/>: checkpoint in
+    /// <c>sqrt(layers)</c> segments when the step's estimated footprint (weights, gradients and Adam moments at full
+    /// precision, plus the batch's layer activations) would not comfortably fit in available memory, the same
+    /// half-of-available bound the streaming autotuner uses. A model that fits keeps the uncheckpointed step: no
+    /// recompute, and the identical trajectory.
+    /// </summary>
+    private void RefreshAutomaticGradientCheckpointing(Tensor<T> input)
+    {
+        // Ranks of a distributed step must run the same forward; their batches and memory can differ. A memory manager
+        // configured explicitly (Always or Never) decides instead of the automatic rule.
+        if (!_automaticGradientCheckpointing || _distributedCoordinator is not null
+            || (_memoryManager is not null
+                && _memoryManager.Config.CheckpointingMode != AiDotNet.Training.Memory.GradientCheckpointingMode.Automatic))
+        {
+            _automaticCheckpointSegmentSize = 0;
+            return;
+        }
+
+        // A committed fused plan was traced with the segmentation in force then, and its optimizer moments cannot move
+        // to another plan or the eager optimizer: the automatic decision stays as it was when the plan committed, so a
+        // later batch of another size never changes it. This is the automatic rule's own choice, not a configuration
+        // change, so it never reaches the fused guards that reject one (an explicit change is still rejected there).
+        if (_fusedSession is { IsCommitted: true }) return;
+        _automaticCheckpointSegmentSize = 0;
+        int layerCount = Layers.Count;
+        if (layerCount < 2 || input.Rank == 0) return;
+        if (EstimateTrainingStepFootprintBytes(input.Shape[0]) > 0.5 * AvailableTrainingMemoryBytes())
+            _automaticCheckpointSegmentSize = Math.Max(1, (int)Math.Sqrt(layerCount));
+    }
+
+    /// <summary>Decides automatic checkpointing for a training forward on <paramref name="input"/> and returns its
+    /// segment size, or 0 when the step keeps every activation; for overrides that walk their own layers.</summary>
+    private protected int AutomaticCheckpointSegmentSizeFor(Tensor<T> input)
+    {
+        RefreshAutomaticGradientCheckpointing(input);
+        return _automaticCheckpointSegmentSize;
+    }
+
+    /// <summary>The estimated bytes of one uncheckpointed training step on a batch of <paramref name="batchSize"/>:
+    /// weights, gradients and Adam moments at full precision, plus every layer's activations for the batch.</summary>
+    internal double EstimateTrainingStepFootprintBytes(int batchSize)
+    {
+        long elemSize = typeof(T) == typeof(float) ? 4L : 8L;
+        double footprint = Math.Max(0L, PlanningParameterCount) * (double)elemSize * 4.0;
+        double perSample = 0;
+        foreach (var layer in Layers)
+        {
+            if (layer is not Layers.LayerBase<T> sized) continue;
+            try { perSample += Math.Max(0L, sized.EstimateActivationMemory()); }
+            catch (Exception e) when (e is InvalidOperationException or NotSupportedException or ArgumentException)
+            {
+                // A lazily sized layer reports its shape after its first forward.
+            }
+        }
+        return footprint + perSample * Math.Max(1, batchSize);
+    }
+
+    // The memory a training step may plan against: the GC's available bytes, or a conservative 8 GiB where the runtime
+    // does not report them (net471). Tests set it to exercise the decision.
+    internal static Func<double>? AvailableTrainingMemoryOverride { get; set; }
+
+    private static double AvailableTrainingMemoryBytes()
+    {
+        if (AvailableTrainingMemoryOverride is { } overrideBytes) return overrideBytes();
+        double available = 0;
+#if NET5_0_OR_GREATER
+        try { available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes; }
+        catch (InvalidOperationException) { available = 0; }
+#endif
+        return available > 0 ? available : 8L * 1024 * 1024 * 1024;
     }
 
     private int GetEffectiveCheckpointSegmentSize(int layerCount)
@@ -11495,7 +11602,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 ? configured
                 : (layerCount > 0 ? Math.Max(1, (int)Math.Sqrt(layerCount)) : 0);
         }
-        return 0;
+        return _automaticCheckpointSegmentSize;
     }
 
     /// <summary>
@@ -13156,9 +13263,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             types: new[] { typeof(bool) },
             modifiers: null);
 
+    // Every training step toggles this twice: the argument arrays are built once rather than boxed and allocated per call.
+    // The method only reads its argument, so sharing the arrays across calls and threads is safe.
+    private static readonly object?[] StreamingExecutionTrainingTrueArgs = { true };
+    private static readonly object?[] StreamingExecutionTrainingFalseArgs = { false };
+
     private static void SetStreamingExecutionTrainingIfSupported(bool isTraining)
     {
-        StreamingExecutionTrainingMethod?.Invoke(null, new object?[] { isTraining });
+        StreamingExecutionTrainingMethod?.Invoke(
+            null, isTraining ? StreamingExecutionTrainingTrueArgs : StreamingExecutionTrainingFalseArgs);
     }
 
     private static void CollectStreamingHandles(ILayer<T> layer, System.Collections.Generic.List<long> order)
@@ -17584,6 +17697,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         expected = pair.Target ?? throw new InvalidOperationException(
             $"{GetType().Name}.{nameof(PrepareTrainingPair)} returned no target for a training step.");
         input = ForwardForTrainingOwnsPublicInputPreparation() ? input : PrepareInputForTraining(input);
+        RefreshAutomaticGradientCheckpointing(input);
 
         // An explicit SetBaseTrainOptimizer call wins over the optimizer a model's Train override passes in, which is
         // its constructor default: the contract AdoptConfiguredOptimizer documents. ~616 models call
@@ -19372,7 +19486,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private Func<Tensor<T>, Tensor<T>>? _cachedCompiledLocalForward;
     private Func<Tensor<T>, Tensor<T>, Tensor<T>>? _cachedCompiledLocalLoss;
 
-    private Tensor<T>? _lastFusedForwardInput;
+    // The batch the fused step is running on, for its objective: scratch, so a deep copy, a snapshot or a saved model
+    // never serializes a training batch (it was written and read back on every model snapshot).
+    [AiDotNet.Attributes.Scratch] private Tensor<T>? _lastFusedForwardInput;
     private Func<IReadOnlyList<ITrainableLayer<T>>>? _layersAfterLazyInitDelegate;
     private Func<bool>? _excludesWeightDecayDelegate;
     private Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? _scatterFusedGradientsDelegate;

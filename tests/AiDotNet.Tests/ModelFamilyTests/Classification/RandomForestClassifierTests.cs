@@ -9,6 +9,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class RandomForestClassifierTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sklearn.ensemble.RandomForestClassifier(n_estimators=100, max_features='sqrt', bootstrap=True)";
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new RandomForestClassifier<double>();
 

@@ -8,6 +8,13 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class HistGradientBoostingClassifierTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sklearn.ensemble.HistGradientBoostingClassifier(max_iter=100, learning_rate=0.1, max_depth=6, min_samples_leaf=20, l2_regularization=0.0, max_bins=255, early_stopping=False)";
+
+    // max_bins=255 as the reference (AiDotNet's default is 256).
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
+        => new HistGradientBoostingClassifier<double>(maxBins: 255, maxDepth: 6, nEstimators: 100, learningRate: 0.1,
+            minSamplesLeaf: 20, l2Regularization: 0.0, seed: 0);
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new HistGradientBoostingClassifier<double>();
 

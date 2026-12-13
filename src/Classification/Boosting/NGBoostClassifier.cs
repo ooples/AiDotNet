@@ -74,12 +74,18 @@ namespace AiDotNet.Classification.Boosting;
 public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
 {
     /// <summary>
-    /// Base learners for each class's log-odds.
+    /// Trees per boosting iteration: one per distribution parameter, the logits of classes 1..K-1 (class 0's logit
+    /// is fixed at 0, as in ngboost's k_categorical).
     /// </summary>
     private readonly List<DecisionTreeRegression<T>[]> _trees;
 
     /// <summary>
-    /// Initial log-odds values for each class.
+    /// The line-search scaling of every iteration.
+    /// </summary>
+    private readonly List<double> _scalings;
+
+    /// <summary>
+    /// Initial logit of every class, fitted to the marginal: log p_k - log p_0 (so class 0's is 0).
     /// </summary>
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _initialLogOdds;
@@ -99,34 +105,46 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
     /// </summary>
     private Random _random;
 
+    // ngboost's tol: the line search stops halving once the mean step norm falls below it.
+    private const double LineSearchTolerance = 1e-4;
+
     /// <summary>
     /// Gets the number of trees in the ensemble.
     /// </summary>
-    public int NumberOfTrees => _trees.Count * _numClasses;
+    public int NumberOfTrees => _trees.Count * Math.Max(0, _numClasses - 1);
 
     /// <summary>
     /// Initializes a new instance of NGBoostClassifier.
     /// </summary>
-    /// <param name="options">Configuration options for the algorithm.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
+    /// <param name="options">Configuration options.</param>
+    /// <param name="regularization">Optional regularization.</param>
     public NGBoostClassifier(NGBoostClassifierOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(options ??= new NGBoostClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
     {
         _options = options;
         _trees = [];
+        _scalings = [];
         _initialLogOdds = new Vector<T>(0);
         _numClasses = 0;
         _random = RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>
-    /// Returns the model type identifier for this classifier.
+    /// Trains the NGBoost classifier.
     /// </summary>
-
-    /// <summary>
-    /// Trains the NGBoost classifier using natural gradient boosting.
-    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This follows ngboost's NGBClassifier with the k_categorical distribution and the log score. The
+    /// distribution has K - 1 parameters, the logits of classes 1..K-1 with class 0's fixed at 0, started at the
+    /// marginal fit log p_k - log p_0. Every iteration draws a minibatch of floor(SubsampleRatio * n) rows without
+    /// replacement and takes the natural gradient there: the log score's gradient (p_k - y_k) premultiplied by the
+    /// inverse Fisher information diag(p) - p p^T of the categorical, which works out to y_0/p_0 - y_k/p_k. One
+    /// regression tree per parameter is fitted to it on the minibatch; a line search picks the scaling (doubling
+    /// from 1 while the minibatch score does not rise, then halving until it falls or the step norm drops below
+    /// 1e-4); and every row's parameters move by learning rate * scaling * tree output.
+    /// </para>
+    /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         if (x.Rows != y.Length)
@@ -145,103 +163,238 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
 
-        var engine = Engine;
-
-        // Convert labels to class indices
-        var yIndexTensor = GetClassIndexTensor(y);
-        var yIndices = yIndexTensor.ToArray();
+        var yIndices = GetClassIndexTensor(y).ToArray();
         int unknownAt = Array.IndexOf(yIndices, -1);
         if (unknownAt >= 0)
             throw new InvalidOperationException(
                 $"Label value at index {unknownAt} does not match any known class label. " +
                 "Ensure all training labels are present in ClassLabels.");
 
-        // Initialize log-odds based on class frequencies: log(clamp(count_c / n, 1e-10, 1 - 1e-10)); the counts
-        // are taken in int (a sum of ones in T stops at 2048 for Half)
-        var classCounts = engine.TensorBinCount(yIndexTensor, _numClasses).Slice(0, 0, _numClasses);
-        var priors = engine.TensorClamp(CountFractions(classCounts, n),
-            Tolerance(1e-10), NumOps.FromDouble(1 - 1e-10));
-        _initialLogOdds = engine.TensorLog(priors).ToVector();
+        int classes = _numClasses;
+        int parameters = classes - 1;
 
-        // Current log-odds as a [n, classes] matrix, every row starting at the prior
-        var currentLogOdds = InitialLogOddsMatrix(n);
+        // The marginal fit: log p_k - log p_0 for every class (0 for class 0).
+        var counts = new double[classes];
+        foreach (int label in yIndices) counts[label]++;
+        var initial = new double[classes];
+        for (int c = 1; c < classes; c++)
+        {
+            initial[c] = Math.Log(Math.Max(counts[c], 1e-10) / n) - Math.Log(Math.Max(counts[0], 1e-10) / n);
+        }
 
+        _initialLogOdds = ToVector(initial);
         _trees.Clear();
+        _scalings.Clear();
         Estimators.Clear();
 
-        T bestScore = NumOps.MaxValue;
+        // logits[i * classes + c]: the current logit of class c for row i.
+        var logits = new double[n * classes];
+        for (int i = 0; i < n; i++) Array.Copy(initial, 0, logits, i * classes, classes);
+
+        double bestScore = double.MaxValue;
         int roundsWithoutImprovement = 0;
-        T lr = NumOps.FromDouble(_options.LearningRate);
-
-        for (int iter = 0; iter < _options.NumberOfIterations; iter++)
+        double learningRate = _options.LearningRate;
+        for (int iter = 0; iter < _options.NumberOfIterations && parameters > 0; iter++)
         {
-            // Subsample if needed
-            int[] sampleIndices = GetSampleIndices(n);
-            var sampleIndexTensor = new Tensor<int>(sampleIndices, new[] { sampleIndices.Length });
-
-            // Compute probabilities from current log-odds (softmax over classes)
-            var probs = engine.Softmax(engine.TensorIndexSelect(currentLogOdds, sampleIndexTensor, 0), 1);
-
-            // For cross-entropy loss, gradient = p - onehot(y)
-            var targets = engine.TensorOneHot<T>(engine.TensorGather(yIndexTensor, sampleIndexTensor, 0), _numClasses);
-            var gradients = engine.TensorSubtract(probs, targets);
-
-            // Compute natural gradients using Fisher Information approximation
-            var naturalGradients = (_options.UseNaturalGradient
-                ? ComputeNaturalGradients(gradients, probs)
-                : gradients).ToMatrix();
-
-            // Build trees for each class
-            var iterTrees = new DecisionTreeRegression<T>[_numClasses];
-            var classUpdates = new Vector<T>[_numClasses];
-
-            var xSample = x.GetRows(sampleIndices);
-
-            for (int c = 0; c < _numClasses; c++)
+            int[] batch = SampleRows(n);
+            int m = batch.Length;
+            var batchLabels = new int[m];
+            var start = new double[m * classes];
+            for (int b = 0; b < m; b++)
             {
-                var residuals = engine.Negate(naturalGradients.GetColumn(c));
+                batchLabels[b] = yIndices[batch[b]];
+                Array.Copy(logits, batch[b] * classes, start, b * classes, classes);
+            }
 
+            double[] gradients = ParameterGradients(start, batchLabels, classes);
+            var xBatch = x.GetRows(batch);
+            var trees = new DecisionTreeRegression<T>[parameters];
+            var fitted = new double[m * classes];
+            for (int k = 0; k < parameters; k++)
+            {
+                var target = new double[m];
+                for (int b = 0; b < m; b++) target[b] = gradients[b * parameters + k];
                 var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
                 {
                     MaxDepth = _options.MaxDepth,
                     MinSamplesSplit = _options.MinSamplesSplit,
+                    MinSamplesLeaf = _options.MinSamplesLeaf,
                     MaxFeatures = _options.MaxFeatures,
                     SplitCriterion = _options.SplitCriterion,
                     Seed = _random.Next()
                 });
-
-                tree.Train(xSample, residuals);
-                iterTrees[c] = tree;
-
-                classUpdates[c] = engine.Multiply(tree.Predict(x), lr);
+                tree.Train(xBatch, ToVector(target));
+                trees[k] = tree;
+                double[] batchOutput = DecisionTreeRegression<T>.ToDoubles(tree.Predict(xBatch));
+                for (int b = 0; b < m; b++) fitted[b * classes + k + 1] = batchOutput[b];
             }
 
-            currentLogOdds = engine.TensorAdd(currentLogOdds, Tensor<T>.FromMatrix(StackColumns(classUpdates)));
-            _trees.Add(iterTrees);
+            double scale = LineSearch(fitted, start, batchLabels, classes);
+            _trees.Add(trees);
+            _scalings.Add(scale);
 
-            // Early stopping check
-            if (_options.EarlyStoppingRounds.HasValue
-                && ShouldStopEarly(ComputeCrossEntropyLoss(currentLogOdds, yIndexTensor), ref bestScore,
-                    ref roundsWithoutImprovement))
+            for (int k = 0; k < parameters; k++)
             {
-                break;
+                double[] output = DecisionTreeRegression<T>.ToDoubles(trees[k].Predict(x));
+                double step = learningRate * scale;
+                for (int i = 0; i < n; i++) logits[i * classes + k + 1] -= step * output[i];
             }
 
-            // Verbose output
-            if (_options.Verbose && (iter + 1) % _options.VerboseEval == 0)
+            if (_options.EarlyStoppingRounds.HasValue || (_options.Verbose && (iter + 1) % _options.VerboseEval == 0))
             {
-                double score = NumOps.ToDouble(ComputeCrossEntropyLoss(currentLogOdds, yIndexTensor));
-                Console.WriteLine($"[{iter + 1}] Cross-Entropy: {score:F6}");
+                double score = MeanLogScore(logits, yIndices, classes);
+                if (_options.Verbose && (iter + 1) % _options.VerboseEval == 0)
+                {
+                    Console.WriteLine($"[{iter + 1}] Log score: {score:F6}");
+                }
+
+                if (_options.EarlyStoppingRounds.HasValue)
+                {
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        roundsWithoutImprovement = 0;
+                    }
+                    else if (++roundsWithoutImprovement >= _options.EarlyStoppingRounds.Value)
+                    {
+                        break;
+                    }
+                }
             }
         }
 
-        // Calculate feature importances
         CalculateFeatureImportances(x.Columns);
     }
 
+    // ngboost's minibatch: floor(fraction * n) rows drawn without replacement (all rows when the fraction is 1).
+    private int[] SampleRows(int n)
+    {
+        var all = Enumerable.Range(0, n).ToArray();
+        if (_options.SubsampleRatio >= 1.0)
+        {
+            return all;
+        }
+
+        int size = Math.Max(1, Math.Min(n, (int)(_options.SubsampleRatio * n)));
+        for (int i = 0; i < size; i++)
+        {
+            int pick = i + _random.Next(n - i);
+            (all[i], all[pick]) = (all[pick], all[i]);
+        }
+
+        return all.Take(size).ToArray();
+    }
+
+    // The gradient of the log score in the K - 1 free logits, [row * (K - 1) + k] for class k + 1: natural
+    // (y_0/p_0 - y_k/p_k, the inverse Fisher information applied to p_k - y_k) or ordinary (p_k - y_k).
+    private double[] ParameterGradients(double[] logits, int[] labels, int classes)
+    {
+        int m = labels.Length;
+        int parameters = classes - 1;
+        var gradients = new double[m * parameters];
+        var p = new double[classes];
+        for (int b = 0; b < m; b++)
+        {
+            Softmax(logits, b * classes, classes, p);
+            int label = labels[b];
+            for (int k = 0; k < parameters; k++)
+            {
+                int c = k + 1;
+                double yc = label == c ? 1.0 : 0.0;
+                gradients[b * parameters + k] = _options.UseNaturalGradient
+                    ? (label == 0 ? 1.0 / p[0] : 0.0) - yc / p[c]
+                    : p[c] - yc;
+            }
+        }
+
+        return gradients;
+    }
+
+    // ngboost's line search over the minibatch.
+    private static double LineSearch(double[] fitted, double[] start, int[] labels, int classes)
+    {
+        int m = labels.Length;
+        double initialScore = MeanLogScore(start, labels, classes);
+        var moved = new double[start.Length];
+        double scale = 1.0;
+        while (true)
+        {
+            double score = MovedScore(fitted, start, labels, classes, scale, moved);
+            if (double.IsNaN(score) || double.IsInfinity(score) || score > initialScore || scale > 256) break;
+            scale *= 2;
+        }
+
+        while (true)
+        {
+            double score = MovedScore(fitted, start, labels, classes, scale, moved);
+            double norm = 0.0;
+            for (int b = 0; b < m; b++)
+            {
+                double squares = 0.0;
+                for (int c = 0; c < classes; c++)
+                {
+                    double v = fitted[b * classes + c] * scale;
+                    squares += v * v;
+                }
+
+                norm += Math.Sqrt(squares);
+            }
+
+            if (norm / Math.Max(1, m) < LineSearchTolerance) break;
+            if (!double.IsNaN(score) && !double.IsInfinity(score) && score < initialScore) break;
+            scale *= 0.5;
+        }
+
+        return scale;
+    }
+
+    private static double MovedScore(double[] fitted, double[] start, int[] labels, int classes, double scale, double[] moved)
+    {
+        for (int i = 0; i < moved.Length; i++) moved[i] = start[i] - scale * fitted[i];
+        return MeanLogScore(moved, labels, classes);
+    }
+
+    // The mean log score -log p_y of the rows' logits.
+    private static double MeanLogScore(double[] logits, int[] labels, int classes)
+    {
+        int m = labels.Length;
+        if (m == 0) return 0.0;
+        double total = 0.0;
+        for (int b = 0; b < m; b++)
+        {
+            int offset = b * classes;
+            double largest = double.NegativeInfinity;
+            for (int c = 0; c < classes; c++) largest = Math.Max(largest, logits[offset + c]);
+            double sum = 0.0;
+            for (int c = 0; c < classes; c++) sum += Math.Exp(logits[offset + c] - largest);
+            total += largest + Math.Log(sum) - logits[offset + labels[b]];
+        }
+
+        return total / m;
+    }
+
+    private static void Softmax(double[] logits, int offset, int classes, double[] probabilities)
+    {
+        double largest = double.NegativeInfinity;
+        for (int c = 0; c < classes; c++) largest = Math.Max(largest, logits[offset + c]);
+        double total = 0.0;
+        for (int c = 0; c < classes; c++)
+        {
+            probabilities[c] = Math.Exp(logits[offset + c] - largest);
+            total += probabilities[c];
+        }
+
+        for (int c = 0; c < classes; c++) probabilities[c] /= total;
+    }
+
+    private static Vector<T> ToVector(double[] values) =>
+        values.Length == 0 ? new Vector<T>(0) : new Vector<double>(values).AsTensor().Cast<T>().ToVector();
+
     /// <summary>
-    /// Predicts class labels for the input samples.
+    /// Predicts class labels for input samples.
     /// </summary>
+    /// <param name="input">Feature matrix.</param>
+    /// <returns>Predicted class labels.</returns>
     public override Vector<T> Predict(Matrix<T> input)
     {
         var probs = PredictProbabilities(input);
@@ -260,9 +413,10 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
     }
 
     /// <summary>
-    /// Predicts class probabilities for the input samples.
+    /// Predicts class probabilities for input samples.
     /// </summary>
-    /// <returns>Matrix of shape [n_samples, n_classes] with probability estimates.</returns>
+    /// <param name="input">Feature matrix.</param>
+    /// <returns>Probability matrix of shape [n_samples, n_classes].</returns>
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
         if (_numClasses == 0 || _initialLogOdds.Length == 0)
@@ -270,28 +424,36 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
                 "Model has not been trained. Call Train() before PredictProbabilities().");
 
         int n = input.Rows;
+        int classes = _numClasses;
         if (n == 0)
         {
-            return new Matrix<T>(0, _numClasses);
+            return new Matrix<T>(0, classes);
         }
 
-        var engine = Engine;
-        var currentLogOdds = InitialLogOddsMatrix(n);
-
-        T lr = NumOps.FromDouble(_options.LearningRate);
-        var classUpdates = new Vector<T>[_numClasses];
-        foreach (var iterTrees in _trees)
+        double[] initial = DecisionTreeRegression<T>.ToDoubles(_initialLogOdds);
+        var logits = new double[n * classes];
+        for (int i = 0; i < n; i++) Array.Copy(initial, 0, logits, i * classes, classes);
+        double learningRate = _options.LearningRate;
+        for (int t = 0; t < _trees.Count; t++)
         {
-            for (int c = 0; c < _numClasses; c++)
+            double step = learningRate * _scalings[t];
+            var trees = _trees[t];
+            for (int k = 0; k < trees.Length; k++)
             {
-                classUpdates[c] = engine.Multiply(iterTrees[c].Predict(input), lr);
+                double[] output = DecisionTreeRegression<T>.ToDoubles(trees[k].Predict(input));
+                for (int i = 0; i < n; i++) logits[i * classes + k + 1] -= step * output[i];
             }
-
-            currentLogOdds = engine.TensorAdd(currentLogOdds, Tensor<T>.FromMatrix(StackColumns(classUpdates)));
         }
 
-        // Convert log-odds to probabilities using softmax (numerically stable)
-        return engine.Softmax(currentLogOdds, 1).ToMatrix();
+        var probabilities = new double[n * classes];
+        var row = new double[classes];
+        for (int i = 0; i < n; i++)
+        {
+            Softmax(logits, i * classes, classes, row);
+            Array.Copy(row, 0, probabilities, i * classes, classes);
+        }
+
+        return new Vector<double>(probabilities).AsTensor().Cast<T>().Reshape(n, classes).ToMatrix();
     }
 
     /// <summary>
@@ -311,80 +473,11 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
     }
 
     /// <summary>
-    /// Builds the [n, classes] log-odds matrix with every row equal to the class priors.
-    /// </summary>
-    private Tensor<T> InitialLogOddsMatrix(int n)
-    {
-        var row = _initialLogOdds.AsTensor().Reshape(1, _numClasses);
-        return Engine.TensorTile(row, new[] { n, 1 });
-    }
-
-    private bool ShouldStopEarly(T score, ref T bestScore, ref int roundsWithoutImprovement)
-    {
-        if (NumOps.LessThan(score, bestScore))
-        {
-            bestScore = score;
-            roundsWithoutImprovement = 0;
-            return false;
-        }
-
-        roundsWithoutImprovement++;
-        return roundsWithoutImprovement >= (_options.EarlyStoppingRounds ?? int.MaxValue);
-    }
-
-    /// <summary>
-    /// Computes natural gradients using Fisher Information approximation.
-    /// </summary>
-    private Tensor<T> ComputeNaturalGradients(Tensor<T> gradients, Tensor<T> probs)
-    {
-        // For softmax, Fisher Information diagonal approximation: F_cc = p(1-p)
-        // Natural gradient = gradient / max(F, 1e-6)
-        var engine = Engine;
-        var fisher = engine.TensorMultiply(probs, engine.ScalarMinusTensor(NumOps.One, probs));
-        return engine.TensorDivide(gradients, engine.TensorClampMin(fisher, NumOps.FromDouble(1e-6)));
-    }
-
-    /// <summary>
-    /// Computes cross-entropy loss for current predictions.
-    /// </summary>
-    private T ComputeCrossEntropyLoss(Tensor<T> logOdds, Tensor<int> yIndices)
-    {
-        int n = yIndices.Length;
-        if (n == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        // Mean negative log-softmax probability of the true class
-        var engine = Engine;
-        var logProbs = engine.TensorLogSoftmax(logOdds, 1);
-        var trueClass = engine.TensorOneHot<T>(yIndices, _numClasses);
-        T total = engine.TensorSum(engine.TensorMultiply(logProbs, trueClass));
-        return NumOps.Negate(NumOps.Divide(total, NumOps.FromDouble(n)));
-    }
-
-    /// <summary>
-    /// Gets sample indices for subsampling.
-    /// </summary>
-    private int[] GetSampleIndices(int n)
-    {
-        if (_options.SubsampleRatio >= 1.0)
-        {
-            return Enumerable.Range(0, n).ToArray();
-        }
-
-        int sampleSize = Math.Max(1, Math.Min(n, (int)(n * _options.SubsampleRatio)));
-        return SamplingHelper.SampleWithoutReplacement(n, sampleSize);
-    }
-
-    /// <summary>
     /// Calculates feature importances from all trees.
     /// </summary>
     private void CalculateFeatureImportances(int featureCount)
     {
         var importances = new Vector<T>(featureCount);
-
-        // Aggregate importances from all trees
         foreach (var iterTrees in _trees)
         {
             foreach (var tree in iterTrees)
