@@ -129,6 +129,28 @@ public abstract class ClassificationMetaLearnerTestBase
     private static void AssertFinite(double value, string what)
         => Assert.False(double.IsNaN(value) || double.IsInfinity(value), $"{what} is {value}.");
 
+    // =====================================================
+    // CONTRACT: Fitted State Lives Outside The Arena
+    // An engine op run under an active TensorArena returns arena scratch, which the arena reissues
+    // after Reset/Dispose. Fitted state built that way is silently overwritten by a later step, so
+    // after training (and a predict, which builds any lazy state) nothing persistent may still sit
+    // in arena memory. See ArenaResidency.
+    // =====================================================
+
+    [ScaledFact(120000)]
+    public async Task TrainedUnderArena_KeepsNoFittedStateInArenaMemory()
+    {
+        await Task.Yield();
+        using var arena = TensorArena.Create();
+        var learner = CreateLearner();
+
+        learner.MetaTrain(CreateBatch(seed: 2));
+        learner.MetaTrain(CreateBatch(seed: 4));
+
+        var failure = ArenaResidency.Describe(learner);
+        Assert.True(failure is null, failure);
+    }
+
     [ScaledFact(120000)]
     public async Task MetaTrain_ReturnsAFiniteLoss()
     {

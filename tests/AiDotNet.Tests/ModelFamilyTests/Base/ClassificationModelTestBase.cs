@@ -104,6 +104,30 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     // no out-of-range. This catches silent type coercion bugs.
     // =====================================================
 
+    // =====================================================
+    // CONTRACT: Fitted State Lives Outside The Arena
+    // An engine op run under an active TensorArena returns arena scratch, which the arena reissues
+    // after Reset/Dispose. Fitted state built that way is silently overwritten by a later step, so
+    // after training (and a predict, which builds any lazy state) nothing persistent may still sit
+    // in arena memory. See ArenaResidency.
+    // =====================================================
+
+    [ScaledFact(60000)]
+    public async Task TrainedUnderArena_KeepsNoFittedStateInArenaMemory()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var model = CreateModel();
+        var (trainX, trainY) = GenerateData(TrainSamples, Features, NumClasses, rng);
+
+        model.Train(ToT(trainX), ToT(trainY));
+        model.Predict(ToT(trainX));
+
+        var failure = ArenaResidency.Describe(model);
+        Assert.True(failure is null, failure);
+    }
+
     [ScaledFact(60000)]
     public async Task Predictions_ShouldBeValidClassLabels()
     {

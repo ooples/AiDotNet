@@ -130,8 +130,14 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _ntmOptions;
     private readonly INTMController<T> _controller;
+    // The memory matrix and the heads' previous weightings are one episode's working state: ResetMemoryState wipes
+    // them before every meta-training episode and every Adapt (Santoro et al. 2016, section 3), so nothing reads them
+    // across steps and nothing needs persisting. During an episode they hold the step's TensorArena memory.
+    [Scratch]
     private readonly NTMMemory<T> _memory;
+    [Scratch]
     private readonly List<NTMReadHead<T>> _readHeads;
+    [Scratch]
     private readonly NTMWriteHead<T> _writeHead;
     [Scratch]
     private List<Tensor<T>> _previousReadContents;

@@ -94,6 +94,9 @@ public partial class AudioGenModel<T>
     /// </remarks>
     private void InitializeCodecDecoder()
     {
+        // The decoder weights outlive any caller's TensorArena, which would reissue an engine result's buffer after
+        // Reset/Dispose: draw them outside it, each into storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         int hop = Math.Max(1, (int)Math.Round((double)_sampleRate / CodecTokensPerSecond));
         _codecRatios = CodecUpsampleRatios(hop);
         _codecWeights = new List<Tensor<T>>();
@@ -103,7 +106,7 @@ public partial class AudioGenModel<T>
         void Add(string name, int[] shape, int fanIn)
         {
             T bound = NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, fanIn)));
-            _codecWeights.Add(Engine.TensorRandomUniformRange(shape, NumOps.Negate(bound), bound, random.Next()));
+            _codecWeights.Add(ArenaOwnership.Owned(Engine.TensorRandomUniformRange(shape, NumOps.Negate(bound), bound, random.Next())));
             _codecWeightNames.Add(name);
         }
 

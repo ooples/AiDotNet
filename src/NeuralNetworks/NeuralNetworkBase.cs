@@ -19372,7 +19372,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private Func<Tensor<T>, Tensor<T>>? _cachedCompiledLocalForward;
     private Func<Tensor<T>, Tensor<T>, Tensor<T>>? _cachedCompiledLocalLoss;
 
-    private Tensor<T>? _lastFusedForwardInput;
+    // The current fused step's input, written at the start of every step before its loss reads it; often the
+    // caller's arena memory, and never meaningful after the step.
+    [AiDotNet.Attributes.Scratch] private Tensor<T>? _lastFusedForwardInput;
     private Func<IReadOnlyList<ITrainableLayer<T>>>? _layersAfterLazyInitDelegate;
     private Func<bool>? _excludesWeightDecayDelegate;
     private Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? _scatterFusedGradientsDelegate;

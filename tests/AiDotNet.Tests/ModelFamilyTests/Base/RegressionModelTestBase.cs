@@ -284,6 +284,30 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     // Any regression model violating this has a bias bug.
     // =====================================================
 
+    // =====================================================
+    // CONTRACT: Fitted State Lives Outside The Arena
+    // An engine op run under an active TensorArena returns arena scratch, which the arena reissues
+    // after Reset/Dispose. Fitted state built that way is silently overwritten by a later step, so
+    // after training (and a predict, which builds any lazy state) nothing persistent may still sit
+    // in arena memory. See ArenaResidency.
+    // =====================================================
+
+    [ScaledFact(60000)]
+    public async Task TrainedUnderArena_KeepsNoFittedStateInArenaMemory()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom(42);
+        var model = CreateModel();
+        var (trainX, trainY) = ModelTestHelpers.GenerateLinearData(TrainSamples, Features, rng, noise: 0.01);
+
+        model.Train(ToT(trainX), ToTarget(trainY));
+        model.Predict(ToT(trainX));
+
+        var failure = ArenaResidency.Describe(model);
+        Assert.True(failure is null, failure);
+    }
+
     [ScaledFact(60000)]
     public async Task TranslationEquivariance_ShiftingTargets_ShiftsPredictions()
     {

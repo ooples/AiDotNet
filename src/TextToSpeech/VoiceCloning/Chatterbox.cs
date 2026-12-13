@@ -185,6 +185,9 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
     public override TtsVoice<T> CreateVoice(Tensor<T> recording, int sampleRate, string? transcript = null)
     {
         if (recording is null) throw new ArgumentNullException(nameof(recording));
+        // The result outlives this call: build it outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and keep its tensors in storage of their own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var full = Resample(recording, sampleRate, _options.SampleRate);
         if (IsTurbo && full.Length <= 5 * _options.SampleRate)
             throw new ArgumentException("Chatterbox Turbo's reference recording must be longer than 5 seconds.", nameof(recording));
@@ -194,10 +197,10 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
         var s3Voice = base.CreateVoice(decoderReference, _options.SampleRate, transcript: null);
         var voice = new TtsVoice<T>
         {
-            Reference = s3Voice.Reference,
-            ReferenceCodecTokens = s3Voice.ReferenceCodecTokens,
-            SpeakerEmbedding = s3Voice.SpeakerEmbedding,
-            ReferenceAudio = full,
+            Reference = ArenaOwnership.OwnedOrNull(s3Voice.Reference),
+            ReferenceCodecTokens = ArenaOwnership.OwnedOrNull(s3Voice.ReferenceCodecTokens),
+            SpeakerEmbedding = ArenaOwnership.OwnedOrNull(s3Voice.SpeakerEmbedding),
+            ReferenceAudio = ArenaOwnership.Owned(full),
         };
         if (HasPaperLayers) _t3VoiceConditions.Add(voice, PrepareT3VoiceCondition(full));
         return voice;

@@ -217,6 +217,10 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </summary>
     public override void Train(Matrix<T> input, Vector<T> expectedOutput)
     {
+        // Fitting is not a step of the caller's training loop: the fitted detector outlives the call, and an engine
+        // result rented from the caller's TensorArena would be reissued after Reset/Dispose (as CausalDiscoveryBase
+        // does for a structure search).
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         Fit(input);
     }
 

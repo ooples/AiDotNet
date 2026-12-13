@@ -1824,6 +1824,34 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // Training should not destabilize the forward pass.
     // =====================================================
 
+    // =====================================================
+    // CONTRACT: Fitted State Lives Outside The Arena
+    // An engine op run under an active TensorArena returns arena scratch, which the arena reissues
+    // after Reset/Dispose. Fitted state built that way is silently overwritten by a later step, so
+    // after training (and a predict, which builds any lazy state) nothing persistent may still sit
+    // in arena memory. See ArenaResidency.
+    // =====================================================
+
+    [ScaledFact(120000)]
+    public async Task TrainedUnderArena_KeepsNoFittedStateInArenaMemory()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var network = CreateNetwork();
+        if (TrainingInvariantsNotApplicable(network)) return;
+        var input = CreateRandomTensor(EffectiveInputShape, rng);
+        var target = CreateLossCompatibleTarget(network, ShapeCheckedOutputShape, rng);
+
+        int iterations = ResolveConformanceTrainingIterations(network, TrainingIterations);
+        for (int i = 0; i < iterations; i++)
+            TrainOn(network, input, target);
+        network.Predict(input);
+
+        var failure = ArenaResidency.Describe(network);
+        Assert.True(failure is null, failure);
+    }
+
     [ScaledFact(120000)]
     public async Task ForwardPass_ShouldBeFinite_AfterTraining()
     {
