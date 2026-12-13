@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Regression;
