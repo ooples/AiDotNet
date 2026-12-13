@@ -31,4 +31,23 @@
     <Content Update="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!--
+    Microsoft.AspNetCore.Mvc.Testing writes the build machine's absolute source path of each referenced project
+    into MvcTestingAppManifest.json, and WebApplicationFactory uses that path as the content root without checking
+    that it exists. CI builds once and runs this shard from the uploaded build output, on whichever runner picks it
+    up: a self-hosted runner's workspace (/opt/runner/_work/...) is not the hosted build's (/home/runner/work/...),
+    so every test that starts the serving host threw DirectoryNotFoundException. Rewrite the manifest with "~", the
+    package's own marker for AppContext.BaseDirectory (its publish manifest does the same): the test output, which
+    already carries the serving app's appsettings files, so the content root travels with the build.
+  -->
+  <Target Name="UseTestOutputAsServingContentRoot"
+          AfterTargets="_AddContentRootForProjectReferences"
+          Condition="'@(_ManifestProjects->Count())' != '0'">
+    <ItemGroup>
+      <_PortableManifestProjects Include="@(_ManifestProjects)" ContentRoot="~" />
+    </ItemGroup>
+    <GenerateMvcTestManifestTask ManifestPath="$(IntermediateOutputPath)MvcTestingAppManifest.json"
+                                 Projects="@(_PortableManifestProjects)" />
+  </Target>
+
 </Project>
