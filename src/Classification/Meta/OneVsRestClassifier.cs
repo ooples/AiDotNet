@@ -184,8 +184,24 @@ public partial class OneVsRestClassifier<T> : MetaClassifierBase<T>
             throw new InvalidOperationException("Model has not been trained.");
         }
 
-        // Decision scores from each binary classifier, normalized to probabilities using softmax
-        return ApplySoftmax(GetAllEstimatorScores(input));
+        // Each binary classifier's probability of its class, divided by the row's total so the row sums to one
+        // (scikit-learn's OneVsRestClassifier.predict_proba). A softmax over values that are already probabilities
+        // squeezed them toward uniform: 0.9/0.05/0.05 came out as 0.50/0.25/0.25.
+        var scores = GetAllEstimatorScores(input);
+        if (scores.Rows == 0 || scores.Columns == 0)
+        {
+            return new Matrix<T>(scores.Rows, scores.Columns);
+        }
+
+        var engine = Engine;
+        var tensor = Tensor<T>.FromMatrix(scores);
+        var totals = engine.ReduceSum(tensor, new[] { 1 }, true);
+        var positive = engine.TensorGreaterThan(totals, NumOps.Zero);
+        var uniform = engine.TensorMultiplyScalar(engine.TensorOnesLike(tensor), NumOps.FromDouble(1.0 / scores.Columns));
+        var normalized = engine.TensorDivide(tensor,
+            engine.TensorBroadcastTo(engine.TensorWhere(positive, totals, engine.TensorOnesLike(totals)), tensor.Shape.ToArray()));
+        // A row where no classifier claims its class has no information: every class is equally likely.
+        return engine.TensorWhere(engine.TensorBroadcastTo(positive, tensor.Shape.ToArray()), normalized, uniform).ToMatrix();
     }
 
     /// <inheritdoc/>
