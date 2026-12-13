@@ -159,7 +159,10 @@ public class ExtraTreesClassifier<T> : EnsembleClassifierBase<T>, ITreeBasedClas
                 MaxFeatures = maxFeatures,
                 Criterion = Options.Criterion,
                 Seed = _random.Next(),
-                MinImpurityDecrease = Options.MinImpurityDecrease
+                MinImpurityDecrease = Options.MinImpurityDecrease,
+                // Each split at a random threshold per feature, which is what makes the trees extremely randomized.
+                // Without it every tree, grown on the same rows, was a random forest tree without the bootstrap.
+                RandomThresholds = true,
             };
 
             var tree = new DecisionTreeClassifier<T>(treeOptions);
