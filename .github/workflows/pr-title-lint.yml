@@ -4,8 +4,11 @@ on:
   pull_request:
     types: [opened, edited, reopened, synchronize, ready_for_review]
 
+# An 'edited' event that leaves the title alone (a bot appending to the description, e.g. CodeRabbit's summary on
+# every new PR) has nothing to check. It gets a group of its own, so it cannot cancel the title run in progress
+# (whose cancelled jobs would show as failed checks), and its jobs are skipped below.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ (github.event.action == 'edited' && github.event.changes.title == null) && format('-body-edit-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -14,7 +17,7 @@ permissions:
 
 jobs:
   select-runner:
-    if: ${{ (github.event.pull_request.draft != true) && (!startsWith(github.head_ref, 'release-please--')) }}
+    if: ${{ (github.event.pull_request.draft != true) && (!startsWith(github.head_ref, 'release-please--')) && (github.event.action != 'edited' || github.event.changes.title != null) }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
@@ -191,7 +194,7 @@ jobs:
 
   auto-fix-pr-title:
     needs: [select-runner, auto-fix-pr-title-self-hosted]
-    if: ${{ always() && !cancelled() && (github.event.pull_request.draft != true) && (!startsWith(github.head_ref, 'release-please--')) }}
+    if: ${{ always() && !cancelled() && (github.event.pull_request.draft != true) && (!startsWith(github.head_ref, 'release-please--')) && (github.event.action != 'edited' || github.event.changes.title != null) }}
     name: Auto-Fix PR Title
     runs-on: ubuntu-latest
     timeout-minutes: 5
