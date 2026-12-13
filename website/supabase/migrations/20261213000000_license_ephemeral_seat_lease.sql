@@ -5,9 +5,9 @@
 --
 -- The SDK now reports seat_mode = 'ephemeral' from CI systems and from containers without a persistent machine id
 -- (detected from the CI system's own variables and container markers). An ephemeral activation holds its seat for
--- license_keys.ephemeral_activation_lease (default 2 hours, never longer than activation_lease) after its last
--- validation, instead of the full activation_lease. It still counts while in use - the SDK revalidates at least
--- hourly while it runs, which renews the lease - so concurrent use stays bounded by max_activations; the seat simply
+-- license_keys.ephemeral_activation_lease (default 2 hours, at least 1 hour, never longer than activation_lease) after its last
+-- validation, instead of the full activation_lease. It still counts while in use - the SDK revalidates an ephemeral
+-- seat every 30 minutes while it runs, which renews the lease - so concurrent use stays bounded by max_activations; the seat simply
 -- frees itself soon after the container exits. The mode is stored per activation; the latest validation wins.
 --
 -- Deploy order: this migration BEFORE the validate-license / issue-license functions that send p_seat_mode.
@@ -22,10 +22,11 @@ do $$
 begin
     if not exists (
         select 1 from pg_constraint
-        where conname = 'license_keys_ephemeral_activation_lease_positive' and conrelid = 'public.license_keys'::regclass
+        where conname = 'license_keys_ephemeral_activation_lease_min' and conrelid = 'public.license_keys'::regclass
     ) then
         alter table public.license_keys
-            add constraint license_keys_ephemeral_activation_lease_positive check (ephemeral_activation_lease > interval '0');
+            -- At least 1 hour: the SDK renews an ephemeral seat every 30 minutes while the process runs.
+            add constraint license_keys_ephemeral_activation_lease_min check (ephemeral_activation_lease >= interval '1 hour');
     end if;
 end;
 $$;
