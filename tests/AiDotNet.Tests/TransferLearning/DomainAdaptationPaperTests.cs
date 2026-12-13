@@ -1,7 +1,9 @@
 using System;
 using System.Linq;
+using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Options;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using AiDotNet.TransferLearning.DomainAdaptation;
 using Xunit;
 
@@ -290,4 +292,71 @@ public class DomainAdaptationTrainingContractTests
         Assert.Equal(0.865516, beta[0], 4);
         Assert.Equal(0.134484, beta[1], 4);
     }
+}
+
+// Model-family tests for the three deep domain-adaptation classifiers. Each one, given no target-domain data, trains only
+// its source classifier, so ClassificationModelTestBase checks it against scikit-learn's MLPClassifier from the same starting weights
+// (fixtures from scripts/reference-fixtures/classification.py). They take the generated scaffold's place.
+public class DeepCoralClassifierTests : ClassificationModelTestBase
+{
+    // Without target-domain data Deep CORAL is its ReLU source network: sklearn's MLPClassifier with alpha = WeightDecay x BatchSize.
+    protected override string Reference => "GlorotMLPClassifier(hidden_layer_sizes=(32,), activation='relu', solver='sgd', learning_rate='constant', learning_rate_init=0.01, momentum=0.9, nesterovs_momentum=False, alpha=0.016, batch_size=32, max_iter=100, shuffle=True, tol=0.0, n_iter_no_change=101)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
+        => new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double>
+        {
+            HiddenUnits = 32,
+            Epochs = 100,
+            BatchSize = 32,
+            LearningRate = 0.01,
+            Momentum = 0.9,
+            WeightDecay = 5e-4,
+            Seed = 0,
+        });
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
+        => new DeepCoralClassifier<double>();
+}
+
+public class DeepAdaptationNetworkTests : ClassificationModelTestBase
+{
+    // Without target-domain data DAN is its ReLU source network: sklearn's MLPClassifier with alpha = WeightDecay x BatchSize.
+    protected override string Reference => "GlorotMLPClassifier(hidden_layer_sizes=(32,), activation='relu', solver='sgd', learning_rate='constant', learning_rate_init=0.01, momentum=0.9, nesterovs_momentum=False, alpha=0.016, batch_size=32, max_iter=100, shuffle=True, tol=0.0, n_iter_no_change=101)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
+        => new DeepAdaptationNetwork<double>(new DeepAdaptationNetworkOptions<double>
+        {
+            HiddenUnits = 32,
+            Epochs = 100,
+            BatchSize = 32,
+            LearningRate = 0.01,
+            Momentum = 0.9,
+            WeightDecay = 5e-4,
+            Seed = 0,
+        });
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
+        => new DeepAdaptationNetwork<double>();
+}
+
+public class DomainAdversarialNeuralNetworkTests : ClassificationModelTestBase
+{
+    // Without target-domain data DANN is its sigmoid source network; LearningRateDecayAlpha 0 makes its annealed rate constant.
+    protected override string Reference => "GlorotMLPClassifier(hidden_layer_sizes=(32,), activation='logistic', solver='sgd', learning_rate='constant', learning_rate_init=0.01, momentum=0.9, nesterovs_momentum=False, alpha=0.0, batch_size=32, max_iter=100, shuffle=True, tol=0.0, n_iter_no_change=101)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
+        => new DomainAdversarialNeuralNetwork<double>(new DomainAdversarialNeuralNetworkOptions<double>
+        {
+            HiddenUnits = 32,
+            Epochs = 100,
+            BatchSize = 32,
+            LearningRate = 0.01,
+            Momentum = 0.9,
+            WeightDecay = 0.0,
+            LearningRateDecayAlpha = 0.0,
+            Seed = 0,
+        });
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
+        => new DomainAdversarialNeuralNetwork<double>();
 }
