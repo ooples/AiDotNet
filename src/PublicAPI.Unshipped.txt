@@ -27700,3 +27700,4 @@ override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SpecialTok
 virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
 virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TimeSeries.DLinearModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
