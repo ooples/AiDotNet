@@ -122,6 +122,10 @@ public partial class HyperNeRFMetaAlgorithm<T, TInput, TOutput> : MetaLearnerBas
         // Pre-compute positional encodings for each group:
         // [pos, sin(2^0 pi pos), cos(2^0 pi pos), ..., sin(2^(F-1) pi pos), cos(2^(F-1) pi pos)], pos = g / max(G - 1, 1)
         int numBands = options.NumFrequencyBands;
+        // The encodings live as long as the learner, so they must not come from an ambient TensorArena: a learner
+        // built (or resized during a load) inside one kept a buffer the arena later handed to another tensor, and
+        // a copy's training then overwrote the original's encodings.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var positions = Engine.TensorDivideScalar(
             Engine.TensorArange<T>(0, _numGroups, 1), NumOps.FromDouble(Math.Max(_numGroups - 1, 1)));
         var frequencies = Engine.TensorMultiplyScalar(

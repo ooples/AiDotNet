@@ -120,6 +120,9 @@ public partial class FreqPromptAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T
         // Initialize basis vectors using DCT-like cosine basis
         // B[k, d] = scale * cos(pi * (k + 1) * (2d + 1) / (2D))
         var engine = AiDotNetEngine.Current;
+        // The basis lives as long as the learner, so it must not come from an ambient TensorArena, whose buffers
+        // are handed to other tensors once the arena reuses them.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var frequencies = engine.TensorArange<T>(1, _numComponents + 1, 1);
         var positions = engine.TensorArange<T>(1, 2.0 * _paramDim + 1, 2);
         var phase = engine.TensorMultiplyScalar(engine.TensorOuter(frequencies, positions),
