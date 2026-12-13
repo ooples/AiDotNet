@@ -258,6 +258,17 @@ try {
     Assert-Equal 'aidotnet-ci' ([string] $r.Matrix[0].runner) 'a packed job of self-hosted slices is not routed to the self-hosted runner'
     Assert-True (-not $r.Matrix[1].PSObject.Properties['runner']) 'a packed job of hosted slices is routed to a self-hosted runner'
 
+    # Heavy slices Set-CiShardRunners sent to the super-server label array: packed together, and the job keeps the
+    # array (a [string] cast would turn it into one label with spaces in it that no runner has).
+    $superServer = @('self-hosted', 'aidotnet-cpu', 'super-server')
+    $r = Get-Packing -Slices @((New-Slice 'Big 1' @{ heavy = $true; runner = $superServer }), (New-Slice 'Big 2' @{ heavy = $true; runner = $superServer }),
+            (New-Slice 'Big 3' @{ heavy = $true }), (New-Slice 'Big 4' @{ heavy = $true })) `
+        -MinutesByShard (Get-Minutes @('Big 1', 'Big 2', 'Big 3', 'Big 4') 1) -Label 'runner array'
+    Assert-Equal '2 | 2' (Get-Shape $r) 'super-server and hosted heavy slices share a job'
+    Assert-Equal '["self-hosted","aidotnet-cpu","super-server"]' (ConvertTo-Json -InputObject $r.Matrix[0].runner -Compress) `
+        'a packed job of super-server slices lost its runner label array'
+    Assert-Equal 'self-hosted,aidotnet-cpu,super-server' ([string] @($r.Plan.jobs)[0].runner) 'the pack plan does not name the label array'
+
     $r = Get-Packing -Slices @((New-Slice 'Long' @{ timeout = 60 }), (New-Slice 'P1'), (New-Slice 'P2')) -MinutesByShard (Get-Minutes @('Long', 'P1', 'P2') 1) -Label 'timeout'
     Assert-Equal 'Long | 2' (Get-Shape $r) 'a slice with its own job timeout was packed'
     $r = Get-Packing -Slices @((New-Slice 'Timing'), (New-Slice 'P1'), (New-Slice 'P2')) -MinutesByShard (Get-Minutes @('Timing', 'P1', 'P2') 1) -AloneNames @('Timing') -Label 'timing'

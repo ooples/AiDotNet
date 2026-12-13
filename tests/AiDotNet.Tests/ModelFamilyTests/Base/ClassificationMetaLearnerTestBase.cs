@@ -129,7 +129,7 @@ public abstract class ClassificationMetaLearnerTestBase
     private static void AssertFinite(double value, string what)
         => Assert.False(double.IsNaN(value) || double.IsInfinity(value), $"{what} is {value}.");
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task MetaTrain_ReturnsAFiniteLoss()
     {
         await Task.Yield();
@@ -139,7 +139,7 @@ public abstract class ClassificationMetaLearnerTestBase
         AssertFinite(learner.MetaTrain(CreateBatch(seed: 1)), "The meta-training loss");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task MetaTrain_MovesTheMetaModel()
     {
         await Task.Yield();
@@ -163,7 +163,7 @@ public abstract class ClassificationMetaLearnerTestBase
             "Two meta-training steps left every meta-model parameter where it was.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Adapt_ScoresEveryClassForEachQueryExample()
     {
         await Task.Yield();
@@ -177,7 +177,7 @@ public abstract class ClassificationMetaLearnerTestBase
         for (int i = 0; i < scores.Length; i++) AssertFinite(scores[i], $"Score {i}");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Adapt_LeavesTheMetaModelUnchanged()
     {
         await Task.Yield();
@@ -190,7 +190,7 @@ public abstract class ClassificationMetaLearnerTestBase
         Assert.Equal(before, MetaParameters(learner));
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task PredictingWithAnAdaptedModel_LeavesTheMetaModelUnchanged()
     {
         // Adaptation is per task (Finn et al. 2017: theta'_i is computed from theta), so using the adapted model must
@@ -208,7 +208,7 @@ public abstract class ClassificationMetaLearnerTestBase
         Assert.Equal(before, MetaParameters(learner));
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Evaluate_ReturnsAFiniteLoss()
     {
         await Task.Yield();
@@ -218,7 +218,7 @@ public abstract class ClassificationMetaLearnerTestBase
         AssertFinite(learner.Evaluate(CreateBatch(seed: 7, count: 3)), "The evaluation loss");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Clone_IsIndependentAndEquivalent()
     {
         await Task.Yield();

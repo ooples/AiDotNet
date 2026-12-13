@@ -7,6 +7,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class OneVsOneClassifierTests : ClassificationModelTestBase
 {
+    protected override string Reference => "sklearn.multiclass.OneVsOneClassifier(sklearn.naive_bayes.GaussianNB(var_smoothing=0.0))";
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new OneVsOneClassifier<double>();
 

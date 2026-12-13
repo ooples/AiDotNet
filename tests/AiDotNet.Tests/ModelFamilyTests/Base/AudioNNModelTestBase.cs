@@ -52,7 +52,7 @@ public abstract class AudioNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // produce deafening noise or crash downstream processing.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task FiniteSpectralEnergy()
     {
         await Task.Yield();
@@ -83,7 +83,7 @@ public abstract class AudioNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // and CTC log probabilities normalized.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SilenceIn_NearSilenceOut()
     {
         await Task.Yield();
@@ -160,7 +160,7 @@ public abstract class AudioNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     /// </summary>
     protected virtual int VariableLengthAxis => EffectiveInputShape.Length - 1;
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DifferentInputLengths_ShouldNotCrash()
     {
         await Task.Yield();
@@ -190,7 +190,7 @@ public abstract class AudioNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // Audio output must contain at least one sample.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OutputLength_ShouldBePositive()
     {
         await Task.Yield();

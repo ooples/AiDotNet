@@ -140,7 +140,7 @@ public abstract class DetectionModelTestBase<T>
     private static Vector<T> ParametersOf(IFullModel<T, Tensor<T>, Tensor<T>> model)
         => ((IParameterizable<T, Tensor<T>, Tensor<T>>)model).GetParameters();
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ForwardPass_ShouldProduceFiniteOutput()
     {
         await Task.Yield();
@@ -159,7 +159,7 @@ public abstract class DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Predict_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -178,7 +178,7 @@ public abstract class DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DifferentInputs_ShouldProduceDifferentOutputs()
     {
         await Task.Yield();
@@ -204,7 +204,7 @@ public abstract class DetectionModelTestBase<T>
         Assert.True(anyDifference, "Two different images produced byte-identical output.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Parameters_ShouldBeNonEmpty()
     {
         await Task.Yield();
@@ -216,7 +216,7 @@ public abstract class DetectionModelTestBase<T>
         Assert.True(ParametersOf(model).Length > 0, "Model reports no trainable parameters.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Metadata_ShouldExist()
     {
         await Task.Yield();
@@ -226,7 +226,7 @@ public abstract class DetectionModelTestBase<T>
         Assert.NotNull(model.GetModelMetadata());
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Clone_ShouldProduceIdenticalOutput()
     {
         await Task.Yield();
@@ -247,7 +247,7 @@ public abstract class DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Clone_ShouldNotShareParameterStorage()
     {
         await Task.Yield();
@@ -287,7 +287,7 @@ public abstract class DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task WithParameters_ShouldRoundTripTheParameterVector()
     {
         await Task.Yield();
@@ -308,7 +308,7 @@ public abstract class DetectionModelTestBase<T>
 
     // Clone and DeepCopy are separate entry points on IFullModel, and a model can override one
     // without the other, so the clone invariants above do not vouch for DeepCopy.
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DeepCopy_ShouldPredictIdenticallyAndBeIndependent()
     {
         await Task.Yield();
@@ -347,7 +347,7 @@ public abstract class DetectionModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task Train_ShouldChangeParameters()
     {
         await Task.Yield();
@@ -408,7 +408,7 @@ public abstract class DetectionModelTestBase<T>
     /// throughout.
     /// </para>
     /// </remarks>
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task Train_ShouldReduceLoss()
     {
         await Task.Yield();
@@ -488,7 +488,7 @@ public abstract class DetectionModelTestBase<T>
         _ => throw new InvalidOperationException($"{model.GetType().Name} does not report a training loss."),
     };
 
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task Train_ShouldProduceFinitePredictions()
     {
         await Task.Yield();
@@ -526,7 +526,7 @@ public abstract class DetectionModelTestBase<T>
     /// </summary>
     protected virtual IReadOnlyCollection<string> ParametersUnusedByForward => System.Array.Empty<string>();
 
-    [Fact(Timeout = 180000)]
+    [ScaledFact(180000)]
     public async Task EveryTrainableLayerTensor_ShouldBeRegisteredLive()
     {
         await Task.Yield();
@@ -564,7 +564,7 @@ public abstract class DetectionModelTestBase<T>
             + string.Join("\n  ", missing.Take(25)));
     }
 
-    [Fact(Timeout = 300000)]
+    [ScaledFact(300000)]
     public async Task Train_ShouldUpdateEveryRegisteredTrainableTensor()
     {
         await Task.Yield();

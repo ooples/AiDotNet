@@ -148,18 +148,6 @@ public partial class EmuVideo2Model<T> : VideoDiffusionModelBase<T>
     }
 
     /// <inheritdoc />
-    protected override Tensor<T> PredictVideoNoise(
-        Tensor<T> latents,
-        int timestep,
-        Tensor<T> imageEmbedding,
-        Tensor<T> motionEmbedding)
-    {
-        return _predictor.PredictNoise(latents, timestep, imageEmbedding);
-    }
-
-
-
-    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var metadata = new ModelMetadata<T>

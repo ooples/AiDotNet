@@ -76,7 +76,7 @@ public abstract class AdaptedModelTestBase<TOutput>
         return copy;
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Predict_IsFiniteNonEmptyAndDeterministic()
     {
         await Task.Yield();
@@ -87,7 +87,7 @@ public abstract class AdaptedModelTestBase<TOutput>
         AssertSame(first, Values(adapted.Predict(query)), "a second Predict on the same query");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Parameters_RoundTrip()
     {
         await Task.Yield();
@@ -111,7 +111,7 @@ public abstract class AdaptedModelTestBase<TOutput>
         AssertSame(viaWith, viaSet, "SetParameters(p) against WithParameters(p)");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task WithParameters_LeavesTheSourceModelUnchanged()
     {
         // Parameters_RoundTrip shows new values change the answer; this shows they land on the copy only. A
@@ -128,7 +128,7 @@ public abstract class AdaptedModelTestBase<TOutput>
         AssertSame(before, Values(adapted.Predict(query)), "the source's predictions after WithParameters");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task DeepCopy_IsEquivalentAndIndependent()
     {
         await Task.Yield();
@@ -141,7 +141,7 @@ public abstract class AdaptedModelTestBase<TOutput>
         AssertSame(before, Values(adapted.Predict(query)), "the original after its copy's parameters changed");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task ChangingTheAdaptedModel_LeavesTheMetaLearnerUnchanged()
     {
         await Task.Yield();
@@ -161,7 +161,7 @@ public abstract class AdaptedModelTestBase<TOutput>
             "another model adapted from the same learner, after the first one's parameters changed");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Adaptation_DependsOnTheTask()
     {
         await Task.Yield();
@@ -172,7 +172,7 @@ public abstract class AdaptedModelTestBase<TOutput>
             $"{ExpectedType.Name}: models adapted to two different tasks predict the same query identically; adaptation ignored the task.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Train_IsRefused()
     {
         await Task.Yield();

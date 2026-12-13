@@ -20,7 +20,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </typeparam>
 public abstract class VideoInpaintingTestBase<T> : VideoNNModelTestBase<T>
 {
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task InpaintedOutput_SameSizeAsInput()
     {
         await Task.Yield();
@@ -32,7 +32,7 @@ public abstract class VideoInpaintingTestBase<T> : VideoNNModelTestBase<T>
         Assert.Equal(input.Length, output.Length);
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task InpaintedValues_ShouldBeBounded()
     {
         await Task.Yield();
@@ -59,7 +59,7 @@ public abstract class VideoInpaintingTestBase<T> : VideoNNModelTestBase<T>
     /// ignores where the hole is). None of the generic invariants exercise the mask path, so this is the
     /// only guard that the model is genuinely mask-conditioned.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Inpainting_MaskShouldConditionOutput()
     {
         await Task.Yield();

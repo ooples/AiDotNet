@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class SVMTestBase : ProbabilisticClassifierTestBase
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Margin_ShouldExist_OnSeparableData()
     {
         await Task.Yield();
@@ -50,7 +50,7 @@ public abstract class SVMTestBase : ProbabilisticClassifierTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SVM_ShouldProduceValidLabels()
     {
         await Task.Yield();

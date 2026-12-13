@@ -112,18 +112,32 @@ test.describe('Pro bought online', () => {
     const enterprise = await planPrice(request, 'enterprise');
     await openStripe(page, () => card(page, 'enterprise').click());
     await expect(page.locator('body')).toContainText(`$${enterprise.unit_amount / 100}`, { timeout: 15_000 });
+    const backOnPricing = (u: URL) => u.href.startsWith(`${baseURL}/pricing/`);
+    const cardStep = page.getByText('Update your payment method', { exact: true });
     await page.getByRole('button', { name: /^confirm/i }).click();
-    // The persona's trial has no card, so Stripe asks for one before it changes the plan. A live-mode
-    // card cannot be entered here, so the test stops at that step and leaves the plan untouched.
-    await expect(page.getByText('Update your payment method', { exact: true })).toBeVisible({ timeout: 30_000 });
-    await Promise.all([
-      page.waitForURL((u) => u.href.startsWith(`${baseURL}/pricing/`), { timeout: 60_000 }),
-      page.getByRole('link', { name: /return to/i }).click(),
+    // Stripe decides whether a card-free trial needs a card before a plan change. Until 2026-12-07 its
+    // portal asked for one; since then it applies the change to the trial and redirects to the
+    // session's after_completion return_url. Both are Stripe's own outcomes, each asserted in full.
+    const outcome = await Promise.race([
+      cardStep.waitFor({ state: 'visible', timeout: 60_000 }).then(() => 'card-required' as const, () => 'neither' as const),
+      page.waitForURL(backOnPricing, { timeout: 60_000 }).then(() => 'applied' as const, () => 'neither' as const),
     ]);
-    expect((await getSubscription(request, p.stripe!.subscriptionId)).items.data[0].price.id).toBe(p.stripe!.price.id);
-
-    // What the portal does once it has a card; everything after this is the site following Stripe.
-    await changeSubscriptionPrice(request, p.stripe!.subscriptionId, enterprise.id);
+    expect(outcome, 'Stripe neither asked for a card nor returned to pricing').not.toBe('neither');
+    if (outcome === 'card-required') {
+      // A live-mode card cannot be entered here, so the test stops at that step and leaves the plan untouched.
+      await Promise.all([
+        page.waitForURL(backOnPricing, { timeout: 60_000 }),
+        page.getByRole('link', { name: /return to/i }).click(),
+      ]);
+      expect((await getSubscription(request, p.stripe!.subscriptionId)).items.data[0].price.id).toBe(p.stripe!.price.id);
+      // What the portal does once it has a card; everything after this is the site following Stripe.
+      await changeSubscriptionPrice(request, p.stripe!.subscriptionId, enterprise.id);
+    } else {
+      // The portal itself moved the plan; the trial (and so the no-charge guarantee) must survive it.
+      const sub = await getSubscription(request, p.stripe!.subscriptionId);
+      expect({ status: sub.status, price: sub.items.data[0].price.id }, 'subscription after the portal upgrade')
+        .toEqual({ status: 'trialing', price: enterprise.id });
+    }
 
     await expect.poll(async () => (await getSubscription(request, p.stripe!.subscriptionId)).items.data[0].price.id, { timeout: 30_000 })
       .toBe(enterprise.id);

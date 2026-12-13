@@ -316,15 +316,6 @@ public partial class OpenSoraModel<T> : VideoDiffusionModelBase<T>
 
     #region Generation Methods
 
-    /// <inheritdoc />
-    protected override Tensor<T> PredictVideoNoise(
-        Tensor<T> latents,
-        int timestep,
-        Tensor<T> imageEmbedding,
-        Tensor<T> motionEmbedding)
-    {
-        return _dit.PredictNoise(latents, timestep, imageEmbedding);
-    }
 
     #endregion
 

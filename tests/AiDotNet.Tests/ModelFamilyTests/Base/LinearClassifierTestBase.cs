@@ -13,7 +13,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class LinearClassifierTestBase : ProbabilisticClassifierTestBase
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task LinearSeparable_HighAccuracy()
     {
         await Task.Yield();
@@ -49,7 +49,7 @@ public abstract class LinearClassifierTestBase : ProbabilisticClassifierTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Predictions_ShouldBeValidLabels()
     {
         await Task.Yield();

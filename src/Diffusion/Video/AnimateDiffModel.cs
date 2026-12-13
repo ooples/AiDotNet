@@ -462,7 +462,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
     private Tensor<T> PredictWithMotionModules(
         Tensor<T> latents,
         int timestep,
-        Tensor<T> textEmbedding)
+        Tensor<T>? textEmbedding)
     {
         var videoShape = latents._shape;
         var numFrames = videoShape[1];
@@ -659,9 +659,10 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
         Tensor<T> imageEmbedding,
         Tensor<T> motionEmbedding)
     {
-        // For AnimateDiff, image conditioning is typically done through
-        // IP-Adapter or image cross-attention. Here we use a simplified approach.
-        return PredictWithMotionModules(latents, timestep, imageEmbedding);
+        // The image enters through the first latent frame, which GenerateFromImage writes in (and re-injects when
+        // PreserveFirstFrame is set). The image latent is not a text embedding, so it is not handed to the U-Net's
+        // cross-attention, whose context is the text encoder's width.
+        return PredictWithMotionModules(latents, timestep, textEmbedding: null);
     }
 
     /// <summary>

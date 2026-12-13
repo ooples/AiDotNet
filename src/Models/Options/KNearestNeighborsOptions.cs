@@ -67,4 +67,19 @@ public class KNearestNeighborsOptions : NonLinearRegressionOptions
     /// regression tasks like predicting continuous values, both even and odd values work fine.</para>
     /// </remarks>
     public int K { get; set; } = 5;
+
+    /// <summary>
+    /// Gets or sets how the K neighbors' target values are combined into a prediction.
+    /// </summary>
+    /// <value>
+    /// <see cref="WeightingScheme.Uniform"/> (default): the plain average of the K neighbors' targets.
+    /// <see cref="WeightingScheme.Distance"/>: a weighted average with weight 1/distance; if any neighbors are
+    /// at zero distance, only those are averaged. Both match scikit-learn's <c>KNeighborsRegressor</c>
+    /// <c>weights="uniform"</c> and <c>weights="distance"</c>.
+    /// </value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> With Uniform every one of the K neighbors counts the same. With Distance,
+    /// neighbors that are closer to the new point count more than ones further away.</para>
+    /// </remarks>
+    public WeightingScheme Weights { get; set; } = WeightingScheme.Uniform;
 }

@@ -83,7 +83,7 @@ public abstract class TransformerNERTestBase<T> : NERModelTestBase<T>
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task ContextualSensitivity_DifferentContext_DifferentLabels()
     {
         await Task.Yield();
@@ -135,7 +135,7 @@ public abstract class TransformerNERTestBase<T> : NERModelTestBase<T>
             "Transformer NER produces identical labels for different contexts — attention may be broken.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Output_ShouldBeFiniteSequence()
     {
         await Task.Yield();

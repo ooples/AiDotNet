@@ -258,7 +258,7 @@ public abstract class ReinforcementLearningTestBase<T>
         return false;
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task ActionSelection_ShouldBeFinite()
     {
         await Task.Yield();
@@ -283,7 +283,7 @@ public abstract class ReinforcementLearningTestBase<T>
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Policy_ShouldBeDeterministic()
     {
         await Task.Yield();
@@ -317,7 +317,7 @@ public abstract class ReinforcementLearningTestBase<T>
     /// </summary>
     protected virtual bool IsStateConditional => true;
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task DifferentStates_DifferentActions()
     {
         if (!IsStateConditional) return;
@@ -399,7 +399,7 @@ public abstract class ReinforcementLearningTestBase<T>
     /// </summary>
     protected virtual bool TrainsViaSingleTransitionAdapter => true;
 
-    [SkippableFact(Timeout = 60000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 60000)]
     public async Task Training_ShouldChangeParameters()
     {
         // An explicit skip, not a bare return. Returning early reported this agent's ONLY training
@@ -513,7 +513,7 @@ public abstract class ReinforcementLearningTestBase<T>
         return true;
     }
 
-    [SkippableFact(Timeout = 300000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 300000)]
     public async Task Policy_ShouldFollowTheReward()
     {
         Skip.IfNot(SupportsSingleAgentOnlineLoop,
@@ -926,7 +926,7 @@ public abstract class ReinforcementLearningTestBase<T>
         return worst;
     }
 
-    [SkippableFact(Timeout = 300000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 300000)]
     public async Task EveryTrainableComponent_ShouldChangeDuringTraining()
     {
         // Only the agents that physically CANNOT run this loop are excused. Notably Dreamer is NOT:
@@ -1103,7 +1103,7 @@ public abstract class ReinforcementLearningTestBase<T>
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Clone_ShouldProduceSamePolicy()
     {
         await Task.Yield();
@@ -1119,7 +1119,7 @@ public abstract class ReinforcementLearningTestBase<T>
             Assert.Equal(action1[i], action2[i]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Metadata_ShouldExistAfterTraining()
     {
         await Task.Yield();
@@ -1157,7 +1157,7 @@ public abstract class ReinforcementLearningTestBase<T>
     /// state — it is the empty case where it was actually broken.
     /// </para>
     /// </remarks>
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task Parameters_ShouldBeNonEmptyAfterTraining()
     {
         await Task.Yield();
@@ -1205,7 +1205,7 @@ public abstract class ReinforcementLearningTestBase<T>
     /// <summary>Rise in greedy return (on a [-1, 1] scale) the bandit requires.</summary>
     protected virtual double BanditImprovementBound => 0.5;
 
-    [SkippableFact(Timeout = 300000)]
+    [ScaledSkippableFact(BaseTimeoutMilliseconds = 300000)]
     [Trait("Category", "PaperFidelity")]
     public async Task LearnsToyTask_TwoArmedBandit()
     {

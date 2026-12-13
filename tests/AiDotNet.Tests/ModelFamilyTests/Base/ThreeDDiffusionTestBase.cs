@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class ThreeDDiffusionTestBase : LatentDiffusionTestBase
 {
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task Output_ShouldBeNonEmpty()
     {
         await Task.Yield();
@@ -24,7 +24,7 @@ public abstract class ThreeDDiffusionTestBase : LatentDiffusionTestBase
         Assert.True(output.Length > 0, "3D diffusion model produced empty output — no geometry generated.");
     }
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task VertexPositions_ShouldBeBounded()
     {
         await Task.Yield();

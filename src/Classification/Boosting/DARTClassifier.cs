@@ -66,20 +66,20 @@ namespace AiDotNet.Classification.Boosting;
 [ResearchPaper("DART: Dropouts meet Multiple Additive Regression Trees", "https://arxiv.org/abs/1505.01866", Year = 2015, Authors = "K. V. Rashmi, Ran Gilad-Bachrach")]
 public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
 {
-    /// <summary>
-    /// Individual regression trees (trained on pseudo-residuals).
-    /// </summary>
-    private readonly List<DecisionTreeRegression<T>> _trees;
+    // The fitted forest, flattened: one second-order tree per output and round (one output for two classes, one
+    // per class otherwise), tree t = round * outputs + output rooted at _treeRoots[t]. Node i splits on
+    // _nodeFeature[i] (a row goes to _nodeLeft[i] when its value is at most _nodeThreshold[i], else to
+    // _nodeRight[i]) or, with feature -1, is a leaf outputting _nodeValue[i]. The leaves already carry the round's
+    // shrinkage, and the first round's leaves also carry the initial score, as LightGBM folds it into its first trees.
+    private int[] _nodeFeature = [];
+    private double[] _nodeThreshold = [];
+    private int[] _nodeLeft = [];
+    private int[] _nodeRight = [];
+    private double[] _nodeValue = [];
+    private int[] _treeRoots = [];
 
-    /// <summary>
-    /// Tree weights (may differ after dropout normalization).
-    /// </summary>
-    private readonly List<T> _treeWeights;
-
-    /// <summary>
-    /// Initial log-odds prediction.
-    /// </summary>
-    private T _initPrediction;
+    // The DART normalization factor of every round, applied on top of its leaves (1 until the round is dropped).
+    private double[] _roundScales = [];
 
     /// <summary>
     /// Configuration options.
@@ -92,9 +92,14 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
     private Random _random;
 
     /// <summary>
+    /// The number of tree outputs: 1 for a binary task, the class count otherwise.
+    /// </summary>
+    private int _outputs;
+
+    /// <summary>
     /// Gets the number of trees in the ensemble.
     /// </summary>
-    public int NumberOfTrees => _trees.Count;
+    public int NumberOfTrees => _treeRoots.Length;
 
     /// <summary>
     /// Initializes a new instance of DART classifier.
@@ -106,19 +111,24 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
         : base(options ??= new DARTClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
     {
         _options = options;
-        _trees = [];
-        _treeWeights = [];
-        _initPrediction = NumOps.Zero;
         _random = RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>
-    /// Returns the model type identifier for this classifier.
-    /// </summary>
-
-    /// <summary>
     /// Trains the DART classifier with dropout regularization.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The boosting follows LightGBM's DART booster. Every round first drops a random subset of the earlier rounds
+    /// (unless the whole round skips dropout, with probability <see cref="DARTClassifierOptions{T}.SkipDropRate"/>),
+    /// takes the gradient and hessian of the log loss at the scores of the rounds that remain, and fits one
+    /// second-order tree per output: splits maximize G_L^2/H_L + G_R^2/H_R and each leaf is the Newton step -G/H.
+    /// The softmax hessian carries LightGBM's K/(K-1) factor. With k rounds dropped the new round is shrunk by
+    /// learning rate / (k + 1) and every dropped round is scaled by k / (k + 1). The initial score (the log prior
+    /// of every class, or the log odds of the positive class) is added to the first round's leaves, so it is
+    /// dropped and rescaled with that round, exactly as LightGBM does.
+    /// </para>
+    /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         if (x.Rows != y.Length)
@@ -136,202 +146,88 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
 
-        _trees.Clear();
-        _treeWeights.Clear();
         Estimators.Clear();
+        var rounds = new List<NewtonHistogramTree[]>();
+        var roundScales = new List<double>();
+        var dropRandom = new LightGbmRandom(LightGbmRandom.DropSeed(_options.Seed ?? _random.Next()));
 
-        if (NumClasses > 2)
-        {
-            TrainMultiClass(x, y);
-            CalculateFeatureImportances(x.Columns);
-            return;
-        }
-
-        var engine = Engine;
-
-        // Convert to binary labels (for binary classification)
-        T positiveClass = ClassLabels[ClassLabels.Length - 1];
-        var yBinary = engine.TensorEquals(y.AsTensor(), positiveClass).ToVector();
-
-        // Initialize with log-odds of the prior
-        int posCount = engine.TensorCountNonzero(yBinary.AsTensor());
-        double p = Math.Max(1e-10, Math.Min(1 - 1e-10, (double)posCount / n));
-        _initPrediction = NumOps.FromDouble(Math.Log(p / (1 - p)));
-
-        // Current predictions (log-odds)
-        var predictions = new Vector<T>(n);
-        predictions.Fill(_initPrediction);
-
-        T bestLoss = NumOps.MaxValue;
-        int roundsWithoutImprovement = 0;
-        T learningRate = NumOps.FromDouble(_options.LearningRate);
-
-        for (int iter = 0; iter < _options.NumberOfIterations; iter++)
-        {
-            // Perform dropout - select trees to drop
-            var droppedIndices = new HashSet<int>();
-            var keptPredictions = predictions.Clone();
-            var droppedTreePreds = new Dictionary<int, Vector<T>>();
-
-            if (_trees.Count > 0)
-            {
-                int numToDrop = Math.Min(SelectNumDropout(_trees.Count), _trees.Count);
-
-                if (numToDrop > 0)
-                {
-                    var allIndices = Enumerable.Range(0, _trees.Count).ToList();
-                    for (int d = 0; d < numToDrop; d++)
-                    {
-                        int randomIdx = _random.Next(allIndices.Count);
-                        droppedIndices.Add(allIndices[randomIdx]);
-                        allIndices.RemoveAt(randomIdx);
-                    }
-
-                    foreach (int dropIdx in droppedIndices)
-                    {
-                        droppedTreePreds[dropIdx] = _trees[dropIdx].Predict(x);
-                    }
-
-                    // Subtract dropped tree contributions
-                    keptPredictions = engine.Subtract(keptPredictions,
-                        DroppedContribution(droppedIndices, droppedTreePreds, learningRate, n));
-                }
-            }
-
-            // Compute residuals from kept predictions
-            var residuals = engine.Subtract(yBinary, engine.Sigmoid(keptPredictions));
-
-            // Train new tree on residuals
-            var treeOptions = new DecisionTreeOptions
-            {
-                MaxDepth = _options.MaxDepth,
-                MinSamplesSplit = _options.MinSamplesSplit,
-                MaxFeatures = _options.MaxFeatures,
-                SplitCriterion = _options.SplitCriterion,
-                Seed = _random.Next()
-            };
-
-            var newTree = new DecisionTreeRegression<T>(treeOptions);
-            newTree.Train(x, residuals);
-            _trees.Add(newTree);
-
-            // Compute normalization factor (DART: new tree gets 1/(k+1), dropped trees scale by k/(k+1))
-            T newWeight = ApplyDartNormalization(droppedIndices);
-            _treeWeights.Add(newWeight);
-
-            // Update predictions: kept + new tree + dropped trees re-added with their updated weights
-            var newTreePred = newTree.Predict(x);
-            var newContribution = engine.Multiply(newTreePred, NumOps.Multiply(newWeight, learningRate));
-            predictions = engine.Add(engine.Add(keptPredictions, newContribution),
-                DroppedContribution(droppedIndices, droppedTreePreds, learningRate, n));
-
-            // Early stopping
-            if (_options.EarlyStoppingRounds.HasValue
-                && ShouldStopEarly(ComputeLoss(predictions, yBinary), ref bestLoss, ref roundsWithoutImprovement))
-            {
-                break;
-            }
-
-        }
-
-        CalculateFeatureImportances(x.Columns);
-    }
-
-    // More than two classes, as XGBoost's DART booster fits them: every round adds one tree per class, each fitted
-    // to that class's softmax gradient (its indicator minus its probability), and dropout removes whole rounds. The
-    // trees are stored round by round, class by class, so tree t belongs to class t % NumClasses; the margins start
-    // at zero for every class.
-    private void TrainMultiClass(Matrix<T> x, Vector<T> y)
-    {
-        var labels = ClassLabels ?? throw new InvalidOperationException("Class labels have not been initialized.");
-        int n = x.Rows;
         int classes = NumClasses;
-        _initPrediction = NumOps.Zero;
-        double learningRate = _options.LearningRate;
+        _outputs = classes > 2 ? classes : 1;
+        int outputs = _outputs;
 
-        // indicator[i * classes + c] is 1 where row i belongs to class c.
-        double[] indicator = Engine.TensorEquals(
-            Engine.TensorBroadcastTo(y.AsTensor().Reshape(n, 1), new[] { n, classes }),
-            Engine.TensorBroadcastTo(labels.AsTensor().Reshape(1, classes), new[] { n, classes }))
-            .Contiguous().Cast<double>().ToArray();
+        // target[k][i] is 1 where row i belongs to output k's class (the last class for a binary task).
+        var labels = y.AsTensor();
+        var labelValues = ClassLabels.ToArray();
+        var target = new double[outputs][];
+        for (int k = 0; k < outputs; k++)
+        {
+            T classValue = outputs == 1 ? labelValues[labelValues.Length - 1] : labelValues[k];
+            target[k] = DecisionTreeRegression<T>.ToDoubles(Engine.TensorEquals(labels, classValue).ToVector());
+        }
 
-        var margins = new double[n * classes];
-        var roundWeights = new List<double>();
+        var initial = InitialScores(target, n);
+        var builder = new NewtonHistogramTreeBuilder(DecisionTreeRegression<T>.ToColumns(x), _options);
+        double hessianFactor = outputs > 1 ? classes / (classes - 1.0) : 1.0;
+
+        // score[k][i]: the current raw score; roundOutputs[r][k][i]: what round r (before its scale) gives row i.
+        var score = new double[outputs][];
+        for (int k = 0; k < outputs; k++)
+        {
+            score[k] = new double[n];
+            score[k].AsSpan().Fill(initial[k]);
+        }
+
+        var roundOutputs = new List<double[][]>();
+        var dropWeights = new List<double>();
+        var gradient = new double[outputs][];
+        var hessian = new double[outputs][];
+        for (int k = 0; k < outputs; k++)
+        {
+            gradient[k] = new double[n];
+            hessian[k] = new double[n];
+        }
+
         double bestLoss = double.MaxValue;
         int roundsWithoutImprovement = 0;
         for (int iter = 0; iter < _options.NumberOfIterations; iter++)
         {
-            // Rounds to drop, and what they contribute to the margins at their current weights.
-            var dropped = new List<int>();
-            int rounds = roundWeights.Count;
-            if (rounds > 0)
-            {
-                int numToDrop = Math.Min(SelectNumDropout(rounds), rounds);
-                var candidates = Enumerable.Range(0, rounds).ToList();
-                for (int d = 0; d < numToDrop; d++)
-                {
-                    int pick = _random.Next(candidates.Count);
-                    dropped.Add(candidates[pick]);
-                    candidates.RemoveAt(pick);
-                }
-            }
-
-            var droppedOutputs = new Dictionary<int, double[]>();
-            var kept = (double[])margins.Clone();
+            var dropped = SelectDroppedRounds(dropWeights, dropRandom);
             foreach (int round in dropped)
             {
-                double[] outputs = RoundOutputs(round, x);
-                droppedOutputs[round] = outputs;
-                double scale = roundWeights[round] * learningRate;
-                for (int i = 0; i < kept.Length; i++) kept[i] -= scale * outputs[i];
+                AddRound(score, roundOutputs[round], -roundScales[round]);
             }
 
-            // One tree per class on the softmax gradient of the kept margins.
-            double[] probabilities = SoftmaxRows(kept, n, classes);
-            var newOutputs = new double[n * classes];
-            for (int c = 0; c < classes; c++)
+            ComputeGradients(score, target, gradient, hessian, hessianFactor);
+            double shrinkage = _options.LearningRate / (1.0 + dropped.Count);
+
+            var trees = new NewtonHistogramTree[outputs];
+            var outputsOfRound = new double[outputs][];
+            for (int k = 0; k < outputs; k++)
             {
-                var residual = new double[n];
-                for (int i = 0; i < n; i++) residual[i] = indicator[i * classes + c] - probabilities[i * classes + c];
-                var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
-                {
-                    MaxDepth = _options.MaxDepth,
-                    MinSamplesSplit = _options.MinSamplesSplit,
-                    MaxFeatures = _options.MaxFeatures,
-                    SplitCriterion = _options.SplitCriterion,
-                    Seed = _random.Next()
-                });
-                tree.Train(x, ToVector(residual));
-                _trees.Add(tree);
-                double[] fitted = ToDoubles(tree.Predict(x));
-                for (int i = 0; i < n; i++) newOutputs[i * classes + c] = fitted[i];
+                double bias = iter == 0 ? initial[k] : 0.0;
+                trees[k] = builder.Build(gradient[k], hessian[k], shrinkage, bias, _random);
+                outputsOfRound[k] = trees[k].TrainingOutputs;
             }
 
-            // DART normalization: the new round gets 1 / (k + 1), each dropped round is scaled by k / (k + 1).
-            int k = dropped.Count;
-            double newWeight = 1.0 / (k + 1);
-            foreach (int round in dropped) roundWeights[round] *= (double)k / (k + 1);
-            roundWeights.Add(newWeight);
-
-            margins = kept;
-            for (int i = 0; i < margins.Length; i++) margins[i] += newWeight * learningRate * newOutputs[i];
+            // DART normalization ("tree"): each dropped round keeps k / (k + 1) of its weight.
+            int dropCount = dropped.Count;
             foreach (int round in dropped)
             {
-                double scale = roundWeights[round] * learningRate;
-                double[] outputs = droppedOutputs[round];
-                for (int i = 0; i < margins.Length; i++) margins[i] += scale * outputs[i];
+                double factor = dropCount / (dropCount + 1.0);
+                roundScales[round] *= factor;
+                dropWeights[round] *= factor;
+                AddRound(score, roundOutputs[round], roundScales[round]);
             }
+
+            rounds.Add(trees);
+            roundScales.Add(1.0);
+            dropWeights.Add(shrinkage);
+            roundOutputs.Add(outputsOfRound);
+            AddRound(score, outputsOfRound, 1.0);
 
             if (_options.EarlyStoppingRounds.HasValue)
             {
-                double[] fit = SoftmaxRows(margins, n, classes);
-                double loss = 0.0;
-                for (int i = 0; i < fit.Length; i++)
-                {
-                    if (indicator[i] > 0.5) loss -= Math.Log(Math.Max(fit[i], 1e-15));
-                }
-
-                loss /= Math.Max(1, n);
+                double loss = TrainingLogLoss(score, target, n);
                 if (loss < bestLoss)
                 {
                     bestLoss = loss;
@@ -344,94 +240,276 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
             }
         }
 
-        // One weight per tree, as the binary fit keeps them: every tree of a round carries the round's weight.
-        var perTree = new double[roundWeights.Count * classes];
-        for (int t = 0; t < perTree.Length; t++) perTree[t] = roundWeights[t / classes];
-        _treeWeights.Clear();
-        _treeWeights.AddRange(ToVector(perTree).ToArray());
+        CalculateFeatureImportances(rounds, x.Columns);
+        StoreForest(rounds, roundScales);
     }
 
-    // What the trees of one round output for every row, laid out [row * classes + class].
-    private double[] RoundOutputs(int round, Matrix<T> x)
+    // Flattens the fitted rounds into the persisted node arrays.
+    private void StoreForest(List<NewtonHistogramTree[]> rounds, List<double> roundScales)
     {
-        int n = x.Rows;
-        int classes = NumClasses;
-        var outputs = new double[n * classes];
-        for (int c = 0; c < classes; c++)
+        var feature = new List<int>();
+        var threshold = new List<double>();
+        var left = new List<int>();
+        var right = new List<int>();
+        var value = new List<double>();
+        var roots = new List<int>();
+        foreach (var round in rounds)
         {
-            double[] fitted = ToDoubles(_trees[round * classes + c].Predict(x));
-            for (int i = 0; i < n; i++) outputs[i * classes + c] = fitted[i];
-        }
-
-        return outputs;
-    }
-
-    // The margin of every class for every row: the weighted sum of that class's trees.
-    private double[] MultiClassMargins(Matrix<T> input)
-    {
-        int n = input.Rows;
-        int classes = NumClasses;
-        double learningRate = _options.LearningRate;
-        double[] weights = ToDoubles(Vector<T>.FromList(_treeWeights));
-        var margins = new double[n * classes];
-        for (int t = 0; t < _trees.Count && t < weights.Length; t++)
-        {
-            int c = t % classes;
-            double scale = weights[t] * learningRate;
-            double[] fitted = ToDoubles(_trees[t].Predict(input));
-            for (int i = 0; i < n; i++) margins[i * classes + c] += scale * fitted[i];
-        }
-
-        return margins;
-    }
-
-    private static double[] SoftmaxRows(double[] margins, int rows, int classes)
-    {
-        var probabilities = new double[margins.Length];
-        for (int i = 0; i < rows; i++)
-        {
-            double largest = double.NegativeInfinity;
-            for (int c = 0; c < classes; c++) largest = Math.Max(largest, margins[i * classes + c]);
-            double total = 0.0;
-            for (int c = 0; c < classes; c++)
+            foreach (var tree in round)
             {
-                double e = Math.Exp(margins[i * classes + c] - largest);
-                probabilities[i * classes + c] = e;
-                total += e;
+                roots.Add(tree.AppendTo(feature, threshold, left, right, value));
+            }
+        }
+
+        _nodeFeature = feature.ToArray();
+        _nodeThreshold = threshold.ToArray();
+        _nodeLeft = left.ToArray();
+        _nodeRight = right.ToArray();
+        _nodeValue = value.ToArray();
+        _treeRoots = roots.ToArray();
+        _roundScales = roundScales.ToArray();
+    }
+
+    // LightGBM's BoostFromScore: the log odds of the positive class for a binary task, the log prior of every class
+    // for the softmax.
+    private static double[] InitialScores(double[][] target, int n)
+    {
+        var initial = new double[target.Length];
+        for (int k = 0; k < target.Length; k++)
+        {
+            double count = 0.0;
+            foreach (double v in target[k]) count += v;
+            double p = Math.Max(1e-15, Math.Min(1 - 1e-15, count / Math.Max(1, n)));
+            initial[k] = target.Length == 1 ? Math.Log(p / (1 - p)) : Math.Log(p);
+        }
+
+        return initial;
+    }
+
+    private static void AddRound(double[][] score, double[][] outputs, double scale)
+    {
+        for (int k = 0; k < score.Length; k++)
+        {
+            var s = score[k];
+            var o = outputs[k];
+            for (int i = 0; i < s.Length; i++) s[i] += scale * o[i];
+        }
+    }
+
+    // The log loss gradient p - y and hessian p (1 - p), scaled by K / (K - 1) for the softmax as LightGBM does.
+    private static void ComputeGradients(double[][] score, double[][] target, double[][] gradient, double[][] hessian,
+        double hessianFactor)
+    {
+        int outputs = score.Length;
+        int n = score[0].Length;
+        if (outputs == 1)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                double p = 1.0 / (1.0 + Math.Exp(-score[0][i]));
+                gradient[0][i] = p - target[0][i];
+                hessian[0][i] = p * (1.0 - p);
             }
 
-            for (int c = 0; c < classes; c++) probabilities[i * classes + c] /= total;
+            return;
+        }
+
+        var row = new double[outputs];
+        for (int i = 0; i < n; i++)
+        {
+            double largest = double.NegativeInfinity;
+            for (int k = 0; k < outputs; k++) largest = Math.Max(largest, score[k][i]);
+            double total = 0.0;
+            for (int k = 0; k < outputs; k++)
+            {
+                row[k] = Math.Exp(score[k][i] - largest);
+                total += row[k];
+            }
+
+            for (int k = 0; k < outputs; k++)
+            {
+                double p = row[k] / total;
+                gradient[k][i] = p - target[k][i];
+                hessian[k][i] = hessianFactor * p * (1.0 - p);
+            }
+        }
+    }
+
+    private static double TrainingLogLoss(double[][] score, double[][] target, int n)
+    {
+        var probabilities = OutputProbabilities(score, n);
+        double loss = 0.0;
+        int classes = probabilities.Length;
+        for (int i = 0; i < n; i++)
+        {
+            for (int c = 0; c < classes; c++)
+            {
+                double t = classes == 2 ? (c == 1 ? target[0][i] : 1.0 - target[0][i]) : target[c][i];
+                if (t > 0.5) loss -= Math.Log(Math.Max(probabilities[c][i], 1e-15));
+            }
+        }
+
+        return loss / Math.Max(1, n);
+    }
+
+    // Class probabilities from raw scores: the sigmoid's two columns for one output, the softmax otherwise.
+    private static double[][] OutputProbabilities(double[][] score, int n)
+    {
+        int outputs = score.Length;
+        if (outputs == 1)
+        {
+            var negative = new double[n];
+            var positive = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                positive[i] = 1.0 / (1.0 + Math.Exp(-score[0][i]));
+                negative[i] = 1.0 - positive[i];
+            }
+
+            return new[] { negative, positive };
+        }
+
+        var probabilities = new double[outputs][];
+        for (int k = 0; k < outputs; k++) probabilities[k] = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double largest = double.NegativeInfinity;
+            for (int k = 0; k < outputs; k++) largest = Math.Max(largest, score[k][i]);
+            double total = 0.0;
+            for (int k = 0; k < outputs; k++)
+            {
+                probabilities[k][i] = Math.Exp(score[k][i] - largest);
+                total += probabilities[k][i];
+            }
+
+            for (int k = 0; k < outputs; k++) probabilities[k][i] /= total;
         }
 
         return probabilities;
     }
 
-    private static double[] ToDoubles(Vector<T> values) =>
-        values.Length == 0 ? Array.Empty<double>() : values.AsTensor().Contiguous().Cast<double>().ToArray();
+    /// <summary>
+    /// Picks the rounds to drop, as LightGBM's DART does: the whole round skips dropout with probability
+    /// <see cref="DARTClassifierOptions{T}.SkipDropRate"/>; otherwise each earlier round is dropped independently,
+    /// with probability DropoutRate (Binomial) or DropoutRate times its weight over the mean weight (Weighted),
+    /// stopping at <see cref="DARTClassifierOptions{T}.MaxDrop"/> rounds. Uniform drops a fixed
+    /// max(1, floor(rounds * DropoutRate)) rounds chosen at random.
+    /// </summary>
+    /// <remarks>
+    /// The draws come from LightGBM's own dropout generator, seeded as LightGBM derives its drop_seed from its
+    /// seed, and in LightGBM's order (the skip draw every round, then one draw per earlier round), so a seed
+    /// drops the same rounds as LightGBM's DART with that random_state.
+    /// </remarks>
+    private List<int> SelectDroppedRounds(List<double> weights, LightGbmRandom random)
+    {
+        var dropped = new List<int>();
+        int rounds = weights.Count;
+        bool skip = random.NextFloat() < _options.SkipDropRate;
+        if (skip || rounds == 0 || _options.DropoutRate <= 0)
+        {
+            return dropped;
+        }
 
-    private static Vector<T> ToVector(double[] values) =>
-        values.Length == 0 ? new Vector<T>(0) : new Vector<double>(values).AsTensor().Cast<T>().ToVector();
+        int maxDrop = _options.MaxDrop > 0 ? _options.MaxDrop : int.MaxValue;
+        double rate = _options.DropoutRate;
+        switch (_options.DropoutType)
+        {
+            case DARTDropoutType.Weighted:
+            {
+                double sum = 0.0;
+                foreach (double w in weights) sum += w;
+                double inverseMean = rounds / sum;
+                if (_options.MaxDrop > 0) rate = Math.Min(rate, _options.MaxDrop * inverseMean / sum);
+                for (int i = 0; i < rounds && dropped.Count < maxDrop; i++)
+                {
+                    if (random.NextFloat() < rate * weights[i] * inverseMean) dropped.Add(i);
+                }
+
+                break;
+            }
+
+            case DARTDropoutType.Binomial:
+            {
+                if (_options.MaxDrop > 0) rate = Math.Min(rate, _options.MaxDrop / (double)rounds);
+                for (int i = 0; i < rounds && dropped.Count < maxDrop; i++)
+                {
+                    if (random.NextFloat() < rate) dropped.Add(i);
+                }
+
+                break;
+            }
+
+            default:
+            {
+                int count = Math.Min(Math.Min(rounds, maxDrop), Math.Max(1, (int)(rounds * rate)));
+                var candidates = Enumerable.Range(0, rounds).ToList();
+                for (int d = 0; d < count; d++)
+                {
+                    int pick = random.NextInt(candidates.Count);
+                    dropped.Add(candidates[pick]);
+                    candidates.RemoveAt(pick);
+                }
+
+                dropped.Sort();
+                break;
+            }
+        }
+
+        return dropped;
+    }
+
+    // The raw score of every output for every row: the scaled sum of that output's trees.
+    private double[][] RawScores(Matrix<T> input)
+    {
+        int n = input.Rows;
+        var columns = DecisionTreeRegression<T>.ToColumns(input);
+        var score = new double[_outputs][];
+        for (int k = 0; k < _outputs; k++) score[k] = new double[n];
+        int trees = _outputs == 0 ? 0 : Math.Min(_treeRoots.Length, _roundScales.Length * _outputs);
+        for (int t = 0; t < trees; t++)
+        {
+            double scale = _roundScales[t / _outputs];
+            int root = _treeRoots[t];
+            var s = score[t % _outputs];
+            for (int i = 0; i < n; i++) s[i] += scale * PredictTree(root, columns, i);
+        }
+
+        return score;
+    }
+
+    private double PredictTree(int node, double[][] columns, int row)
+    {
+        while (_nodeFeature[node] >= 0)
+        {
+            double value = columns[_nodeFeature[node]][row];
+            if (double.IsNaN(value)) value = 0.0;
+            node = value <= _nodeThreshold[node] ? _nodeLeft[node] : _nodeRight[node];
+        }
+
+        return _nodeValue[node];
+    }
 
     /// <summary>
     /// Predicts class labels for input samples.
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
+        var labels = ClassLabels ?? throw new InvalidOperationException("Model has not been trained.");
+        if (input.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        var probabilities = PredictProbabilities(input);
         if (NumClasses > 2)
         {
-            var labels = ClassLabels ?? throw new InvalidOperationException("Model has not been trained.");
-            if (input.Rows == 0)
-            {
-                return new Vector<T>(0);
-            }
-
             // The class with the largest probability; the first one on a tie.
-            var winners = ArgMaxRows(PredictProbabilities(input));
+            var winners = ArgMaxRows(probabilities);
             return Engine.TensorGather(labels.AsTensor(), winners.Reshape(winners.Length), 0).AsVector();
         }
 
         // Binary classification: P(positive) >= 0.5 selects the last label, otherwise the first.
-        return PredictBinaryLabels(PredictProbabilities(input));
+        return PredictBinaryLabels(probabilities);
     }
 
     /// <summary>
@@ -439,168 +517,58 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
     /// </summary>
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
-        if (NumClasses > 2)
+        if (ClassLabels is null)
         {
-            int rows = input.Rows;
-            if (rows == 0)
-            {
-                return new Matrix<T>(0, NumClasses);
-            }
-
-            double[] probabilities = SoftmaxRows(MultiClassMargins(input), rows, NumClasses);
-            return new Vector<double>(probabilities).AsTensor().Cast<T>().Reshape(rows, NumClasses).ToMatrix();
+            throw new InvalidOperationException("Model has not been trained.");
         }
 
-        int n = input.Rows;
-        if (n == 0)
+        int rows = input.Rows;
+        if (rows == 0)
         {
             return new Matrix<T>(0, NumClasses);
         }
 
-        var engine = Engine;
-
-        // Compute log-odds predictions: init + sum_t (w_t * lr) * tree_t(x)
-        var treePreds = new List<Vector<T>>(_trees.Count);
-        foreach (var tree in _trees)
+        var score = RawScores(input);
+        if (_outputs == 1)
         {
-            treePreds.Add(tree.Predict(input));
+            return BinaryProbabilitiesFromLogOdds(ToVector(score[0]));
         }
 
-        var weights = engine.Multiply(Vector<T>.FromList(_treeWeights), NumOps.FromDouble(_options.LearningRate));
-        var logOdds = engine.Add(FilledVector(n, _initPrediction), WeightedSumOfVectors(treePreds, weights, n));
-
-        // Convert to probabilities
-        return BinaryProbabilitiesFromLogOdds(logOdds);
-    }
-
-    /// <summary>
-    /// Selects number of trees to drop based on dropout type.
-    /// </summary>
-    private int SelectNumDropout(int numTrees)
-    {
-        if (_options.DropoutRate <= 0)
+        var probabilities = OutputProbabilities(score, rows);
+        var flat = new double[rows * _outputs];
+        for (int i = 0; i < rows; i++)
         {
-            return 0;
+            for (int k = 0; k < _outputs; k++) flat[i * _outputs + k] = probabilities[k][i];
         }
 
-        return _options.DropoutType switch
-        {
-            DARTDropoutType.Uniform => Math.Max(1, (int)(numTrees * _options.DropoutRate)),
-            DARTDropoutType.Binomial => CountBinomialDrops(numTrees, _options.DropoutRate),
-            _ => Math.Max(1, (int)(numTrees * _options.DropoutRate))
-        };
+        return new Vector<double>(flat).AsTensor().Cast<T>().Reshape(rows, _outputs).ToMatrix();
     }
 
+    private static Vector<T> ToVector(double[] values) =>
+        values.Length == 0 ? new Vector<T>(0) : new Vector<double>(values).AsTensor().Cast<T>().ToVector();
+
     /// <summary>
-    /// Counts drops using binomial distribution.
+    /// Feature importances: the total split gain of every feature over all trees, normalized to sum to 1.
     /// </summary>
-    private int CountBinomialDrops(int numTrees, double rate)
+    private void CalculateFeatureImportances(List<NewtonHistogramTree[]> rounds, int featureCount)
     {
-        int drops = 0;
-        for (int i = 0; i < numTrees; i++)
+        var importances = new double[featureCount];
+        foreach (var round in rounds)
         {
-            if (_random.NextDouble() < rate)
+            foreach (var tree in round)
             {
-                drops++;
+                tree.AddGains(importances);
             }
         }
-        return drops;
-    }
 
-    /// <summary>
-    /// Sum over the dropped trees of (w_d * learningRate) * prediction_d.
-    /// </summary>
-    private Vector<T> DroppedContribution(HashSet<int> droppedIndices, Dictionary<int, Vector<T>> droppedTreePreds,
-        T learningRate, int n)
-    {
-        var preds = new List<Vector<T>>(droppedIndices.Count);
-        var weights = new List<T>(droppedIndices.Count);
-        foreach (int dropIdx in droppedIndices)
+        double sum = 0.0;
+        foreach (double v in importances) sum += v;
+        if (sum > 0)
         {
-            preds.Add(droppedTreePreds[dropIdx]);
-            weights.Add(_treeWeights[dropIdx]);
+            for (int j = 0; j < featureCount; j++) importances[j] /= sum;
         }
 
-        if (preds.Count == 0)
-        {
-            return new Vector<T>(n);
-        }
-
-        return WeightedSumOfVectors(preds, Engine.Multiply(Vector<T>.FromList(weights), learningRate), n);
-    }
-
-    /// <summary>
-    /// Applies DART normalization: scales the dropped trees by k/(k+1) and returns the new tree's weight 1/(k+1)
-    /// (1 when nothing was dropped).
-    /// </summary>
-    private T ApplyDartNormalization(HashSet<int> droppedIndices)
-    {
-        int k = droppedIndices.Count;
-        if (k == 0)
-        {
-            return NumOps.One;
-        }
-
-        var order = droppedIndices.ToArray();
-        var dropped = new T[k];
-        for (int d = 0; d < k; d++)
-        {
-            dropped[d] = _treeWeights[order[d]];
-        }
-
-        T scaleFactor = NumOps.Divide(NumOps.FromDouble(k), NumOps.FromDouble(k + 1));
-        var scaled = Engine.Multiply(Vector<T>.Wrap(dropped), scaleFactor).ToArray();
-        for (int d = 0; d < k; d++)
-        {
-            _treeWeights[order[d]] = scaled[d];
-        }
-
-        return NumOps.Divide(NumOps.One, NumOps.FromDouble(k + 1));
-    }
-
-    /// <summary>
-    /// Early-stopping bookkeeping: records an improvement or counts a stale round.
-    /// </summary>
-    /// <returns>True when training should stop.</returns>
-    private bool ShouldStopEarly(T loss, ref T bestLoss, ref int roundsWithoutImprovement)
-    {
-        if (NumOps.LessThan(loss, bestLoss))
-        {
-            bestLoss = loss;
-            roundsWithoutImprovement = 0;
-            return false;
-        }
-
-        roundsWithoutImprovement++;
-        return roundsWithoutImprovement >= (_options.EarlyStoppingRounds ?? int.MaxValue);
-    }
-
-    /// <summary>
-    /// Computes log loss for current predictions.
-    /// </summary>
-    private T ComputeLoss(Vector<T> logOdds, Vector<T> yBinary) => ComputeBinaryLogLoss(logOdds, yBinary);
-
-    /// <summary>
-    /// Calculates feature importances from all trees.
-    /// </summary>
-    private void CalculateFeatureImportances(int featureCount)
-    {
-        var perTree = new List<Vector<T>>(_trees.Count);
-        foreach (var tree in _trees)
-        {
-            perTree.Add(FitToLength(tree.FeatureImportances, featureCount));
-        }
-
-        var importances = WeightedSumOfVectors(perTree, Vector<T>.FromList(_treeWeights), featureCount);
-
-        // Normalize
-        T sum = featureCount == 0 ? NumOps.Zero : Engine.Sum(importances);
-        if (NumOps.GreaterThan(sum, NumOps.Zero))
-        {
-            importances = Engine.Divide(importances, sum);
-        }
-
-        FeatureImportances = importances;
+        FeatureImportances = ToVector(importances);
     }
 
     /// <inheritdoc/>
@@ -610,7 +578,7 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
         {
             AdditionalInfo = new Dictionary<string, object>
             {
-                { "NumberOfTrees", _trees.Count },
+                { "NumberOfTrees", NumberOfTrees },
                 { "DropoutRate", _options.DropoutRate },
                 { "DropoutType", _options.DropoutType.ToString() },
                 { "LearningRate", _options.LearningRate },

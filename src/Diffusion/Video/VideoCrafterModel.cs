@@ -534,7 +534,9 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         {
             // Combine image and text conditioning
             var combinedConditioning = CombineConditionings(imageEmbedding, textEmbedding, imageScale);
-            return _videoUNet.PredictNoiseWithImageCondition(latents, timestep, combinedConditioning, textEmbedding);
+            // The video U-Net convolves [batch, channels, frames, height, width]; latents here are frames-first.
+            return SwapFrameAndChannelAxes(_videoUNet.PredictNoiseWithImageCondition(
+                SwapFrameAndChannelAxes(latents), timestep, combinedConditioning, textEmbedding));
         }
         else
         {
@@ -612,11 +614,12 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         // Motion embedding provides temporal dynamics (motion bucket, fps)
         var combinedEmbedding = CombineImageAndMotion(imageEmbedding, motionEmbedding);
 
-        return _videoUNet.PredictNoiseWithImageCondition(
-            latents,
+        // The video U-Net convolves [batch, channels, frames, height, width]; latents here are frames-first.
+        return SwapFrameAndChannelAxes(_videoUNet.PredictNoiseWithImageCondition(
+            SwapFrameAndChannelAxes(latents),
             timestep,
             combinedEmbedding,
-            textConditioning: null);
+            textConditioning: null));
     }
 
     /// <summary>
@@ -640,14 +643,6 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         var ramp = engine.TensorArange<double>(0.0, (size - 0.5) * 0.001, 0.001);
         var modulation = engine.TensorMultiplyScalar(engine.TensorSin(engine.TensorMultiply(ramp, motion)), 0.1);
         return engine.TensorAdd(imageEmbedding, modulation.Cast<T>().Reshape(imageEmbedding._shape));
-    }
-
-    /// <summary>
-    /// Decodes video latents using temporal VAE.
-    /// </summary>
-    protected override Tensor<T> DecodeVideoLatents(Tensor<T> latents)
-    {
-        return _temporalVAE.Decode(latents);
     }
 
     #endregion

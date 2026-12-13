@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class SpeakerRecognitionTestBase<T> : AudioNNModelTestBase<T>
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SameInput_SameEmbedding()
     {
         await Task.Yield();
@@ -29,7 +29,7 @@ public abstract class SpeakerRecognitionTestBase<T> : AudioNNModelTestBase<T>
             Assert.Equal(emb1[i], emb2[i]);
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task SpeakerEmbedding_ShouldBeBounded()
     {
         await Task.Yield();

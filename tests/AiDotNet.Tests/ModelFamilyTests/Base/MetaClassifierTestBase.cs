@@ -13,7 +13,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </summary>
 public abstract class MetaClassifierTestBase : ClassificationModelTestBase
 {
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task MetaPredictions_ShouldBeValidLabels()
     {
         await Task.Yield();
@@ -32,7 +32,7 @@ public abstract class MetaClassifierTestBase : ClassificationModelTestBase
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [ScaledFact(60000)]
     public async Task MetaClassifier_ShouldBeDeterministic()
     {
         await Task.Yield();

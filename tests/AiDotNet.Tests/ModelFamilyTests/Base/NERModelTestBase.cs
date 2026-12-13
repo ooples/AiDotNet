@@ -65,7 +65,7 @@ public abstract class NERModelTestBase<T> : NeuralNetworkModelTestBase<T>
     /// to another legal class. This catches the rank-1-as-one-dense-vector regression that erased NER
     /// supervision in the first #2032 iteration.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task SparseTrainingTargets_PreservePerTokenEncodingAndContrast()
     {
         await Task.Yield();
@@ -116,7 +116,7 @@ public abstract class NERModelTestBase<T> : NeuralNetworkModelTestBase<T>
     /// DifferentInputs_ShouldProduceDifferentOutputs, which this file also overrides — so this test
     /// exercises it directly rather than asserting a property of scaling that does not hold.
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task ScaledInput_ShouldChangeOutput()
     {
         await Task.Yield();
@@ -186,7 +186,7 @@ public abstract class NERModelTestBase<T> : NeuralNetworkModelTestBase<T>
     /// (passing) <c>LossStrictlyDecreasesOnMemorizationTask</c> uses — i.e. the loss the
     /// optimizer is actually minimizing. (TinyBERTNER/TransformerNER #1679.)
     /// </summary>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task Training_ShouldReduceLoss()
     {
         await Task.Yield();
@@ -252,7 +252,7 @@ public abstract class NERModelTestBase<T> : NeuralNetworkModelTestBase<T>
     /// so it is neither invented here nor fixed per model.
     /// </para>
     /// </remarks>
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public override async Task MoreData_ShouldNotDegrade()
     {
         await Task.Yield();
@@ -301,7 +301,7 @@ public abstract class NERModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // should be related to input length (same or proportional).
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task OutputLength_RelatedToInput()
     {
         await Task.Yield();
@@ -324,7 +324,7 @@ public abstract class NERModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // Negative label indices are invalid.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task LabelValues_ShouldBeNonNegative()
     {
         await Task.Yield();
@@ -348,7 +348,7 @@ public abstract class NERModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // An empty/padding-only input is a valid edge case.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public async Task EmptyInput_ShouldNotCrash()
     {
         await Task.Yield();
@@ -372,7 +372,7 @@ public abstract class NERModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // the same is degenerate.
     // =====================================================
 
-    [Fact(Timeout = 120000)]
+    [ScaledFact(120000)]
     public virtual async Task DifferentInputs_DifferentLabels()
     {
         await Task.Yield();

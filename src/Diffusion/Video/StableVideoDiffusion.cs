@@ -301,7 +301,11 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
     /// The conditioning image tensor [batch, channels, height, width].
     /// Should be normalized to [-1, 1] range.
     /// </param>
-    /// <param name="numFrames">Number of frames to generate. Default: 25.</param>
+    /// <param name="numFrames">
+    /// Number of frames to generate. Default: 25. Any length works with the same weights: the 3D U-Net's temporal
+    /// layers are (3, 1, 1) convolutions and attention over the frame axis, as in diffusers'
+    /// <c>StableVideoDiffusionPipeline</c>, which defaults to the U-Net's training length (14 or 25) but accepts others.
+    /// </param>
     /// <param name="fps">Frames per second. Default: 7.</param>
     /// <param name="numInferenceSteps">Number of denoising steps. Default: 25.</param>
     /// <param name="motionBucketId">
@@ -354,11 +358,11 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         // Create motion embedding
         var motionEmbedding = CreateMotionEmbedding(effectiveMotionBucket, effectiveFPS);
 
-        // Calculate video latent dimensions
-        // TemporalVAE expects [batch, channels, frames, height, width]
+        // Video latents are [batch, frames, channels, height, width] like every latent of this class;
+        // PredictVideoNoise and DecodeVideoLatents convert to the channels-first layout of the 3D UNet and VAE.
         var latentHeight = height / _temporalVAE.DownsampleFactor;
         var latentWidth = width / _temporalVAE.DownsampleFactor;
-        var videoLatentShape = new[] { 1, LatentChannels, effectiveNumFrames, latentHeight, latentWidth };
+        var videoLatentShape = new[] { 1, GetLatentFrameCount(effectiveNumFrames), LatentChannels, latentHeight, latentWidth };
 
         // Generate initial noise for all frames
         var rng = CreateInferenceRng(seed);
@@ -388,7 +392,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
     /// <summary>
     /// Predicts noise for video frames conditioned on image and motion.
     /// </summary>
-    /// <param name="latents">Current video latents [batch, channels, frames, height, width].</param>
+    /// <param name="latents">Current video latents [batch, frames, channels, height, width].</param>
     /// <param name="timestep">Current diffusion timestep.</param>
     /// <param name="imageEmbedding">Encoded conditioning image.</param>
     /// <param name="motionEmbedding">Motion embedding for motion intensity control.</param>
@@ -408,13 +412,13 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         // The image embedding is used as cross-attention context
         // Motion embedding is combined with time embedding internally
 
-        // For SVD, we predict noise for all frames at once using the 3D U-Net
-        // The VideoUNet handles the 5D input internally
-        return _videoUNet.PredictNoiseWithImageCondition(
-            latents,
+        // For SVD, we predict noise for all frames at once using the 3D U-Net, which convolves
+        // [batch, channels, frames, height, width]; the result goes back to this class's frames-first layout.
+        return SwapFrameAndChannelAxes(_videoUNet.PredictNoiseWithImageCondition(
+            SwapFrameAndChannelAxes(latents),
             timestep,
             imageEmbedding,
-            textConditioning: null);
+            textConditioning: null));
     }
 
     /// <summary>
@@ -511,17 +515,6 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
     }
 
     /// <summary>
-    /// Decodes video latents using the temporal VAE.
-    /// </summary>
-    /// <param name="latents">Video latents [batch, frames, channels, height, width].</param>
-    /// <returns>Decoded video [batch, frames, channels, height, width].</returns>
-    protected override Tensor<T> DecodeVideoLatents(Tensor<T> latents)
-    {
-        // Use the temporal VAE to decode all frames with temporal consistency
-        return _temporalVAE.Decode(latents);
-    }
-
-    /// <summary>
     /// Generates video with explicit first frame control.
     /// </summary>
     /// <param name="firstFrame">The exact first frame to use.</param>
@@ -610,7 +603,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         var latentWidth = width / _temporalVAE.DownsampleFactor;
 
         // Create initial video latents with interpolation guidance
-        var videoLatentShape = new[] { 1, numFrames, LatentChannels, latentHeight, latentWidth };
+        var videoLatentShape = new[] { 1, GetLatentFrameCount(numFrames), LatentChannels, latentHeight, latentWidth };
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 

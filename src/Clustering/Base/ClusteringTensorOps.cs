@@ -122,6 +122,40 @@ internal static class ClusteringTensorOps
         return engine.TensorConcatenate(blocks.ToArray(), 0).ToMatrix();
     }
 
+    /// <summary>
+    /// The index of the closest row of <paramref name="y"/> (Euclidean; first one on ties) for every row of
+    /// <paramref name="x"/>. Rows of x are processed in blocks and each block's distances are reduced to indices before
+    /// the next block, so memory stays bounded by the block size instead of growing with x.Rows * y.Rows.
+    /// </summary>
+    internal static int[] NearestRowIndices<T>(Matrix<T> x, Matrix<T> y, int blockElements = PairBlockElements)
+    {
+        int n = x.Rows;
+        int m = y.Rows;
+        int d = x.Columns;
+        var nearest = new int[n];
+        if (n == 0 || m == 0)
+        {
+            return nearest;
+        }
+
+        var engine = Engine;
+        var xt = ToTensor(x);
+        var yt = ToTensor(y);
+        long perRow = (long)m * Math.Max(1, d);
+        int rowsPerBlock = (int)Math.Max(1, Math.Min(n, Math.Max(1, blockElements) / perRow));
+        for (int start = 0; start < n; start += rowsPerBlock)
+        {
+            int count = Math.Min(rowsPerBlock, n - start);
+            var block = count == n ? xt : engine.TensorSlice(xt, new[] { start, 0 }, new[] { count, d });
+            var a = engine.TensorRepeatInterleave(block, m, 0);
+            var b = engine.TensorTile(yt, new[] { count, 1 });
+            var distances = engine.Reshape(RowEuclidean(a, b), new[] { count, m });
+            Array.Copy(engine.TensorArgMin(NanToInfinity(distances), 1).ToArray(), 0, nearest, start, count);
+        }
+
+        return nearest;
+    }
+
     /// <summary>Applies a paired-row reducer between one point and every row of <paramref name="data"/>.</summary>
     internal static Vector<T> PointRowReduce<T>(Vector<T> point, Matrix<T> data, Func<Tensor<T>, Tensor<T>, Tensor<T>> rowPairs)
     {

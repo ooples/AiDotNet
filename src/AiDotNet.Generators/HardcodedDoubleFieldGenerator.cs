@@ -52,8 +52,14 @@ public class HardcodedDoubleFieldGenerator : IIncrementalGenerator
 
         var collected = fieldDeclarations.Collect();
 
-        context.RegisterSourceOutput(collected, static (spc, results) =>
+        // A type-safety rule for this library's own code: the assembly also ships to NuGet consumers, whose generic
+        // classes are theirs to design, so only the AiDotNet compilation reports.
+        var isLibrary = context.CompilationProvider.Select(static (c, _) => GoldenPatternAnalyzer.IsAiDotNetLibrary(c));
+
+        context.RegisterSourceOutput(collected.Combine(isLibrary), static (spc, input) =>
         {
+            var (results, library) = input;
+            if (!library) return;
             foreach (var batch in results)
             {
                 foreach (var diag in batch)
