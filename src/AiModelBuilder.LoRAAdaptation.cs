@@ -12,23 +12,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Reads the first sample of a streaming loader as the LoRA warm-up input: preprocessed the way training
     /// batches are, with a leading batch dimension of 1.
     /// </summary>
-    /// <exception cref="InvalidOperationException">
-    /// The loader yields no sample, or the preprocessing pipeline is not fitted yet, so the shape the layers will
-    /// train on is not known.
-    /// </exception>
+    /// <remarks>
+    /// A pipeline that is not fitted yet is fitted later, on the batch the training loop's fit plan chooses. The
+    /// warm-up only needs the shape a preprocessed sample will have, so it transforms the sample through a copy of the
+    /// pipeline fitted on the first batch of the stream. The configured pipeline stays unfitted, and the loop's fit
+    /// refits every step on the batch it chooses.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The loader yields no sample.</exception>
     private async Task<TInput> PeekStreamingLoRAWarmupSampleAsync(
         IStreamingDataLoader<T, TInput, TOutput> loader,
         CancellationToken cancellationToken)
     {
-        if (_preprocessingPipeline is { IsFitted: false })
-        {
-            throw new InvalidOperationException(
-                $"{nameof(ConfigureLoRA)} has to size a LoRA target layer that takes its shape from its first input, " +
-                "and on the streaming path that input is a preprocessed sample; the preprocessing pipeline is fitted " +
-                "on the first training batch, which comes later. Give the layer its sizes in its constructor, or " +
-                "pass a preprocessing pipeline that is already fitted.");
-        }
-
         if (!loader.IsLoaded)
         {
             await loader.LoadAsync(cancellationToken).ConfigureAwait(false);
@@ -41,8 +35,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 continue;
             }
 
-            TInput sample = _preprocessingPipeline is { IsFitted: true } fittedPipeline
-                && fittedPipeline.Transform(peekInputs[0]) is TInput transformed
+            var pipeline = _preprocessingPipeline;
+            if (pipeline is { IsFitted: false })
+            {
+                // Fitted the way the loop fits the first batch: stacked when the samples stack, else on one sample.
+                pipeline = pipeline.Clone();
+                pipeline.Fit(peekInputs[0] is Tensor<T> && peekInputs.Length > 1
+                    && TryStackTensorBatch(peekInputs.Cast<Tensor<T>>().ToArray(), out var stackedForFit)
+                    && stackedForFit is TInput typedForFit
+                        ? typedForFit
+                        : peekInputs[0]);
+            }
+
+            TInput sample = pipeline is not null
+                && pipeline.Transform(peekInputs[0]) is TInput transformed
                     ? transformed
                     : peekInputs[0];
             return sample is Tensor<T> sampleTensor

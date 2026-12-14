@@ -2292,8 +2292,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // Tensor<T>) — that exception was the root cause of #1380's
         // "BuildAsync produces uniform output" symptom (model never
         // got past its first batch step).
+        // A neural network trains with only the regularization its caller chose, on every path: its own step, the
+        // fused step and the streaming loop never apply the options' implicit L2 default, so this path does not either.
+        bool applyRegularization = RegularizationExplicitlyConfigured
+            || solution is not NeuralNetworks.NeuralNetworkBase<T>;
         Vector<T> Regularize(Vector<T> g)
         {
+            if (!applyRegularization) return g;
             if (Regularization is RegularizationNs.RegularizationBase<T, TInput, TOutput> regBase)
                 return regBase.Regularize(g, parameters);
             // External IRegularization implementations: route through the
