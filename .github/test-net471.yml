@@ -27,10 +27,17 @@
 #       ModelPayloadEncryption                    -> ModelPayloadEncryptionTests
 #       ModelTypeRegistry                         -> ModelTypeRegistryTests
 #       IParameterizable, ParameterTransfer,
-#       ModelParameterCheckpoint, ModelWrapperBase -> ParameterChunkParityTests, TeacherParameterTransferTests
+#       ModelParameterCheckpoint, ModelWrapperBase -> FoundationRootRestoreTests, TeacherParameterTransferTests
 #       Int8WeightOnlyMatMul                      -> Int8WeightOnlyMatMulTests
 #       GradientBasedOptimizerBase (clipping)     -> GradientClippingHelperIntegrationTests, TapeStepGradientClippingTests
 #       SqliteConversationStore                   -> SqliteConversationStoreTests
+#   - ParameterChunkParityTests is not listed: it is Category=Sweep and its one test returns early
+#     below net10.0, so it would add no net471 coverage. FoundationRootRestoreTests covers chunk
+#     restore and ParameterTransfer dispatch instead, less its two tests of the streaming-only
+#     dispatch (BestModelTransfer_UsesExplicitStreamingImplementation and
+#     Wrappers_ForwardStreamingContractsWithoutFlattening): under AIDN_LEGACY_TFM, ParameterTransfer
+#     and ModelWrapperBase deliberately take the flat GetParameters/SetParameters path, which those
+#     tests' models reject by design.
 #   - Not selected: the diffusion, AutoML and point-cloud model suites that reach DiffusionModelBase,
 #     LatentDiffusionModelBase, AutoMLModelBase and ShapeNetCorePartSegmentationDataLoader. They are
 #     whole-model suites that would take this job well past its time budget.
@@ -44,7 +51,9 @@ shard:
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net471
     filter: >-
-      Category!=GPU&Category!=Stress&Category!=Sweep&(
+      Category!=GPU&Category!=Stress&Category!=Sweep&
+      FullyQualifiedName!~.FoundationRootRestoreTests.BestModelTransfer_UsesExplicitStreamingImplementation&
+      FullyQualifiedName!~.FoundationRootRestoreTests.Wrappers_ForwardStreamingContractsWithoutFlattening&(
       FullyQualifiedName~.IntegrationTests.DistributedTraining.|
       FullyQualifiedName~.UnitTests.DistributedTraining.|
       FullyQualifiedName~.IntegrationTests.MixedPrecision.|
@@ -58,7 +67,7 @@ shard:
       FullyQualifiedName~.UnitTests.Serialization.LicenseKeyTests.|
       FullyQualifiedName~.UnitTests.Serialization.ModelPayloadEncryptionTests.|
       FullyQualifiedName~.UnitTests.Serialization.ModelTypeRegistryTests.|
-      FullyQualifiedName~.IntegrationTests.ParameterChunkParityTests.|
+      FullyQualifiedName~.UnitTests.Training.FoundationRootRestoreTests.|
       FullyQualifiedName~.UnitTests.Training.TeacherParameterTransferTests.|
       FullyQualifiedName~.UnitTests.Inference.Int8WeightOnlyMatMulTests.|
       FullyQualifiedName~.IntegrationTests.Helpers.GradientClippingHelperIntegrationTests.|
