@@ -273,6 +273,14 @@ public partial class SpeechT5<T> : TtsModelBase<T>
 
     private readonly Dictionary<Tensor<T>, Tensor<T>> _xvectors = new(TensorReferenceComparer<Tensor<T>>.Instance);
 
+    // An x-vector is cached across calls: compute it outside any caller's TensorArena, which would reissue an engine
+    // result's buffer after Reset/Dispose, and keep it in storage of its own.
+    private Tensor<T> CachedXVector(Tensor<T> audio)
+    {
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        return ArenaOwnership.Owned(XVector(audio, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed)));
+    }
+
     private Tensor<T> SpeakerOf(TtsVoice<T> voice)
     {
         if (voice.SpeakerEmbedding is { } embedding)
@@ -284,7 +292,7 @@ public partial class SpeechT5<T> : TtsModelBase<T>
             $"{GetType().Name} speaks in the voice of an x-vector; set SpeakerEmbedding or ReferenceAudio on the voice.");
         if (!_xvectors.TryGetValue(audio, out var xvector))
         {
-            xvector = XVector(audio, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed));
+            xvector = CachedXVector(audio);
             if (_xvectors.Count > 64) _xvectors.Clear();
             _xvectors[audio] = xvector;
         }

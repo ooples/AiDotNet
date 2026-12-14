@@ -536,6 +536,8 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private void InitializeReservoir()
     {
+        // Weights outlive any caller's TensorArena, which would reissue an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         // Honor the deterministic seed assigned by LayerInitializationSeedScope before this
         // derived constructor runs. Falling back to the shared RNG is intentional only for an
         // unseeded production model. Using Random directly here made an explicitly seeded
@@ -587,7 +589,7 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
             && !double.IsInfinity(maxEigenvalueAsDouble))
         {
             T scaleFactor = NumOps.FromDouble(_spectralRadius / maxEigenvalueAsDouble);
-            _reservoirWeights = Engine.TensorMultiplyScalar(_reservoirWeights, scaleFactor);
+            _reservoirWeights = ArenaOwnership.Owned(Engine.TensorMultiplyScalar(_reservoirWeights, scaleFactor));
         }
 
         // Initialize reservoir state to zeros

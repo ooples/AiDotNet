@@ -73,6 +73,9 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
 
     private void BuildComponents(int numFeatures)
     {
+        // A constant kept for the layer's lifetime: build it outside any caller's TensorArena, which would reissue
+        // an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         // On a rebuild (fed width differs from the eager ctor build), unregister the previous
         // mask tensors and sub-layers before recreating — RegisterSubLayer / RegisterTrainableParameter
         // only append, so without this a width change would leave stale entries in the registry.
@@ -112,8 +115,8 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
         // value = [I; 0] picks columns 0..F-1, gate = [0; I] picks columns F..2F-1.
         var identity = Engine.TensorEye<T>(numFeatures);
         var zeros = new Tensor<T>(new[] { numFeatures, numFeatures });
-        _valueSelector = Engine.TensorConcatenate(new[] { identity, zeros }, 0);
-        _gateSelector = Engine.TensorConcatenate(new[] { zeros, identity }, 0);
+        _valueSelector = ArenaOwnership.Owned(Engine.TensorConcatenate(new[] { identity, zeros }, 0));
+        _gateSelector = ArenaOwnership.Owned(Engine.TensorConcatenate(new[] { zeros, identity }, 0));
 
         ResolveShapes(new[] { numFeatures }, new[] { numFeatures });
         _built = true;
