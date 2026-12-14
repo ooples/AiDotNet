@@ -5,9 +5,9 @@ import {runInNewContext} from 'node:vm';
 import ts from 'typescript';
 
 // Execute the handlers and ownership helper; only network/database boundaries are doubled.
-function fixture(functionName, {preferred='cus_ambiguous',owned=['cus_verified']}={}) {
+function fixture(functionName, {preferred='cus_ambiguous',owned=['cus_verified'],configurations=[]}={}) {
   let handler;
-  const accessed=[], portals=[], deleted=[];
+  const accessed=[], portals=[], deleted=[], configWrites=[], sessionConfigs=[];
   const client={
     auth:{getUser:async()=>({data:{user:{id:'owner',email:'owner@example.test'}},error:null}),
       admin:{deleteUser:async id=>{deleted.push(id);return {error:null};}}},
@@ -26,8 +26,10 @@ function fixture(functionName, {preferred='cus_ambiguous',owned=['cus_verified']
     static createFetchHttpClient(){return {};}
     subscriptions={list:({customer})=>{accessed.push(customer);return (async function*(){})();}};
     prices={list:()=> (async function*(){})()};
-    billingPortal={configurations:{list:()=> (async function*(){})(),create:async()=>({id:'bpc_fixture'})},
-      sessions:{create:async params=>{portals.push(params.customer);return {url:'https://billing.stripe.com/fixture'};}}};
+    billingPortal={configurations:{list:()=> (async function*(){yield* configurations;})(),
+        create:async params=>{configWrites.push(['create',null,params]);return {id:'bpc_fixture'};},
+        update:async(id,params)=>{configWrites.push(['update',id,params]);return {id};}},
+      sessions:{create:async params=>{portals.push(params.customer);sessionConfigs.push(params.configuration);return {url:'https://billing.stripe.com/fixture'};}}};
   }
   const compile=source=>ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
   const ownership={};
@@ -44,7 +46,7 @@ function fixture(functionName, {preferred='cus_ambiguous',owned=['cus_verified']
       throw new Error('Unexpected import '+id);
     },
   });
-  return {accessed,portals,deleted,send:body=>handler(new Request('https://fixture.invalid/'+functionName,{method:'POST',headers:{authorization:'Bearer fixture'},body:JSON.stringify(body)}))};
+  return {accessed,portals,deleted,configWrites,sessionConfigs,send:body=>handler(new Request('https://fixture.invalid/'+functionName,{method:'POST',headers:{authorization:'Bearer fixture'},body:JSON.stringify(body)}))};
 }
 
 test('an ambiguous legacy preference does not block the verified customer portal',async()=>{
@@ -92,4 +94,29 @@ test('verified profile preference remains usable without an ownership warning',a
   assert.equal((await (await f.send({action:'summary'})).json()).ownership_resolution_required,false);
   assert.equal((await f.send({action:'manage'})).status,200);
   assert.deepEqual(f.portals,['cus_verified']);
+});
+
+// #2872: Stripe's default for a plan change during a trial ends the trial and bills at once; a trial
+// with no card cannot pay, so the subscription was cancelled instead of upgraded.
+test('the portal configuration keeps a trial through a plan change, and an older configuration is brought up to date',async()=>{
+  const created=fixture('billing-portal');
+  assert.equal((await created.send({action:'manage'})).status,200);
+  assert.equal(created.configWrites.length,1);
+  const [kind,,params]=created.configWrites[0];
+  assert.equal(kind,'create');
+  assert.equal(params.features.subscription_update.trial_update_behavior,'continue_trial');
+  const metadata=params.metadata;
+
+  const stale={id:'bpc_old',metadata:{tag:metadata.tag,products:metadata.products}};
+  const updated=fixture('billing-portal',{configurations:[stale]});
+  assert.equal((await updated.send({action:'manage'})).status,200);
+  assert.deepEqual(updated.configWrites.map(([k,id])=>[k,id]),[['update','bpc_old']]);
+  assert.equal(updated.configWrites[0][2].features.subscription_update.trial_update_behavior,'continue_trial');
+  assert.equal(JSON.stringify(updated.configWrites[0][2].metadata),JSON.stringify(metadata));
+  assert.deepEqual(updated.sessionConfigs,['bpc_old']);
+
+  const current=fixture('billing-portal',{configurations:[{id:'bpc_current',metadata}]});
+  assert.equal((await current.send({action:'manage'})).status,200);
+  assert.deepEqual(current.configWrites,[]);
+  assert.deepEqual(current.sessionConfigs,['bpc_current']);
 });
