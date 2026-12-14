@@ -57,11 +57,13 @@ public partial class MetaCollaborativeAlgorithm<T, TInput, TOutput> : MetaLearne
 {
 
     private readonly MetaCollaborativeOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
 
     /// <summary>Domain-specific gradient momentum buffers.</summary>
     [Buffer]
-    private readonly Vector<T>[] _domainBuffers;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private Vector<T>[] _domainBuffers;
 
     /// <inheritdoc/>
     public override MetaLearningAlgorithmType AlgorithmType => MetaLearningAlgorithmType.MetaCollaborative;
@@ -75,11 +77,26 @@ public partial class MetaCollaborativeAlgorithm<T, TInput, TOutput> : MetaLearne
             throw new ArgumentOutOfRangeException(nameof(options), "NumDomainSlots must be positive.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
+        SizeForMetaModel();
+    }
 
-        _domainBuffers = new Vector<T>[options.NumDomainSlots];
-        for (int k = 0; k < options.NumDomainSlots; k++)
+    /// <summary>Sizes the per-domain gradient buffers to the meta-model's parameter count.</summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_domainBuffers))]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
+
+        _domainBuffers = new Vector<T>[_algoOptions.NumDomainSlots];
+        for (int k = 0; k < _algoOptions.NumDomainSlots; k++)
             _domainBuffers[k] = new Vector<T>(_paramDim);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

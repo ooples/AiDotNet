@@ -170,6 +170,23 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
     protected virtual void RegisterState(ModelStateRegistry<T> state)
     {
     }
+
+    /// <summary>
+    /// Declare here state that decides the layout every other entry restores into, such as a wrapped inner model
+    /// whose width sizes the model's own buffers.
+    /// </summary>
+    /// <param name="state">The registry to declare into.</param>
+    /// <remarks>
+    /// <para>These entries are registered, written and restored before the generated state and
+    /// <see cref="RegisterState"/>. A restore can therefore rebuild layout-dependent members here and still have
+    /// the generated entries and the parameter vector land in members of the saved size, instead of the rebuild
+    /// overwriting values that were restored a moment earlier.</para>
+    /// <para><b>For Beginners:</b> Most models never need this. It exists for models whose shape depends on another
+    /// saved model, so that shape is put back first and everything else is loaded into it.</para>
+    /// </remarks>
+    protected virtual void RegisterLayoutState(ModelStateRegistry<T> state)
+    {
+    }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
     /// <remarks>
@@ -190,6 +207,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
             if (!_stateRegistered)
             {
                 _stateRegistered = true;
+                RegisterLayoutState(_stateRegistry);
                 RegisterGeneratedState(_stateRegistry);
                 RegisterState(_stateRegistry);
             }

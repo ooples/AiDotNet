@@ -52,9 +52,12 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
     /// <summary>W (embeddingDim x inputDim, row-major) followed by b (embeddingDim).</summary>
     [FittedParameter]
     private Vector<double> _parameters;
-    private readonly int _inputDim;
-    private readonly int _embeddingDim;
-    private readonly double _learningRate;
+    // Not readonly: the width and step size are configuration a saved model carries. Generated declared state
+    // restores them, so a model loads into an instance constructed with a different width and takes the saved one;
+    // as readonly fields the constructed width survived the load beside the saved weights.
+    private int _inputDim;
+    private int _embeddingDim;
+    private double _learningRate;
 
     /// <summary>
     /// Creates a linear embedding model.
@@ -273,9 +276,18 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
         return importance;
     }
 
+    // The text form: a format tag, the input and embedding widths, then the embeddingDim x inputDim weights and the
+    // embeddingDim biases. The widths travel with the values because the value count alone does not determine them:
+    // twelve values are (inputDim 5, embeddingDim 2) as readily as (inputDim 2, embeddingDim 4).
+    private const string TextFormatTag = "LinearEmbeddingModel/1";
+
     private string SerializeParameters()
     {
-        return string.Join(",", _parameters.Select(p => p.ToString("R", CultureInfo.InvariantCulture)));
+        return string.Join(";",
+            TextFormatTag,
+            _inputDim.ToString(CultureInfo.InvariantCulture),
+            _embeddingDim.ToString(CultureInfo.InvariantCulture),
+            string.Join(",", _parameters.Select(p => p.ToString("R", CultureInfo.InvariantCulture))));
     }
 
     private void DeserializeParameters(string content)
@@ -286,14 +298,41 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
             return;
         }
 
-        var parts = content.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
-        int expectedCount = CheckedParameterCount(_inputDim, _embeddingDim);
-        if (parts.Length != expectedCount)
+        var sections = content.Trim().Split(';');
+        if (sections.Length != 4 || !string.Equals(sections[0], TextFormatTag, StringComparison.Ordinal))
+            throw new InvalidDataException(
+                $"The parameter text is not in the {TextFormatTag} format (tag;inputDim;embeddingDim;values).");
+        if (!int.TryParse(sections[1], NumberStyles.None, CultureInfo.InvariantCulture, out int savedInputDim)
+            || !int.TryParse(sections[2], NumberStyles.None, CultureInfo.InvariantCulture, out int savedEmbeddingDim)
+            || savedInputDim <= 0 || savedEmbeddingDim <= 0)
+            throw new InvalidDataException($"The parameter text declares invalid widths '{sections[1]}' x '{sections[2]}'.");
+
+        int expected;
+        try
+        {
+            expected = CheckedParameterCount(savedInputDim, savedEmbeddingDim);
+        }
+        catch (Exception ex) when (ex is ArgumentException or OverflowException)
         {
             throw new InvalidDataException(
-                $"Parameter count mismatch: expected {expectedCount}, got {parts.Length}");
+                $"The parameter text declares widths {savedInputDim} x {savedEmbeddingDim}, which no model can hold.", ex);
         }
 
-        _parameters = new Vector<double>(parts.Select(part => double.Parse(part, CultureInfo.InvariantCulture)));
+        var parts = sections[3].Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != expected)
+            throw new InvalidDataException(
+                $"The parameter text holds {parts.Length} values but inputDim {savedInputDim} and embeddingDim " +
+                $"{savedEmbeddingDim} need {expected}.");
+
+        var values = new double[expected];
+        for (int k = 0; k < parts.Length; k++)
+        {
+            if (!double.TryParse(parts[k], NumberStyles.Float, CultureInfo.InvariantCulture, out values[k]))
+                throw new InvalidDataException($"Parameter value {k} ('{parts[k]}') is not a number.");
+        }
+
+        _parameters = new Vector<double>(values);
+        _inputDim = savedInputDim;
+        _embeddingDim = savedEmbeddingDim;
     }
 }

@@ -49,8 +49,9 @@ namespace AiDotNet.AnomalyDetection.TreeBased;
 [ResearchPaper("Isolation Forest", "https://doi.org/10.1109/ICDM.2008.17", Year = 2008, Authors = "Fei Tony Liu, Kai Ming Ting, Zhi-Hua Zhou")]
 public partial class IsolationForest<T> : AnomalyDetectorBase<T>
 {
-    private readonly int _numTrees;
-    private readonly int _maxSamples;
+    // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
+    private int _numTrees;
+    private int _maxSamples;
     private List<IsolationTree>? _trees;
 
     private T _averagePathLength;
