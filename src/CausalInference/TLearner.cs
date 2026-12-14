@@ -113,12 +113,13 @@ public partial class TLearner<T> : CausalModelBase<T>
     /// Creates a new T-Learner.
     /// </summary>
     /// <param name="lambda">L2 regularization of the two ridge outcome models (default: 0.01).</param>
+    /// <param name="randomSeed">Seed of the bootstrap that resamples the rows for the standard errors of EstimateATE and EstimateATT; null draws a fresh one each call. The same seed gives the same standard error, bit for bit.</param>
     /// <remarks>
     /// Each outcome model is ridge regression solved exactly. It used to be approximated by a fixed number of
     /// gradient steps, which diverged on unscaled covariates, and is why the iteration count and learning rate are
     /// gone.
     /// </remarks>
-    public TLearner(double lambda = 0.01) : base()
+    public TLearner(double lambda = 0.01, int? randomSeed = null) : base(randomSeed)
     {
         Lambda = lambda;
         _biasTreated = NumOps.Zero;
@@ -203,7 +204,14 @@ public partial class TLearner<T> : CausalModelBase<T>
     /// <inheritdoc />
     public override (T estimate, T standardError) EstimateATE(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
     {
-        return MeanWithStandardError(EstimateTreatmentEffect(x));
+        // The standard error is the bootstrap over refitted learners, not sd(CATE)/sqrt(n), the spread of the
+        // predicted effects across people (issue #2842). The refits take x as covariates, so a [treatment |
+        // covariates] matrix is reduced to its covariates first; refitting on it would count the treatment twice.
+        x = ExtractCovariates(x);
+        T ate = Engine.Mean(EstimateTreatmentEffect(x));
+        T se = RefitBootstrapStandardError<TLearner<T>>(
+            (model, xB, tB, oB) => Engine.Mean(model.EstimateTreatmentEffect(xB)), x, treatment, outcome);
+        return (ate, se);
     }
 
     /// <inheritdoc />
@@ -213,7 +221,16 @@ public partial class TLearner<T> : CausalModelBase<T>
         if (treatedIndices.Length == 0)
             return (NumOps.Zero, NumOps.Zero);
 
-        return MeanWithStandardError(EstimateTreatmentEffect(SelectRows(x, treatedIndices)));
+        x = ExtractCovariates(x);
+        T att = Engine.Mean(EstimateTreatmentEffect(SelectRows(x, treatedIndices)));
+        T se = RefitBootstrapStandardError<TLearner<T>>((model, xB, tB, oB) =>
+        {
+            var treated = model.GroupIndices(tB, 1);
+            return treated.Length == 0
+                ? throw new ArgumentException("The resample has no treated rows.")
+                : Engine.Mean(model.EstimateTreatmentEffect(model.SelectRows(xB, treated)));
+        }, x, treatment, outcome);
+        return (att, se);
     }
 
     /// <inheritdoc />
@@ -283,7 +300,7 @@ public partial class TLearner<T> : CausalModelBase<T>
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var copy = new TLearner<T>(Lambda);
+        var copy = new TLearner<T>(Lambda, RandomSeed);
         copy.SetParameters(parameters);
         return copy;
     }
@@ -292,6 +309,9 @@ public partial class TLearner<T> : CausalModelBase<T>
     protected override System.Collections.Generic.Dictionary<string, object> GetAdditionalModelData()
     {
         var data = base.GetAdditionalModelData();
+        // The seed makes the standard errors reproducible; the state serializer skips nullable values, so it is
+        // written here, as an empty string when unset.
+        data["RandomSeed"] = RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty;
         data["BiasTreated"] = NumOps.ToDouble(_biasTreated);
         data["BiasControl"] = NumOps.ToDouble(_biasControl);
         data["WeightsTreated"] = _weightsTreated.ToArray();
@@ -303,6 +323,11 @@ public partial class TLearner<T> : CausalModelBase<T>
     protected override void LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject modelDataObj)
     {
         base.LoadAdditionalModelData(modelDataObj);
+        var seedToken = modelDataObj["RandomSeed"];
+        if (seedToken is not null)
+        {
+            RestoreRandomSeed(seedToken.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? seedToken.ToObject<int>() : null);
+        }
 
         var biasTreated = modelDataObj["BiasTreated"];
         if (biasTreated is not null)

@@ -407,8 +407,12 @@ public partial class DoublyRobustEstimator<T> : CausalModelBase<T>
             ate = ComputeDRATE(x, treatment, outcome);
         }
 
-        T se = CalculateBootstrapStandardError(
-            (xB, tB, oB) => ComputeDRATE(xB, tB, oB),
+        // Each resample refits the outcome and propensity models and repeats the same estimate (cross-fitted when
+        // the point estimate is), issue #2842
+        T se = RefitBootstrapStandardError<DoublyRobustEstimator<T>>(
+            (model, xB, tB, oB) => model._useCrossFitting
+                ? model.ComputeDRATE_CrossFit(xB, tB, oB)
+                : model.ComputeDRATE(xB, tB, oB),
             x, treatment, outcome);
 
         return (ate, se);
@@ -517,8 +521,8 @@ public partial class DoublyRobustEstimator<T> : CausalModelBase<T>
         ValidateCausalData(x, treatment, outcome);
 
         T att = ComputeDRATT(x, treatment, outcome);
-        T se = CalculateBootstrapStandardError(
-            (xB, tB, oB) => ComputeDRATT(xB, tB, oB),
+        T se = RefitBootstrapStandardError<DoublyRobustEstimator<T>>(
+            (model, xB, tB, oB) => model.ComputeDRATT(xB, tB, oB),
             x, treatment, outcome);
 
         return (att, se);

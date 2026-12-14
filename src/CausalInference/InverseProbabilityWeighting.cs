@@ -250,7 +250,7 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
 
         // IPW doesn't model heterogeneous effects
         // Return the estimated ATE for all individuals
-        var (ate, _) = EstimateATE(_cachedFeatures, _cachedTreatment, _cachedOutcome);
+        T ate = ComputeIPWEstimate(_cachedFeatures, _cachedTreatment, _cachedOutcome, EstimateType.ATE);
         return Constant(features.Rows, ate);
     }
 
@@ -429,8 +429,10 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
         ValidateCausalData(x, treatment, outcome);
 
         T ate = ComputeIPWEstimate(x, treatment, outcome, EstimateType.ATE);
-        T se = CalculateBootstrapStandardError(
-            (xB, tB, oB) => ComputeIPWEstimate(xB, tB, oB, EstimateType.ATE),
+        // Each resample refits the propensity model (issue #2842): fixed full-sample propensities overstate the
+        // variance of IPW with estimated propensities (Hirano, Imbens and Ridder 2003)
+        T se = RefitBootstrapStandardError<InverseProbabilityWeighting<T>>(
+            (model, xB, tB, oB) => model.ComputeIPWEstimate(xB, tB, oB, EstimateType.ATE),
             x, treatment, outcome);
 
         return (ate, se);
@@ -450,8 +452,8 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
         ValidateCausalData(x, treatment, outcome);
 
         T att = ComputeIPWEstimate(x, treatment, outcome, EstimateType.ATT);
-        T se = CalculateBootstrapStandardError(
-            (xB, tB, oB) => ComputeIPWEstimate(xB, tB, oB, EstimateType.ATT),
+        T se = RefitBootstrapStandardError<InverseProbabilityWeighting<T>>(
+            (model, xB, tB, oB) => model.ComputeIPWEstimate(xB, tB, oB, EstimateType.ATT),
             x, treatment, outcome);
 
         return (att, se);
@@ -514,7 +516,7 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
 
         // IPW doesn't naturally give individual effects; use the ATE as the best guess for each individual
         // (for true individual effects, use CausalForest)
-        T ate = EstimateATE(x, treatment, outcome).estimate;
+        T ate = ComputeIPWEstimate(x, treatment, outcome, EstimateType.ATE);
         return Constant(x.Rows, ate);
     }
 
@@ -540,7 +542,7 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
         }
 
         // IPW doesn't model heterogeneous effects - return constant ATE
-        var (ate, _) = EstimateATE(_cachedFeatures, _cachedTreatment, _cachedOutcome);
+        T ate = ComputeIPWEstimate(_cachedFeatures, _cachedTreatment, _cachedOutcome, EstimateType.ATE);
         return Constant(x.Rows, ate);
     }
 

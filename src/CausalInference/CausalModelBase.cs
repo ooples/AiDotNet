@@ -995,6 +995,128 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
     }
 
     /// <summary>
+    /// The nonparametric bootstrap standard error of an estimate that refits the whole estimator on every resample
+    /// (Efron and Tibshirani 1993; econml's BootstrapInference and DoWhy's bootstrap refit the same way): a fresh
+    /// copy of this model with the same configuration is fitted on the resampled rows, propensity and outcome models
+    /// included, and <paramref name="estimate"/> evaluates it on them. Holding the full-sample fits fixed instead
+    /// leaves out their estimation error: the meta-learners' sd(CATE)/sqrt(n) was 0 for a linear S-learner, and
+    /// IPW with fixed propensities overstates the variance of IPW with estimated ones (Hirano, Imbens and Ridder
+    /// 2003), issue #2842.
+    /// </summary>
+    /// <typeparam name="TModel">The concrete model type, so <paramref name="estimate"/> can reach its internals.</typeparam>
+    private protected T RefitBootstrapStandardError<TModel>(
+        Func<TModel, Matrix<T>, Vector<int>, Vector<T>, T> estimate,
+        Matrix<T> x,
+        Vector<int> treatment,
+        Vector<T> outcome,
+        int numBootstraps = 100)
+        where TModel : CausalModelBase<T>
+        => RefitBootstrapStandardErrors(new[] { estimate }, x, treatment, outcome, numBootstraps)[0];
+
+    /// <summary>
+    /// Fits this fresh copy on one bootstrap resample, whose row <c>i</c> copies original row
+    /// <paramref name="sourceRows"/>[i]. A resample repeats subjects, and the copies of a subject are still one
+    /// subject: a model that partitions its rows overrides this to keep them on one side (the causal forest's honest
+    /// split, which otherwise estimates leaves from copies of the subjects that chose the splits).
+    /// </summary>
+    private protected virtual void FitResample(Matrix<T> x, Vector<int> treatment, Vector<T> outcome, int[] sourceRows)
+        => Fit(x, treatment.AsTensor().Cast<T>().ToVector(), outcome);
+
+    /// <summary>
+    /// <see cref="RefitBootstrapStandardError{TModel}"/> for several estimates of the same model at once: each
+    /// resample is drawn and refitted once and every estimate is evaluated on that refit. Each estimate's standard
+    /// error is the one <see cref="RefitBootstrapStandardError{TModel}"/> gives it alone: the resamples come from the
+    /// same seeded draws in the same order, a resample whose refit fails is skipped for all of them, one whose
+    /// estimate fails is skipped for that estimate only, and each takes its first <paramref name="numBootstraps"/>
+    /// successes. Refitting once instead of once per estimate halves the cost of an ATE and ATT pair.
+    /// </summary>
+    private protected T[] RefitBootstrapStandardErrors<TModel>(
+        IReadOnlyList<Func<TModel, Matrix<T>, Vector<int>, Vector<T>, T>> estimates,
+        Matrix<T> x,
+        Vector<int> treatment,
+        Vector<T> outcome,
+        int numBootstraps = 100)
+        where TModel : CausalModelBase<T>
+    {
+        if (numBootstraps < 2)
+            throw new ArgumentOutOfRangeException(nameof(numBootstraps),
+                "numBootstraps must be at least 2 to compute variance.");
+
+        // The data must be valid before it is resampled: an all-treated or all-control sample fails every refit and
+        // would come back as a standard error of 0, and a longer outcome vector would be truncated to the first
+        // x.Rows entries by the draws, where Fit can no longer see its length. A degenerate resample of valid data is
+        // still skipped below.
+        ValidateCausalData(x, treatment, outcome);
+
+        // The generator and draws of CalculateBootstrapStandardError, so each estimate sees the resamples it would
+        // see alone.
+        var random = RandomSeed.HasValue
+            ? Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
+            : Tensors.Helpers.RandomHelper.CreateSecureRandom();
+        var collected = estimates.Select(_ => new List<T>()).ToArray();
+        int n = x.Rows;
+        var rows = Tensor<T>.FromMatrix(x);
+        var assignment = treatment.AsTensor();
+        var outcomes = outcome.AsTensor();
+
+        int attempts = 0;
+        int maxAttempts = numBootstraps * 5;
+        while (collected.Any(c => c.Count < numBootstraps) && attempts < maxAttempts)
+        {
+            attempts++;
+            var indices = new int[n];
+            for (int i = 0; i < n; i++)
+            {
+                indices[i] = random.Next(n);
+            }
+
+            var draw = new Tensor<int>(indices, new[] { n });
+            var xBoot = Engine.TensorIndexSelect(rows, draw, 0).ToMatrix();
+            var treatmentBoot = Engine.TensorIndexSelect(assignment, draw, 0).ToVector();
+            var outcomeBoot = Engine.TensorIndexSelect(outcomes, draw, 0).ToVector();
+
+            TModel model;
+            try
+            {
+                model = (TModel)CreateNewInstance();
+                model.FitResample(xBoot, treatmentBoot, outcomeBoot, indices);
+            }
+            catch (InvalidOperationException)
+            {
+                continue;
+            }
+            catch (ArgumentException)
+            {
+                continue;
+            }
+
+            for (int e = 0; e < estimates.Count; e++)
+            {
+                if (collected[e].Count >= numBootstraps) continue;
+                try
+                {
+                    collected[e].Add(estimates[e](model, xBoot, treatmentBoot, outcomeBoot));
+                }
+                catch (InvalidOperationException)
+                {
+                    // Not estimable on this resample; as in CalculateBootstrapStandardError.
+                }
+                catch (ArgumentException)
+                {
+                    // A degenerate resample; as in CalculateBootstrapStandardError.
+                }
+            }
+        }
+
+        return collected.Select(values =>
+        {
+            if (values.Count < 2) return NumOps.Zero;
+            var vector = new Vector<T>(values);
+            return SampleStandardDeviation(vector, Engine.Mean(vector));
+        }).ToArray();
+    }
+
+    /// <summary>
     /// Fits a logistic regression for propensity score estimation.
     /// </summary>
     /// <param name="x">Covariates, one row per subject.</param>
