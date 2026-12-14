@@ -45,6 +45,13 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private double _yStd;
 
+    // Which formula the fitted bias was learned under (persisted by SerializeCore). Checkpoints written before the
+    // identifier existed were fitted under the legacy formula, which added the x-normalized last value to the
+    // y-normalized prediction unchanged; their bias only reproduces their forecasts under that formula.
+    internal const int LegacyPredictionFormula = 1;
+    internal const int CurrentPredictionFormula = 2;
+    private int _predictionFormula = CurrentPredictionFormula;
+
     /// <param name="options">Model configuration (window, horizon, epochs, batch size, learning rate).</param>
     /// <param name="optimizer">
     /// Optimizer used to update the linear map. When <c>null</c>, defaults to <see cref="AdamOptimizer{T,TInput,TOutput}"/>
@@ -98,6 +105,12 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
 
     // NLinear in the model's normalized space: subtract-last on the normalized window, linear map, add last
     // back. Returns the window minus its last value ([batch, L]) and the y-normalized prediction ([batch, 1]).
+    // The last value is added back scaled into the TARGET's units: (x_L - xMean) / xStd · xStd / yStd, so the raw
+    // forecast is x_L + yStd·(linear(x - x_L) + b) + (yMean - xMean), NLinear's x_L + linear(x - x_L) with the raw
+    // last-value slope exactly one. The gap between the two means is NOT added here: it is part of the intercept b
+    // (the target level at the input mean), so the optimizer never has to cancel a large input level with small
+    // bias updates (windows of 1e20 with targets of 1 normalize to all zeros and predict exactly 1). The legacy
+    // formula, kept for checkpoints fitted under it, added the x-normalized last value unscaled.
     private (Tensor<double> Centered, Tensor<double> Prediction) ForecastNormalized(
         Tensor<double> windowNorm, Vector<double> weights, double bias)
     {
@@ -105,7 +118,10 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         var last = Engine.TensorSlice(windowNorm, new[] { 0, _l - 1 }, new[] { batch, 1 });
         var centered = Engine.TensorSubtract(windowNorm, Engine.TensorBroadcastTo(last, new[] { batch, _l }));
         var pred = Engine.TensorMatMul(centered, Tensor<double>.FromVector(weights, new[] { _l, 1 }));
-        return (centered, Engine.TensorAddScalar(Engine.TensorAdd(pred, last), bias));
+        var lastAsTarget = _predictionFormula == LegacyPredictionFormula
+            ? last
+            : Engine.TensorMultiplyScalar(last, _xStd / _yStd);
+        return (centered, Engine.TensorAddScalar(Engine.TensorAdd(pred, lastAsTarget), bias));
     }
 
 
@@ -115,6 +131,8 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         (x, y) = SeriesWindows(x, y, _l);
         int n = x.Rows;
         using var _ = Tensors.Helpers.TensorArena.Suspend();
+        // Every new fit learns its bias under the current formula, whatever checkpoint was loaded before.
+        _predictionFormula = CurrentPredictionFormula;
 
         // StandardScaler fit (LTSF-Linear reference pipeline): z-score the inputs and targets so the
         // regression is solved in a magnitude-free space. This is what lets training converge on any series
@@ -330,4 +348,37 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
         => new NLinearModel<T>(new NLinearOptions<T>(_options));
+
+    // Precedes the prediction-formula identifier written after the base payload ("NLIN").
+    internal const int PredictionFormulaMarker = 0x4E4C494E;
+
+    /// <summary>Writes the prediction-formula identifier the fitted bias belongs to.</summary>
+    protected override void SerializeCore(BinaryWriter writer)
+    {
+        writer.Write(PredictionFormulaMarker);
+        writer.Write(_predictionFormula);
+    }
+
+    /// <summary>
+    /// Reads the prediction-formula identifier. A payload without one was fitted under the legacy formula and keeps
+    /// predicting with it, so a loaded checkpoint forecasts exactly what it did when it was saved.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The identifier names an unknown formula.</exception>
+    protected override void DeserializeCore(BinaryReader reader)
+    {
+        int formula = LegacyPredictionFormula;
+        if (reader.BaseStream.Length - reader.BaseStream.Position >= 2 * sizeof(int) && reader.ReadInt32() == PredictionFormulaMarker)
+        {
+            formula = reader.ReadInt32();
+        }
+
+        if (formula != LegacyPredictionFormula && formula != CurrentPredictionFormula)
+        {
+            throw new InvalidDataException(
+                $"This {GetType().Name} was saved with unknown prediction formula {formula}; this version reads formulas " +
+                $"{LegacyPredictionFormula} and {CurrentPredictionFormula}.");
+        }
+
+        _predictionFormula = formula;
+    }
 }

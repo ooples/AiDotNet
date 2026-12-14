@@ -68,6 +68,21 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     private Vector<T> _periodogram;
 
     /// <summary>
+    /// The harmonic the predictions follow, fitted by least squares at the dominant frequency:
+    /// [mean, cosine coefficient, sine coefficient, frequency in cycles per observation].
+    /// </summary>
+    [AiDotNet.Attributes.FittedParameter]
+    private Vector<T> _harmonic = new Vector<T>(0);
+
+    /// <summary>
+    /// The time axis the harmonic is evaluated on, saved with the fitted model:
+    /// [1 when the training rows carried an evenly spaced time index in their first column (else 0), its first
+    /// value, its step, the number of training observations]; empty before training. Kept in double precision
+    /// because time stamps can be far larger than <typeparamref name="T"/> resolves.
+    /// </summary>
+    private double[] _timeAxis = Array.Empty<double>();
+
+    /// <summary>
     /// Initializes a new instance of the SpectralAnalysisModel class with optional configuration options.
     /// </summary>
     /// <param name="options">The configuration options for spectral analysis. If null, default options are used.</param>
@@ -96,7 +111,41 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         // Generate sinusoidal predictions using the dominant frequency component
         // for each input row (time index). This provides a time-domain reconstruction
         // from the spectral analysis.
-        return TimeSeriesEngineOps<T>.PredictRows(input, PredictSingle);
+        EnsureFitted();
+        if (input == null) throw new ArgumentNullException(nameof(input));
+
+        // Each row's time, counted from the first training observation (its time index when training had one).
+        return ArimaEstimation.ToVector<T>(
+            Positions(ArimaEstimation.FirstColumn(input), input.Rows).Select(t => HarmonicAt(t)).ToArray());
+    }
+
+    /// <summary>
+    /// The time of each of <paramref name="rows"/> rows whose first column is <paramref name="column"/>, counted
+    /// from the first training observation: with a time index learned in training, a row's own time index mapped
+    /// through that axis's start and step; without one (or for a placeholder column of several equal values)
+    /// row <c>i</c> is the <c>i</c>-th time from the start of training. The same mapping as
+    /// <see cref="TimeSeriesModelBase{T}"/>'s time positions, from the time axis saved with this model, so it
+    /// survives a save and load.
+    /// </summary>
+    private int[] Positions(double[] column, int rows)
+    {
+        bool known = _timeAxis.Length == 4 && _timeAxis[0] != 0.0;
+        bool placeholder = column.Length > 1 && column.All(v => v == column[0]);
+        if (!known || column.Length != rows || placeholder)
+        {
+            return Enumerable.Range(0, rows).ToArray();
+        }
+
+        return ArimaEstimation.ResolvePositions(column, rows, true, _timeAxis[1], _timeAxis[2], (int)_timeAxis[3]);
+    }
+
+    /// <exception cref="InvalidOperationException">The model has not been trained, or has been reset.</exception>
+    private void EnsureFitted()
+    {
+        if (!IsTrained || _harmonic == null || _harmonic.Length != 4)
+        {
+            throw new InvalidOperationException("Model must be trained before making predictions");
+        }
     }
 
     /// <summary>
@@ -135,101 +184,29 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
-    /// Applies a window function to the input signal to reduce spectral leakage.
+    /// Clears the fitted spectrum, harmonic and time axis, so no prediction method can use a discarded fit.
     /// </summary>
-    /// <param name="signal">The original time series signal.</param>
-    /// <returns>The windowed signal.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// Window functions help improve the accuracy of spectral analysis by reducing "spectral leakage."
-    /// 
-    /// Imagine you're taking a photo through a window frame - the frame might block part of the view.
-    /// Similarly, when we analyze only a portion of a time series, we get distortions at the edges.
-    /// 
-    /// Window functions gently reduce the signal at the edges (like fading in and out), which
-    /// minimizes these distortions and gives more accurate frequency information.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ApplyWindowFunction(Vector<T> signal)
+    public override void Reset()
     {
-        var window = _spectralOptions.WindowFunction.Create(signal.Length);
-        return (Vector<T>)Engine.Multiply(signal, window);
+        base.Reset();
+        _frequencies = new Vector<T>(1);
+        _periodogram = new Vector<T>(1);
+        _harmonic = new Vector<T>(0);
+        _timeAxis = Array.Empty<double>();
     }
 
     /// <summary>
-    /// Computes the Fast Fourier Transform (FFT) of the input signal.
+    /// Names the fitted harmonic as missing when a trained checkpoint carries none, so the load fails with a retrain
+    /// message.
     /// </summary>
-    /// <param name="signal">The time series signal.</param>
-    /// <param name="nfft">The number of points to use in the FFT calculation.</param>
-    /// <returns>The complex FFT result.</returns>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The Fast Fourier Transform (FFT) is a mathematical technique that converts time-based data
-    /// into frequency-based data. It's like translating a piece of music from sheet music (which shows
-    /// notes over time) into a graph showing which notes are played most often.
-    /// 
-    /// This method pads the signal with zeros if needed to reach the desired length (nfft),
-    /// then converts each value to a complex number before performing the FFT calculation.
-    /// </para>
+    /// A checkpoint saved before the harmonic fit restores its periodogram and skips the harmonic slot it does not
+    /// contain. A periodogram has no phase, so the harmonic cannot be rebuilt from it, and the old prediction (the
+    /// square root of the peak power on a sine with no phase or mean) was wrong; loading such a checkpoint as a
+    /// trained model that rejects every prediction would only defer the failure, so the load fails instead.
     /// </remarks>
-    private Vector<Complex<T>> ComputeFFT(Vector<T> signal, int nfft)
-    {
-        // The signal as complex values (zero imaginary part), zero-padded to nfft points
-        T zero = NumOps.Zero;
-        var complexSignal = new Vector<Complex<T>>(signal.Select(value => new Complex<T>(value, zero)).ToArray());
-        Vector<Complex<T>> padded = Vector<Complex<T>>.Concatenate(complexSignal, new Vector<Complex<T>>(nfft - signal.Length));
-
-        return FFT(padded);
-    }
-
-    /// <summary>
-    /// Recursively computes the Fast Fourier Transform (FFT) using the Cooley-Tukey algorithm.
-    /// </summary>
-    /// <param name="x">The complex input vector.</param>
-    /// <returns>The complex FFT result.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This is the core FFT algorithm that efficiently converts time data to frequency data.
-    /// It uses a "divide and conquer" approach by splitting the problem into smaller parts:
-    /// 1. It divides the signal into even and odd indexed elements
-    /// 2. It recursively computes the FFT of these smaller parts
-    /// 3. It combines the results to get the FFT of the original signal
-    /// 
-    /// This approach is much faster than calculating the Fourier transform directly,
-    /// especially for large datasets.
-    /// </para>
-    /// </remarks>
-    private Vector<Complex<T>> FFT(Vector<Complex<T>> x)
-    {
-        int n = x.Length;
-        if (n <= 1) return x;
-
-        Vector<Complex<T>> even = new Vector<Complex<T>>(n / 2);
-        Vector<Complex<T>> odd = new Vector<Complex<T>>(n / 2);
-
-        for (int i = 0; i < n / 2; i++)
-        {
-            even[i] = x[2 * i];
-            odd[i] = x[2 * i + 1];
-        }
-
-        Vector<Complex<T>> evenFFT = FFT(even);
-        Vector<Complex<T>> oddFFT = FFT(odd);
-
-        Vector<Complex<T>> result = new Vector<Complex<T>>(n);
-        for (int k = 0; k < n / 2; k++)
-        {
-            T angle = NumOps.Multiply(NumOps.FromDouble(-2 * Math.PI * k), NumOps.Divide(NumOps.One, NumOps.FromDouble(n)));
-            Complex<T> t = Complex<T>.FromPolarCoordinates(NumOps.One, angle) * oddFFT[k];
-            result[k] = evenFFT[k] + t;
-            result[k + n / 2] = evenFFT[k] - t;
-        }
-
-        return result;
-    }
+    private protected override string? MissingFittedState() =>
+        _harmonic == null || _harmonic.Length != 4 ? "the fitted harmonic (a periodogram has no phase to rebuild it from)" : null;
 
     /// <summary>
     /// Serializes the model's core parameters to a binary writer.
@@ -356,33 +333,95 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
             _spectralOptions.NFFT = nfft;
         }
 
-        // Apply window function if specified
-        Vector<T> windowedSignal = _spectralOptions.UseWindowFunction
-            ? ApplyWindowFunction(y)
-            : new Vector<T>(y); // Create a copy to avoid modifying the input
+        // The analysed samples: the first nfft when the series is longer (scipy.signal.periodogram truncates it),
+        // all of them otherwise (zero-padded to nfft). The mean, the window and its energy are those of the
+        // analysed samples; the harmonic below is still fitted to the whole series.
+        double[] values = ArimaEstimation.ToDoubles(y);
+        int m = Math.Min(n, nfft);
 
-        // Compute FFT
-        Vector<Complex<T>> fft = ComputeFFT(windowedSignal, nfft);
+        // The periodogram of a series is the spectrum of its fluctuations: the mean is removed first (scipy's and
+        // statsmodels' detrend='constant'), or its power swamps the zero-frequency bin and leaks into its neighbours.
+        double mean = 0.0;
+        for (int i = 0; i < m; i++) mean += values[i];
+        mean /= m;
 
-        // Compute periodogram
+        double[] window = AnalysisWindow(m);
+        double windowEnergy = window.Sum(w => w * w);
+
+        // nfft points: zero-padded when longer than the analysed samples.
+        var segment = new double[nfft];
+        for (int i = 0; i < m; i++)
+        {
+            segment[i] = (values[i] - mean) * window[i];
+        }
+
+        Complex<double>[] spectrum = new FastFourierTransform<double>().Forward(new Vector<double>(segment)).ToArray();
+
+        // One-sided power spectral density (scipy.signal.periodogram, scaling='density'):
+        // P_k = c_k |X_k|^2 / (fs * sum w^2), with c_k = 2 for the bins whose negative-frequency twin is folded in
+        // (all but zero frequency and, for an even nfft, the Nyquist frequency) and 1 otherwise.
+        double fs = _spectralOptions.SamplingRate > 0 ? _spectralOptions.SamplingRate : 1.0;
         int bins = nfft / 2 + 1;
-        var spectrum = fft.Take(bins).ToArray();
-        var real = new Vector<T>(Array.ConvertAll(spectrum, c => c.Real));
-        var imaginary = new Vector<T>(Array.ConvertAll(spectrum, c => c.Imaginary));
+        var power = new double[bins];
+        for (int k = 0; k < bins; k++)
+        {
+            double re = spectrum[k].Real, im = spectrum[k].Imaginary;
+            bool folded = k > 0 && !(nfft % 2 == 0 && k == nfft / 2);
+            power[k] = (folded ? 2.0 : 1.0) * (re * re + im * im) / (fs * windowEnergy);
+        }
 
-        // |X|² / n, with the magnitude sqrt(re² + im²) squared back
-        var magnitude = Engine.Sqrt(Engine.Add(Engine.Multiply(real, real), Engine.Multiply(imaginary, imaginary)));
-        // Scale by 1/n for proper normalization
-        _periodogram = Engine.Divide(Engine.Multiply(magnitude, magnitude), NumOps.FromDouble(n));
+        _periodogram = ArimaEstimation.ToVector<T>(power);
+        _frequencies = ArimaEstimation.ToVector<T>(Enumerable.Range(0, bins).Select(k => k * fs / nfft).ToArray());
 
-        // Compute frequencies: i / nfft, scaled by the sampling rate if provided
-        var normalized = Engine.Divide(Engine.TensorArange<T>(0, bins, 1).ToVector(), NumOps.FromDouble(nfft));
-        _frequencies = NumOps.GreaterThan(NumOps.FromDouble(_spectralOptions.SamplingRate), NumOps.Zero)
-            ? Engine.Multiply(normalized, NumOps.FromDouble(_spectralOptions.SamplingRate))
-            : normalized;
+        _harmonic = ArimaEstimation.ToVector<T>(FitHarmonic(values, power, nfft));
+
+        // The time axis Predict maps time stamps through, saved with the fit.
+        bool known = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out double start, out double step);
+        _timeAxis = new[] { known ? 1.0 : 0.0, start, step, n };
 
         // Populate ModelParameters from periodogram for GetParameters()
         ModelParameters = _periodogram.Clone();
+    }
+
+    /// <summary>
+    /// The taper for <paramref name="length"/> analysed samples: the configured window function, or a rectangular
+    /// (boxcar) window when none is used. A tapering window is zero at both ends, so for one or two samples it
+    /// has no energy (a two-sample Hann window is [0, 0]) and every density would be 0 / 0; such a short segment
+    /// is analysed with the rectangular window instead. Any other window whose energy is not positive and finite
+    /// is rejected before the model's output is touched.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The configured window has no usable energy.</exception>
+    private double[] AnalysisWindow(int length)
+    {
+        var rectangular = Enumerable.Repeat(1.0, length).ToArray();
+        if (!_spectralOptions.UseWindowFunction || _spectralOptions.WindowFunction == null)
+        {
+            return rectangular;
+        }
+
+        double[] window = ArimaEstimation.ToDoubles(_spectralOptions.WindowFunction.Create(length));
+        double energy = 0.0;
+        bool finite = window.Length == length;
+        foreach (double w in window)
+        {
+            finite &= !double.IsNaN(w) && !double.IsInfinity(w);
+            energy += w * w;
+        }
+
+        if (finite && energy > 0.0 && !double.IsInfinity(energy))
+        {
+            return window;
+        }
+
+        if (length <= 2)
+        {
+            return rectangular;
+        }
+
+        throw new InvalidOperationException(
+            $"The {_spectralOptions.WindowFunction.GetWindowFunctionType()} window of {length} samples has no " +
+            "usable energy (its squared values do not sum to a positive finite number), so it cannot normalise a " +
+            "power spectral density. Use another window, or set UseWindowFunction to false.");
     }
 
     /// <summary>
@@ -404,100 +443,110 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        // Check if model has been trained
-        if (_periodogram == null || _periodogram.Length <= 1 || _frequencies == null || _frequencies.Length <= 1)
-        {
-            throw new InvalidOperationException("Model must be trained before making predictions");
-        }
+        EnsureFitted();
 
-        // Validate input
         if (input == null || input.Length < 1)
         {
             throw new ArgumentException("Input vector must contain at least one element (time index)", nameof(input));
         }
 
-        // Find the dominant frequency (excluding DC component at index 0)
-        int dominantIndex = 1;
-        T maxPower = _periodogram[1];
+        // The time index goes through the same mapping as a one-row Predict, so a series trained on time stamps
+        // 1..120 evaluates stamp 121 at observation 120 either way. Without a learned time axis the value is
+        // taken as the observation position itself.
+        double time = NumOps.ToDouble(input[0]);
+        bool known = _timeAxis.Length == 4 && _timeAxis[0] != 0.0;
+        return NumOps.FromDouble(HarmonicAt(known ? Positions(new[] { time }, 1)[0] : time));
+    }
 
-        for (int i = 2; i < _periodogram.Length; i++)
+    /// <summary>
+    /// Forecasts the <paramref name="steps"/> observations that follow <paramref name="history"/>, taken to start
+    /// where the training series started: the fitted harmonic at times history.Length, history.Length + 1, ...
+    /// </summary>
+    public override Vector<T> Forecast(Vector<T> history, int steps)
+    {
+        if (!IsTrained || _harmonic == null || _harmonic.Length != 4)
         {
-            if (NumOps.GreaterThan(_periodogram[i], maxPower))
-            {
-                maxPower = _periodogram[i];
-                dominantIndex = i;
-            }
+            throw new InvalidOperationException("The model must be trained before forecasting.");
         }
 
-        // Get the dominant frequency
-        T dominantFreq = _frequencies[dominantIndex];
+        if (history == null) throw new ArgumentNullException(nameof(history));
+        if (steps <= 0) throw new ArgumentOutOfRangeException(nameof(steps), "Steps must be positive.");
+        return ArimaEstimation.ToVector<T>(Enumerable.Range(history.Length, steps).Select(t => HarmonicAt(t)).ToArray());
+    }
 
-        // Generate a sinusoidal value at the specified time index using the dominant frequency
-        T timeIndex = input[0];
-        T amplitude = NumOps.Sqrt(maxPower);
+    // mean + a cos(2 pi f t) + b sin(2 pi f t).
+    private double HarmonicAt(double time)
+    {
+        double[] h = ArimaEstimation.ToDoubles(_harmonic);
+        double angle = 2.0 * Math.PI * h[3] * time;
+        return h[0] + h[1] * Math.Cos(angle) + h[2] * Math.Sin(angle);
+    }
 
-        // Calculate sin(2p * frequency * timeIndex)
-        T angle = NumOps.Multiply(
-            NumOps.Multiply(NumOps.FromDouble(2 * Math.PI), dominantFreq),
-            timeIndex
-        );
-
-        // Convert angle to a value between 0 and 2p
-        while (NumOps.GreaterThan(angle, NumOps.FromDouble(2 * Math.PI)))
+    /// <summary>
+    /// The harmonic regression at the periodogram's peak: the frequency is refined (golden-section search within one
+    /// FFT bin either side of the peak bin) to the one whose least-squares fit of [1, cos, sin] leaves the smallest
+    /// residual sum of squares, and the mean and the cosine and sine coefficients are that fit's. A pure sinusoid
+    /// is reproduced exactly (amplitude, phase and level), which sqrt of the periodogram peak, with no phase and no
+    /// mean, did not.
+    /// </summary>
+    private static double[] FitHarmonic(double[] values, double[] power, int nfft)
+    {
+        int n = values.Length;
+        int peak = 1;
+        for (int k = 2; k < power.Length; k++)
         {
-            angle = NumOps.Subtract(angle, NumOps.FromDouble(2 * Math.PI));
+            if (power[k] > power[peak]) peak = k;
         }
 
-        while (NumOps.LessThan(angle, NumOps.Zero))
+        if (power.Length <= 1 || n < 3)
         {
-            angle = NumOps.Add(angle, NumOps.FromDouble(2 * Math.PI));
+            return new[] { n > 0 ? values.Average() : 0.0, 0.0, 0.0, 0.0 };
         }
 
-        // Calculate sine using an approximation
-        T sinValue;
-        if (NumOps.LessThan(angle, NumOps.FromDouble(Math.PI)))
+        double low = Math.Max((peak - 1.0) / nfft, 1e-12), high = Math.Min((peak + 1.0) / nfft, 0.5);
+        double phi = (Math.Sqrt(5.0) - 1.0) / 2.0;
+        double c = high - phi * (high - low), d = low + phi * (high - low);
+        double fc = Residual(values, c, out _), fd = Residual(values, d, out _);
+        for (int iteration = 0; iteration < 200 && high - low > 1e-15; iteration++)
         {
-            // Use sin(x) ≈ x - x²/6 for small x
-            if (NumOps.LessThan(angle, NumOps.FromDouble(Math.PI / 2)))
+            if (fc < fd)
             {
-                T xSquared = NumOps.Multiply(angle, angle);
-                T xCubed = NumOps.Multiply(xSquared, angle);
-                sinValue = NumOps.Subtract(angle, NumOps.Divide(xCubed, NumOps.FromDouble(6)));
-            }
-            // For x near p/2, use sin(x) ≈ 1 - (x - p/2)²/2
-            else
-            {
-                T diff = NumOps.Subtract(angle, NumOps.FromDouble(Math.PI / 2));
-                T diffSquared = NumOps.Multiply(diff, diff);
-                sinValue = NumOps.Subtract(NumOps.One, NumOps.Divide(diffSquared, NumOps.FromDouble(2)));
-            }
-        }
-        else
-        {
-            // For p to 2p, use sin(x) = -sin(x - p)
-            T reducedAngle = NumOps.Subtract(angle, NumOps.FromDouble(Math.PI));
-
-            // Calculate sin for reduced angle between 0 and p
-            T reducedSin;
-            if (NumOps.LessThan(reducedAngle, NumOps.FromDouble(Math.PI / 2)))
-            {
-                T xSquared = NumOps.Multiply(reducedAngle, reducedAngle);
-                T xCubed = NumOps.Multiply(xSquared, reducedAngle);
-                reducedSin = NumOps.Subtract(reducedAngle, NumOps.Divide(xCubed, NumOps.FromDouble(6)));
+                high = d; d = c; fd = fc; c = high - phi * (high - low); fc = Residual(values, c, out _);
             }
             else
             {
-                T diff = NumOps.Subtract(reducedAngle, NumOps.FromDouble(Math.PI / 2));
-                T diffSquared = NumOps.Multiply(diff, diff);
-                reducedSin = NumOps.Subtract(NumOps.One, NumOps.Divide(diffSquared, NumOps.FromDouble(2)));
+                low = c; c = d; fc = fd; d = low + phi * (high - low); fd = Residual(values, d, out _);
             }
-
-            // Negate for the full range
-            sinValue = NumOps.Negate(reducedSin);
         }
 
-        // Scale by amplitude
-        return NumOps.Multiply(amplitude, sinValue);
+        double frequency = (low + high) / 2.0;
+        Residual(values, frequency, out double[] beta);
+        return new[] { beta[0], beta[1], beta[2], frequency };
+    }
+
+    // The residual sum of squares of the least-squares fit of values on [1, cos(2 pi f t), sin(2 pi f t)].
+    private static double Residual(double[] values, double frequency, out double[] beta)
+    {
+        int n = values.Length;
+        var columns = new double[3][];
+        for (int c = 0; c < 3; c++) columns[c] = new double[n];
+        for (int t = 0; t < n; t++)
+        {
+            double angle = 2.0 * Math.PI * frequency * t;
+            columns[0][t] = 1.0;
+            columns[1][t] = Math.Cos(angle);
+            columns[2][t] = Math.Sin(angle);
+        }
+
+        beta = ArimaEstimation.LeastSquares(columns, values);
+        double sum = 0.0;
+        for (int t = 0; t < n; t++)
+        {
+            double residual = values[t] - beta[0] - beta[1] * columns[1][t] - beta[2] * columns[2][t];
+            sum += residual * residual;
+        }
+
+        return sum;
     }
 
     /// <summary>
@@ -557,9 +606,14 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
             metadata.AdditionalInfo["DominantFrequency"] = Convert.ToDouble(_frequencies[dominantIndex]);
             metadata.AdditionalInfo["DominantFrequencyPower"] = Convert.ToDouble(maxPower);
 
-            // Calculate the total power (sum of periodogram)
+            // The total power is the integral of the density over frequency: the sum of the bins times the bin width
+            // fs / nfft (the spacing of the frequencies training produced), so it does not grow with zero padding.
+            // The plain sum still normalises the spectral entropy below.
             T totalPower = Engine.Sum(_periodogram);
-            metadata.AdditionalInfo["TotalPower"] = Convert.ToDouble(totalPower);
+            double binWidth = _frequencies.Length > 1
+                ? Convert.ToDouble(_frequencies[1]) - Convert.ToDouble(_frequencies[0])
+                : (_spectralOptions.SamplingRate > 0 ? _spectralOptions.SamplingRate : 1.0) / Math.Max(1, _spectralOptions.NFFT);
+            metadata.AdditionalInfo["TotalPower"] = Convert.ToDouble(totalPower) * binWidth;
 
             // Calculate the spectral entropy as a measure of randomness: -Σ_{p > 0} q log q with q = p / total
             T logSum = NumOps.Zero;

@@ -93,3 +93,29 @@ Run the generator from the repository root:
 When you name fixtures, the generator merges them into the existing `fixtures.json`. It exits non-zero if any reference fails to fit.
 
 If you change a reference expression, the test class's `Reference` property must equal the new expression character for character. `ClassificationReferenceCoverageTests` fails on any mismatch, and on any concrete classifier that has no fixture.
+
+## Time series: `timeseries.py`
+
+Writes `tests/AiDotNet.Tests/ModelFamilyTests/TimeSeries/ReferenceData/timeseries_reference.json`.
+Each case is keyed by the reference call (for example
+`statsmodels.tsa.arima.model.ARIMA(order=(1,0,1), trend='c')`), holds the real series it was fitted
+on (statsmodels datasets or the series embedded in the script), and lists one or more standard
+estimators ("alternatives"), each with its forecasts, fitted parameters, a tolerance and the stored
+reason for that tolerance. A test class names its case with `Reference`; `TimeSeriesModelTestBase`
+passes a step when it matches any alternative.
+
+### Regenerate
+
+```sh
+python -m venv aidotnet-ref
+aidotnet-ref/bin/pip install numpy==2.5.5 scipy==1.18.1 statsmodels==0.15.0 scikit-learn==1.10.0 pandas==3.1.2
+aidotnet-ref/bin/python -I scripts/reference-fixtures/timeseries.py --write   # rewrite the JSON (a few minutes)
+aidotnet-ref/bin/python -I scripts/reference-fixtures/timeseries.py           # verify the stored JSON is current
+```
+
+The script refuses to run on library versions other than the pinned ones (`PINNED`), since the
+reference optimisers' stopping points depend on them. The Python interpreter version is recorded in the
+fixture as provenance but is not pinned, so the verify run ignores it; every library version and
+every stored value is still compared. After changing the cases, run
+`TimeSeriesReferenceCoverageTests`: it fails when a time-series model has no case, external
+reference or exemption, and when a stored case is checked by no test.
