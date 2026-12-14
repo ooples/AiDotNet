@@ -180,10 +180,22 @@ def namespace():
     for sub in ["sklearn.naive_bayes", "sklearn.discriminant_analysis", "sklearn.neighbors", "sklearn.tree",
                 "sklearn.ensemble", "sklearn.svm", "sklearn.linear_model", "sklearn.multiclass",
                 "sklearn.calibration", "sklearn.semi_supervised", "sklearn.multioutput", "sklearn.model_selection",
-                "sklearn.pipeline", "sklearn.preprocessing", "imblearn.ensemble", "river.tree", "river.forest",
+                "sklearn.pipeline", "sklearn.preprocessing", "sklearn.neural_network", "imblearn.ensemble", "river.tree", "river.forest",
                 "river.naive_bayes", "river.multiclass", "river.linear_model", "river.optim", "sktime.classification.kernel_based", "sktime.classification.interval_based",
                 "ngboost.distns", "interpret.glassbox", "statsmodels.miscmodels.ordinal_model"]:
         importlib.import_module(sub)
+
+    class GlorotMLPClassifier(ns["sklearn"].neural_network.MLPClassifier):
+        """MLPClassifier started as AiDotNet's domain-adaptation networks start: Glorot-uniform weights with bound
+        sqrt(6 / (fan_in + fan_out)) for every activation (scikit-learn narrows it to sqrt(2 / ...) for logistic) and
+        zero biases (scikit-learn draws them too). Only the starting point changes; training is scikit-learn's."""
+
+        def _init_coef(self, fan_in, fan_out, dtype):
+            bound = np.sqrt(6.0 / (fan_in + fan_out))
+            coef = self._random_state.uniform(-bound, bound, (fan_in, fan_out)).astype(dtype, copy=False)
+            return coef, np.zeros(fan_out, dtype=dtype)
+
+    ns["GlorotMLPClassifier"] = GlorotMLPClassifier
     return ns
 
 
@@ -636,6 +648,26 @@ spec(fixture="TimeSeriesForestClassifier", aidotnet_type=T("TimeSeries", "TimeSe
      reference="sktime.classification.interval_based.TimeSeriesForestClassifier(n_estimators=200)",
      dataset="arrowhead", adapter="sktime", seed_param="random_state",
      no_probabilities="AiDotNet's TimeSeriesForestClassifier exposes no class probabilities; labels are compared.")
+
+# Deep domain adaptation. Trained without target-domain data each method is its source classifier alone: one hidden
+# layer, softmax cross-entropy, minibatch SGD with heavy-ball momentum and L2 on the weights (not the biases). That is
+# MLPClassifier with nesterovs_momentum=False, started from AiDotNet's initialisation (GlorotMLPClassifier above). sklearn adds alpha * W / batch to the batch-mean gradient where AiDotNet
+# adds WeightDecay * W, so alpha = WeightDecay * BatchSize (5e-4 * 32 = 0.016). The random draws themselves differ,
+# which is seed freedom, so the bound is the reference's own seed spread.
+spec(fixture="DeepCoralClassifier", aidotnet_type="AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1",
+     reference="GlorotMLPClassifier(hidden_layer_sizes=(32,), activation='relu', solver='sgd', learning_rate='constant', learning_rate_init=0.01, momentum=0.9, nesterovs_momentum=False, alpha=0.016, batch_size=32, max_iter=100, shuffle=True, tol=0.0, n_iter_no_change=101)",
+     seed_param="random_state",
+     notes="Source-only Deep CORAL (Sun and Saenko 2016) is its ReLU source network; WeightDecay 5e-4 x BatchSize 32.")
+spec(fixture="DeepAdaptationNetwork", aidotnet_type="AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork`1",
+     reference="GlorotMLPClassifier(hidden_layer_sizes=(32,), activation='relu', solver='sgd', learning_rate='constant', learning_rate_init=0.01, momentum=0.9, nesterovs_momentum=False, alpha=0.016, batch_size=32, max_iter=100, shuffle=True, tol=0.0, n_iter_no_change=101)",
+     seed_param="random_state",
+     notes="Source-only DAN (Long et al. 2015) is its ReLU source network; WeightDecay 5e-4 x BatchSize 32.")
+spec(fixture="DomainAdversarialNeuralNetwork",
+     aidotnet_type="AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork`1",
+     reference="GlorotMLPClassifier(hidden_layer_sizes=(32,), activation='logistic', solver='sgd', learning_rate='constant', learning_rate_init=0.01, momentum=0.9, nesterovs_momentum=False, alpha=0.0, batch_size=32, max_iter=100, shuffle=True, tol=0.0, n_iter_no_change=101)",
+     seed_param="random_state",
+     notes="Source-only DANN (Ganin et al. 2016) is its sigmoid source network; the test sets LearningRateDecayAlpha=0, "
+           "which makes the annealed rate the constant learning_rate_init, and DANN's WeightDecay is 0.")
 
 
 # ----------------------------------------------------------------------------------------------------------

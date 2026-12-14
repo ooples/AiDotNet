@@ -79,7 +79,8 @@ public partial class MetaLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _loraCoeffInit;
 
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _rank;
     private readonly double _scalingFactor;
 
@@ -93,20 +94,39 @@ public partial class MetaLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
                optimizerUse: MetaLearnerOptimizerUse.InnerAndOuter)
     {
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _rank = Math.Max(1, options.Rank);
         if (options.ScalingAlpha <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "ScalingAlpha must be positive.");
         _scalingFactor = options.ScalingAlpha / _rank;
 
-        // Initialize basis vectors with small random values (Kaiming-like initialization)
-        _loraBasis = new Vector<T>(_rank * _paramDim);
-        double initStd = options.BasisInitStdDev;
-        for (int i = 0; i < _loraBasis.Length; i++)
-            _loraBasis[i] = NumOps.FromDouble(SampleNormal() * initStd);
+        SizeForMetaModel();
 
         // Initialize coefficients to zero (no initial offset)
         _loraCoeffInit = new Vector<T>(_rank);
+    }
+
+    /// <summary>
+    /// Derives the parameter width from the meta-model and allocates the low-rank basis sized by it.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_loraBasis))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
+
+        // Initialize basis vectors with small random values (Kaiming-like initialization)
+        _loraBasis = new Vector<T>(_rank * _paramDim);
+        double initStd = _algoOptions.BasisInitStdDev;
+        for (int i = 0; i < _loraBasis.Length; i++)
+            _loraBasis[i] = NumOps.FromDouble(SampleNormal() * initStd);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

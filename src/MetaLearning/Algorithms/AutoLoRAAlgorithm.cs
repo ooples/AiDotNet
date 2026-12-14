@@ -76,10 +76,12 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _selectionLogits;
 
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _numGroups;
     private readonly int _maxRank;
-    private readonly int _paramsPerGroup;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramsPerGroup;
 
     /// <summary>SPSA learning rate multiplier for auxiliary parameter updates.</summary>
     private const double SpsaLearningRateMultiplier = 0.1;
@@ -104,9 +106,20 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             throw new ArgumentOutOfRangeException(nameof(options), "MaxRank must be positive.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _numGroups = Math.Max(1, options.NumRankGroups);
         _maxRank = Math.Max(1, options.MaxRank);
+        SizeForMetaModel();
+
+        // Initialize selection logits to uniform (all components equally likely)
+        _selectionLogits = new Vector<T>(_numGroups * _maxRank);
+    }
+
+    /// <summary>Sizes the per-group rank-1 components from the meta-model's parameter count.</summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_rankComponents))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
         _paramsPerGroup = (_paramDim + _numGroups - 1) / _numGroups;
 
         // Initialize rank-1 components (small random values)
@@ -115,9 +128,14 @@ public partial class AutoLoRAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         double initScale = 0.01;
         for (int i = 0; i < totalComponents; i++)
             _rankComponents[i] = NumOps.FromDouble(SampleNormal() * initScale);
+    }
 
-        // Initialize selection logits to uniform (all components equally likely)
-        _selectionLogits = new Vector<T>(_numGroups * _maxRank);
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

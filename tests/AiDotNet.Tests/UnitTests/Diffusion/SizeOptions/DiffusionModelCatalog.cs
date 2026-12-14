@@ -15,13 +15,12 @@ internal static class DiffusionModelCatalog
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> CannotBuild = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        ["AiDotNet.Diffusion.ThreeD.DreamFusionModel"] =
-            "its parameter registry walks a self-referencing component without end and overflows the stack; the fix is in #2847",
     };
 
     /// <summary>Models whose sizes do not come from DiffusionModelOptions, each with the reason.</summary>
     internal static readonly IReadOnlyDictionary<string, string> SizedElsewhere = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        ["AiDotNet.Diffusion.ThreeD.DreamFusionModel"] = "its constructor takes no DiffusionModelOptions",
         ["AiDotNet.AutoML.DiffusionAutoMLModel"] = "its sizes are the trial configuration the architecture search chose",
     };
 
@@ -313,6 +312,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.ThreeD.SyncDreamerModel"] = 643792419L,
         ["AiDotNet.Diffusion.ThreeD.TripoSRModel"] = 407519907L,
         ["AiDotNet.Diffusion.ThreeD.Wonder3DModel"] = 643792419L,
+        // Recorded after #2847 fixed its construction (it overflowed the stack before).
+        ["AiDotNet.Diffusion.ThreeD.DreamFusionModel"] = 42914247L,
         // Includes the camera projection, (768 + 4) x 768 + 768 = 593,664 (Liu et al. 2023, section 3.2), and the
         // image encoder's self-attention and layer norms, +28,359,168 (review of #2852), and its learned class token, + 768:
         // the conditioning is the single pooled CLIP image embedding (Liu et al. 2023, section 3.2).
