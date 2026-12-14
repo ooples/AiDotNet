@@ -294,7 +294,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
     /// <summary>
     /// Gets the number of input channels for a control type.
     /// </summary>
-    private static int GetControlChannels(ControlType type)
+    internal static int GetControlChannels(ControlType type)
     {
         return type switch
         {

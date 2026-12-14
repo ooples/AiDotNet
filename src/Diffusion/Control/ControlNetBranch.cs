@@ -172,8 +172,17 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
     /// Runs the encoder copy on the noisy latent with the encoded control image and returns the zero-convolution
     /// residuals for the locked U-Net's skip connections and middle block.
     /// </summary>
+    /// <param name="unet">The locked U-Net the branch was built for.</param>
+    /// <param name="noisyLatent">The noisy latent the U-Net reads.</param>
+    /// <param name="timestep">The timestep.</param>
+    /// <param name="conditioning">Optional cross-attention conditioning.</param>
+    /// <param name="encodedHint">The control image encoded by <see cref="EncodeHint"/>.</param>
+    /// <param name="addedTimeEmbedding">
+    /// Optional embedding added to the copy's time embedding (ControlNet-Union's control-type embedding).
+    /// </param>
     internal (List<Tensor<T>> Skips, Tensor<T> Middle) ComputeResiduals(
-        UNetNoisePredictor<T> unet, Tensor<T> noisyLatent, int timestep, Tensor<T>? conditioning, Tensor<T> encodedHint)
+        UNetNoisePredictor<T> unet, Tensor<T> noisyLatent, int timestep, Tensor<T>? conditioning, Tensor<T> encodedHint,
+        Tensor<T>? addedTimeEmbedding = null)
     {
         if (unet is null) throw new ArgumentNullException(nameof(unet));
         if (!ReferenceEquals(unet, _unet))
@@ -181,7 +190,7 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
         EnsureInitializedFromBase();
         var (skips, middle) = unet.ForwardEncoderCopy(
             _inputConv, _timeMlp1, _timeMlp2, _encoderBlocks, _middleBlocks,
-            noisyLatent, timestep, conditioning, encodedHint);
+            noisyLatent, timestep, conditioning, encodedHint, addedTimeEmbedding);
 
         if (skips.Count != _zeroConvs.Count)
             throw new InvalidOperationException(
@@ -190,6 +199,19 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
         var residuals = new List<Tensor<T>>(skips.Count);
         for (int i = 0; i < skips.Count; i++) residuals.Add(_zeroConvs[i].Forward(skips[i]));
         return (residuals, _middleZeroConv.Forward(middle));
+    }
+
+    /// <summary>
+    /// Predicts noise with this ControlNet's residuals, scaled by <paramref name="strength"/>, added to the locked
+    /// U-Net's skip connections and middle block (Zhang et al. 2023, section 3.3).
+    /// </summary>
+    internal Tensor<T> PredictNoise(
+        UNetNoisePredictor<T> unet, Tensor<T> noisyLatent, int timestep, Tensor<T>? conditioning, Tensor<T> encodedHint,
+        double strength, Tensor<T>? addedTimeEmbedding = null)
+    {
+        var (skips, middle) = ComputeResiduals(unet, noisyLatent, timestep, conditioning, encodedHint, addedTimeEmbedding);
+        return unet.PredictNoiseWithControlResiduals(
+            noisyLatent, timestep, conditioning, ControlResiduals.Scale(skips, strength), ControlResiduals.Scale(middle, strength));
     }
 
     /// <summary>Every layer of the branch, in parameter order.</summary>
