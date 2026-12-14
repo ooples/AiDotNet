@@ -40,5 +40,9 @@ public class ChromaOptions : AudioFeatureOptions
     /// Gets or sets the number of octaves to include.
     /// Default is 7 (piano range).
     /// </summary>
+    /// <remarks>
+    /// Not read by <see cref="ChromaExtractor{T}"/>: like librosa <c>chroma_stft</c>, it weights the whole spectrum
+    /// with a Gaussian octave window centred on 880 Hz (5 octaves above A0) with a 2-octave standard deviation.
+    /// </remarks>
     public int NumOctaves { get; set; } = 7;
 }
