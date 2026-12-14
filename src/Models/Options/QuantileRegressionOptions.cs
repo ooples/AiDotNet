@@ -140,9 +140,10 @@ public class QuantileRegressionOptions<T> : RegressionOptions<T>
     /// <value>The entry budget, defaulting to 50,000,000 (about 400 MB for <c>double</c>).</value>
     /// <remarks>
     /// <para>
-    /// The exact Koenker-Bassett formulation has <c>n</c> constraints and approximately <c>2n</c>
-    /// variables, so a dense representation grows quadratically with the row count. This explicit budget
-    /// prevents an accidental multi-gigabyte allocation and fails before memory pressure destabilizes the
+    /// The exact solver works on the Koenker-Bassett dual, whose dense tableau has one row per regression
+    /// parameter <c>k</c> (features plus the intercept) and one column per observation plus one per row, so it
+    /// holds <c>k * (n + k)</c> entries for <c>n</c> observations. This explicit budget is checked against that
+    /// allocation and prevents an accidental multi-gigabyte allocation and fails before memory pressure destabilizes the
     /// process. Increase it only when the host has enough memory.
     /// </para>
     /// <para><b>For Beginners:</b> This is a memory safety rail. If a dataset is too large for the

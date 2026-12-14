@@ -395,33 +395,69 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
             int outputLength = output.Shape[2];
             int validLength = outputLength - (2 * padding);
 
-            // Compare in sample chunks so the [samples, kernels, length, biases] comparison stays bounded.
-            int chunk = Math.Max(1, 4_000_000 / Math.Max(1, numKernels * outputLength * count));
-            var pieces = new List<Tensor<T>>();
-            for (int start = 0; start < numSamples; start += chunk)
-            {
-                int rows = Math.Min(chunk, numSamples - start);
-                var cube = new[] { rows, numKernels, outputLength, count };
-                var block = engine.TensorSlice(output, new[] { start, 0, 0 }, new[] { rows, numKernels, outputLength });
-                var above = engine.TensorGreaterThan(
-                    engine.TensorBroadcastTo(engine.Reshape(block, new[] { rows, numKernels, outputLength, 1 }), cube),
-                    engine.TensorBroadcastTo(engine.Reshape(_biases[d], new[] { 1, numKernels, 1, count }), cube));
-                // Counted in int (RocketClassifier.ProportionOfOnes): a 0/1 mean in Half stops counting at 2048.
-                var full = RocketClassifier<T>.ProportionOfOnes(above, 2, outputLength, false);
-                var valid = validLength > 0
-                    ? RocketClassifier<T>.ProportionOfOnes(
-                        engine.TensorSlice(above, new[] { 0, 0, padding, 0 }, new[] { rows, numKernels, validLength, count }),
-                        2, validLength, false)
-                    : full;
-                var usesPadding = engine.TensorBroadcastTo(PaddedKernelMask(d), new[] { rows, numKernels, count });
-                pieces.Add(engine.Reshape(engine.TensorWhere(usesPadding, full, valid), new[] { rows, numKernels * count }));
-            }
-
-            perDilation[d] = pieces.Count == 1 ? pieces[0] : engine.TensorConcatenate(pieces.ToArray(), 0);
+            // How many outputs lie above each bias, counted in place, over the whole output for the kernels that use
+            // the padding and over the valid middle for the rest. Comparing every output with every bias as tensors
+            // built a [samples, kernels, length, biases] cube of 0/1 values (with its broadcast inputs and int copy),
+            // about 440 million elements per transform of a 175-series ArrowHead set, which took minutes per fit.
+            bool hasValid = validLength > 0;
+            var (fullCounts, validCounts) = CountAbove(
+                RocketClassifier<T>.ToDoubles(output), RocketClassifier<T>.ToDoubles(_biases[d]),
+                numSamples, numKernels, outputLength, count, padding, hasValid ? validLength : 0, d);
+            var countShape = new[] { numSamples, numKernels, count };
+            // Counted in int and divided in T: a running 0/1 sum in a narrow T stops growing at 2048 (Half).
+            var full = engine.TensorDivideScalar(
+                new Tensor<int>(fullCounts, countShape).Cast<T>(), NumOps.FromDouble(outputLength));
+            var valid = hasValid
+                ? engine.TensorDivideScalar(new Tensor<int>(validCounts, countShape).Cast<T>(), NumOps.FromDouble(validLength))
+                : full;
+            var usesPadding = engine.TensorBroadcastTo(PaddedKernelMask(d), countShape);
+            perDilation[d] = engine.Reshape(engine.TensorWhere(usesPadding, full, valid), new[] { numSamples, numKernels * count });
         }
 
         // Dilation, then kernel, then bias: MiniRocket's feature order.
         return engine.TensorConcatenate(perDilation, 1).ToMatrix();
+    }
+
+    /// <summary>
+    /// For every (sample, kernel) row of a [samples, kernels, length] convolution output and each of that kernel's
+    /// biases, the number of outputs strictly above the bias: over the whole row for the kernels that use the padding
+    /// at dilation index <paramref name="dilationIndex"/> (or when there is no valid part), and over the valid part
+    /// <c>[padding, padding + validLength)</c> for the others. The count the kernel does not use stays 0.
+    /// </summary>
+    /// <param name="output">The convolution output, flattened.</param>
+    /// <param name="biases">The [kernels, biasesPerKernel] biases, flattened.</param>
+    /// <returns>The [samples, kernels, biasesPerKernel] counts over the full row and over the valid part.</returns>
+    private static (int[] Full, int[] Valid) CountAbove(
+        double[] output, double[] biases, int samples, int kernels, int length, int biasesPerKernel, int padding,
+        int validLength, int dilationIndex)
+    {
+        var full = new int[samples * kernels * biasesPerKernel];
+        var valid = new int[full.Length];
+        Parallel.For(0, samples, s =>
+        {
+            for (int k = 0; k < kernels; k++)
+            {
+                bool usesPadding = (dilationIndex + k) % 2 == 0 || validLength <= 0;
+                int rowStart = ((s * kernels) + k) * length;
+                int from = usesPadding ? rowStart : rowStart + padding;
+                int to = from + (usesPadding ? length : validLength);
+                var counts = usesPadding ? full : valid;
+                int outStart = ((s * kernels) + k) * biasesPerKernel;
+                for (int b = 0; b < biasesPerKernel; b++)
+                {
+                    double bias = biases[(k * biasesPerKernel) + b];
+                    int above = 0;
+                    for (int t = from; t < to; t++)
+                    {
+                        if (output[t] > bias) above++;
+                    }
+
+                    counts[outStart + b] = above;
+                }
+            }
+        });
+
+        return (full, valid);
     }
 
     /// <summary>1 for the kernels that use the zero-padded output at dilation index <paramref name="dilationIndex"/>.</summary>

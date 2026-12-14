@@ -38,4 +38,11 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </para>
     /// </remarks>
     public TensorsOperationProfile? TensorsOperationProfile { get; internal set; }
+
+    /// <summary>
+    /// Reverse-attribution loss, weight-entropy, and mantissa-precision / ULP-underflow diagnostic
+    /// report captured during training or evaluation when diagnostics are enabled on the builder.
+    /// Null otherwise.
+    /// </summary>
+    public LossAttributionReport? LossAttributionReport { get; internal set; }
 }

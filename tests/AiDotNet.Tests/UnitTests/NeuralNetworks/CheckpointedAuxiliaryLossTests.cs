@@ -231,29 +231,41 @@ public class CheckpointedAuxiliaryLossTests
         return (loss.ToArray()[0], result);
     }
 
+    private static int RecomputesWith(ILayer<float> layer)
+    {
+        var probe = new RecomputeProbe();
+        var architecture = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            inputSize: Width, outputSize: 2,
+            layers: new List<ILayer<float>> { layer, probe, new DenseLayer<float>(2) });
+        using var network = new AuxiliaryLossNetwork(architecture, optimizer: null);
+        var (input, target) = Data(7);
+        network.SetTrainingMode(false);
+        _ = network.Predict(input);
+        network.EnableGradientCheckpointing(segmentSize: 1);
+        _ = LossAndGradients(network, input, target, mainScale: 1f);
+        return probe.Recomputes;
+    }
+
     [Fact]
     public void CheckpointingSkipsGraphsThatDrawNoiseOrUpdateRunningStatistics()
     {
-        static int RecomputesWith(ILayer<float> layer)
-        {
-            var probe = new RecomputeProbe();
-            var architecture = new NeuralNetworkArchitecture<float>(
-                inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
-                inputSize: Width, outputSize: 2,
-                layers: new List<ILayer<float>> { layer, probe, new DenseLayer<float>(2) });
-            using var network = new AuxiliaryLossNetwork(architecture, optimizer: null);
-            var (input, target) = Data(7);
-            network.SetTrainingMode(false);
-            _ = network.Predict(input);
-            network.EnableGradientCheckpointing(segmentSize: 1);
-            _ = LossAndGradients(network, input, target, mainScale: 1f);
-            return probe.Recomputes;
-        }
-
         Assert.True(RecomputesWith(new DenseLayer<float>(Width)) > 0);
         Assert.Equal(0, RecomputesWith(new GaussianNoiseLayer<float>()));
         Assert.Equal(0, RecomputesWith(new SamplingMask()));
         Assert.Equal(0, RecomputesWith(new RunningStatistics()));
+    }
+
+    /// <summary>
+    /// A stateful GRU starts each forward from the hidden state its previous call left. A checkpoint replay would start
+    /// from the state the segment's own forward just wrote, giving wrong gradients, and advance the state twice, so a
+    /// graph that holds one is not checkpointed; the same GRU without carried state still is.
+    /// </summary>
+    [Fact]
+    public void CheckpointingSkipsGraphsWithAStatefulRecurrentLayer()
+    {
+        Assert.True(RecomputesWith(new GRULayer<float>(Width, stateful: false)) > 0);
+        Assert.Equal(0, RecomputesWith(new GRULayer<float>(Width, stateful: true)));
     }
 
     private static void AssertClose(float expected, float actual, string what)

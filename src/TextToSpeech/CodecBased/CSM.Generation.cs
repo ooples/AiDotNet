@@ -62,8 +62,10 @@ public partial class CSM<T>
             if (string.IsNullOrWhiteSpace(path))
                 throw new InvalidOperationException("CSM watermarks its output as the release does: set CSMOptions.WatermarkModelPath to SilentCipher's "
                     + "44_1_khz/73999_iteration directory (sony/silentcipher), or set CSMOptions.Watermark to false.");
-            var network = new SilentCipherNetwork<T>(Engine, new SilentCipherConfiguration(), new List<LayerBase<T>>());
-            network.LoadCheckpointDirectory(path!);
+            SilentCipherNetwork<T>? network = null;
+            // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+            BuildFromConstructionSequence(() => network = new SilentCipherNetwork<T>(Engine, new SilentCipherConfiguration(), new List<LayerBase<T>>()));
+            network!.LoadCheckpointDirectory(path!);
             return _watermarker = network;
         }
     }
