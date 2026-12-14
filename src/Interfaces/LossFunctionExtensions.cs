@@ -221,7 +221,9 @@ public static class LossFunctionExtensions
         // buffers per call, kept alive by the cross-arena pool long enough to be promoted, so the old generation filled
         // with them and every young-generation collection slowed down (a multilayer perceptron's fit grew from 0.4 s
         // to 1.4 s over 20 fits in one process, with 60% of the time in GC). It would also have reset a caller's arena
-        // under tensors the caller still holds.
+        // under tensors the caller still holds. Its temporaries are left to the GC rather than to a caller's arena:
+        // with no Reset per call, a caller's arena would otherwise keep every call's tape temporaries until it ends.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var tape = new GradientTape<T>(new GradientTapeOptions { SuppressArenaScope = true });
 
         var lossTensor = lossFunction.ComputeTapeLoss(predicted, actual);
