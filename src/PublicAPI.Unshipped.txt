@@ -28049,3 +28049,6 @@ override AiDotNet.TimeSeries.NHiTSModel<T>.DeserializeCore(System.IO.BinaryReade
 override AiDotNet.TimeSeries.NHiTSModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(int maxIterations = 1000, double tolerance = 1E-06, double regularization = 0) -> void
+*REMOVED*AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? optimizer = null, int maxIterations = 1000, double tolerance = 1E-06, double regularization = 0, int? seed = null) -> void
+*REMOVED*AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(double learningRate, int maxIterations = 1000, double tolerance = 1E-06, double regularization = 0, int? seed = null) -> void
