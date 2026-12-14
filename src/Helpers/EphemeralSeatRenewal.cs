@@ -130,7 +130,12 @@ internal static class EphemeralSeatRenewal
         return BitConverter.ToString(hash).Replace("-", string.Empty);
     }
 
-    private static bool IsFatal(Exception ex) =>
+    /// <summary>
+    /// Fatal runtime errors (out of memory, stack overflow, access violation, thread abort) that no license check may
+    /// treat as a server outage. Shared with <see cref="LicenseValidator"/>, so validation and renewal classify the
+    /// same failures the same way.
+    /// </summary>
+    internal static bool IsFatal(Exception ex) =>
         ex is OutOfMemoryException or StackOverflowException or AccessViolationException
             or System.Threading.ThreadAbortException;
 
@@ -142,6 +147,7 @@ internal static class EphemeralSeatRenewal
     {
         private readonly string _id;
         private readonly Func<LicenseKeyStatus> _renew;
+        private readonly object _timerGate = new();
         private System.Threading.Timer? _timer;
         private int _running;
         private int _cancelled;
@@ -154,7 +160,15 @@ internal static class EphemeralSeatRenewal
 
         public void Start(TimeSpan interval)
         {
-            System.Threading.Interlocked.Exchange(ref _timer, new System.Threading.Timer(_ => Renew(), null, interval, interval))?.Dispose();
+            var timer = new System.Threading.Timer(_ => Renew(), null, interval, interval);
+            System.Threading.Timer? replaced;
+            lock (_timerGate)
+            {
+                replaced = _timer;
+                _timer = timer;
+            }
+
+            replaced?.Dispose();
 
             // Stopped while starting (Stop ran between registration and here): release the timer just created.
             if (System.Threading.Volatile.Read(ref _cancelled) != 0) Cancel();
@@ -199,7 +213,14 @@ internal static class EphemeralSeatRenewal
         public void Cancel()
         {
             System.Threading.Volatile.Write(ref _cancelled, 1);
-            System.Threading.Interlocked.Exchange(ref _timer, null)?.Dispose();
+            System.Threading.Timer? timer;
+            lock (_timerGate)
+            {
+                timer = _timer;
+                _timer = null;
+            }
+
+            timer?.Dispose();
         }
     }
 }

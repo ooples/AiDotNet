@@ -91,7 +91,9 @@ internal sealed class LicenseValidator
             {
                 response = ValidateOnline(endpoint);
             }
-            catch (Exception ex)
+            // A non-fatal failure is an unreachable server (cache and grace period apply); a fatal runtime error is not
+            // an outage and propagates, exactly as in the seat renewal (EphemeralSeatRenewal.IsFatal).
+            catch (Exception ex) when (!EphemeralSeatRenewal.IsFatal(ex))
             {
                 System.Diagnostics.Trace.TraceWarning("LicenseValidator: online validation failed: " + ex.Message);
                 return RecordOutage(endpoint);
@@ -542,7 +544,7 @@ internal sealed class LicenseValidator
         if (_licenseKey.EnableTelemetry)
         {
             try { body["hostname"] = System.Environment.MachineName; }
-            catch (Exception ex)
+            catch (Exception ex) when (!EphemeralSeatRenewal.IsFatal(ex))
             {
                 System.Diagnostics.Trace.TraceWarning("LicenseValidator: unable to read MachineName: " + ex.Message);
             }
@@ -551,7 +553,7 @@ internal sealed class LicenseValidator
             {
                 body["os_description"] = System.Runtime.InteropServices.RuntimeInformation.OSDescription;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!EphemeralSeatRenewal.IsFatal(ex))
             {
                 System.Diagnostics.Trace.TraceWarning("LicenseValidator: unable to read OSDescription: " + ex.Message);
             }
@@ -624,7 +626,7 @@ internal sealed class LicenseValidator
             {
                 response = await ValidateOnlineAsync(endpoint, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && !EphemeralSeatRenewal.IsFatal(ex))
             {
                 System.Diagnostics.Trace.TraceWarning("LicenseValidator: online validation failed: " + ex.Message);
                 return RecordOutage(endpoint);
