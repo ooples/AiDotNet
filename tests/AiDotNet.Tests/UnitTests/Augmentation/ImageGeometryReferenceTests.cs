@@ -200,4 +200,37 @@ public class ImageGeometryReferenceTests
         Assert.Equal(1.0, squaredMask[6, 2]);
         Assert.Equal(1.0, SumMask(squaredMask));
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task Posterize_MatchesPilBitMask()
+    {
+        await Task.Yield();
+
+        // 1x1x256 ramp, pixel x = x; PIL ImageOps.posterize keeps x & ~(2^(8 - bits) - 1)
+        var ramp = Image(1, 1, 256, (c, y, x) => x);
+        var normalizedRamp = Image(1, 1, 256, (c, y, x) => x / 255.0);
+        normalizedRamp.IsNormalized = true;
+
+        foreach (var (bits, expectedMean, levels) in new[] { (1, 64.0, 2), (2, 96.0, 4), (4, 120.0, 16) })
+        {
+            int keep = ~((1 << (8 - bits)) - 1);
+            var p = new Posterize<double>(bits, bits, probability: 1.0).Apply(ramp, Ctx());
+            var pn = new Posterize<double>(bits, bits, probability: 1.0).Apply(normalizedRamp, Ctx());
+
+            double sum = 0;
+            var distinct = new HashSet<double>();
+            for (int x = 0; x < 256; x++)
+            {
+                double v = p.GetPixel(0, x, 0);
+                Assert.Equal(x & keep, v, 9);
+                Assert.Equal((x & keep) / 255.0, pn.GetPixel(0, x, 0), 9);
+                sum += v;
+                distinct.Add(v);
+            }
+
+            Assert.Equal(expectedMean, sum / 256, 9);
+            Assert.Equal(levels, distinct.Count);
+            Assert.Equal(256 - (1 << (8 - bits)), System.Linq.Enumerable.Max(distinct), 9);
+        }
+    }
 }
