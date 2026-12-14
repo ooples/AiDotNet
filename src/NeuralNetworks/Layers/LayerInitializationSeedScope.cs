@@ -216,6 +216,27 @@ internal static class LayerInitializationSeedScope
     internal static Random? CurrentSequence => _rng;
 
     /// <summary>
+    /// A layer-seed sequence of its own for one named component a model builds after construction: seeded from the
+    /// model's construction seed mixed with a stable hash of <paramref name="component"/>, or null for an unseeded model.
+    /// </summary>
+    /// <remarks>
+    /// Components built on first use that continue the model's shared construction sequence get seeds that depend on
+    /// which other components were built first. A derived sequence gives each one the same seeds whatever ran before it.
+    /// </remarks>
+    /// <param name="constructionSeed">The seed the model's construction armed the scope with, or null.</param>
+    /// <param name="component">A stable name for the component, unique within the model.</param>
+    internal static Random? ComponentSequence(int? constructionSeed, string component)
+    {
+        if (component is null) throw new ArgumentNullException(nameof(component));
+        if (constructionSeed is not int seed) return null;
+        uint mixed = unchecked(((uint)seed * 0x9E3779B1u) ^ AiDotNet.Helpers.StableHash.Fnv1a(component));
+        mixed = unchecked((mixed ^ (mixed >> 16)) * 0x85EBCA6Bu);
+        mixed = unchecked((mixed ^ (mixed >> 13)) * 0xC2B2AE35u);
+        mixed ^= mixed >> 16;
+        return RandomHelper.CreateSeededRandom((int)(mixed & int.MaxValue));
+    }
+
+    /// <summary>
     /// Makes <paramref name="sequence"/> the one layers draw from, with no seed deferred to any model. Capture the
     /// scope first and restore it in a <c>finally</c>.
     /// </summary>

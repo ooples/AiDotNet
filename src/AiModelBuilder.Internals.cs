@@ -672,6 +672,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _tensorsOperationProfile = AiDotNet.Diagnostics.TensorsOperationProfile.Capture();
             result.TensorsOperationProfile = _tensorsOperationProfile;
         }
+        AttachLossAttribution(result);
         return result;
     }
 

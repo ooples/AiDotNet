@@ -180,7 +180,7 @@ public partial class FeatureTokenizer<T>
             return;
         }
 
-        var random = RandomHelper.CreateSecureRandom();
+        var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
         double bound = Math.Abs(scale) / Math.Sqrt(Math.Max(1, embeddingDimension));
         AiDotNetEngine.Current.TensorUniformInPlace(tensor, -bound, bound, random.Next());
     }

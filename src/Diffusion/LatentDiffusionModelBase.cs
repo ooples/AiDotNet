@@ -304,6 +304,19 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     {
     }
 
+    /// <summary>
+    /// Initializes a latent diffusion model whose layer-seed scope falls back to <paramref name="constructionSeed"/> (the
+    /// derived model's own <c>seed</c> parameter) when neither the architecture nor the options name a seed.
+    /// </summary>
+    private protected LatentDiffusionModelBase(
+        DiffusionModelOptions<T>? options,
+        INoiseScheduler<T>? scheduler,
+        NeuralNetworkArchitecture<T>? architecture,
+        int? constructionSeed)
+        : base(options, scheduler, architecture, constructionSeed)
+    {
+    }
+
     #region ILatentDiffusionModel<T> Implementation
 
     /// <inheritdoc />

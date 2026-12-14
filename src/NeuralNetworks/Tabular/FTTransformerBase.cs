@@ -184,6 +184,11 @@ public abstract class FTTransformerBase<T> : IParameterSource<T>
     {
         NumOps = MathHelper.GetNumericOperations<T>();
         Options = options ?? new FTTransformerOptions<T>();
+        // Arm the per-layer initialization seed scope before any layer is built: this model is not a NeuralNetworkBase,
+        // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
+        // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
+        // initialization unseeded.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.Seed);
 
         NumNumericalFeatures = numNumericalFeatures;
         NumCategoricalFeatures = Options.CategoricalCardinalities?.Length ?? 0;
