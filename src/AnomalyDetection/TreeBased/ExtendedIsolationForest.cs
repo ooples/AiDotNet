@@ -201,6 +201,43 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
         return Engine.TensorExp2(Engine.TensorNegate(Engine.TensorDivideScalar(avgPathLength, c))).ToVector();
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The isolation trees are the fitted model, and nothing saved them: a detector loaded into a fresh instance
+    /// had no trees and threw "Model not properly fitted". Each tree is now saved as a pre-order list of its nodes.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareObject<double[][]>(
+            "ExtendedIsolationForest.Trees",
+            () => _trees?.Select(tree =>
+            {
+                var values = new List<double>();
+                tree.Save(values);
+                return values.ToArray();
+            }).ToArray(),
+            saved =>
+            {
+                if (saved is null)
+                {
+                    _trees = null;
+                    return;
+                }
+
+                var trees = new List<ExtendedIsolationTree>(saved.Length);
+                foreach (var values in saved)
+                {
+                    int position = 0;
+                    trees.Add(ExtendedIsolationTree.Load(values, ref position, NumOps));
+                    if (position != values.Length)
+                        throw new System.IO.InvalidDataException("A saved isolation tree has values after its last node.");
+                }
+
+                _trees = trees;
+            });
+    }
+
     private int[] SampleIndices(int total, int sampleSize, Random random)
     {
         var indices = Enumerable.Range(0, total).ToList();
@@ -365,6 +402,48 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
                 AnomalyTensorOps.SelectWhere(positions, goesLeft, _numOps.One), currentDepth + 1, leafRows, leafValues);
             right.Route(data, AnomalyTensorOps.SelectWhere(rows, goesLeft, _numOps.Zero),
                 AnomalyTensorOps.SelectWhere(positions, goesLeft, _numOps.Zero), currentDepth + 1, leafRows, leafValues);
+        }
+
+        /// <summary>Appends this subtree in pre-order: leaf flag, size, then for a split its normal and intercept.</summary>
+        public void Save(List<double> sink)
+        {
+            var normal = _normal;
+            bool leaf = _isLeaf || normal is null || _left is null || _right is null;
+            sink.Add(leaf ? 1 : 0);
+            sink.Add(_size);
+            if (leaf) return;
+            sink.Add(normal!.Length);
+            sink.AddRange(normal.AsTensor().Cast<double>().ToArray());
+            sink.Add(_numOps.ToDouble(_intercept));
+            _left!.Save(sink);
+            _right!.Save(sink);
+        }
+
+        /// <summary>Rebuilds a subtree written by <see cref="Save"/>, advancing <paramref name="position"/>.</summary>
+        public static ExtendedIsolationTree Load(double[] values, ref int position, INumericOperations<T> numOps)
+        {
+            // The generator only drives Build, which a loaded tree never runs.
+            var tree = new ExtendedIsolationTree(0, RandomHelper.CreateSeededRandom(0), numOps);
+            tree._isLeaf = Next(values, ref position) != 0;
+            tree._size = (int)Next(values, ref position);
+            if (tree._isLeaf) return tree;
+            int length = (int)Next(values, ref position);
+            if (length < 0 || position + length > values.Length)
+                throw new System.IO.InvalidDataException("A saved tree node is shorter than its stored coefficient count.");
+            var normal = new Tensor<double>(values.Skip(position).Take(length).ToArray(), new[] { length }).Cast<T>().ToVector();
+            position += length;
+            tree._normal = normal;
+            tree._intercept = numOps.FromDouble(Next(values, ref position));
+            tree._left = Load(values, ref position, numOps);
+            tree._right = Load(values, ref position, numOps);
+            return tree;
+        }
+
+        private static double Next(double[] values, ref int position)
+        {
+            if (position >= values.Length)
+                throw new System.IO.InvalidDataException("A saved isolation tree ends before its last node.");
+            return values[position++];
         }
 
         private bool NumericOpsLessThanAbs(T value, T threshold)

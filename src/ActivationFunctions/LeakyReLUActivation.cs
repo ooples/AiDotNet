@@ -28,6 +28,7 @@ namespace AiDotNet.ActivationFunctions;
 [ActivationCategory(ActivationCategory.General)]
 [ActivationTask(ActivationTask.HiddenLayer)]
 [ActivationProperty(IsMonotonic = true, ZeroPreserving = true, IsBounded = false, IsDifferentiable = true, Cost = ComputeCost.Low)]
+[BatchElementwiseActivation]
 public class LeakyReLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivation
 {
     /// <inheritdoc/>

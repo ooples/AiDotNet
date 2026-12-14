@@ -41,6 +41,12 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     protected abstract bool SupportsScalarOperations();
 
     /// <summary>
+    /// Whether this exact type carries <see cref="BatchElementwiseActivationAttribute"/>: a batch of samples can be
+    /// activated, back-propagated and differentiated as one flat vector with each sample's result unchanged.
+    /// </summary>
+    internal bool IsBatchElementwise => GetType().IsDefined(typeof(BatchElementwiseActivationAttribute), inherit: false);
+
+    /// <summary>
     /// Applies the activation function to a single input value.
     /// </summary>
     /// <param name="input">The input value.</param>
@@ -460,4 +466,17 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     }
 
     #endregion
+}
+
+/// <summary>
+/// Marks a deterministic element-wise activation: Activate(Vector), Backward(Tensor, Tensor) and the vector Jacobian act
+/// on each element alone, so activating or back-propagating a batch as one flat vector gives every sample exactly its
+/// own result, and the Jacobian's diagonal is the scalar Derivative. Element-wise is not enough on its own: a stochastic
+/// activation (RReLU draws its slopes) or one whose Backward does not follow its input's shape (Sign) would differ.
+/// Read with inherit: false; the batched multilayer perceptron and neural network regression rely on it and fall back to
+/// per-sample training otherwise.
+/// </summary>
+[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+internal sealed class BatchElementwiseActivationAttribute : Attribute
+{
 }

@@ -57,6 +57,21 @@ public partial class GMMDetector<T> : AnomalyDetectorBase<T>
     [Buffer]
     private Vector<T> _globalVariance = new Vector<T>(0);
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The mixture weights are sized by <c>Fit</c> and travel only as parameter values, so a freshly constructed
+    /// detector had none and loading threw "Expected 5 parameters, got 7". They are allocated here, one per saved
+    /// component, before the saved values are poured in.
+    /// </remarks>
+    protected override void PrepareFittedShapesForRestore()
+    {
+        int components = _means.Shape.Length == 2 ? _means.Shape[0] : 0;
+        if (components > 0 && _weights.Length != components)
+        {
+            _weights = new Vector<T>(components);
+        }
+    }
+
     /// <summary>
     /// Gets the number of Gaussian components.
     /// </summary>

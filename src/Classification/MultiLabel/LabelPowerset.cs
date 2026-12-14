@@ -90,6 +90,20 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
 {
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The powerset classifier is created by training, so a freshly constructed instance had none and loading threw
+    /// ParameterLayoutNotReadyException. It is now saved as a child, built on load from the configured factory, and
+    /// the parameter registry is re-pointed at it before the parameter vector is restored.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareChild<IClassifier<T>>(
+            "LabelPowerset.Classifier", () => _classifier, classifier => _classifier = classifier, _classifierFactory);
+        state.DeclareAfterRestore("LabelPowerset.$classifier", InvalidateParameterComponents);
+    }
+
+    /// <inheritdoc />
     /// <remarks>The single multi-class classifier this transformation trains over the powerset of label combinations. Registration remains null-tolerant before training creates the classifier.</remarks>
     protected override void RegisterComponents()
     {
