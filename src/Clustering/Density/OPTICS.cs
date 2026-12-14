@@ -384,7 +384,11 @@ public partial class OPTICS<T> : ClusteringBase<T>
         }
 
         int minSamples = _options.MinSamples;
-        int minClusterSize = Math.Max(2, (int)(n * _options.MinClusterSizeFraction));
+        // scikit-learn's min_cluster_size: unset (a fraction of 0) falls back to min_samples, the paper's MinPts; a
+        // fraction is max(2, fraction * n), and a run qualifies when it is at least that long (issue #2884).
+        int minClusterSize = _options.MinClusterSizeFraction > 0
+            ? (int)Math.Max(2, Math.Ceiling(n * _options.MinClusterSizeFraction))
+            : Math.Max(2, minSamples);
         double xiComplement = 1 - _options.Xi;
 
         // Reachability plot with undefined reachability as infinity, and a closing infinity

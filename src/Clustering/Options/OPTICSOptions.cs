@@ -74,8 +74,12 @@ public class OPTICSOptions<T> : ClusteringOptions<T>
     /// <summary>
     /// Gets or sets the minimum cluster size as fraction of total points.
     /// </summary>
-    /// <value>Minimum cluster size fraction. Default is 0.01.</value>
-    public double MinClusterSizeFraction { get; set; } = 0.01;
+    /// <value>
+    /// Minimum cluster size fraction. Default is 0, which uses <see cref="MinSamples"/> as the minimum cluster size,
+    /// as scikit-learn's <c>OPTICS(min_cluster_size=None)</c> does. A positive fraction gives
+    /// <c>max(2, ceil(fraction * n))</c>.
+    /// </value>
+    public double MinClusterSizeFraction { get; set; }
 
     /// <summary>
     /// Gets or sets the neighbor finding algorithm.

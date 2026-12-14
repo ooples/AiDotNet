@@ -197,7 +197,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         // Set cluster centers
         ClusterCenters = FittedMeans.GetSubMatrix(0, 0, k, d);
 
-        MergeDegenerateClusters(x);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
     }
 

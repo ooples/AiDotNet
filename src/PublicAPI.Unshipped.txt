@@ -28049,3 +28049,4 @@ override AiDotNet.TimeSeries.NHiTSModel<T>.DeserializeCore(System.IO.BinaryReade
 override AiDotNet.TimeSeries.NHiTSModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+*REMOVED*AiDotNet.Clustering.Base.ClusteringBase<T>.MergeDegenerateClusters(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> void

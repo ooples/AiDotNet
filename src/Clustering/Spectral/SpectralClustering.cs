@@ -129,7 +129,7 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         // Compute cluster centers in original space
         ComputeClusterCenters(x);
 
-        MergeDegenerateClusters(x);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
     }
 
