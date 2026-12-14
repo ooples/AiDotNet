@@ -102,8 +102,10 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
     /// </summary>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        // Extract time series from input
-        var timeSeries = x.Rows > 0 ? x.GetColumn(0) : y;
+        // The series is y, as for every time-series model: x holds the time index (or other features), and
+        // modelling its first column made the forest learn the time index. x's first column is used only when no
+        // y is given.
+        var timeSeries = y.Length > 0 ? y : x.GetColumn(0);
 
         // Guard against too-short time series
         int minRequiredLength = Math.Max(_options.LagFeatures, _options.RollingWindowSize) + 1;
@@ -128,7 +130,11 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
                 "Feature matrix has zero rows. Time series may be too short for the configured options.");
         }
 
-        _effectiveSampleSize = _options.SampleSize ?? Math.Min(256, n);
+        // The subsample cannot hold more rows than there are (Liu et al. 2008; sklearn clamps max_samples to
+        // n_samples). c(psi) normalises the path lengths of trees grown on that subsample, so it must be the size
+        // actually drawn: with the default SampleSize of 256 and a shorter series, the trees held every row but the
+        // scores were normalised by c(256), pushing every score towards 1 (all points looked anomalous).
+        _effectiveSampleSize = Math.Max(1, Math.Min(_options.SampleSize ?? 256, n));
         _effectiveMaxDepth = _options.MaxDepth ?? (int)Math.Ceiling(Math.Log(_effectiveSampleSize) / Math.Log(2));
 
         // Build forest
@@ -395,8 +401,10 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
 
             double avgPathLength = totalPathLength / _forest.Count;
 
-            // Anomaly score: s(x, n) = 2^(-E(h(x))/c(n))
-            double score = Math.Pow(2, -avgPathLength / c);
+            // Anomaly score: s(x, n) = 2^(-E(h(x))/c(n)). A one-row subsample has c(1) = 0 and every path length 0,
+            // so the ratio is 0/0; such a forest cannot tell any point apart and every point gets the neutral 0.5
+            // (2^-1), as sklearn's IsolationForest does (np.divide(..., out=ones, where=denominator != 0)).
+            double score = c == 0.0 ? 0.5 : Math.Pow(2, -avgPathLength / c);
             scores[i] = _numOps.FromDouble(score);
         }
 

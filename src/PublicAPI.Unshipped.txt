@@ -21652,6 +21652,8 @@ AiDotNet.ReinforcementLearning.Policies.MultiModalPolicy<T>.MultiModalPolicy(AiD
 *REMOVED*AiDotNet.Models.Options.TabuSearchOptions<T, TInput, TOutput>.MutationRate.set -> void
 *REMOVED*AiDotNet.Models.Options.TradingAgentOptions<T>.Seed.get -> int?
 *REMOVED*AiDotNet.Models.Options.TradingAgentOptions<T>.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>?
+*REMOVED*AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.Optimizer.set -> void
 *REMOVED*AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.SeasonalPeriod.get -> int
 *REMOVED*AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.SeasonalPeriod.set -> void
 *REMOVED*AiDotNet.Models.ResidualBootstrapFitDetectorOptions.Seed.get -> int?
@@ -27997,6 +27999,10 @@ AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.get -> int?
 AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.set -> void
 override AiDotNet.Optimizers.GeneticAlgorithmOptimizer<T, TInput, TOutput>.SkipTrainingInEvaluation.get -> bool
 virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.InitializeAuxiliaryParameters(int hiddenUnits, int outputUnits, System.Random! random) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ChiSquareDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.DixonQTestDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ZScoreDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.Classification.NaiveBayes.ComplementNaiveBayes<T>.ComputeLogPriors(int totalSamples) -> void
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.EarlyStoppingTolerance.get -> double
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.EarlyStoppingTolerance.set -> void
@@ -28033,3 +28039,16 @@ AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.RidgeClassifierOptions(
 AiDotNet.Classification.OrdinalRegression<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Classification.SemiSupervised.LabelPropagation<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Classification.SemiSupervised.LabelSpreading<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.TimeSeries.MAModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PredictVariance(int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.GARCHModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.SpectralAnalysisModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.SpectralAnalysisModel<T>.Reset() -> void
+override AiDotNet.TimeSeries.VARMAModel<T>.Reset() -> void
+override AiDotNet.TimeSeries.AnomalyDetection.LSTMVAE<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+override AiDotNet.TimeSeries.AnomalyDetection.LSTMVAE<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+override AiDotNet.TimeSeries.AnomalyDetection.LSTMVAE<T>.ValidateTrainingInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.TimeSeries.NHiTSModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+override AiDotNet.TimeSeries.NHiTSModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+override AiDotNet.TimeSeries.NLinearModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+override AiDotNet.TimeSeries.NLinearModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void

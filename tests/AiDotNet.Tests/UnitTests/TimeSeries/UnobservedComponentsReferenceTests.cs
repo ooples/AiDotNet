@@ -42,38 +42,25 @@ public class UnobservedComponentsReferenceTests
 
     [Fact]
     [Trait("category", "unit")]
-    public void Kalman_filter_matches_statsmodels()
+    public void Exact_diffuse_likelihood_and_forecast_match_statsmodels()
     {
-        // statsmodels KalmanFilter(k_endog=1, k_states=3): design ones, obs_cov 0.1, transition and state_cov I,
-        // initialize_known(0, 2I) (the first prediction of a zero state with unit covariance); filtered_state[0].
-        var model = new UnobservedComponentsModel<double, Matrix<double>, Vector<double>>(
-            new AiDotNet.Models.Options.UnobservedComponentsOptions<double, Matrix<double>, Vector<double>>
-            {
-                SeasonalPeriod = 4,
-                IncludeCycle = true
-            });
-        var y = new Vector<double>(8);
-        for (int t = 0; t < 8; t++)
-        {
-            y[t] = Math.Sin(0.8 * t) + (0.2 * t);
-        }
+        // statsmodels UnobservedComponents(y, level='local linear trend', seasonal=12) with ssm.initialize_diffuse(),
+        // smooth([1, 2, 50, 16]) on the airline passengers 1949-1958: llf and forecast(3). (The model used to filter
+        // with an identity transition from a known start; it now fits this structural model, so the check is of the
+        // structural filter itself.)
+        double[] y = AiDotNet.Tests.ModelFamilyTests.Base.TimeSeriesReferenceFixture.Get(
+            "statsmodels.tsa.statespace.structural.UnobservedComponents(level='local linear trend', seasonal=12)").Train;
+        var structure = new StructuralTimeSeriesLikelihood.Structure(12, false, 0.0, 0.0);
+        double[] parameters = { 1.0, 2.0, 50.0, 16.0 };
 
-        double[] expected =
-        {
-            0.0, 0.29622467312490997, 0.4611974587953153, 0.42628184140714753, 0.2528101326429333,
-            0.08643809568374902, 0.068523601019022, 0.2503724373833497
-        };
+        double logLikelihood = StructuralTimeSeriesLikelihood.LogLikelihood(structure, parameters, y, out double[] state, out _);
+        double[] forecast = StructuralTimeSeriesLikelihood.Forecast(structure, parameters, state, 3);
 
-        model.InitializeKalmanParameters();
-        model.KalmanFilter(y);
-        var states = model.FilteredStates;
-        Assert.Equal(expected.Length, states.Count);
-        for (int t = 0; t < expected.Length; t++)
+        Assert.Equal(-445.56668129218315, logLikelihood, 1e-8);
+        double[] expected = { 325.88537341771575, 290.2097209644266, 316.6902626649049 };
+        for (int h = 0; h < expected.Length; h++)
         {
-            for (int s = 0; s < 3; s++)
-            {
-                Assert.Equal(expected[t], states[t][s], Tolerance);
-            }
+            Assert.Equal(expected[h], forecast[h], 1e-8);
         }
     }
 
@@ -143,5 +130,59 @@ public class UnobservedComponentsReferenceTests
         {
             Assert.Equal(expected[t], filtered[t], Tolerance);
         }
+    }
+    private static UnobservedComponentsModel<double, Matrix<double>, Vector<double>> TrainedLocalLinearTrend(
+        AiDotNet.Models.Options.UnobservedComponentsOptions<double, Matrix<double>, Vector<double>> options)
+    {
+        const int n = 40;
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        for (int t = 0; t < n; t++)
+        {
+            x[t, 0] = t;
+            y[t] = 10.0 + (0.5 * t) + Math.Sin(0.7 * t);
+        }
+
+        var model = new UnobservedComponentsModel<double, Matrix<double>, Vector<double>>(options);
+        model.Train(x, y);
+        return model;
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Forecast_uses_the_fitted_layout_when_the_options_change_after_training()
+    {
+        // Fitted with no seasonal and no cycle: three parameters. Turning IncludeCycle on afterwards used to make the
+        // filter read a cycle frequency at index 4 and both forecast overloads threw.
+        var options = new AiDotNet.Models.Options.UnobservedComponentsOptions<double, Matrix<double>, Vector<double>>
+        {
+            OptimizeParameters = false,
+        };
+        var model = TrainedLocalLinearTrend(options);
+        var history = new Vector<double>(new[] { 1.0, 2.0, 3.5, 4.0, 5.5, 6.0 });
+        var before = model.Forecast(3);
+        var beforeHistory = model.Forecast(history, 3);
+
+        options.IncludeCycle = true;
+        var after = model.Forecast(3);
+        var afterHistory = model.Forecast(history, 3);
+
+        for (int h = 0; h < 3; h++)
+        {
+            Assert.False(double.IsNaN(before[h]) || double.IsInfinity(before[h]));
+            Assert.Equal(before[h], after[h]);
+            Assert.Equal(beforeHistory[h], afterHistory[h]);
+        }
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Forecast_rejects_an_empty_history()
+    {
+        // An empty history leaves the filter at its zero starting mean; it used to return three zeros.
+        var model = TrainedLocalLinearTrend(
+            new AiDotNet.Models.Options.UnobservedComponentsOptions<double, Matrix<double>, Vector<double>> { OptimizeParameters = false });
+
+        Assert.Throws<ArgumentException>(() => model.Forecast(new Vector<double>(0), 3));
     }
 }

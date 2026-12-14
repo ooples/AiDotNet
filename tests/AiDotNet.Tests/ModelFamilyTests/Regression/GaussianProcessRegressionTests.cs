@@ -1,4 +1,5 @@
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
@@ -9,4 +10,9 @@ public class GaussianProcessRegressionTests : RegressionModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new GaussianProcessRegression<double>();
+
+    protected override string? Reference => "sklearn.gaussian_process.GaussianProcessRegressor(5000*RBF(0.2), alpha=3000, optimizer=None)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new GaussianProcessRegression<double>(new GaussianProcessRegressionOptions { SignalVariance = 5000, LengthScale = 0.2, NoiseLevel = 3000, OptimizeHyperparameters = false });
 }

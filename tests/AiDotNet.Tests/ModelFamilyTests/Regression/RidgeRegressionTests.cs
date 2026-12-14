@@ -12,6 +12,11 @@ public class RidgeRegressionTests : RegressionModelTestBase
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new RidgeRegression<double>();
 
+    protected override string? Reference => "sklearn.linear_model.Ridge(alpha=1.0)";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new RidgeRegression<double>(new RidgeRegressionOptions<double> { Alpha = 1.0, UseIntercept = true });
+
     /// <summary>
     /// double and float build the normal equations in one blocked pass; every other type appends the intercept column
     /// and multiplies. Both must give the same fit, with and without an intercept, over more rows than one block.

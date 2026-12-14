@@ -332,26 +332,29 @@ public partial class StepwiseRegression<T> : RegressionBase<T>
         List<int> remainingFeatures = [.. Enumerable.Range(0, x.Columns)];
         _selectedFeatures.Clear();
 
-        T minImprovement = NumOps.FromDouble(_options.MinImprovement);
+        // Add the best remaining feature while it improves the CURRENT model's fit statistic by at least
+        // MinImprovement (MinFeatures are added regardless). This compared the candidate's score itself with
+        // MinImprovement -- an adjusted R^2 of 0.3 is not an improvement of 0.3 -- and added the candidate before
+        // checking, so selection kept every feature that left adjusted R^2 above 0.001.
+        T currentScore = NumOps.Zero;
+        bool haveScore = false;
         while (_selectedFeatures.Count < Math.Min(_options.MaxFeatures, x.Columns))
         {
             var (bestFeaturePosition, bestScore) = EvaluateFeatures(x, y, remainingFeatures, true);
-
-            if (bestFeaturePosition != -1)
-            {
-                int bestFeature = remainingFeatures[bestFeaturePosition];
-                _selectedFeatures.Add(bestFeature);
-                remainingFeatures.RemoveAt(bestFeaturePosition);
-
-                if (NumOps.LessThan(bestScore, minImprovement))
-                {
-                    break;
-                }
-            }
-            else
+            if (bestFeaturePosition == -1)
             {
                 break;
             }
+
+            if (_selectedFeatures.Count >= _options.MinFeatures && !ImprovesEnough(bestScore, currentScore, haveScore))
+            {
+                break;
+            }
+
+            _selectedFeatures.Add(remainingFeatures[bestFeaturePosition]);
+            remainingFeatures.RemoveAt(bestFeaturePosition);
+            currentScore = bestScore;
+            haveScore = true;
         }
     }
 
@@ -384,24 +387,25 @@ public partial class StepwiseRegression<T> : RegressionBase<T>
     {
         _selectedFeatures = [.. Enumerable.Range(0, x.Columns)];
 
-        T minImprovement = NumOps.FromDouble(_options.MinImprovement);
-        while (_selectedFeatures.Count > _options.MinFeatures)
+        // Remove the feature whose removal gives the best fit statistic while that improves the CURRENT model's
+        // statistic by at least MinImprovement (or while more than MaxFeatures remain). As in forward selection this
+        // compared the candidate's score itself with MinImprovement and removed before checking.
+        T currentScore = ScoreSubset(x, y, _selectedFeatures);
+        while (_selectedFeatures.Count > Math.Max(_options.MinFeatures, 1))
         {
             var (worstFeature, bestScore) = EvaluateFeatures(x, y, _selectedFeatures, false);
-
-            if (worstFeature != -1)
-            {
-                _selectedFeatures.RemoveAt(worstFeature);
-
-                if (NumOps.LessThan(bestScore, minImprovement))
-                {
-                    break;
-                }
-            }
-            else
+            if (worstFeature == -1)
             {
                 break;
             }
+
+            if (_selectedFeatures.Count <= _options.MaxFeatures && !ImprovesEnough(bestScore, currentScore, true))
+            {
+                break;
+            }
+
+            _selectedFeatures.RemoveAt(worstFeature);
+            currentScore = bestScore;
         }
     }
 
@@ -436,6 +440,32 @@ public partial class StepwiseRegression<T> : RegressionBase<T>
     /// is the one that provides the most benefit at that step of the process.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// Whether <paramref name="candidate"/> beats <paramref name="current"/> by at least MinImprovement in the fitness
+    /// calculator's direction. With no current score (nothing selected yet) any candidate qualifies.
+    /// </summary>
+    private bool ImprovesEnough(T candidate, T current, bool haveCurrent)
+    {
+        if (!haveCurrent)
+        {
+            return true;
+        }
+
+        T improvement = _fitnessCalculator.IsHigherScoreBetter
+            ? NumOps.Subtract(candidate, current)
+            : NumOps.Subtract(current, candidate);
+        return !NumOps.LessThan(improvement, NumOps.FromDouble(_options.MinImprovement));
+    }
+
+    /// <summary>The fitness score of a least-squares fit on the given feature subset.</summary>
+    private T ScoreSubset(Matrix<T> x, Vector<T> y, List<int> features)
+    {
+        Matrix<T> subset = x.GetColumns(features);
+        var regression = new MultipleRegression<T>(Options, Regularization);
+        regression.Train(subset, y);
+        return _fitnessCalculator.CalculateFitnessScore(EvaluateModelDirectly(regression, subset, y));
+    }
+
     private (int bestFeatureIndex, T bestScore) EvaluateFeatures(Matrix<T> x, Vector<T> y, List<int> featuresToEvaluate, bool isForwardSelection)
     {
         int bestFeatureIndex = -1;

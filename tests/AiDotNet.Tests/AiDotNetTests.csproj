@@ -146,6 +146,7 @@
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelLoading\ReferenceData\TinyLlama\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\Clustering\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="ModelFamilyTests\Clustering\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\ScikitLearnParity\ReferenceData\*.csv" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Classification\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Regression\ReferenceData\*.csv;ModelFamilyTests\Regression\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
@@ -163,6 +164,7 @@
     <Content Include="TextToSpeech\ReferenceData\cosyvoice_legacy_weightnorm_reference.pth" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Tokenization\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\Optimizers\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="ModelFamilyTests\TimeSeries\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!--

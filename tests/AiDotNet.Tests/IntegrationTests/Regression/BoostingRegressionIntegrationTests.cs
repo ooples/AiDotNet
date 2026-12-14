@@ -116,11 +116,12 @@ public class BoostingRegressionIntegrationTests
     {
         var (x, y) = CreateLinearData(40, new[] { 1.0, 2.0 }, intercept: 0, noise: 0.1, seed: 42);
 
-        var model1 = new AdaBoostR2Regression<double>();
+        // AdaBoost.R2 draws a weighted bootstrap sample per regressor, so the seed is what makes two fits equal.
+        var model1 = new AdaBoostR2Regression<double>(new AiDotNet.Models.Options.AdaBoostR2RegressionOptions { Seed = 7 });
         model1.Train(x, y);
         var pred1 = model1.Predict(x);
 
-        var model2 = new AdaBoostR2Regression<double>();
+        var model2 = new AdaBoostR2Regression<double>(new AiDotNet.Models.Options.AdaBoostR2RegressionOptions { Seed = 7 });
         model2.Train(x, y);
         var pred2 = model2.Predict(x);
 

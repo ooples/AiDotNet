@@ -55,7 +55,6 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
     [Buffer]
     private Vector<T>? _secondMax;
     private int _nFeatures;
-    private int _nSamples;
 
     /// <summary>
     /// Gets the significance level (alpha) for the test.
@@ -99,7 +98,6 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
         }
 
         _nFeatures = X.Columns;
-        _nSamples = X.Rows;
 
         // Smallest, second smallest, second largest and largest value of each feature
         var engine = Engine;
@@ -148,23 +146,11 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
         return AnomalyTensorOps.MaxOutsideBand(X, secondMin.AsTensor(), secondMax.AsTensor(), ranges.AsTensor());
     }
 
-    /// <inheritdoc/>
-    /// <remarks>
-    /// Uses the Dixon's Q critical value for statistical anomaly classification based on sample size.
-    /// </remarks>
-    public override Vector<T> Predict(Matrix<T> X)
-    {
-        EnsureFitted();
-
-        var scores = ScoreAnomalies(X);
-        double qCritical = GetQCritical(_nSamples);
-
-        // Points with Q > Q critical are anomalies (-1), otherwise inliers (1)
-        return AnomalyTensorOps.LabelsFromThreshold(scores, NumOps.FromDouble(qCritical));
-    }
-
     /// <summary>
     /// Gets the critical Q value for Dixon's test based on sample size and alpha level.
+    /// It is reported for reference only (compare ScoreAnomalies with it for the fixed-alpha test):
+    /// <see cref="AnomalyDetectorBase{T}.Predict"/> flags the scores above <see cref="AnomalyDetectorBase{T}.Threshold"/>,
+    /// which Fit sets from the contamination.
     /// </summary>
     /// <param name="n">Sample size.</param>
     /// <returns>Critical Q value.</returns>

@@ -53,7 +53,6 @@ public class UnobservedComponentsOptions<T, TInput, TOutput> : TimeSeriesRegress
     {
         MaxIterations = other.MaxIterations;
         OptimizeParameters = other.OptimizeParameters;
-        Optimizer = other.Optimizer;
         IncludeCycle = other.IncludeCycle;
         CycleLambda = other.CycleLambda;
         CycleMinPeriod = other.CycleMinPeriod;
@@ -140,48 +139,6 @@ public class UnobservedComponentsOptions<T, TInput, TOutput> : TimeSeriesRegress
     /// </para>
     /// </remarks>
     public bool OptimizeParameters { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the optimizer used for parameter estimation.
-    /// </summary>
-    /// <value>An instance of a class implementing IOptimizer&lt;T&gt;, or null to use the default optimizer.</value>
-    /// <remarks>
-    /// <para>
-    /// This property specifies the optimization algorithm used to estimate the parameters of the Unobserved 
-    /// Components Model. Different optimizers have different strengths and weaknesses in terms of convergence 
-    /// speed, ability to escape local optima, and sensitivity to initial conditions. The default value of null 
-    /// indicates that a default optimizer appropriate for the specific model implementation should be used. 
-    /// Common optimization algorithms for UCM include maximum likelihood estimation via BFGS or L-BFGS, EM 
-    /// (Expectation-Maximization), and Bayesian methods. The optimal choice depends on the specific characteristics 
-    /// of the data and the desired trade-off between estimation accuracy and computational efficiency.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting determines the algorithm used to find the best model parameters.
-    /// 
-    /// The optimizer:
-    /// - Controls how the model finds the optimal parameter values
-    /// - Different optimizers have different strengths and weaknesses
-    /// - Can significantly affect both the quality of results and computation time
-    /// 
-    /// The default value of null means:
-    /// - The system will choose an appropriate default optimizer
-    /// - This is suitable for most applications
-    /// 
-    /// Common optimizer types include:
-    /// - BFGS: Efficient for smooth likelihood functions
-    /// - EM: Often used for state space models like UCM
-    /// - Bayesian: Provides uncertainty estimates for parameters
-    /// 
-    /// When to adjust this value:
-    /// - Specify a different optimizer when the default doesn't converge well
-    /// - Choose based on whether you prioritize speed or solution quality
-    /// - This is an advanced setting that most users can leave as default
-    /// 
-    /// For example, if the default optimizer struggles with your complex model,
-    /// you might specify a more robust optimizer that's less likely to get
-    /// stuck in local optima.
-    /// </para>
-    /// </remarks>
-    public IOptimizer<T, Matrix<T>, Vector<T>>? Optimizer { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether to include a cycle component in the model.

@@ -18,9 +18,10 @@ namespace AiDotNet.AnomalyDetection.AngleBased;
 /// </para>
 /// <para>
 /// The algorithm works by:
-/// 1. For each point p, compute angles between p and all pairs of other points
-/// 2. Calculate the variance of these angles (weighted by distance)
-/// 3. Low variance indicates the point is an outlier
+/// 1. For each point p and each pair of other points (a, b), compute
+///    &lt;a - p, b - p&gt; / (|a - p|^2 |b - p|^2), the cosine of the angle scaled down by the distances
+/// 2. The angle-based outlier factor (ABOF) is the variance of these values (unweighted, as PyOD computes it)
+/// 3. Low variance indicates the point is an outlier; the anomaly score is -ABOF, as in PyOD
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -109,12 +110,8 @@ public partial class ABODDetector<T> : AnomalyDetectorBase<T>
         var constants = new AbofConstants
         {
             Pairs = pairs,
-            PairOnes = ones,
             PairZeros = Tensor<T>.CreateZeros(new[] { n, n }),
-            PointOnes = Tensor<T>.CreateOnes(new[] { n }),
-            MaxValue = engine.Fill(1, NumOps.MaxValue).AsTensor(),
-            Epsilon = NumOps.FromDouble(1e-10),
-            MinusOne = NumOps.FromDouble(-1.0)
+            PointOnes = Tensor<T>.CreateOnes(new[] { n })
         };
 
         // ABOF (Angle-Based Outlier Factor) of every query point
@@ -125,67 +122,50 @@ public partial class ABODDetector<T> : AnomalyDetectorBase<T>
                 AnomalyTensorOps.SubtractRow(training, engine.TensorSliceAxis(queries, 0, p)), constants);
         }
 
-        // ABOF is inversely related to outlierness — invert for consistent scoring
-        var abof = engine.TensorConcatenate(abofs, 0);
-        var positive = engine.TensorGreaterThan(abof, NumOps.Zero);
-        return engine.TensorWhere(positive,
-            engine.TensorReciprocal(engine.TensorWhere(positive, abof, Tensor<T>.CreateOnes(new[] { X.Rows }))),
-            engine.Fill(X.Rows, NumOps.MaxValue).AsTensor()).ToVector();
+        // A low ABOF marks an outlier; the score is -ABOF, as PyOD's decision_scores_ and decision_function,
+        // so higher scores are more anomalous
+        return engine.TensorNegate(engine.TensorConcatenate(abofs, 0)).ToVector();
     }
 
-    // ABOF of a point from the difference vectors PA = A - P to every training point A ([n, d]), over the
-    // pairs (A, B) marked in pairs ([n, n] 0/1): the variance of cos(PA, PB) weighted by 1 / (|PA|^2 |PB|^2),
-    // skipping training points closer than 1e-10. Returns a [1] tensor; MaxValue without (weighted) pairs.
+    // ABOF of a point P from the difference vectors PA = A - P to every training point A ([n, d]), over the
+    // pairs (A, B) marked in pairs ([n, n] 0/1): the variance of <PA, PB> / (|PA|^2 |PB|^2) (Kriegel et al.
+    // 2008, eq. 1, with the plain unweighted variance PyOD's abod.py takes). Training points equal to P form
+    // no angle and are skipped (PyOD's np.array_equal check), so a training row is scored leave-one-out.
+    // Returns a [1] tensor; 0 (the variance of an empty set) when no pair is left.
     private Tensor<T> ComputeABOF(Tensor<T> differences, AbofConstants constants)
     {
         var engine = Engine;
         int n = differences.Shape[0];
-        var pairs = constants.Pairs;
-        T epsilon = constants.Epsilon;
         var zeros = constants.PairZeros;
-        var maxValue = constants.MaxValue;
 
-        // |PA|^2 and |PA| via dot products; points at distance < epsilon do not take part
+        // |PA|^2; points equal to P (|PA|^2 = 0) do not take part
         var normSq = engine.ReduceSum(engine.TensorSquare(differences), new[] { 1 }, false);
-        var norm = engine.TensorSqrt(normSq);
-        var valid = engine.ScalarMinusTensor(NumOps.One, engine.TensorLessThan(norm, epsilon));
-        var safeNorm = engine.TensorWhere(valid, norm, constants.PointOnes);
+        var valid = engine.TensorGreaterThan(normSq, NumOps.Zero);
         var safeNormSq = engine.TensorWhere(valid, normSq, constants.PointOnes);
-        var mask = engine.TensorMultiply(pairs, engine.TensorMultiply(
+        var mask = engine.TensorMultiply(constants.Pairs, engine.TensorMultiply(
             AnomalyTensorOps.BroadcastColumn(valid, n), AnomalyTensorOps.BroadcastRow(valid, n)));
 
-        // cos(angle) = (PA . PB) / (|PA| |PB|), clamped to [-1, 1]; weight = 1 / (|PA|^2 |PB|^2)
+        // value(A, B) = <PA, PB> / (|PA|^2 |PB|^2)
         var dots = engine.TensorMatMul(differences, engine.TensorTranspose(differences));
-        var cosAngle = engine.TensorClamp(
-            engine.TensorDivide(dots, AnomalyTensorOps.MultiplyRow(AnomalyTensorOps.BroadcastColumn(safeNorm, n), safeNorm)),
-            constants.MinusOne, NumOps.One);
-        var weight = engine.TensorWhere(mask, engine.TensorReciprocal(
+        var values = engine.TensorWhere(mask, engine.TensorDivide(dots,
             AnomalyTensorOps.MultiplyRow(AnomalyTensorOps.BroadcastColumn(safeNormSq, n), safeNormSq)), zeros);
-        var weightedAngles = engine.TensorWhere(mask, engine.TensorMultiply(cosAngle, weight), zeros);
 
-        // Weighted mean and variance of the angles (angle = weighted angle / weight)
+        // Population variance of the values over the pairs (two-pass)
         var pairCount = SumAll(mask);
-        var sumWeights = SumAll(weight);
-        var mean = engine.TensorDivide(SumAll(weightedAngles), sumWeights);
-        var angle = engine.TensorDivide(weightedAngles, engine.TensorWhere(mask, weight, constants.PairOnes));
-        var diff = engine.TensorSubtract(angle, engine.TensorBroadcastTo(engine.Reshape(mean, new[] { 1, 1 }), new[] { n, n }));
-        var variance = SumAll(engine.TensorWhere(mask, engine.TensorMultiply(weight, engine.TensorSquare(diff)), zeros));
-
-        var abof = engine.TensorWhere(engine.TensorLessThan(sumWeights, epsilon), maxValue,
-            engine.TensorDivide(variance, sumWeights));
-        return engine.TensorWhere(engine.TensorGreaterThan(pairCount, NumOps.Zero), abof, maxValue);
+        var hasPairs = engine.TensorGreaterThan(pairCount, NumOps.Zero);
+        var safeCount = engine.TensorWhere(hasPairs, pairCount, Tensor<T>.CreateOnes(new[] { 1 }));
+        var mean = engine.TensorDivide(SumAll(values), safeCount);
+        var diff = engine.TensorSubtract(values, engine.TensorBroadcastTo(engine.Reshape(mean, new[] { 1, 1 }), new[] { n, n }));
+        var variance = engine.TensorDivide(SumAll(engine.TensorWhere(mask, engine.TensorSquare(diff), zeros)), safeCount);
+        return engine.TensorWhere(hasPairs, variance, Tensor<T>.CreateZeros(new[] { 1 }));
     }
 
     // Tensors and scalars that do not change between the queries of one scoring call.
     private sealed class AbofConstants
     {
         public required Tensor<T> Pairs { get; init; }
-        public required Tensor<T> PairOnes { get; init; }
         public required Tensor<T> PairZeros { get; init; }
         public required Tensor<T> PointOnes { get; init; }
-        public required Tensor<T> MaxValue { get; init; }
-        public required T Epsilon { get; init; }
-        public required T MinusOne { get; init; }
     }
 
     // Sum of all entries of a [n, n] tensor as a [1] tensor.

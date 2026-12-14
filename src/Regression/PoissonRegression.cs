@@ -124,14 +124,19 @@ public partial class PoissonRegression<T> : RegressionBase<T>
     {
         ValidationHelper<T>.ValidateInputData(x, y);
 
-        // Poisson requires positive targets. Shift if needed and store the shift
-        // so we can adjust predictions back.
+        // Poisson targets are non-negative counts (or rates), and zero is a valid -- often the commonest --
+        // count. This used to shift the target by |min| + 1 whenever it contained a zero, which fitted
+        // log(mu + 1) rather than log(mu) and moved every prediction on real count data.
         _yShift = NumOps.Zero;
-        T minY = Engine.TensorMinValue(y.AsTensor());
-        if (NumOps.LessThanOrEquals(minY, NumOps.Zero))
+        if (y.Length > 0)
         {
-            _yShift = NumOps.Add(NumOps.Abs(minY), NumOps.One);
-            y = RegressionEngineOps2.AddScalar(y, _yShift);
+            T smallest = Engine.TensorMinValue(Tensor<T>.FromVector(y));
+            if (!NumOps.GreaterThanOrEquals(smallest, NumOps.Zero))
+            {
+                throw new ArgumentException(
+                    $"Poisson regression requires non-negative targets. Found value {NumOps.ToDouble(smallest)}.",
+                    nameof(y));
+            }
         }
 
         int numFeatures = x.Columns;
@@ -317,7 +322,7 @@ public partial class PoissonRegression<T> : RegressionBase<T>
 
         var predictions = PredictMean(xWithIntercept, coefficientsWithIntercept);
 
-        // Undo the y-shift applied during training
+        // Only a model serialized before the target shift was removed carries one.
         if (NumOps.GreaterThan(_yShift, NumOps.Zero))
         {
             predictions = RegressionEngineOps2.AddScalar(predictions, NumOps.Negate(_yShift));
