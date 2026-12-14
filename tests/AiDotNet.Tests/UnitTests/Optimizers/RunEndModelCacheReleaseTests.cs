@@ -134,6 +134,30 @@ public class RunEndModelCacheReleaseTests
     }
 
     [Fact]
+    public void Optimizer_DoesNotKeepItsLastTrainingSetAlive_AfterOptimize()
+    {
+        // The optimizer remembers which training set its fit ran over only to tell a new fit from the same one; holding
+        // that set strongly kept XTrain, YTrain and the rest alive for as long as the optimizer.
+        var optimizer = new CacheProbeAdam(Mlp(), Options());
+        var trainingSet = OptimizeOnFreshData(optimizer);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.False(trainingSet.IsAlive);
+        GC.KeepAlive(optimizer);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference OptimizeOnFreshData(CacheProbeAdam optimizer)
+    {
+        var data = Data();
+        optimizer.Optimize(data);
+        return new WeakReference(data);
+    }
+
+    [Fact]
     public void OptimizerCreatedCache_IsEmptied_AfterOptimize()
     {
         var optimizer = new CacheProbeAdam(Mlp(), Options());

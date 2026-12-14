@@ -56,10 +56,11 @@ public class SpectralOptions<T> : ClusteringOptions<T>
     /// Gets or sets the gamma parameter for RBF kernel.
     /// </summary>
     /// <value>
-    /// Gamma value, or null for automatic: 1 / (sum of the per-feature variances), the "scale" heuristic, or
-    /// 1/n_features when every feature is constant. (scikit-learn's SpectralClustering defaults to gamma = 1.0.)
+    /// Gamma value. Default is 1.0, scikit-learn's SpectralClustering default. Set null for the data-scaled
+    /// "scale" heuristic, 1 / (sum of the per-feature variances), or 1/n_features when every feature is constant;
+    /// it suits features in large units, where gamma = 1.0 leaves almost every pair of points unconnected.
     /// </value>
-    public double? Gamma { get; set; }
+    public double? Gamma { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the number of neighbors for nearest neighbors affinity.

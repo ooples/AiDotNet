@@ -146,8 +146,10 @@ public abstract partial class FishSpeechBase<T>
     {
         RequireTraining();
         var referenceLayers = new List<LayerBase<T>>();
-        var reference = new FishDualAr<T>(Engine, referenceLayers, TransformerConfiguration(),
-            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(0));
+        FishDualAr<T>? reference = null;
+        // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+        BuildFromConstructionSequence(() => reference = new FishDualAr<T>(Engine, referenceLayers, TransformerConfiguration(),
+            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(0)));
         var source = Training.TapeTrainingStep<T>.CollectParameters(_netLayers.Cast<ILayer<T>>().ToList(), -1).ToList();
         var target = Training.TapeTrainingStep<T>.CollectParameters(referenceLayers.Cast<ILayer<T>>().ToList(), -1).ToList();
         if (source.Count != target.Count) throw new InvalidOperationException("The reference transformer's parameters do not line up with the model's.");
@@ -156,7 +158,7 @@ public abstract partial class FishSpeechBase<T>
             if (source[k].Length != target[k].Length) throw new InvalidOperationException("The reference transformer's parameters do not line up with the model's.");
             for (int i = 0; i < source[k].Length; i++) target[k][i] = source[k][i];
         }
-        _preferenceReference = reference;
+        _preferenceReference = reference!;
     }
 
     /// <summary>

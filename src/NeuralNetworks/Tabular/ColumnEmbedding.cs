@@ -74,7 +74,7 @@ public partial class ColumnEmbedding<T>
         _numColumns = numColumns;
         _embeddingDim = embeddingDim;
         _learnable = learnable;
-        _random = RandomHelper.CreateSecureRandom();
+        _random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
 
         _embeddings = new Tensor<T>([numColumns, embeddingDim]);
         _embeddingGradients = new Tensor<T>([numColumns, embeddingDim]);

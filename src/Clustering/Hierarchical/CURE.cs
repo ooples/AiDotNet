@@ -208,10 +208,7 @@ public partial class CURE<T> : ClusteringBase<T>
         // Compute cluster centers
         ComputeClusterCenters(x);
 
-        var premergeLabels = labels;
-        MergeDegenerateClusters(x);
-        // Carry the representatives over to the merged clusters (Labels/NumClusters/ClusterCenters updated by merge)
-        RebuildClustersFromLabels(x, premergeLabels);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
     }
 
@@ -393,48 +390,6 @@ public partial class CURE<T> : ClusteringBase<T>
 
     /// <summary>True when the selected entry is a real candidate (non-representatives are marked by a distance above -1).</summary>
     private bool IsCandidate(Vector<T> candidates, int index) => NumOps.GreaterThan(candidates[index], NumOps.Negate(NumOps.One));
-
-    /// <summary>
-    /// Rebuilds the internal _clusters list from the current Labels after a degenerate merge. Each cluster keeps the
-    /// representative points of the clusters merged into it: a new point is labelled by its nearest representative
-    /// (Guha et al. 1998), so replacing them with centroids would turn Predict into nearest-centroid (issue #2825).
-    /// Without a merge the clusters are left as the agglomeration produced them.
-    /// </summary>
-    private void RebuildClustersFromLabels(Matrix<T> x, int[] premergeLabels)
-    {
-        if (Labels is null || _clusters is null || _clusters.Count == NumClusters) return;
-
-        int d = x.Columns;
-        var labelIds = ClusteringTensorOps.ToIntArray(Labels);
-        var centroids = NumClusters > 0
-            ? ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _)
-            : new Matrix<T>(0, d);
-
-        // The merged cluster each pre-merge cluster went into, read off any of its rows
-        var mergedInto = Enumerable.Repeat(-1, _clusters.Count).ToArray();
-        for (int i = 0; i < premergeLabels.Length; i++)
-        {
-            if (premergeLabels[i] >= 0 && premergeLabels[i] < mergedInto.Length) mergedInto[premergeLabels[i]] = labelIds[i];
-        }
-
-        var newClusters = new List<CureCluster>();
-        for (int c = 0; c < NumClusters; c++)
-        {
-            var points = Enumerable.Range(0, labelIds.Length).Where(i => labelIds[i] == c).ToList();
-            var representatives = Enumerable.Range(0, _clusters.Count)
-                .Where(old => mergedInto[old] == c && _clusters[old].Representatives.Rows > 0)
-                .Select(old => _clusters[old].Representatives).ToList();
-            newClusters.Add(new CureCluster
-            {
-                Points = points,
-                Center = centroids.GetRow(c),
-                Representatives = StackRepresentatives(
-                    representatives.Select(r => new CureCluster { Representatives = r }).ToList(), d, out _)
-            });
-        }
-
-        _clusters = newClusters;
-    }
 
     private int[] FindNearestClusters(Matrix<T> points)
     {

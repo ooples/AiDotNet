@@ -42,7 +42,10 @@ public partial class UniAudio<T>
         _codecDiscriminatorOptimizer?.SetScheduledLearningRate(CodecLearningRate);
     }
 
-    private void EnsureCodecGan()
+    // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+    private void EnsureCodecGan() => BuildFromConstructionSequence(EnsureCodecGanCore);
+
+    private void EnsureCodecGanCore()
     {
         if (_codecGan is not null) return;
         var recipe = _options.CodecTraining;

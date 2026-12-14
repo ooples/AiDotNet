@@ -42,7 +42,7 @@ public abstract partial class AutoIntBase<T> : IParameterSource<T>
     protected readonly int TotalFeatures;
     protected static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     protected IEngine Engine => AiDotNetEngine.Current;
-    private readonly Random _random = RandomHelper.CreateSecureRandom();
+    private readonly Random _random;
 
     // Feature embeddings
     [AiDotNet.Attributes.TrainableParameter]
@@ -157,6 +157,13 @@ public abstract partial class AutoIntBase<T> : IParameterSource<T>
         }
 
         Options = options ?? new AutoIntOptions<T>();
+        // Arm the per-layer initialization seed scope before any layer is built: this model is not a NeuralNetworkBase,
+        // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
+        // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
+        // initialization unseeded.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.Seed);
+        // Drawn from the armed scope, so Options.Seed reaches the embeddings this model initializes itself
+        _random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
         NumNumericalFeatures = numNumericalFeatures;
         NumCategoricalFeatures = Options.CategoricalCardinalities?.Length ?? 0;
         TotalFeatures = NumNumericalFeatures + NumCategoricalFeatures;

@@ -65,7 +65,10 @@ public partial class Zonos<T>
     internal void LoadSpeakerWeights(TorchTensorSource source, IEnumerable<string> names, int[]? blocks = null, int channels = 64)
     {
         _speakerLayers.Clear();
-        var encoder = new ZonosSpeakerEncoder<T>(Engine, _speakerLayers, blocks, channels);
+        ZonosSpeakerEncoder<T>? built = null;
+        // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+        BuildFromConstructionSequence(() => built = new ZonosSpeakerEncoder<T>(Engine, _speakerLayers, blocks, channels));
+        var encoder = built!;
         var used = encoder.LoadTorchWeights(source);
         var unused = names.Where(k => !used.Contains(k)).ToList();
         if (unused.Count > 0) throw new InvalidDataException($"The speaker model has {unused.Count} tensors with no place (first: '{unused[0]}').");

@@ -17,7 +17,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
     internal static class PolicyNetworks
     {
         internal static NeuralNetwork<T> Build<T>(int stateSize, int[] hiddenLayers, int outputSize,
-            ILossFunction<T> lossFunction, string optionsName)
+            ILossFunction<T> lossFunction, string optionsName, int? seed)
         {
             if (stateSize <= 0)
                 throw new ArgumentOutOfRangeException(nameof(stateSize), stateSize, optionsName + ".StateSize must be positive.");
@@ -27,6 +27,10 @@ namespace AiDotNet.ReinforcementLearning.Policies
             if (hiddenLayers is null) throw new ArgumentNullException(nameof(hiddenLayers), optionsName + ".HiddenLayers is null.");
             if (lossFunction is null) throw new ArgumentNullException(nameof(lossFunction), optionsName + ".LossFunction is null.");
 
+            // The policy's seed reaches its weights: arm the layer seed scope before the first layer, and hand the seed to
+            // the network, which re-seeds the layers it is given from it. Without either the options' Seed set only the
+            // exploration draws.
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(seed);
             var layers = new List<ILayer<T>>(hiddenLayers.Length + 1);
             foreach (int width in hiddenLayers)
             {
@@ -44,7 +48,8 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 inputSize: stateSize,
                 outputSize: outputSize,
                 layers: layers);
-            return new NeuralNetwork<T>(architecture, lossFunction: lossFunction);
+            return new NeuralNetwork<T>(architecture, lossFunction: lossFunction,
+                options: new AiDotNet.NeuralNetworks.Options.NeuralNetworkDefaultOptions { Seed = seed });
         }
 
         /// <summary>The seeded generator when the options carry a seed, else null (the policy's secure default).</summary>

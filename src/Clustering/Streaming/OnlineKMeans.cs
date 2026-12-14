@@ -163,7 +163,7 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
         labels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(x, _centers));
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
 
-        MergeDegenerateClusters(x);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
     }
 

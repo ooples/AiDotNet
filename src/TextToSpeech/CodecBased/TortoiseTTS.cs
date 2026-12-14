@@ -262,7 +262,10 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
         if (_options.TrainingComponent == TortoiseTrainingComponent.UnivNet) EnsureVocoderTraining();
     }
 
-    private void EnsureVocoderTraining()
+    // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+    private void EnsureVocoderTraining() => BuildFromConstructionSequence(EnsureVocoderTrainingCore);
+
+    private void EnsureVocoderTrainingCore()
     {
         if (_vocoderTraining is not null) return;
         _vocoderTraining = new UnivNetTrainingLoss<T>(Engine, _options.VocoderTraining);

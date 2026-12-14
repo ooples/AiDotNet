@@ -147,7 +147,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         // Compute cluster centers
         ComputeClusterCenters(x, finalLabels, n, d);
 
-        MergeDegenerateClusters(x);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
     }
 

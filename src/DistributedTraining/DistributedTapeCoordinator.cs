@@ -367,6 +367,28 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     }
 
     /// <summary>
+    /// The sum of <paramref name="local"/> over every rank; every rank must call it at the same point of a step. The
+    /// value is exchanged as 7-bit chunks, so the sum is exact in any element type for any realistic rank count.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Exchanges one count across ranks as 7-bit chunks")]
+    internal long SumAcrossRanks(long local)
+    {
+        if (local < 0) throw new ArgumentOutOfRangeException(nameof(local), local, "The count cannot be negative.");
+        if (WorldSize <= 1) return local;
+        EnsureBackendInitialized();
+        const int Chunks = 9;   // 63 bits, 7 per chunk
+        var sum = new Vector<T>(Chunks);
+        Span<T> w = sum.AsWritableSpan();
+        for (int c = 0; c < Chunks; c++) w[c] = NumOps.FromDouble((double)((local >> (7 * c)) & 0x7FL));
+        Backend.AllReduce(sum, ReductionOperation.Sum);
+        ReadOnlySpan<T> r = sum.AsSpan();
+        long total = 0;
+        for (int c = 0; c < Chunks; c++)
+            total = checked(total + ((long)Math.Round(NumOps.ToDouble(r[c])) << (7 * c)));
+        return total;
+    }
+
+    /// <summary>
     /// Whether every rank holds the same <paramref name="values"/>. Each value is exchanged as 7-bit chunks, which any
     /// element type represents exactly (a float holds integers exactly only up to 2^24, so a gradient of 16,777,217
     /// elements compared as one float would disagree with itself).

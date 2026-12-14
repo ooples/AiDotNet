@@ -468,6 +468,12 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
                 nameof(x));
         }
 
+        // The fit is not a training step that recurs, and the fitted matrices and smoothed states outlive the call.
+        // Under the base Train's TensorArena every temporary of every EM pass stayed alive for the whole fit (about
+        // 600 passes on a 200-point series took 25 s against 3 s without), and the arena could reissue the kept
+        // tensors' buffers once it was disposed. Run the fit outside it.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+
         // EM (Shumway and Stoffer) from the current matrices: the E-step smooths the states from the known start
         // x_0 ~ N(initial state, I) through the last observation with the lag-one covariances, the M-step sets A,
         // H, Q and R to the maximisers of the expected complete-data likelihood. It stops when a pass raises the

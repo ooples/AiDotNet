@@ -134,6 +134,11 @@ public abstract partial class TabMBase<T>
     {
         NumOps = MathHelper.GetNumericOperations<T>();
         Options = options ?? new TabMOptions<T>();
+        // Arm the per-layer initialization seed scope before any layer is built: this model is not a NeuralNetworkBase,
+        // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
+        // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
+        // initialization unseeded.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.Seed);
         NumFeatures = numFeatures;
 
         // Initialize feature embeddings if enabled
@@ -173,7 +178,7 @@ public abstract partial class TabMBase<T>
     /// </summary>
     private void InitializeXavier(Tensor<T> tensor)
     {
-        var random = RandomHelper.CreateSecureRandom();
+        var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
         int fanIn = tensor.Shape[0];
         int fanOut = tensor.Shape.Length > 1 ? tensor.Shape[1] : 1;
         double stdDev = Math.Sqrt(2.0 / (fanIn + fanOut));

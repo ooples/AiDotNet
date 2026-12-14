@@ -208,7 +208,9 @@ public class DiffusionSchedulersIntegrationTests
         var config = SchedulerConfig<double>.CreateDefault();
         var scheduler = new PNDMScheduler<double>(config);
         scheduler.SetTimesteps(50);
-        Assert.Equal(50, scheduler.Timesteps.Length);
+        // diffusers PNDM (skip_prk_steps=True) repeats the second timestep for its warm-up step.
+        Assert.Equal(51, scheduler.Timesteps.Length);
+        Assert.Equal(50, scheduler.Timesteps.Distinct().Count());
     }
 
     [Fact(Timeout = 120000)]
@@ -355,7 +357,8 @@ public class DiffusionSchedulersIntegrationTests
         var config = SchedulerConfig<double>.CreateDefault();
         var scheduler = new HeunDiscreteScheduler<double>(config);
         scheduler.SetTimesteps(30);
-        Assert.Equal(30, scheduler.Timesteps.Length);
+        // As in diffusers, every timestep after the first is listed twice (predictor and corrector entries).
+        Assert.Equal(59, scheduler.Timesteps.Length);
     }
 
     [Fact(Timeout = 120000)]
@@ -368,7 +371,7 @@ public class DiffusionSchedulersIntegrationTests
             betaSchedule: BetaSchedule.SquaredCosine);
         var scheduler = new HeunDiscreteScheduler<double>(config);
         scheduler.SetTimesteps(20);
-        Assert.Equal(20, scheduler.Timesteps.Length);
+        Assert.Equal(39, scheduler.Timesteps.Length);
     }
 
     #endregion
@@ -650,7 +653,7 @@ public class DiffusionSchedulersIntegrationTests
         euler.SetTimesteps(50);
 
         Assert.Equal(50, ddim.Timesteps.Length);
-        Assert.Equal(50, pndm.Timesteps.Length);
+        Assert.Equal(50, pndm.Timesteps.Distinct().Count()); // plus the repeated warm-up timestep
         Assert.Equal(50, ddpm.Timesteps.Length);
         Assert.Equal(50, euler.Timesteps.Length);
     }
