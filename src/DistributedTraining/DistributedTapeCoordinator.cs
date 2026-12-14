@@ -32,7 +32,8 @@ namespace AiDotNet.DistributedTraining;
 /// (1) flush and await in-flight gradient buckets (<c>AllReduce</c> for DDP/ZeRO-1, <c>ReduceScatter</c> for ZeRO-2/FSDP),
 /// (2) unscale reduced gradients by <c>1 / LossScaler.Scale</c> and agree across all ranks on <c>NaN</c>/<c>Inf</c> overflow
 /// before restoring FP32 master weights,
-/// (3) apply parameter regularization and exact global L2 norm clipping prior to the optimizer step,
+/// (3) apply parameter regularization and exact global L2 norm clipping prior to the optimizer step (with a clip,
+/// ZeRO-2/FSDP first gather the reduced shards so the norm is the one-process norm),
 /// (4) execute either the full-parameter step (DDP) or the owned contiguous shard step followed by <c>AllGather</c>
 /// (ZeRO-1/ZeRO-2/FSDP), and
 /// (5) synchronize working weights from updated FP32 master weights and advance the dynamic loss scaler.
@@ -84,6 +85,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     private int _lastShardedStart = -1;
     private int _lastShardedLength = -1;
     private Vector<T>? _gatherSendBuffer;
+    private Vector<T>? _gradientGatherSendBuffer;
     private Dictionary<Tensor<float>, (IGpuBuffer Buffer, Tensor<float> BoundTensor)>? _persistentGradBuffers;
     private (IGpuBuffer Buffer, Tensor<float> BoundTensor)? _shardGradGpuBinding;
     private IDirectGpuBackend? _gpuBufferBackend;
@@ -1048,9 +1050,21 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                 ? gradOptBase.TapeStepGradientClipNorm
                 : 0.0;
 
-            if (Strategy == DistributedStrategy.ZeRO1)
+            // A global-norm clip on ZeRO-2 / FSDP takes the full reduced gradient, as ZeRO-1 has it: the norm of the full
+            // gradient, summed per tensor in parameter order, is the norm the one-process step clips to. Summing each
+            // rank's shard and adding the partial sums across ranks rounds differently, so the clipped step would
+            // drift from the one-process run (by about 3e-8 over six steps). The ranks gather the reduced shards
+            // into their full gradient tensors, which already hold this step's local gradients, so no rank keeps
+            // more than the local backward produced.
+            bool clipsFullGradients = Strategy == DistributedStrategy.ZeRO1 || maxGradNorm > 0.0 || optClipNorm > 0.0;
+            if (clipsFullGradients)
             {
-                // ZeRO-1 reduced full gradients via AllReduce: regularize and clip globally on full gradients,
+                if (Strategy != DistributedStrategy.ZeRO1)
+                {
+                    GatherReducedShardsIntoGradients(uniqueParams, gradients, shardGradTensor, shardSize, myValidLen);
+                }
+
+                // Full reduced gradients: regularize and clip globally on full gradients,
                 // then slice this rank's owned contiguous shard for the sharded optimizer step.
                 if (gradOptBase is { RegularizesAfterClip: true })
                 {
@@ -1088,17 +1102,8 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             }
             else
             {
-                // ZeRO-2 / FSDP: each rank holds only its ReduceScattered owned gradient shard.
-                if (gradOptBase is { RegularizesAfterClip: true })
-                {
-                    ApplyDistributedShardGlobalClip(shardGradTensor, maxGradNorm, optClipNorm);
-                    shardGradTensor = ApplyShardRegularization(shardGradTensor, regularizeGradients);
-                }
-                else
-                {
-                    shardGradTensor = ApplyShardRegularization(shardGradTensor, regularizeGradients);
-                    ApplyDistributedShardGlobalClip(shardGradTensor, maxGradNorm, optClipNorm);
-                }
+                // ZeRO-2 / FSDP with no clip: each rank regularizes only its ReduceScattered owned gradient shard.
+                shardGradTensor = ApplyShardRegularization(shardGradTensor, regularizeGradients);
             }
 
             if (myValidLen > 0 &&
@@ -1579,61 +1584,57 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             : shardGradTensor;
     }
 
-    private void ApplyDistributedShardGlobalClip(Tensor<T>? shardGradTensor, double maxGradNorm, double optClipNorm)
+    /// <summary>
+    /// Gathers every rank's reduce-scattered gradient shard and writes the full reduced gradient into
+    /// <paramref name="gradients"/>, one tensor per parameter in canonical parameter order.
+    /// </summary>
+    private void GatherReducedShardsIntoGradients(
+        Tensor<T>[] uniqueParams,
+        Dictionary<Tensor<T>, Tensor<T>> gradients,
+        Tensor<T>? shardGradTensor,
+        int shardSize,
+        int myValidLen)
     {
-        if (maxGradNorm <= 0.0 && optClipNorm <= 0.0)
+        if (_gradientGatherSendBuffer is null || _gradientGatherSendBuffer.Length != shardSize)
         {
-            return;
+            _gradientGatherSendBuffer = new Vector<T>(shardSize);
         }
 
-        double localNormSq = shardGradTensor is not null && shardGradTensor.Length > 0
-            ? ComputeSumOfSquares(shardGradTensor)
-            : 0.0;
+        Span<T> send = _gradientGatherSendBuffer.AsWritableSpan();
+        int valid = 0;
+        if (myValidLen > 0 && shardGradTensor is not null && shardGradTensor.Length >= myValidLen)
+        {
+            shardGradTensor.AsSpan().Slice(0, myValidLen).CopyTo(send);
+            valid = myValidLen;
+        }
 
-        double globalNormSq = localNormSq;
+        send.Slice(valid).Clear();
+
+        Vector<T> gathered = _gradientGatherSendBuffer;
         if (WorldSize > 1)
         {
-            _singleElementBuffer.AsWritableSpan()[0] = NumOps.FromDouble(localNormSq);
-
             long t0 = Stopwatch.GetTimestamp();
-            Backend.AllReduce(_singleElementBuffer, ReductionOperation.Sum);
+            gathered = Backend.AllGather(_gradientGatherSendBuffer);
             long t1 = Stopwatch.GetTimestamp();
-            double normMs = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
-            _stepCommMilliseconds += normMs;
-            _stepExposedCommMilliseconds += normMs;
-
-            globalNormSq = NumOps.ToDouble(_singleElementBuffer.AsSpan()[0]);
+            double gatherMs = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
+            _stepCommMilliseconds += gatherMs;
+            _stepExposedCommMilliseconds += gatherMs;
         }
 
-        if (double.IsNaN(globalNormSq) || double.IsInfinity(globalNormSq) || globalNormSq <= 0.0)
+        var gpuEngine = AiDotNetEngine.Current as DirectGpuTensorEngine;
+        ReadOnlySpan<T> flat = gathered.AsSpan();
+        int offset = 0;
+        for (int i = 0; i < uniqueParams.Length; i++)
         {
-            return;
-        }
-
-        double globalNorm = Math.Sqrt(globalNormSq);
-        if (double.IsNaN(globalNorm) || double.IsInfinity(globalNorm))
-        {
-            return;
-        }
-
-        if (maxGradNorm > 0.0 && globalNorm > maxGradNorm)
-        {
-            double s1 = maxGradNorm / (globalNorm + 1e-6);
-            if (shardGradTensor is not null && shardGradTensor.Length > 0)
+            int length = uniqueParams[i].Length;
+            if (gradients.TryGetValue(uniqueParams[i], out var grad) && grad is not null && grad.Length == length)
             {
-                ScaleTensorInPlace(shardGradTensor, s1);
+                PrepareTensorForFullHostOverwrite(grad, gpuEngine);
+                flat.Slice(offset, length).CopyTo(grad.AsWritableSpan());
+                grad.IncrementVersion();
             }
 
-            globalNorm *= s1;
-        }
-
-        if (optClipNorm > 0.0 && globalNorm > optClipNorm)
-        {
-            double s2 = optClipNorm / (globalNorm + 1e-6);
-            if (shardGradTensor is not null && shardGradTensor.Length > 0)
-            {
-                ScaleTensorInPlace(shardGradTensor, s2);
-            }
+            offset += length;
         }
     }
 
@@ -2748,6 +2749,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         _cachedUniqueParameters = null;
         _cachedUniqueParameterLengths = null;
         _gatherSendBuffer = null;
+        _gradientGatherSendBuffer = null;
         _syncedParamSnapshot = null;
     }
 }

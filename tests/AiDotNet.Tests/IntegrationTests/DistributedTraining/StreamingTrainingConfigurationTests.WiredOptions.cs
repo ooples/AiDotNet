@@ -559,9 +559,14 @@ public sealed partial class StreamingTrainingConfigurationTests
     }
 
     [Theory(Timeout = 90000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task NeuralNetwork_TwoRanks_MatchOneProcessThatAccumulatesTheSameShards(bool eagerAccumulation)
+    [InlineData(false, DistributedStrategy.DDP)]
+    [InlineData(true, DistributedStrategy.DDP)]
+    [InlineData(false, DistributedStrategy.ZeRO1)]
+    [InlineData(false, DistributedStrategy.ZeRO2)]
+    [InlineData(true, DistributedStrategy.ZeRO2)]
+    [InlineData(false, DistributedStrategy.FSDP)]
+    [InlineData(true, DistributedStrategy.FSDP)]
+    public async Task NeuralNetwork_TwoRanks_MatchOneProcessThatAccumulatesTheSameShards(bool eagerAccumulation, DistributedStrategy strategy)
     {
         var (inputs, targets) = CreateDataset(sampleCount: 24, seed: 461);
         const long steps = 6;
@@ -604,16 +609,16 @@ public sealed partial class StreamingTrainingConfigurationTests
                     .ConfigureOptimizer(optimizer)
                     .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(steps))
                     .ConfigureGpuAcceleration(CpuOnlyConfig())
-                    .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
+                    .ConfigureDistributedTraining(backends[rank], strategy)
                     .BuildAsync();
             })));
 
-            Assert.True(MaxAbsDiff(models[0].GetParameters(), models[1].GetParameters()) == 0.0, "The ranks diverged.");
+            Assert.True(MaxAbsDiff(models[0].GetParameters(), models[1].GetParameters()) == 0.0, $"{strategy}: the ranks diverged.");
             double moved = MaxAbsDiff(Initial(reference.GetParameters().Length), reference.GetParameters());
             Assert.True(moved > 1e-3, $"The one-process reference barely trained (largest weight change {moved:R}).");
             double diff = MaxAbsDiff(reference.GetParameters(), models[0].GetParameters());
             Assert.True(diff == 0.0,
-                $"Two ranks differ from one process accumulating the same two shards by {diff:R}.");
+                $"{strategy}: two ranks differ from one process accumulating the same two shards by {diff:R}.");
         }
         finally
         {
