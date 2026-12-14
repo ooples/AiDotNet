@@ -28090,3 +28090,14 @@ override AiDotNet.TimeSeries.NLinearModel<T>.DeserializeCore(System.IO.BinaryRea
 override AiDotNet.TimeSeries.NLinearModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.OptimizeWeights(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 static AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.Allocate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Interfaces.INoiseSchedulerTrainingTarget<T>
+AiDotNet.Interfaces.INoiseSchedulerTrainingTarget<T>.GetTrainingTarget(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Diffusion.Schedulers.FlowMatchingScheduler<T>.GetTrainingTarget(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Diffusion.Schedulers.LMSDiscreteScheduler<T>.InitialNoiseSigma.get -> T
+AiDotNet.Diffusion.Schedulers.LMSDiscreteScheduler<T>.ScaleModelInput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.Schedulers.HeunDiscreteScheduler<T>.InitialNoiseSigma.get -> T
+AiDotNet.Diffusion.Schedulers.HeunDiscreteScheduler<T>.ScaleModelInput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.Schedulers.EulerAncestralDiscreteScheduler<T>.InitialNoiseSigma.get -> T
+AiDotNet.Diffusion.Schedulers.EulerAncestralDiscreteScheduler<T>.ScaleModelInput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.InitialNoiseSigma.get -> T
+AiDotNet.Diffusion.Schedulers.DPMSolverSDEScheduler<T>.ScaleModelInput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

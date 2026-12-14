@@ -253,17 +253,81 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
             throw new ArgumentOutOfRangeException(nameof(inferenceSteps),
                 $"Inference steps ({inferenceSteps}) cannot exceed training timesteps ({Config.TrainTimesteps}).");
 
-        int totalSteps = Config.TrainTimesteps;
-        int stride = totalSteps / inferenceSteps;
-        if (stride < 1) stride = 1;
+        _timesteps = ComputeTrailingTimesteps(Config.TrainTimesteps, inferenceSteps);
+    }
 
-        var timestepList = new List<int>();
-        for (int i = totalSteps - 1; i >= 0 && timestepList.Count < inferenceSteps; i -= stride)
+    /// <summary>
+    /// The diffusers <c>timestep_spacing="trailing"</c> grid:
+    /// <c>round(arange(trainTimesteps, 0, -trainTimesteps / inferenceSteps)) - 1</c>, highest first.
+    /// </summary>
+    /// <remarks>
+    /// The step ratio is fractional, so every step count reaches the low-noise end of the schedule (an integer
+    /// stride of <c>trainTimesteps / inferenceSteps</c> is 1 for every count between half and all of the training
+    /// steps, which stopped e.g. a 600-step schedule at t = 400). Rounding is half-to-even, as numpy's.
+    /// </remarks>
+    private protected static int[] ComputeTrailingTimesteps(int trainTimesteps, int inferenceSteps)
+    {
+        double stepRatio = (double)trainTimesteps / inferenceSteps;
+        var timesteps = new int[inferenceSteps];
+        for (int i = 0; i < inferenceSteps; i++)
         {
-            timestepList.Add(i);
+            int t = (int)Math.Round(trainTimesteps - i * stepRatio, MidpointRounding.ToEven) - 1;
+            timesteps[i] = Math.Min(trainTimesteps - 1, Math.Max(0, t));
         }
 
-        _timesteps = timestepList.ToArray();
+        return timesteps;
+    }
+
+    /// <summary>
+    /// The timestep a step from <paramref name="timestep"/> lands on: the next entry of <see cref="Timesteps"/>,
+    /// or -1 after the last one (the fully denoised end, alpha_cumprod = 1). A timestep that is not on the grid
+    /// falls back to the uniform stride <c>timestep - trainTimesteps / inferenceSteps</c> (diffusers'
+    /// <c>previous_timestep</c>).
+    /// </summary>
+    private protected int GetPreviousTimestep(int timestep)
+    {
+        var timesteps = _timesteps;
+        int index = Array.IndexOf(timesteps, timestep);
+        if (index >= 0)
+            return index + 1 < timesteps.Length ? timesteps[index + 1] : -1;
+
+        int previous = timestep - Config.TrainTimesteps / Math.Max(1, timesteps.Length);
+        return previous < 0 ? -1 : previous;
+    }
+
+    /// <summary>
+    /// Converts a model output to the predicted clean sample x_0 and the predicted noise epsilon at
+    /// <paramref name="timestep"/> according to <see cref="SchedulerConfig{T}.PredictionType"/>, as diffusers'
+    /// DDIM/PNDM do: epsilon (x_0 = (x - sqrt(1-a) e) / sqrt(a)), sample (x_0 = output) and v-prediction
+    /// (x_0 = sqrt(a) x - sqrt(1-a) v, e = sqrt(a) v + sqrt(1-a) x). When <see cref="SchedulerConfig{T}.ClipSample"/>
+    /// is set, x_0 is clipped (epsilon is not recomputed, as diffusers' default use_clipped_model_output=False).
+    /// </summary>
+    private protected (Vector<T> Original, Vector<T> Epsilon) PredictOriginalAndEpsilon(
+        Vector<T> modelOutput, int timestep, Vector<T> sample)
+    {
+        T alphaCumprod = AlphasCumulativeProduct[timestep];
+        T sqrtAlpha = NumOps.Sqrt(alphaCumprod);
+        T sqrtOneMinusAlpha = NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod));
+
+        Vector<T> original;
+        Vector<T> epsilon;
+        switch (Config.PredictionType)
+        {
+            case DiffusionPredictionType.Sample:
+                original = modelOutput;
+                epsilon = Engine.Divide(Engine.Subtract(sample, Engine.Multiply(original, sqrtAlpha)), sqrtOneMinusAlpha);
+                break;
+            case DiffusionPredictionType.VPrediction:
+                original = Engine.Subtract(Engine.Multiply(sample, sqrtAlpha), Engine.Multiply(modelOutput, sqrtOneMinusAlpha));
+                epsilon = Engine.Add(Engine.Multiply(modelOutput, sqrtAlpha), Engine.Multiply(sample, sqrtOneMinusAlpha));
+                break;
+            default:
+                epsilon = modelOutput;
+                original = Engine.Divide(Engine.Subtract(sample, Engine.Multiply(modelOutput, sqrtOneMinusAlpha)), sqrtAlpha);
+                break;
+        }
+
+        return (ClipSampleIfNeeded(original), epsilon);
     }
 
     /// <inheritdoc />

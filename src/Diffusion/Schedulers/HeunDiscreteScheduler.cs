@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Interfaces;
 
 namespace AiDotNet.Diffusion.Schedulers;
 
@@ -37,21 +38,22 @@ namespace AiDotNet.Diffusion.Schedulers;
 /// </remarks>
 [ComponentType(ComponentType.Scheduler)]
 [PipelineStage(PipelineStage.Training)]
-public sealed class HeunDiscreteScheduler<T> : NoiseSchedulerBase<T>
+public sealed class HeunDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>
 {
     /// <summary>
-    /// Sigma values (noise levels) for each inference timestep.
+    /// Sigma values aligned with <see cref="NoiseSchedulerBase{T}.Timesteps"/>, as diffusers lays them out:
+    /// [s0, s1, s1, s2, s2, ..., s_{N-1}, s_{N-1}, 0].
     /// </summary>
     [AiDotNet.Attributes.Scratch]
     private Vector<T>? _sigmas;
 
-    // Two-pass Heun state: stored between predictor (first call) and corrector (second call)
+    // State carried from a predictor (first-order) call to the corrector call that follows it.
     private Vector<T>? _prevDerivative;
     private Vector<T>? _prevSample;
     private T _prevDt;
-    private T _prevSigmaNext;
-    private int _prevTimestep;
-    private bool _isSecondPass;
+
+    // Index of the next expected entry of Timesteps (diffusers' step_index).
+    private int _stepIndex;
 
     /// <summary>
     /// Initializes a new instance of the Heun discrete scheduler.
@@ -60,148 +62,197 @@ public sealed class HeunDiscreteScheduler<T> : NoiseSchedulerBase<T>
     public HeunDiscreteScheduler(SchedulerConfig<T> config) : base(config)
     {
         _prevDt = NumOps.Zero;
-        _prevSigmaNext = NumOps.Zero;
     }
 
     /// <summary>
-    /// Sets up the inference timesteps and computes sigma schedule.
+    /// Sets up the inference timesteps and computes the sigma schedule.
     /// </summary>
-    /// <param name="inferenceSteps">Number of denoising steps to use during inference.</param>
+    /// <param name="inferenceSteps">Number of denoising steps (each but the last takes two model evaluations).</param>
+    /// <remarks>
+    /// As in diffusers' <c>HeunDiscreteScheduler</c>, every timestep after the first is listed twice,
+    /// [t0, t1, t1, t2, t2, ...], so <see cref="NoiseSchedulerBase{T}.Timesteps"/> has 2N - 1 entries. A sampling
+    /// loop calls the model and <see cref="Step"/> once per entry: the first of a pair is the corrector of the previous
+    /// step (its model call is conditioned on the next timestep, where the intermediate sample lives) and the second
+    /// is the predictor of the next step.
+    /// </remarks>
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
-        ComputeSigmas();
+        var grid = Timesteps;
+        int n = grid.Length;
+        var timesteps = new int[Math.Max(0, 2 * n - 1)];
+        if (n > 0)
+        {
+            timesteps[0] = grid[0];
+            for (int i = 1; i < n; i++)
+            {
+                timesteps[2 * i - 1] = grid[i];
+                timesteps[2 * i] = grid[i];
+            }
+        }
+
+        // One sigma per timestep-list entry followed by the terminal 0: [s0, s1, s1, ..., s_{N-1}, s_{N-1}, 0].
+        var sigmas = SchedulerTensorOps.KarrasSigmas(AlphasCumulativeProduct, timesteps);
+
+        SetTimestepArray(timesteps);
+        _sigmas = sigmas;
+        ResetState();
     }
 
-    /// <summary>
-    /// Computes sigma values from the alpha cumulative product schedule.
-    /// sigma_t = sqrt((1 - alpha_cumprod_t) / alpha_cumprod_t)
-    /// </summary>
-    private void ComputeSigmas()
+    /// <inheritdoc />
+    /// <remarks>The sample lives in k-diffusion sigma space, so unit Gaussian noise is scaled to sigma_max.</remarks>
+    public T InitialNoiseSigma => SchedulerTensorOps.SigmaSpaceInitialNoiseSigma(_sigmas);
+
+    /// <inheritdoc />
+    /// <remarks>Returns sample / sqrt(sigma_t^2 + 1), the variance-preserving input the denoiser was trained on.</remarks>
+    public Tensor<T> ScaleModelInput(Tensor<T> sample, int timestep)
+        => SchedulerTensorOps.ScaleSigmaSpaceModelInput(sample, _sigmas, timestep, TrainTimesteps, SigmaIndex);
+
+    private void ResetState()
     {
-        _sigmas = SchedulerTensorOps.KarrasSigmas(AlphasCumulativeProduct, Timesteps);
+        _prevDerivative = null;
+        _prevSample = null;
+        _prevDt = NumOps.Zero;
+        _stepIndex = 0;
     }
 
     /// <summary>
-    /// Performs one Heun denoising step (second-order method).
+    /// Performs one Heun call: a predictor (Euler) step or the corrector that completes it.
     /// </summary>
-    /// <param name="modelOutput">The model's noise prediction at the current timestep.</param>
-    /// <param name="timestep">The current timestep in the diffusion process.</param>
-    /// <param name="sample">The current noisy sample.</param>
+    /// <param name="modelOutput">The model's output for <paramref name="sample"/> at <paramref name="timestep"/>.</param>
+    /// <param name="timestep">The current entry of <see cref="NoiseSchedulerBase{T}.Timesteps"/>.</param>
+    /// <param name="sample">The current sigma-space sample.</param>
     /// <param name="eta">Not used in deterministic Heun. Included for interface compatibility.</param>
     /// <param name="noise">Not used in deterministic Heun. Included for interface compatibility.</param>
-    /// <returns>The denoised sample for the previous timestep.</returns>
+    /// <returns>The sample for the next entry of the timestep list.</returns>
     /// <remarks>
     /// <para>
-    /// Heun's method requires two model evaluations per denoising step:
-    ///
-    /// Pass 1 (Predictor): Computes derivative d1 at current sigma, takes Euler step
-    /// to intermediate point, returns intermediate sample for a second model evaluation.
-    ///
-    /// Pass 2 (Corrector): Uses the second model output at the intermediate point to
-    /// compute d2, averages d1 and d2, and takes the corrected step.
-    ///
-    /// The caller must call Step() twice per denoising step:
-    /// 1. intermediate = scheduler.Step(model(x_t), t, x_t, eta)
-    /// 2. result = scheduler.Step(model(intermediate), t, intermediate, eta)
+    /// Call once per entry of <see cref="NoiseSchedulerBase{T}.Timesteps"/>, in order, exactly like any other
+    /// scheduler (diffusers semantics):
+    /// </para>
+    /// <para>
+    /// Predictor (first-order) call at sigma_i: d1 = (x - x0) / sigma_i, returns x + d1 (sigma_{i+1} - sigma_i).
+    /// Corrector call, whose model output was evaluated at the intermediate sample and the next timestep:
+    /// d2 = (x' - x0') / sigma_{i+1}, returns x + (d1 + d2) / 2 (sigma_{i+1} - sigma_i) from the predictor's sample.
     /// </para>
     /// </remarks>
     public override Vector<T> Step(Vector<T> modelOutput, int timestep, Vector<T> sample, T eta, Vector<T>? noise = null)
     {
         ValidateStepParameters(modelOutput, sample, timestep);
 
-        if (_sigmas == null)
-            throw new InvalidOperationException("Sigmas not initialized. Call SetTimesteps() before Step().");
+        var sigmas = _sigmas
+            ?? throw new InvalidOperationException("Sigmas not initialized. Call SetTimesteps() before Step().");
 
-        if (_isSecondPass && _prevDerivative is not null && _prevSample is not null)
-        {
-            if (timestep != _prevTimestep)
-            {
-                throw new InvalidOperationException(
-                    $"Heun corrector step expected timestep {_prevTimestep} (matching the predictor), " +
-                    $"but received {timestep}. Ensure the second Step() call uses the same timestep.");
-            }
+        int index = ResolveStepIndex(timestep);
+        _stepIndex = index + 1;
 
-            return HeunCorrectorStep(modelOutput, sample);
-        }
+        // Odd entries are the corrector half of a pair (diffusers' state_in_first_order == False).
+        bool corrector = index % 2 == 1 && _prevDerivative is not null && _prevSample is not null;
+        if (!corrector)
+            return HeunPredictorStep(modelOutput, timestep, sample, sigmas[index], sigmas[index + 1]);
 
-        return HeunPredictorStep(modelOutput, timestep, sample);
+        return HeunCorrectorStep(modelOutput, timestep, sample, sigmas[index]);
     }
 
     /// <summary>
-    /// First pass: compute derivative d1, take Euler step, store state for corrector.
+    /// First-order call: compute derivative d1, take the Euler step, store state for the corrector.
     /// </summary>
-    private Vector<T> HeunPredictorStep(Vector<T> modelOutput, int timestep, Vector<T> sample)
+    private Vector<T> HeunPredictorStep(Vector<T> modelOutput, int timestep, Vector<T> sample, T sigma, T sigmaNext)
     {
-        int stepIndex = FindTimestepIndex(timestep);
-        var sigmas = _sigmas ?? throw new InvalidOperationException("_sigmas has not been initialized.");
-        T sigma = sigmas[stepIndex];
-        T sigmaNext = sigmas[stepIndex + 1];
-
-        // Convert model output to predicted original sample
         Vector<T> predOriginal = ConvertToPredOriginal(modelOutput, sample, sigma, timestep);
         predOriginal = ClipSampleIfNeeded(predOriginal);
 
-        // Compute derivative d1 = (x_t - pred_x_0) / sigma_t
-        var d1 = Engine.Subtract(sample, predOriginal);
-        d1 = Engine.Divide(d1, sigma);
-
+        // d1 = (x_t - pred_x_0) / sigma_t
+        var d1 = Engine.Divide(Engine.Subtract(sample, predOriginal), sigma);
         T dt = NumOps.Subtract(sigmaNext, sigma);
 
-        // If sigmaNext is zero, just use Euler step (no corrector needed)
         if (NumOps.Equals(sigmaNext, NumOps.Zero))
         {
-            _isSecondPass = false;
-            var step = Engine.Multiply(d1, dt);
-            return Engine.Add(sample, step);
+            // The last step goes to sigma = 0 with plain Euler (there is no corrector entry after it).
+            _prevDerivative = null;
+            _prevSample = null;
+        }
+        else
+        {
+            _prevDerivative = d1;
+            _prevSample = sample;
+            _prevDt = dt;
         }
 
-        // Euler step to get intermediate sample
-        var sampleIntermediate = Engine.Add(sample, Engine.Multiply(d1, dt));
-
-        // Store state for corrector pass
-        _prevDerivative = d1;
-        _prevSample = sample;
-        _prevDt = dt;
-        _prevSigmaNext = sigmaNext;
-        _prevTimestep = timestep;
-        _isSecondPass = true;
-
-        return sampleIntermediate;
+        return Engine.Add(sample, Engine.Multiply(d1, dt));
     }
 
     /// <summary>
-    /// Second pass: use the second model evaluation at the intermediate point
-    /// to compute the Heun corrector step.
+    /// Second-order call: the model output was evaluated at the intermediate sample (sigma_next) and the next
+    /// timestep; average the two derivatives and redo the step from the predictor's sample.
     /// </summary>
-    private Vector<T> HeunCorrectorStep(Vector<T> modelOutput, Vector<T> sampleIntermediate)
+    private Vector<T> HeunCorrectorStep(Vector<T> modelOutput, int timestep, Vector<T> sampleIntermediate, T sigmaNext)
     {
-        var d1 = _prevDerivative;
-        var originalSample = _prevSample;
+        var d1 = _prevDerivative ?? throw new InvalidOperationException("Heun corrector called without a predictor.");
+        var originalSample = _prevSample ?? throw new InvalidOperationException("Heun corrector called without a predictor.");
         T dt = _prevDt;
-        T sigmaNext = _prevSigmaNext;
-        int timestep = _prevTimestep;
 
-        // Convert the second model output to predicted original sample at sigmaNext
         Vector<T> predOriginal2 = ConvertToPredOriginal(modelOutput, sampleIntermediate, sigmaNext, timestep);
         predOriginal2 = ClipSampleIfNeeded(predOriginal2);
 
-        // Compute derivative d2 = (x_intermediate - pred_x0_2) / sigma_next
-        var d2 = Engine.Subtract(sampleIntermediate, predOriginal2);
-        d2 = Engine.Divide(d2, sigmaNext);
+        // d2 = (x_intermediate - pred_x0_2) / sigma_next
+        var d2 = Engine.Divide(Engine.Subtract(sampleIntermediate, predOriginal2), sigmaNext);
 
-        // Clear state
-        _isSecondPass = false;
         _prevDerivative = null;
         _prevSample = null;
 
-        // Average the two derivatives (Heun's corrector)
         var half = NumOps.FromDouble(0.5);
-        var dAvg = Engine.Add(Engine.Multiply((d1 ?? throw new InvalidOperationException("d1 is null where it is required.")), half), Engine.Multiply(d2, half));
+        var dAvg = Engine.Multiply(Engine.Add(d1, d2), half);
+        return Engine.Add(originalSample, Engine.Multiply(dAvg, dt));
+    }
 
-        // Take corrected step from the ORIGINAL sample
-        var correctedStep = Engine.Multiply(dAvg, dt);
-        return Engine.Add((originalSample ?? throw new InvalidOperationException("originalSample is null where it is required.")), correctedStep);
+    /// <summary>
+    /// The index of <paramref name="timestep"/> in the timestep list: the expected next entry when it matches, else
+    /// the last entry with that value (the predictor of a repeated pair, as diffusers starts mid-schedule), else the
+    /// nearest entry.
+    /// </summary>
+    private int ResolveStepIndex(int timestep)
+    {
+        var timesteps = Timesteps;
+        if (timesteps.Length == 0)
+            throw new InvalidOperationException("Call SetTimesteps() before Step().");
+        if (_stepIndex < timesteps.Length && timesteps[_stepIndex] == timestep)
+            return _stepIndex;
+
+        int closestIdx = 0;
+        int closestDist = int.MaxValue;
+        for (int i = 0; i < timesteps.Length; i++)
+        {
+            int dist = Math.Abs(timesteps[i] - timestep);
+            if (dist <= closestDist)
+            {
+                closestDist = dist;
+                closestIdx = i;
+            }
+        }
+
+        return closestIdx;
+    }
+
+    /// <summary>
+    /// The index into the sigma table of <paramref name="timestep"/>; both entries of a repeated pair share a sigma.
+    /// </summary>
+    private int SigmaIndex(int timestep)
+    {
+        var timesteps = Timesteps;
+        int closestIdx = 0;
+        int closestDist = int.MaxValue;
+        for (int i = 0; i < timesteps.Length; i++)
+        {
+            int dist = Math.Abs(timesteps[i] - timestep);
+            if (dist < closestDist)
+            {
+                closestDist = dist;
+                closestIdx = i;
+            }
+        }
+
+        return closestIdx;
     }
 
     /// <summary>
@@ -223,33 +274,6 @@ public sealed class HeunDiscreteScheduler<T> : NoiseSchedulerBase<T>
                 var scaledNoise = Engine.Multiply(modelOutput, sigma);
                 return Engine.Subtract(sample, scaledNoise);
         }
-    }
-
-    /// <summary>
-    /// Finds the index of a timestep in the current schedule.
-    /// </summary>
-    private int FindTimestepIndex(int timestep)
-    {
-        var timesteps = Timesteps;
-        for (int i = 0; i < timesteps.Length; i++)
-        {
-            if (timesteps[i] == timestep)
-                return i;
-        }
-
-        int closestIdx = 0;
-        int closestDist = Math.Abs(timesteps[0] - timestep);
-        for (int i = 1; i < timesteps.Length; i++)
-        {
-            int dist = Math.Abs(timesteps[i] - timestep);
-            if (dist < closestDist)
-            {
-                closestDist = dist;
-                closestIdx = i;
-            }
-        }
-
-        return closestIdx;
     }
 
     /// <summary>

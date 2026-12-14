@@ -450,26 +450,28 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
 
-        // Set up scheduler
+        // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
             Tensor<T> noisePrediction;
+            var modelInput = ScaleModelInputForStep(latents, timestep);
 
             if (useCFG && negativeEmbedding != null)
             {
                 // Classifier-free guidance: predict with and without conditioning
-                var condPred = NoisePredictor.PredictNoise(latents, timestep, promptEmbedding);
-                var uncondPred = NoisePredictor.PredictNoise(latents, timestep, negativeEmbedding);
+                var condPred = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
+                var uncondPred = NoisePredictor.PredictNoise(modelInput, timestep, negativeEmbedding);
 
                 // Guided prediction = uncond + guidance_scale * (cond - uncond)
                 noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
             }
             else
             {
-                noisePrediction = NoisePredictor.PredictNoise(latents, timestep, promptEmbedding);
+                noisePrediction = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
             }
 
             // Scheduler step
@@ -539,28 +541,35 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             return DecodeFromLatent(latents);
         }
 
-        var startTimestep = Scheduler.Timesteps.Skip(startStep).First();
+        int startIndex = ScheduleStartIndex(Scheduler.Timesteps, startStep);
+        if (startIndex >= Scheduler.Timesteps.Length)
+        {
+            return DecodeFromLatent(latents);
+        }
 
-        // Add noise to latents at starting timestep
+        var startTimestep = Scheduler.Timesteps[startIndex];
+
+        // Add noise to latents at starting timestep, in the scheduler's sampling coordinates
         var rng = CreateInferenceRng(seed);
         var noise = SampleNoiseTensor(latentShape, rng);
         var noisyLatents = Scheduler.AddNoise(latents.ToVector(), noise.ToVector(), startTimestep);
-        latents = new Tensor<T>(latentShape, noisyLatents);
+        latents = new Tensor<T>(latentShape, ToSchedulerSampleSpace(noisyLatents, startTimestep));
 
         // Denoising loop (starting from startStep)
-        foreach (var timestep in Scheduler.Timesteps.Skip(startStep))
+        foreach (var timestep in Scheduler.Timesteps.Skip(startIndex))
         {
             Tensor<T> noisePrediction;
+            var modelInput = ScaleModelInputForStep(latents, timestep);
 
             if (useCFG && negativeEmbedding != null)
             {
-                var condPred = NoisePredictor.PredictNoise(latents, timestep, promptEmbedding);
-                var uncondPred = NoisePredictor.PredictNoise(latents, timestep, negativeEmbedding);
+                var condPred = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
+                var uncondPred = NoisePredictor.PredictNoise(modelInput, timestep, negativeEmbedding);
                 noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
             }
             else
             {
-                noisePrediction = NoisePredictor.PredictNoise(latents, timestep, promptEmbedding);
+                noisePrediction = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
             }
 
             var latentVector = latents.ToVector();
@@ -617,23 +626,25 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
 
-        // Set up scheduler
+        // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
         Scheduler.SetTimesteps(numInferenceSteps);
+        latents = ScaleInitialNoise(latents);
 
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
             Tensor<T> noisePrediction;
+            var modelInput = ScaleModelInputForStep(latents, timestep);
 
             if (useCFG && negativeEmbedding != null)
             {
-                var condPred = NoisePredictor.PredictNoise(latents, timestep, promptEmbedding);
-                var uncondPred = NoisePredictor.PredictNoise(latents, timestep, negativeEmbedding);
+                var condPred = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
+                var uncondPred = NoisePredictor.PredictNoise(modelInput, timestep, negativeEmbedding);
                 noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
             }
             else
             {
-                noisePrediction = NoisePredictor.PredictNoise(latents, timestep, promptEmbedding);
+                noisePrediction = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
             }
 
             // Scheduler step
@@ -1006,7 +1017,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // This ensures the same noise is used for the same timestep during denoising
         var seededRng = RandomHelper.CreateSeededRandom(timestep);
         var noise = SampleNoiseTensor(original._shape, seededRng);
-        var noisyOriginal = Scheduler.AddNoise(original.ToVector(), noise.ToVector(), timestep);
+        var noisyOriginal = ToSchedulerSampleSpace(
+            Scheduler.AddNoise(original.ToVector(), noise.ToVector(), timestep), timestep);
 
         // Blend: mask * generated + (1 - mask) * noisy_original, with the [B, 1, H, W] mask expanded to every
         // latent channel
@@ -1018,6 +1030,29 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             Engine.TensorMultiply(maskAll, generated),
             Engine.TensorMultiply(Engine.ScalarMinusTensor(NumOps.One, maskAll), noisyOriginalTensor));
         return result;
+    }
+
+    /// <summary>
+    /// The index in <paramref name="timesteps"/> at which an image-to-image run that skips its first
+    /// <paramref name="startStep"/> denoising steps begins: the last entry of the <paramref name="startStep"/>-th
+    /// distinct timestep, so a scheduler that repeats timesteps (Heun) starts at the predictor entry of the pair,
+    /// as diffusers' <c>timesteps[t_start * scheduler.order:]</c>. Returns the length when nothing is left.
+    /// </summary>
+    private static int ScheduleStartIndex(int[] timesteps, int startStep)
+    {
+        int distinct = -1;
+        int index = timesteps.Length;
+        for (int i = 0; i < timesteps.Length; i++)
+        {
+            if (i == 0 || timesteps[i] != timesteps[i - 1])
+                distinct++;
+            if (distinct == startStep)
+                index = i;
+            else if (distinct > startStep)
+                break;
+        }
+
+        return index;
     }
 
     #endregion

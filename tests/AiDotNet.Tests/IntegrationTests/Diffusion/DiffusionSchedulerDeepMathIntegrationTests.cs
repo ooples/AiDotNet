@@ -782,8 +782,9 @@ public class DiffusionSchedulerDeepMathIntegrationTests
         var timesteps = scheduler.Timesteps;
         // Pass 1: predictor
         var intermediate = scheduler.Step(eps1, timesteps[0], sample, 0.0, null);
-        // Pass 2: corrector (must use same timestep)
-        var result = scheduler.Step(eps2, timesteps[0], intermediate, 0.0, null);
+        // Pass 2: corrector, the next timestep-list entry (diffusers conditions it on the next timestep)
+        Assert.Equal(19, timesteps.Length);
+        var result = scheduler.Step(eps2, timesteps[1], intermediate, 0.0, null);
 
         Assert.NotNull(result);
         Assert.Equal(2, result.Length);
