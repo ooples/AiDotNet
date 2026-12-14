@@ -233,4 +233,18 @@ public class ImageGeometryReferenceTests
             Assert.Equal(256 - (1 << (8 - bits)), System.Linq.Enumerable.Max(distinct), 9);
         }
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task Solarize_InvertsAtOrAboveThreshold()
+    {
+        await Task.Yield();
+
+        // PIL ImageOps.solarize / torchvision F.solarize invert x >= threshold
+        var img = Image(1, 1, 3, (c, y, x) => 127 + x);
+        var s = new Solarize<double>(128.0 / 255.0, 1.0).Apply(img, Ctx());
+
+        Assert.Equal(127.0, s.GetPixel(0, 0, 0), 9); // 127 < 128: kept
+        Assert.Equal(127.0, s.GetPixel(0, 1, 0), 9); // 128 >= 128: 255 - 128
+        Assert.Equal(126.0, s.GetPixel(0, 2, 0), 9); // 129: 255 - 129
+    }
 }
