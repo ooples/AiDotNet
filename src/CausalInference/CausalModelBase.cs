@@ -1019,6 +1019,94 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
         }, x, treatment, outcome, numBootstraps);
 
     /// <summary>
+    /// <see cref="RefitBootstrapStandardError{TModel}"/> for several estimates of the same model at once: each
+    /// resample is drawn and refitted once and every estimate is evaluated on that refit. Each estimate's standard
+    /// error is the one <see cref="RefitBootstrapStandardError{TModel}"/> gives it alone: the resamples come from the
+    /// same seeded draws in the same order, a resample whose refit fails is skipped for all of them, one whose
+    /// estimate fails is skipped for that estimate only, and each takes its first <paramref name="numBootstraps"/>
+    /// successes. Refitting once instead of once per estimate halves the cost of an ATE and ATT pair.
+    /// </summary>
+    private protected T[] RefitBootstrapStandardErrors<TModel>(
+        IReadOnlyList<Func<TModel, Matrix<T>, Vector<int>, Vector<T>, T>> estimates,
+        Matrix<T> x,
+        Vector<int> treatment,
+        Vector<T> outcome,
+        int numBootstraps = 100)
+        where TModel : CausalModelBase<T>
+    {
+        if (numBootstraps < 2)
+            throw new ArgumentOutOfRangeException(nameof(numBootstraps),
+                "numBootstraps must be at least 2 to compute variance.");
+
+        // The generator and draws of CalculateBootstrapStandardError, so each estimate sees the resamples it would
+        // see alone.
+        var random = RandomSeed.HasValue
+            ? Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
+            : Tensors.Helpers.RandomHelper.CreateSecureRandom();
+        var collected = estimates.Select(_ => new List<T>()).ToArray();
+        int n = x.Rows;
+        var rows = Tensor<T>.FromMatrix(x);
+        var assignment = treatment.AsTensor();
+        var outcomes = outcome.AsTensor();
+
+        int attempts = 0;
+        int maxAttempts = numBootstraps * 5;
+        while (collected.Any(c => c.Count < numBootstraps) && attempts < maxAttempts)
+        {
+            attempts++;
+            var indices = new int[n];
+            for (int i = 0; i < n; i++)
+            {
+                indices[i] = random.Next(n);
+            }
+
+            var draw = new Tensor<int>(indices, new[] { n });
+            var xBoot = Engine.TensorIndexSelect(rows, draw, 0).ToMatrix();
+            var treatmentBoot = Engine.TensorIndexSelect(assignment, draw, 0).ToVector();
+            var outcomeBoot = Engine.TensorIndexSelect(outcomes, draw, 0).ToVector();
+
+            TModel model;
+            try
+            {
+                model = (TModel)CreateNewInstance();
+                model.Fit(xBoot, treatmentBoot.AsTensor().Cast<T>().ToVector(), outcomeBoot);
+            }
+            catch (InvalidOperationException)
+            {
+                continue;
+            }
+            catch (ArgumentException)
+            {
+                continue;
+            }
+
+            for (int e = 0; e < estimates.Count; e++)
+            {
+                if (collected[e].Count >= numBootstraps) continue;
+                try
+                {
+                    collected[e].Add(estimates[e](model, xBoot, treatmentBoot, outcomeBoot));
+                }
+                catch (InvalidOperationException)
+                {
+                    // Not estimable on this resample; as in CalculateBootstrapStandardError.
+                }
+                catch (ArgumentException)
+                {
+                    // A degenerate resample; as in CalculateBootstrapStandardError.
+                }
+            }
+        }
+
+        return collected.Select(values =>
+        {
+            if (values.Count < 2) return NumOps.Zero;
+            var vector = new Vector<T>(values);
+            return SampleStandardDeviation(vector, Engine.Mean(vector));
+        }).ToArray();
+    }
+
+    /// <summary>
     /// Fits a logistic regression for propensity score estimation.
     /// </summary>
     /// <param name="x">Covariates, one row per subject.</param>
