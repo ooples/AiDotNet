@@ -118,6 +118,8 @@ test.describe('Pro bought online', () => {
     // Stripe decides whether a card-free trial needs a card before a plan change. Until 2026-12-07 its
     // portal asked for one; since then it applies the change to the trial and redirects to the
     // session's after_completion return_url. Both are Stripe's own outcomes, each asserted in full.
+    // The portal configuration keeps the trial through the change (trial_update_behavior: continue_trial);
+    // Stripe's default ends it, and a card-free trial then cancels instead of upgrading (#2872).
     const outcome = await Promise.race([
       cardStep.waitFor({ state: 'visible', timeout: 60_000 }).then(() => 'card-required' as const, () => 'neither' as const),
       page.waitForURL(backOnPricing, { timeout: 60_000 }).then(() => 'applied' as const, () => 'neither' as const),
