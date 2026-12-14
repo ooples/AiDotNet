@@ -1745,15 +1745,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// sensitivity allocation by index, or the category default), leaving skipped and full-precision layers as they
     /// are. A model without layers is conditioned as one block at the configured width.
     /// </summary>
+    /// <param name="model">The model whose layers are conditioned.</param>
+    /// <param name="parameters">The model's full-precision parameters.</param>
+    /// <param name="config">The quantization configuration that resolves each layer's width.</param>
+    /// <param name="setLayerBitWidth">Records a layer's width with the quantizer before it is conditioned.</param>
+    /// <param name="quantize">Fake-quantizes one layer's slice under its state key.</param>
+    /// <param name="conditionedSlices">
+    /// When given, receives each conditioned slice (layer index, or -1 for a model without layers; offset; length; and
+    /// the key its quantization state is kept under), so a training step can map its update back slice by slice.
+    /// </param>
     private static Vector<T> ConditionPerLayer(
         IFullModel<T, TInput, TOutput> model,
         Vector<T> parameters,
         Deployment.Optimization.Quantization.QuantizationConfiguration config,
         Action<string, int> setLayerBitWidth,
-        Func<Vector<T>, string, Vector<T>> quantize)
+        Func<Vector<T>, string, Vector<T>> quantize,
+        List<(int LayerIndex, int Offset, int Count, string Key)>? conditionedSlices = null)
     {
         if (model is not ILayeredModel<T> layered)
         {
+            conditionedSlices?.Add((-1, 0, parameters.Length, "model_weights"));
             return quantize(parameters, "model_weights");
         }
 
@@ -1777,6 +1788,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             setLayerBitWidth(key, bits);
             var conditioned = quantize(parameters.GetSubVector(offset, count), key);
             Array.Copy(conditioned.ToArray(), 0, values, offset, count);
+            conditionedSlices?.Add((info.Index, offset, count, key));
         }
 
         return new Vector<T>(values);

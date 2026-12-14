@@ -203,14 +203,7 @@ public class QATTrainingHook<T>
             return PvTuningFakeQuantize(weights, layerName);
         }
 
-        // Get or create state for this layer
-        if (!_layerStates.TryGetValue(layerName, out var state))
-        {
-            state = InitializeLayerState(weights, layerName);
-            _layerStates[layerName] = state;
-        }
-
-        return FakeQuantize(weights, state);
+        return FakeQuantize(weights, GetOrCreateWeightState(weights, layerName));
     }
 
     /// <summary>
@@ -255,8 +248,19 @@ public class QATTrainingHook<T>
     /// The straight-through gradient for <paramref name="layerName"/>'s weights: its width and, in Stage 2, the scale
     /// its forward pass used.
     /// </summary>
+    /// <param name="gradOutput">Gradient with respect to the fake-quantized weights.</param>
+    /// <param name="quantizedWeights">The fake-quantized weights of the forward pass.</param>
+    /// <param name="originalWeights">The full-precision shadow weights.</param>
+    /// <param name="layerName">The layer whose state the forward pass used.</param>
+    /// <param name="clampAware">
+    /// When <c>true</c>, gradients of weights outside the representable range are attenuated by <c>(1 - alpha)</c>.
+    /// Only a step that also adapts the range or projects the shadow weights back into it may ask for this
+    /// (<see cref="ApplyClampAwareLsqSteStep"/>): otherwise a weight that drifts past the range receives no gradient
+    /// and can never return.
+    /// </param>
     internal Vector<T> StraightThroughEstimator(
-        Vector<T> gradOutput, Vector<T> quantizedWeights, Vector<T> originalWeights, string? layerName)
+        Vector<T> gradOutput, Vector<T> quantizedWeights, Vector<T> originalWeights, string? layerName,
+        bool clampAware = false)
     {
         if (_config.EnableTwoStageScaleInvariantSte && _quantizationEnabled
             && gradOutput.Length == originalWeights.Length)
@@ -300,7 +304,7 @@ public class QATTrainingHook<T>
 
         // Clamp-aware LSQ+ STE: pass gradients unchanged inside the representable quantization interval
         // [wMin, wMax] and attenuate clamped out-of-range elements by (1 - alpha) (zero when alpha == 1).
-        if (_quantizationEnabled && _annealingAlpha > 0.0
+        if (clampAware && _quantizationEnabled && _annealingAlpha > 0.0
             && gradOutput.Length == originalWeights.Length
             && layerName is not null
             && _layerStates.TryGetValue(layerName, out var state)
@@ -340,7 +344,8 @@ public class QATTrainingHook<T>
             return TransformQuantizationHelper.FromPadded<T>(masked, n);
         }
 
-        // STE fallback when quantization is disabled, alpha == 0, or no layer state is tracked yet.
+        // Standard STE: the gradient passes through unchanged (also when quantization is disabled, alpha == 0, or no
+        // layer state is tracked yet).
         return gradOutput;
     }
 
@@ -550,6 +555,14 @@ public class QATTrainingHook<T>
 
         if (!state.IsSymmetric)
         {
+            // The continuous offset follows the convention zeroPoint = round(-offset / scale) that the forward pass
+            // uses. A state whose offset does not reproduce its zero point (first use, or a zero point set elsewhere)
+            // starts the offset from that zero point rather than from 0.
+            if ((int)MathHelper.Clamp(Math.Round(-state.Offset / scale), qMin, qMax) != zp)
+            {
+                state.Offset = -zp * scale;
+            }
+
             double newOffset = state.Offset - learningRate * stepScale * gradOffset;
             double maxOffset = (qMax - qMin) * newScale;
             state.Offset = MathHelper.Clamp(newOffset, -maxOffset, maxOffset);
@@ -608,11 +621,7 @@ public class QATTrainingHook<T>
     {
         Guard.NotNull(weights);
 
-        if (!_layerStates.TryGetValue(layerName, out var state))
-        {
-            state = InitializeLayerState(weights, layerName);
-            _layerStates[layerName] = state;
-        }
+        var state = GetOrCreateWeightState(weights, layerName);
 
         var w = TransformQuantizationHelper.ToDoubles(weights);
         var res = QatCodeEntropyRegularizer.ComputeLossAndGradient(
@@ -626,11 +635,7 @@ public class QATTrainingHook<T>
     internal double ComputeDiscreteCodeEntropyBits(Vector<T> weights, string layerName)
     {
         Guard.NotNull(weights);
-        if (!_layerStates.TryGetValue(layerName, out var state))
-        {
-            state = InitializeLayerState(weights, layerName);
-            _layerStates[layerName] = state;
-        }
+        var state = GetOrCreateWeightState(weights, layerName);
 
         var w = TransformQuantizationHelper.ToDoubles(weights);
         return QatCodeEntropyRegularizer.ComputeDiscreteEntropyBits(
@@ -659,14 +664,10 @@ public class QATTrainingHook<T>
             return shadowWeights;
         }
 
-        if (!_layerStates.TryGetValue(layerName, out var state))
-        {
-            state = InitializeLayerState(shadowWeights, layerName);
-            _layerStates[layerName] = state;
-        }
+        var state = GetOrCreateWeightState(shadowWeights, layerName);
 
         var quantized = FakeQuantize(shadowWeights, state);
-        var weightGrad = StraightThroughEstimator(gradOutput, quantized, shadowWeights, layerName);
+        var weightGrad = StraightThroughEstimator(gradOutput, quantized, shadowWeights, layerName, clampAware: true);
 
         Vector<T>? entropyGrad = null;
         if (entropyWeight > 0.0)
@@ -696,7 +697,11 @@ public class QATTrainingHook<T>
         }
 
         var updatedVector = TransformQuantizationHelper.FromPadded<T>(updated, n);
-        return projectShadowWeights ? ProjectShadowWeights(updatedVector, layerName) : updatedVector;
+
+        // Projection belongs to quantized training: in the full-precision phase (warmup or alpha == 0) the forward pass
+        // uses the shadow weights themselves, so nothing bounds them to the quantization range.
+        bool project = projectShadowWeights && _quantizationEnabled && _annealingAlpha > 0.0;
+        return project ? ProjectShadowWeights(updatedVector, layerName) : updatedVector;
     }
 
     /// <summary>
@@ -712,6 +717,21 @@ public class QATTrainingHook<T>
         _currentStage = 1;
         _annealingAlpha = 1.0;
         _quantizationEnabled = _config.QATWarmupEpochs == 0;
+    }
+
+    /// <summary>
+    /// The weight quantization state of <paramref name="layerName"/>, created from <paramref name="weights"/> when the
+    /// layer has none, and refit when its state was built for a width other than the one the layer resolves to now.
+    /// </summary>
+    private QuantizationState GetOrCreateWeightState(Vector<T> weights, string layerName)
+    {
+        if (!_layerStates.TryGetValue(layerName, out var state) || state.BitWidth != ResolveLayerBitWidth(layerName))
+        {
+            state = InitializeLayerState(weights, layerName);
+            _layerStates[layerName] = state;
+        }
+
+        return state;
     }
 
     /// <summary>
@@ -766,6 +786,7 @@ public class QATTrainingHook<T>
             LayerName = layerName,
             Scale = scale,
             ZeroPoint = zeroPoint,
+            Offset = -zeroPoint * scale,
             BitWidth = bitWidth,
             MinValue = minVal,
             MaxValue = maxVal,

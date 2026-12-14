@@ -271,6 +271,16 @@ public class LayerActivationStats<T>
             }
         }
 
+        // A non-finite Hessian (an input whose Gram sum overflowed, or a NaN or infinite activation) cannot be
+        // factored; returning none keeps the layer on the diagonal fallback instead of exhausting the Cholesky retries.
+        for (int i = 0; i < hessian.Length; i++)
+        {
+            if (double.IsNaN(hessian[i]) || double.IsInfinity(hessian[i]))
+            {
+                return null;
+            }
+        }
+
         return hessian;
     }
 

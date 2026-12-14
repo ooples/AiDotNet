@@ -530,7 +530,6 @@
 3	ADNELEM001|AiDotNet.Deployment.Optimization.Quantization.Strategies.SpinQuantQuantizer<T, TInput, TOutput>.QuantizeSymmetric(AiDotNet.Tensors.LinearAlgebra.Vector<T>, AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration)
 1	ADNELEM001|AiDotNet.Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>.ApplyBlockWiseQuantization(AiDotNet.Tensors.LinearAlgebra.Vector<T>, string)
 1	ADNELEM001|AiDotNet.Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>.ComputeQuantizationAwareGradient(AiDotNet.Tensors.LinearAlgebra.Vector<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>, string)
-1	ADNELEM001|AiDotNet.Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>.InitializeBlockState(AiDotNet.Tensors.LinearAlgebra.Vector<T>, string, int)
 1	ADNELEM001|AiDotNet.Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>.UpdateBlockScales(AiDotNet.Tensors.LinearAlgebra.Vector<T>, string, double)
 1	ADNELEM001|AiDotNet.Deployment.Optimization.Quantization.Training.QATTrainingHook<T>.FakeQuantize(AiDotNet.Tensors.LinearAlgebra.Vector<T>, AiDotNet.Deployment.Optimization.Quantization.Training.QuantizationState)
 1	ADNELEM001|AiDotNet.Deployment.Optimization.Quantization.Training.QATTrainingHook<T>.InitializeLayerState(AiDotNet.Tensors.LinearAlgebra.Vector<T>, string, int?)
