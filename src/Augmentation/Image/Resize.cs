@@ -177,9 +177,11 @@ public class Resize<T> : ImageAugmenterBase<T>
 
             default:
             {
-                // Bilinear
+                // Bilinear (PyTorch align_corners=False). Both taps come from the unclamped floor, so a
+                // source position left of the first pixel center (src < 0) puts all of its weight on
+                // pixel 0, exactly as PyTorch's clamp of src at 0 does.
                 var i0 = engine.TensorClamp(floorColumn, NumOps.Zero, last);
-                var i1 = engine.TensorClamp(engine.TensorAddScalar(i0, NumOps.One), NumOps.Zero, last);
+                var i1 = engine.TensorClamp(engine.TensorAddScalar(floorColumn, NumOps.One), NumOps.Zero, last);
                 var frac = engine.TensorSubtract(srcColumn, floorColumn);
                 return Tap(engine,
                     engine.TensorConcatenate([i0, i1], 1),
