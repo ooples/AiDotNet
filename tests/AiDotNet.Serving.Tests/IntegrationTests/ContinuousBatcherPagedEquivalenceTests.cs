@@ -51,7 +51,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         return model;
     }
 
-    private static ServableModelWrapper<float> BuildWrapper()
+    internal static ServableModelWrapper<float> BuildWrapper()
     {
         var model = BuildPerPositionLm();
         return new ServableModelWrapper<float>(

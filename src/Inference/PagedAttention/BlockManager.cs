@@ -254,13 +254,27 @@ public class BlockManager<T>
             _refCounts[newBlockId] = 1;
             _totalAllocations++;
 
+            // Copy BEFORE committing the reference-count change: the callback can fail (e.g. lazily allocating
+            // the destination's storage). On failure, return the reserved destination to the pool and leave the
+            // source's reference count untouched, so callers' block tables (still pointing at the source) stay
+            // consistent and a retry performs a real copy-on-write instead of writing into shared storage.
+            try
+            {
+                copyData?.Invoke(blockId, newBlockId);
+            }
+            catch
+            {
+                _allocatedBlocks.Remove(newBlockId);
+                _refCounts.Remove(newBlockId);
+                _freeBlocks.Enqueue(newBlockId);
+                _totalAllocations--;
+                throw;
+            }
+
             // Decrement reference on original
             _refCounts[blockId] = count - 1;
 
             _copyOnWriteCount++;
-
-            // Copy data if callback provided
-            copyData?.Invoke(blockId, newBlockId);
 
             return newBlockId;
         }

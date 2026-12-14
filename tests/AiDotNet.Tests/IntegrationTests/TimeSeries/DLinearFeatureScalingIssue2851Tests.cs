@@ -335,4 +335,92 @@ public class DLinearFeatureScalingIssue2851Tests
         for (int i = 0; i < before.Length; i++)
             Assert.Equal(before[i], after[i], 9);
     }
+
+    [Fact]
+    public void Checkpoint_with_the_legacy_shared_scaler_keys_restores_both_scalers()
+    {
+        // Before the scaler split, DLinear kept ONE scaler in _scaleMean/_scaleStd, persisted by the generated state
+        // as "DLinearModel._scaleMean"/"DLinearModel._scaleStd". Such a checkpoint must reload with that scaler on
+        // both the rows and the targets, not with the identity scaler.
+        const int n = 160;
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        for (int i = 0; i < n; i++)
+        {
+            x[i, 0] = i;
+            y[i] = 50.0 + (5.0 * Math.Sin(2.0 * Math.PI * i / 12.0));
+        }
+
+        var model = new DLinearModel<double>(new DLinearOptions<double> { LookbackWindow = 12, MovingAverageKernel = 7, Epochs = 10 });
+        model.Train(x, y);
+
+        // The old model applied one shared scaler: give the trained model exactly that.
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var modelType = typeof(DLinearModel<double>);
+        void SetField(string name, double value) =>
+            (modelType.GetField(name, flags) ?? throw new InvalidOperationException($"{name} is gone.")).SetValue(model, value);
+        SetField("_xMean", 50.0);
+        SetField("_yMean", 50.0);
+        SetField("_xStd", 3.5);
+        SetField("_yStd", 3.5);
+
+        var windows = new Matrix<double>(3, 12);
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 12; c++)
+                windows[r, c] = y[n - 12 - r + c - 3];
+        var before = model.Predict(windows);
+
+        // Write the payload as the old model did: the legacy keys, and none of the split scaler keys.
+        var state = (AiDotNet.Models.ModelStateRegistry<double>)(typeof(TimeSeriesModelBase<double>)
+            .GetProperty("DeclaredState", flags)?.GetValue(model)
+            ?? throw new InvalidOperationException("TimeSeriesModelBase.DeclaredState is gone."));
+        var entries = (System.Collections.IEnumerable)(typeof(AiDotNet.Models.ModelStateRegistry<double>)
+            .GetField("_entries", flags)?.GetValue(state)
+            ?? throw new InvalidOperationException("ModelStateRegistry no longer keeps an _entries list."));
+        var legacyNames = new[] { "DLinearModel._scaleMean", "DLinearModel._scaleStd" };
+        var splitNames = new[] { "DLinearModel._xMean", "DLinearModel._xStd", "DLinearModel._yMean", "DLinearModel._yStd" };
+        var toggled = new List<(object Entry, bool ReadOnly)>();
+        foreach (var entry in entries)
+        {
+            var name = (string?)entry.GetType().GetField("Name")?.GetValue(entry);
+            if (name is null) continue;
+            if (Array.IndexOf(legacyNames, name) >= 0) toggled.Add((entry, false));
+            else if (Array.IndexOf(splitNames, name) >= 0) toggled.Add((entry, true));
+        }
+        Assert.Equal(6, toggled.Count);
+        var readOnlyField = toggled[0].Entry.GetType().GetField("ReadOnly")
+            ?? throw new InvalidOperationException("Entry.ReadOnly is gone.");
+        byte[] legacyPayload;
+        foreach (var (entry, readOnly) in toggled) readOnlyField.SetValue(entry, readOnly);
+        try
+        {
+            legacyPayload = model.Serialize();
+        }
+        finally
+        {
+            foreach (var (entry, readOnly) in toggled) readOnlyField.SetValue(entry, !readOnly);
+        }
+
+        var restored = new DLinearModel<double>();
+        restored.Deserialize(legacyPayload);
+        var after = restored.Predict(windows);
+
+        for (int i = 0; i < before.Length; i++)
+            Assert.Equal(before[i], after[i], 9);
+
+        // New checkpoints keep writing the split keys and never the legacy ones.
+        Assert.Equal(0, Occurrences(model.Serialize(), System.Text.Encoding.UTF8.GetBytes("DLinearModel._scaleMean")));
+    }
+
+    private static int Occurrences(byte[] haystack, byte[] needle)
+    {
+        int count = 0;
+        for (int i = 0; i + needle.Length <= haystack.Length; i++)
+        {
+            int j = 0;
+            while (j < needle.Length && haystack[i + j] == needle[j]) j++;
+            if (j == needle.Length) count++;
+        }
+        return count;
+    }
 }
