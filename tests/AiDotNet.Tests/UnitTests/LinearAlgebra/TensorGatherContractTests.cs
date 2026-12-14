@@ -45,16 +45,17 @@ public class TensorGatherContractTests
     }
 
     [Fact(Timeout = 60000)]
-    public async Task TensorTakeAlongDim_SortsATransposedView()
+    public async Task TensorTakeAlongDim_TakesExplicitRepeatedIndices()
     {
         await Task.Yield();
-        // CausalForest's case: the candidate features are a transposed view of the node's rows
-        var rows = new Tensor<double>(new double[] { 3, 9, 1, 8, 2, 7 }, new[] { 3, 2 });
-        var features = Engine.TensorTranspose(rows);
-        var order = Engine.TensorArgsort(features, 1, false);
+        // Shorter than the row and repeated, so no sort of the rows reproduces it: row 0 takes column 2 twice and
+        // row 1 takes column 1 twice.
+        var source = new Tensor<double>(new double[] { 3, 1, 2, 9, 8, 7 }, new[] { 2, 3 });
+        var indices = new Tensor<int>(new[] { 2, 2, 1, 1 }, new[] { 2, 2 });
 
-        var sorted = Engine.TensorTakeAlongDim(features, order, 1);
+        var taken = Engine.TensorTakeAlongDim(source, indices, 1);
 
-        Assert.Equal(new double[] { 1, 2, 3, 7, 8, 9 }, sorted.ToArray());
+        Assert.Equal(new[] { 2, 2 }, taken.Shape.ToArray());
+        Assert.Equal(new double[] { 2, 2, 8, 8 }, taken.ToArray());
     }
 }

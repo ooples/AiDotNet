@@ -363,4 +363,112 @@ public class CausalEstimatorReferenceTests
         for (int i = 0; i < 9; i++) tooLong[i] = parameters[i];
         Assert.Throws<ArgumentException>(() => estimator.SetParameters(tooLong));
     }
+
+    [Fact]
+    public void CausalForest_SubjectSamples_KeepEveryCopyOfASubjectOnOneSide()
+    {
+        // A bootstrap resample of the 40 subjects: rows repeat subjects. Splitting its rows into the honest halves put
+        // one copy of a subject in the structure half and another in the estimation half.
+        var subjects = Enumerable.Range(0, N).Select(i => (3 * i * i + 5) % N).ToArray();
+        Assert.True(subjects.Distinct().Count() < N);
+        var forest = new CausalForest<double>(numTrees: 1, honest: true, honestFraction: 0.5, seed: 5);
+
+        for (int draw = 0; draw < 50; draw++)
+        {
+            var (structure, estimation) = forest.DrawSubjectTreeSamples(subjects);
+            var structureSubjects = structure.Select(row => subjects[row]).ToArray();
+            var estimationSubjects = estimation.Select(row => subjects[row]).ToArray();
+
+            Assert.Empty(structureSubjects.Intersect(estimationSubjects));
+            Assert.Equal(structure.Length + estimation.Length, structure.Concat(estimation).Distinct().Count());
+            // Each drawn subject brings all its rows.
+            foreach (int subject in structureSubjects.Concat(estimationSubjects).Distinct())
+            {
+                int copies = subjects.Count(s => s == subject);
+                Assert.Equal(copies, structure.Concat(estimation).Count(row => subjects[row] == subject));
+            }
+
+            Assert.True(structure.Length >= N / 4 && estimation.Length > 0);
+            Assert.True(structure.Length + estimation.Length >= N / 2);
+        }
+    }
+
+    public static IEnumerable<object[]> SeededLearners()
+    {
+        yield return new object[] { "SLearner" };
+        yield return new object[] { "TLearner" };
+        yield return new object[] { "XLearner" };
+    }
+
+    private static CausalModelBase<double> Learner(string name, int? seed) => name switch
+    {
+        "SLearner" => new SLearner<double>(randomSeed: seed),
+        "TLearner" => new TLearner<double>(randomSeed: seed),
+        _ => new XLearner<double>(randomSeed: seed),
+    };
+
+    private static (double Ate, double Att) StandardErrors(CausalModelBase<double> model, Matrix<double> x, Vector<int> t, Vector<double> y)
+        => (model.EstimateATE(x, t, y).standardError, model.EstimateATT(x, t, y).standardError);
+
+    [Theory]
+    [MemberData(nameof(SeededLearners))]
+    public void Learners_RefitStandardErrors_ReduceATreatmentColumnToTheCovariates(string name)
+    {
+        // The point estimate already drops the leading treatment column of a [treatment | covariates] matrix; the
+        // bootstrap refits used to keep it as a covariate and fit the treatment twice.
+        var (x, t, y) = Data();
+        var withTreatment = new Matrix<double>(N, 3);
+        for (int i = 0; i < N; i++)
+        {
+            withTreatment[i, 0] = t[i];
+            withTreatment[i, 1] = x[i, 0];
+            withTreatment[i, 2] = x[i, 1];
+        }
+
+        var learner = Learner(name, 7);
+        learner.Fit(x, AsDouble(t), y);
+
+        Assert.Equal(StandardErrors(learner, x, t, y), StandardErrors(learner, withTreatment, t, y));
+    }
+
+    [Theory]
+    [MemberData(nameof(SeededLearners))]
+    public void Learners_StandardErrors_RejectInvalidData(string name)
+    {
+        var (x, t, y) = Data();
+        var learner = Learner(name, 7);
+        learner.Fit(x, AsDouble(t), y);
+
+        // An outcome longer than x was truncated by the resampling, and an all-treated sample failed every refit and
+        // reported a standard error of 0.
+        var longer = new Vector<double>(N + 1);
+        for (int i = 0; i < N; i++) longer[i] = y[i];
+        var allTreated = new Vector<int>(N);
+        for (int i = 0; i < N; i++) allTreated[i] = 1;
+
+        Assert.Throws<ArgumentException>(() => learner.EstimateATE(x, t, longer));
+        Assert.Throws<ArgumentException>(() => learner.EstimateATT(x, t, longer));
+        Assert.Throws<ArgumentException>(() => learner.EstimateATE(x, allTreated, y));
+        Assert.Throws<ArgumentException>(() => learner.EstimateATT(x, allTreated, y));
+    }
+
+    [Theory]
+    [MemberData(nameof(SeededLearners))]
+    public void Learners_Seed_SurvivesSerializationAndWithParameters(string name)
+    {
+        var (x, t, y) = Data();
+        var learner = Learner(name, 7);
+        learner.Fit(x, AsDouble(t), y);
+        var expected = StandardErrors(learner, x, t, y);
+
+        // Loaded into an unseeded instance, the model used to draw fresh resamples on every call.
+        var restored = Learner(name, null);
+        restored.Deserialize(learner.Serialize());
+        Assert.Equal(expected, StandardErrors(restored, x, t, y));
+
+        // A WithParameters copy is a seeded learner too: refitted, it reproduces the standard errors.
+        var copy = (CausalModelBase<double>)learner.WithParameters(learner.GetParameters());
+        copy.Fit(x, AsDouble(t), y);
+        Assert.Equal(expected, StandardErrors(copy, x, t, y));
+    }
 }

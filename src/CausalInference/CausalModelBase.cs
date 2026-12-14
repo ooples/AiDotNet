@@ -1011,12 +1011,16 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
         Vector<T> outcome,
         int numBootstraps = 100)
         where TModel : CausalModelBase<T>
-        => CalculateBootstrapStandardError((xB, tB, oB) =>
-        {
-            var model = (TModel)CreateNewInstance();
-            model.Fit(xB, tB.AsTensor().Cast<T>().ToVector(), oB);
-            return estimate(model, xB, tB, oB);
-        }, x, treatment, outcome, numBootstraps);
+        => RefitBootstrapStandardErrors(new[] { estimate }, x, treatment, outcome, numBootstraps)[0];
+
+    /// <summary>
+    /// Fits this fresh copy on one bootstrap resample, whose row <c>i</c> copies original row
+    /// <paramref name="sourceRows"/>[i]. A resample repeats subjects, and the copies of a subject are still one
+    /// subject: a model that partitions its rows overrides this to keep them on one side (the causal forest's honest
+    /// split, which otherwise estimates leaves from copies of the subjects that chose the splits).
+    /// </summary>
+    private protected virtual void FitResample(Matrix<T> x, Vector<int> treatment, Vector<T> outcome, int[] sourceRows)
+        => Fit(x, treatment.AsTensor().Cast<T>().ToVector(), outcome);
 
     /// <summary>
     /// <see cref="RefitBootstrapStandardError{TModel}"/> for several estimates of the same model at once: each
@@ -1037,6 +1041,12 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
         if (numBootstraps < 2)
             throw new ArgumentOutOfRangeException(nameof(numBootstraps),
                 "numBootstraps must be at least 2 to compute variance.");
+
+        // The data must be valid before it is resampled: an all-treated or all-control sample fails every refit and
+        // would come back as a standard error of 0, and a longer outcome vector would be truncated to the first
+        // x.Rows entries by the draws, where Fit can no longer see its length. A degenerate resample of valid data is
+        // still skipped below.
+        ValidateCausalData(x, treatment, outcome);
 
         // The generator and draws of CalculateBootstrapStandardError, so each estimate sees the resamples it would
         // see alone.
@@ -1069,7 +1079,7 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
             try
             {
                 model = (TModel)CreateNewInstance();
-                model.Fit(xBoot, treatmentBoot.AsTensor().Cast<T>().ToVector(), outcomeBoot);
+                model.FitResample(xBoot, treatmentBoot, outcomeBoot, indices);
             }
             catch (InvalidOperationException)
             {

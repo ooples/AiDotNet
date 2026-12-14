@@ -230,7 +230,20 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// both the structure and the estimation halves, which defeats honesty.
     /// </para>
     /// </remarks>
-    public void Fit(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
+    public void Fit(Matrix<T> x, Vector<int> treatment, Vector<T> outcome) => FitForest(x, treatment, outcome, null);
+
+    /// <summary>
+    /// A bootstrap resample repeats subjects, so the honest split partitions its subjects, not its rows: every copy of
+    /// a subject goes to the same side.
+    /// </summary>
+    private protected override void FitResample(Matrix<T> x, Vector<int> treatment, Vector<T> outcome, int[] sourceRows)
+        => FitForest(x, treatment, outcome, sourceRows);
+
+    /// <summary>
+    /// Fits the forest. <paramref name="subjects"/>, when given, names the subject of each row (rows with the same
+    /// value are copies of one subject); null means every row is its own subject.
+    /// </summary>
+    private void FitForest(Matrix<T> x, Vector<int> treatment, Vector<T> outcome, int[]? subjects)
     {
         ValidateCausalData(x, treatment, outcome);
         _bootstrapErrors = null;
@@ -267,9 +280,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
 
         for (int t = 0; t < _numTrees; t++)
         {
-            var (structureSample, estimationSample) = DrawUsableTreeSamples(data, n);
-            var structureIndices = structureSample.ToArray();
-            var estimationIndices = estimationSample.ToArray();
+            var (structureIndices, estimationIndices) = DrawUsableTreeSamples(data, n, subjects);
 
             CausalTree tree;
             if (_honest)
@@ -308,6 +319,45 @@ public partial class CausalForest<T> : CausalModelBase<T>
         return (structure, estimation);
     }
 
+    /// <summary>
+    /// <see cref="DrawTreeSamples"/> over subjects instead of rows, for data in which a subject has several rows (a
+    /// bootstrap resample): subjects are drawn without replacement and each brings all its rows to one partition,
+    /// structure until it holds its <c>honestFraction</c> share of the subsample, estimation after. No subject is in
+    /// both, which is what honesty needs; splitting the rows instead could put one copy of a subject in each.
+    /// </summary>
+    /// <param name="subjects">The subject of each row; rows with the same value are copies of one subject.</param>
+    internal (int[] Structure, int[] Estimation) DrawSubjectTreeSamples(int[] subjects)
+    {
+        int n = subjects.Length;
+        int size = TreeSampleSize(n);
+        int structureSize = (int)(size * _honestFraction);
+
+        var rowsOf = new Dictionary<int, List<int>>();
+        var order = new List<int>();
+        for (int row = 0; row < n; row++)
+        {
+            if (!rowsOf.TryGetValue(subjects[row], out var rows))
+            {
+                rows = new List<int>();
+                rowsOf.Add(subjects[row], rows);
+                order.Add(subjects[row]);
+            }
+
+            rows.Add(row);
+        }
+
+        var structure = new List<int>(structureSize);
+        var estimation = new List<int>(size - structureSize);
+        for (int i = 0; i < order.Count && structure.Count + estimation.Count < size; i++)
+        {
+            int j = i + _random.Next(order.Count - i);
+            (order[i], order[j]) = (order[j], order[i]);
+            (structure.Count < structureSize ? structure : estimation).AddRange(rowsOf[order[i]]);
+        }
+
+        return (structure.ToArray(), estimation.ToArray());
+    }
+
     /// <summary>Rows each tree subsamples: <c>sampleFraction</c> of <paramref name="n"/>, at least one.</summary>
     private int TreeSampleSize(int n) => Math.Max(1, Math.Min(n, (int)(n * _sampleFraction)));
 
@@ -316,13 +366,16 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// with one group has no contrast to estimate; with imbalanced treatment a random subsample can miss the rarer
     /// group, so it is redrawn rather than silently estimated as zero.
     /// </summary>
-    private (Tensor<int> Structure, Tensor<int> Estimation) DrawUsableTreeSamples(TreeData data, int n)
+    private (int[] Structure, int[] Estimation) DrawUsableTreeSamples(TreeData data, int n, int[]? subjects)
     {
         const int maxDraws = 100;
         for (int draw = 0; draw < maxDraws; draw++)
         {
-            var samples = DrawTreeSamples(n);
-            if (HasBothGroups(data, samples.Structure.ToArray()) && (!_honest || HasBothGroups(data, samples.Estimation.ToArray())))
+            // Without honesty there is one partition, so rows of one subject cannot end up on both sides of anything.
+            var samples = _honest && subjects is not null
+                ? DrawSubjectTreeSamples(subjects)
+                : ToArrays(DrawTreeSamples(n));
+            if (HasBothGroups(data, samples.Structure) && (!_honest || HasBothGroups(data, samples.Estimation)))
                 return samples;
         }
 
@@ -330,6 +383,9 @@ public partial class CausalForest<T> : CausalModelBase<T>
             $"{maxDraws} subsamples in a row lacked a treated or a control row in a structure or estimation " +
             "partition. The treatment is too imbalanced for this sampleFraction; use more rows or a larger one.");
     }
+
+    private static (int[] Structure, int[] Estimation) ToArrays((Tensor<int> Structure, Tensor<int> Estimation) samples)
+        => (samples.Structure.ToArray(), samples.Estimation.ToArray());
 
     /// <summary>True when <paramref name="indices"/> holds at least one treated and one control row.</summary>
     private static bool HasBothGroups(TreeData data, int[] indices)

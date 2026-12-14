@@ -285,7 +285,9 @@ public partial class XLearner<T> : CausalModelBase<T>
     public override (T estimate, T standardError) EstimateATE(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
     {
         // The standard error is the bootstrap over refitted learners, not sd(CATE)/sqrt(n), the spread of the
-        // predicted effects across people (issue #2842)
+        // predicted effects across people (issue #2842). The refits take x as covariates, so a [treatment |
+        // covariates] matrix is reduced to its covariates first; refitting on it would count the treatment twice.
+        x = ExtractCovariates(x);
         T ate = Engine.Mean(EstimateTreatmentEffect(x));
         T se = RefitBootstrapStandardError<XLearner<T>>(
             (model, xB, tB, oB) => Engine.Mean(model.EstimateTreatmentEffect(xB)), x, treatment, outcome);
@@ -299,6 +301,7 @@ public partial class XLearner<T> : CausalModelBase<T>
         if (treatedIndices.Length == 0)
             return (NumOps.Zero, NumOps.Zero);
 
+        x = ExtractCovariates(x);
         T att = Engine.Mean(EstimateTreatmentEffect(SelectRows(x, treatedIndices)));
         T se = RefitBootstrapStandardError<XLearner<T>>((model, xB, tB, oB) =>
         {
@@ -332,7 +335,7 @@ public partial class XLearner<T> : CausalModelBase<T>
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var copy = new XLearner<T>(Lambda);
+        var copy = new XLearner<T>(Lambda, RandomSeed);
         copy.SetParameters(parameters);
         return copy;
     }
@@ -341,6 +344,9 @@ public partial class XLearner<T> : CausalModelBase<T>
     protected override Dictionary<string, object> GetAdditionalModelData()
     {
         var data = base.GetAdditionalModelData();
+        // The seed makes the standard errors reproducible; the state serializer skips nullable values, so it is
+        // written here, as an empty string when unset.
+        data["RandomSeed"] = RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty;
         data["BiasControl"] = NumOps.ToDouble(BiasControl);
         data["BiasTreated"] = NumOps.ToDouble(BiasTreated);
         data["BiasTau0"] = NumOps.ToDouble(BiasTau0);
@@ -358,6 +364,11 @@ public partial class XLearner<T> : CausalModelBase<T>
     protected override void LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject modelDataObj)
     {
         base.LoadAdditionalModelData(modelDataObj);
+        var seedToken = modelDataObj["RandomSeed"];
+        if (seedToken is not null)
+        {
+            RestoreRandomSeed(seedToken.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? seedToken.ToObject<int>() : null);
+        }
         if (modelDataObj["BiasControl"] is not null)
             BiasControl = NumOps.FromDouble((modelDataObj["BiasControl"] ?? throw new InvalidOperationException("modelDataObj[\"BiasControl\"] is null where it is required.")).ToObject<double>());
         if (modelDataObj["BiasTreated"] is not null)
