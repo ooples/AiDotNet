@@ -31,6 +31,7 @@ namespace AiDotNet.LossFunctions;
 [LossCategory(LossCategory.Classification)]
 [LossTask(LossTask.BinaryClassification)]
 [LossProperty(IsNonNegative = true, ZeroForIdentical = false, TestInputFormat = LossTestInputFormat.SignedLabels, ExpectedOutput = OutputType.Logits)]
+[ElementwiseMeanLoss]
 public class HingeLoss<T> : LossFunctionBase<T>
 {
     /// <summary>

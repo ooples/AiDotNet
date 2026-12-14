@@ -770,6 +770,88 @@ namespace AiDotNet.PhysicsInformed.ScientificML
             new MeanSquaredErrorLoss<T>();
 
         /// <inheritdoc/>
+        /// <remarks>
+        /// The discovered equation is the whole fitted model, but only its constants travelled, as the parameter
+        /// vector. A freshly constructed learner has no equation, so it had nowhere to put them: loading threw
+        /// "Expected 0 parameters". The equation's structure is now saved as a pre-order token list and rebuilt
+        /// before the constants are restored into it.
+        /// </remarks>
+        protected override void RegisterState(ModelStateRegistry<T> state)
+        {
+            base.RegisterState(state);
+            state.DeclareObject<string[]>(
+                "SymbolicPhysicsLearner.DiscoveredEquation",
+                () => _discoveredEquation is null ? null : EncodeEquation(_discoveredEquation.Root),
+                tokens => _discoveredEquation = tokens is null ? null : new SymbolicExpression<T>(DecodeEquation(tokens)));
+        }
+
+        private string[] EncodeEquation(SymbolicExpressionNode<T> root)
+        {
+            var tokens = new List<string>();
+            void Walk(SymbolicExpressionNode<T> node)
+            {
+                switch (node.Type)
+                {
+                    case SymbolicExpressionType.Constant:
+                        tokens.Add("c:" + NumOps.ToDouble(node.Constant).ToString("R", CultureInfo.InvariantCulture));
+                        return;
+                    case SymbolicExpressionType.Variable:
+                        tokens.Add("v:" + node.VariableIndex.ToString(CultureInfo.InvariantCulture));
+                        return;
+                    case SymbolicExpressionType.UnaryOperation:
+                        tokens.Add("u:" + (node.UnaryOperator ?? throw new InvalidOperationException("UnaryOperator is null.")).Name);
+                        Walk(node.Left ?? throw new InvalidOperationException("Left child is null."));
+                        return;
+                    case SymbolicExpressionType.BinaryOperation:
+                        tokens.Add("b:" + (node.BinaryOperator ?? throw new InvalidOperationException("BinaryOperator is null.")).Name);
+                        Walk(node.Left ?? throw new InvalidOperationException("Left child is null."));
+                        Walk(node.Right ?? throw new InvalidOperationException("Right child is null."));
+                        return;
+                    default:
+                        throw new InvalidOperationException($"Cannot save an equation node of type {node.Type}.");
+                }
+            }
+
+            Walk(root);
+            return tokens.ToArray();
+        }
+
+        private SymbolicExpressionNode<T> DecodeEquation(string[] tokens)
+        {
+            int position = 0;
+            SymbolicExpressionNode<T> Read()
+            {
+                if (position >= tokens.Length)
+                    throw new System.IO.InvalidDataException("The saved equation ends before its last operand.");
+                string token = tokens[position++];
+                string value = token.Length > 2 ? token.Substring(2) : string.Empty;
+                switch (token.Length > 1 ? token.Substring(0, 2) : token)
+                {
+                    case "c:":
+                        return new SymbolicExpressionNode<T>(NumOps.FromDouble(double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture)));
+                    case "v:":
+                        return new SymbolicExpressionNode<T>(int.Parse(value, NumberStyles.Integer, CultureInfo.InvariantCulture));
+                    case "u:":
+                        var unary = _unaryOperators.FirstOrDefault(op => op.Name == value)
+                            ?? throw new System.IO.InvalidDataException($"The saved equation uses an unknown operator '{value}'.");
+                        return new SymbolicExpressionNode<T>(unary, Read());
+                    case "b:":
+                        var binary = _binaryOperators.FirstOrDefault(op => op.Name == value)
+                            ?? throw new System.IO.InvalidDataException($"The saved equation uses an unknown operator '{value}'.");
+                        var left = Read();
+                        return new SymbolicExpressionNode<T>(binary, left, Read());
+                    default:
+                        throw new System.IO.InvalidDataException($"The saved equation has an unreadable token '{token}'.");
+                }
+            }
+
+            var root = Read();
+            if (position != tokens.Length)
+                throw new System.IO.InvalidDataException("The saved equation has tokens after its last operand.");
+            return root;
+        }
+
+        /// <inheritdoc/>
         protected override void RegisterComponents()
         {
             base.RegisterComponents();

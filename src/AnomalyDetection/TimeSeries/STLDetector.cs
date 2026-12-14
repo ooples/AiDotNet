@@ -134,81 +134,33 @@ public partial class STLDetector<T> : AnomalyDetectorBase<T>
 
     private void DecomposeSTL(Tensor<T> values)
     {
-        var engine = Engine;
-        int n = values.Length;
-        int seasonLength = _seasonLength;
+        // STL (Cleveland et al. 1990) with statsmodels' defaults for the period: seasonal window 7, the trend window
+        // the trend smoothness (made odd; 15, the default, is statsmodels' own choice for period 7), the low-pass
+        // window the smallest odd integer above the period, local-linear loess, every jump 1, five inner passes and
+        // no robustness passes.
+        double[] y = values.ToVector().AsTensor().Cast<double>().ToArray();
+        int n = y.Length;
+        int lowPass = _seasonLength + 1;
+        if (lowPass % 2 == 0) lowPass++;
+        var (trend, seasonal) = AiDotNet.TimeSeries.StlLoess.Decompose(
+            y, _seasonLength, seasonalWindow: 7, trendWindow: _trendSmoothness, lowPassWindow: lowPass,
+            seasonalDegree: 1, trendDegree: 1, lowPassDegree: 1, seasonalJump: 1, trendJump: 1, lowPassJump: 1,
+            innerPasses: 5, robustPasses: 0, robustCutoff: 0.001);
 
-        // Season position i % seasonLength of every point and the number of points at each position
-        var position = new int[n];
-        var positionCount = new int[seasonLength];
+        _trend = new Vector<double>(trend).AsTensor().Cast<T>().ToVector();
+        _seasonal = new Vector<double>(seasonal).AsTensor().Cast<T>().ToVector();
+
+        // The residuals' root mean square sqrt(mean(residual^2)), floored at 1e-10
+        double sum = 0;
         for (int i = 0; i < n; i++)
         {
-            position[i] = i % seasonLength;
-            positionCount[position[i]]++;
+            double r = y[i] - trend[i] - seasonal[i];
+            sum += r * r;
         }
 
-        var positions = Tensor<int>.FromVector(Vector<int>.Wrap(position), new[] { n });
-        var counts = Tensor<int>.FromVector(Vector<int>.Wrap(positionCount), new[] { seasonLength }).Cast<T>();
-
-        // Initialize
-        var trend = Tensor<T>.CreateZeros(new[] { n });
-        var seasonal = Tensor<T>.CreateZeros(new[] { n });
-
-        // Iterative STL (simplified)
-        for (int iter = 0; iter < 3; iter++)
-        {
-            // Step 1: Detrend
-            var detrended = engine.TensorSubtract(values, trend);
-
-            // Step 2: Extract seasonal using subseries: the mean of every season position's subseries
-            // (simple average for now), assigned back to its points
-            var subMeans = engine.TensorDivide(engine.ScatterAdd(detrended, positions, 0, seasonLength), counts);
-            var seasonalTemp = engine.TensorGather(subMeans, positions, 0);
-
-            // Normalize seasonal (mean = 0)
-            seasonal = engine.TensorSubtractScalar(seasonalTemp, engine.TensorMean(seasonalTemp));
-
-            // Step 3: Deseasonalize
-            var deseasoned = engine.TensorSubtract(values, seasonal);
-
-            // Step 4: Smooth to get trend (moving average); fed into the next iteration
-            trend = SmoothMovingAverage(deseasoned, _trendSmoothness);
-        }
-
-        _trend = trend.ToVector();
-        _seasonal = seasonal.ToVector();
-
-        // Compute residual standard deviation sqrt(mean(residual^2)), floored at 1e-10
-        var residuals = engine.TensorSubtract(engine.TensorSubtract(values, trend), seasonal);
-        T residualStd = NumOps.Sqrt(engine.TensorMean(engine.TensorSquare(residuals)));
-        T floor = NumOps.FromDouble(1e-10);
-        _residualStd = NumOps.LessThan(residualStd, floor) ? floor : residualStd;
+        double residualStd = Math.Sqrt(sum / n);
+        _residualStd = NumOps.FromDouble(residualStd < 1e-10 ? 1e-10 : residualStd);
     }
-
-    // Centered moving average over [i - windowSize / 2, i + windowSize / 2], truncated at the ends.
-    private Tensor<T> SmoothMovingAverage(Tensor<T> values, int windowSize)
-    {
-        var engine = Engine;
-        int n = values.Length;
-        int halfWindow = windowSize / 2;
-
-        var windowCount = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            windowCount[i] = Math.Min(n, i + halfWindow + 1) - Math.Max(0, i - halfWindow);
-        }
-
-        var padded = values;
-        if (halfWindow > 0)
-        {
-            var padding = Tensor<T>.CreateZeros(new[] { halfWindow });
-            padded = engine.TensorConcatenate(new[] { padding, values, padding }, 0);
-        }
-
-        var sums = engine.ReduceSum(engine.TensorUnfold(padded, 0, 2 * halfWindow + 1, 1), new[] { 1 }, false);
-        return engine.TensorDivide(sums, Tensor<int>.FromVector(Vector<int>.Wrap(windowCount), new[] { n }).Cast<T>());
-    }
-
 
     /// <inheritdoc/>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
@@ -236,14 +188,18 @@ public partial class STLDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        // Use modular indexing for seasonal if test data is longer
+        // Position i of the series reads the components at i; past the training span the trend stays at its last
+        // value and the seasonal component repeats the last cycle at the same phase.
         int m = X.Rows;
+        int n = trend.Length;
         var trendIndex = new int[m];
         var seasonIndex = new int[m];
         for (int i = 0; i < m; i++)
         {
-            trendIndex[i] = Math.Min(i, trend.Length - 1);
-            seasonIndex[i] = i % _seasonLength;
+            trendIndex[i] = Math.Min(i, n - 1);
+            int j = i;
+            if (j >= n) j -= _seasonLength * ((j - n) / _seasonLength + 1);
+            seasonIndex[i] = Math.Max(0, j);
         }
 
         var engine = Engine;
