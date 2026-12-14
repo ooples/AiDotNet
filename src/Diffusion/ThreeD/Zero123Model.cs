@@ -280,10 +280,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         double? guidanceScale = null,
         int? seed = null)
     {
-        // Conditioning: the input view's image embedding joined with the relative camera pose and projected back to the
-        // embedding width (Liu et al. 2023, section 3.2).
-        var imageEmbedding = _imageEncoder.Encode(inputImage);
-        var conditioning = CombineEmbeddings(imageEmbedding, polarAngle, azimuthAngle, radiusChange);
+        var conditioning = BuildConditioning(inputImage, polarAngle, azimuthAngle, radiusChange);
 
         // Encode input image to latent
         var inputLatent = EncodeToLatent(inputImage);
@@ -423,6 +420,17 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
     #region Helper Methods
 
     /// <summary>
+    /// The cross-attention conditioning for a novel view (Liu et al. 2023, section 3.2): the input view's single pooled
+    /// CLIP image embedding joined with the relative camera pose and projected back to the embedding width, one token,
+    /// [1, embedDim].
+    /// </summary>
+    internal Tensor<T> BuildConditioning(Tensor<T> inputImage, double polarAngle, double azimuthAngle, double radiusChange)
+        => CombineEmbeddings(_imageEncoder.EncodePooled(inputImage), polarAngle, azimuthAngle, radiusChange);
+
+    /// <summary>The image encoder.</summary>
+    internal ImageEncoder<T> ConditioningImageEncoder => _imageEncoder;
+
+    /// <summary>
     /// Joins the image embedding with the relative camera pose and projects it back to the embedding width.
     /// </summary>
     internal Tensor<T> CombineEmbeddings(
@@ -479,7 +487,8 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
 /// so before fine-tuning the conditioning is exactly the image embedding the base model was trained with.
 /// </para>
 /// <para>
-/// The projection is applied to every token of the embedding it is given, with the same pose appended to each.
+/// Zero123 gives it one token, the pooled image embedding, as the reference does. Given several tokens, the projection
+/// is applied to each, with the same pose appended to each.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
