@@ -1839,13 +1839,17 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
         using var network = CreateNetwork();
-        if (TrainingInvariantsNotApplicable(network)) return;
         var input = CreateRandomTensor(EffectiveInputShape, rng);
-        var target = CreateLossCompatibleTarget(network, ShapeCheckedOutputShape, rng);
 
-        int iterations = ResolveConformanceTrainingIterations(network, TrainingIterations);
-        for (int i = 0; i < iterations; i++)
-            TrainOn(network, input, target);
+        // A network that cannot be trained (a frozen backbone, a synthetic-data generator) still builds long-lived
+        // state in its constructor and first forward, so it is checked after inference alone rather than skipped.
+        if (!TrainingInvariantsNotApplicable(network))
+        {
+            var target = CreateLossCompatibleTarget(network, ShapeCheckedOutputShape, rng);
+            int iterations = ResolveConformanceTrainingIterations(network, TrainingIterations);
+            for (int i = 0; i < iterations; i++)
+                TrainOn(network, input, target);
+        }
         network.Predict(input);
 
         var failure = ArenaResidency.Describe(network);

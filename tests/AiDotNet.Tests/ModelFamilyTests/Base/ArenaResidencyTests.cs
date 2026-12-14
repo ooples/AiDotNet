@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using AiDotNet.Attributes;
 using AiDotNet.Tensors.Engines;
@@ -43,6 +44,46 @@ public class ArenaResidencyTests
         Assert.Contains("Holder.Named[k]", hits);
         Assert.DoesNotContain("Holder.Workspace", hits);
     }
+
+    private sealed class ViewHolder
+    {
+        public Tensor<double>? View;
+    }
+
+    [Fact]
+    public void ReportsAnArenaArrayBehindATransposedView()
+    {
+        var arenaView = new ViewHolder();
+        var ownedView = new ViewHolder();
+        using (TensorArena.Create())
+        {
+            var source = AiDotNetEngine.Current.TensorAddScalar(new Tensor<double>(new[] { 8, 4 }), 1.0);
+            arenaView.View = source.Transpose();
+        }
+        ownedView.View = new Tensor<double>(new double[32], new[] { 8, 4 }).Transpose();
+
+        Assert.Contains("ViewHolder.View", ArenaResidency.Find(arenaView));
+        Assert.Empty(ArenaResidency.Find(ownedView));
+    }
+
+    private sealed class CacheHolder
+    {
+        public System.Runtime.CompilerServices.ConditionalWeakTable<object, Tensor<double>> Cache = new();
+    }
+
+#if NET5_0_OR_GREATER
+    [Fact]
+    public void ReportsArenaValuesInAConditionalWeakTable()
+    {
+        var holder = new CacheHolder();
+        var key = new object();
+        using (TensorArena.Create())
+            holder.Cache.Add(key, EngineResult());
+
+        Assert.Contains("CacheHolder.Cache[0]", ArenaResidency.Find(holder));
+        GC.KeepAlive(key);
+    }
+#endif
 
     [Fact]
     public void IgnoresOwnedAndSuspendedStorage()

@@ -105,6 +105,9 @@ public partial class HyperNeRFMetaAlgorithm<T, TInput, TOutput> : MetaLearnerBas
         // Pre-compute positional encodings for each group:
         // [pos, sin(2^0 pi pos), cos(2^0 pi pos), ..., sin(2^(F-1) pi pos), cos(2^(F-1) pi pos)], pos = g / max(G - 1, 1)
         int numBands = options.NumFrequencyBands;
+        // The encodings are kept for the learner's lifetime: build them outside any caller's TensorArena, which would
+        // reissue an engine result's buffer after Reset/Dispose, and keep them in storage of their own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var positions = Engine.TensorDivideScalar(
             Engine.TensorArange<T>(0, _numGroups, 1), NumOps.FromDouble(Math.Max(_numGroups - 1, 1)));
         var frequencies = Engine.TensorMultiplyScalar(
@@ -113,8 +116,8 @@ public partial class HyperNeRFMetaAlgorithm<T, TInput, TOutput> : MetaLearnerBas
         var angles = Engine.TensorOuter(positions, frequencies);
         var sinCos = Engine.Reshape(
             Engine.TensorStack(new[] { Engine.TensorSin(angles), Engine.TensorCos(angles) }, 2), new[] { _numGroups, 2 * numBands });
-        _positionalEncodings = Engine.TensorConcatenate(
-            new[] { Engine.Reshape(positions, new[] { _numGroups, 1 }), sinCos }, 1);
+        _positionalEncodings = ArenaOwnership.Owned(Engine.TensorConcatenate(
+            new[] { Engine.Reshape(positions, new[] { _numGroups, 1 }), sinCos }, 1));
     }
 
     /// <inheritdoc/>

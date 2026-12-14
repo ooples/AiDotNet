@@ -109,6 +109,24 @@ internal static class ArenaResidency
             }
         }
 
+        // A per-key cache (ConditionalWeakTable) holds long-lived values too. It is enumerable on .NET Core;
+        // on .NET Framework it is not, and its entries cannot be reached.
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ConditionalWeakTable<,>))
+        {
+            if (value is IEnumerable entries)
+            {
+                int i = 0;
+                foreach (var entry in entries)
+                {
+                    if (i >= MaxElementsPerCollection || entry is null) break;
+                    var entryValue = entry.GetType().GetProperty("Value")?.GetValue(entry);
+                    WalkValue(entryValue, $"{path}[{i}]", depth + 1, visited, hits);
+                    i++;
+                }
+            }
+            return;
+        }
+
         if (type.Assembly != LibraryAssembly) return;
         if (IsLayerOrNetwork(type)) return;
         WalkObject(value, path, depth, visited, hits, isRoot: false);
@@ -171,14 +189,22 @@ internal static class ArenaResidency
         return false;
     }
 
-    // Tensor/Vector/Matrix expose their backing store through the internal GetDataArray (visible to
-    // this assembly via InternalsVisibleTo). The concrete element type is only known at run time, so
-    // the accessor is resolved per closed type and cached.
+    // A tensor names its storage through the internal IBackingArraySource (visible to this assembly via
+    // InternalsVisibleTo) whatever its layout: a transposed or sliced view reports the array it reads, without
+    // materializing anything. GetDataArray would return a ToArray() snapshot for such a view and miss the arena
+    // array behind it. Vector and Matrix are always simple layouts, so their GetDataArray is the backing array.
+    // The concrete element type is only known at run time, so the accessor is resolved per closed type and cached.
     private static readonly Dictionary<Type, MethodInfo?> AccessorCache = new();
 
     private static bool TryGetBackingArray(object value, out Array? backing)
     {
         backing = null;
+        if (value is AiDotNet.Tensors.LinearAlgebra.IBackingArraySource source)
+        {
+            // False for a deferred value not yet realized: it owns no array, so there is nothing to report.
+            if (source.TryGetBackingArray(out var array)) backing = array;
+            return true;
+        }
         MethodInfo? accessor;
         var type = value.GetType();
         lock (AccessorCache)
