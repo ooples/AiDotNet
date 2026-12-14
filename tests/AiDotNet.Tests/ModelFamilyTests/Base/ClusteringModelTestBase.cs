@@ -50,6 +50,13 @@ public abstract class ClusteringModelTestBase : System.IDisposable
     protected virtual int NumClusters => 3;
 
     /// <summary>
+    /// The model <see cref="UniformScaling_ShouldPreserveAssignments"/> trains on the data multiplied by
+    /// <paramref name="scale"/>. A model whose settings are in data units (an RBF gamma, a radius) overrides this to
+    /// express the same settings in the scaled units, so the check compares like with like.
+    /// </summary>
+    protected virtual IFullModel<double, Matrix<double>, Vector<double>> CreateModelForScaledData(double scale) => CreateModel();
+
+    /// <summary>
     /// Whether this model exposes flat parameter vectors. Some clustering models
     /// (density-based like DBSCAN, hierarchical) don't have flat parameters.
     /// </summary>
@@ -368,7 +375,7 @@ public abstract class ClusteringModelTestBase : System.IDisposable
         var rng1 = ModelTestHelpers.CreateSeededRandom(42);
         var rng2 = ModelTestHelpers.CreateSeededRandom(42);
         var model1 = CreateModel();
-        var model2 = CreateModel();
+        var model2 = CreateModelForScaledData(100.0);
 
         var (trainX1, trainY1) = GenerateData(TrainSamples, NumClusters, Features, rng1);
         var (trainX2, trainY2) = GenerateData(TrainSamples, NumClusters, Features, rng2);

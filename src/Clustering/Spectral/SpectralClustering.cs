@@ -158,9 +158,8 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     {
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
 
-        // Compute gamma if not specified. Use 1/(n_features * Var(X)) following
-        // scikit-learn's "scale" convention. The naive 1/n_features doesn't account for
-        // data scale, causing the RBF kernel to collapse when features are large.
+        // Gamma defaults to 1.0 as in scikit-learn; null asks for the data-scaled "scale" heuristic,
+        // 1 / (sum of the per-feature variances), or 1/n_features when every feature is constant.
         T gamma;
         if (_options.Gamma.HasValue)
         {

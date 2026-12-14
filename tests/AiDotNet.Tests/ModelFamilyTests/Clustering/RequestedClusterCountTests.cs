@@ -82,8 +82,7 @@ public class RequestedClusterCountTests
         "AgglomerativeClustering" => new AgglomerativeClustering<double>(new HierarchicalOptions<double> { NumClusters = K }),
         "BIRCH" => new BIRCH<double>(new BIRCHOptions<double> { NumClusters = K }),
         "CURE" => new CURE<double>(new CUREOptions<double> { NumClusters = K, Seed = 42 }),
-        // gamma = 1.0 is scikit-learn's default for SpectralClustering, which gives ARI 1.0 here.
-        "SpectralClustering" => new SpectralClustering<double>(new SpectralOptions<double> { NumClusters = K, Gamma = 1.0, Seed = 42 }),
+        "SpectralClustering" => new SpectralClustering<double>(new SpectralOptions<double> { NumClusters = K, Seed = 42 }),
         "COPKMeans" => new COPKMeans<double>(new COPKMeansOptions<double> { NumClusters = K, Seed = 42 }),
         "SeededKMeans" => new SeededKMeans<double>(new SeededKMeansOptions<double> { NumClusters = K, Seed = 42 }),
         "OnlineKMeans" => new OnlineKMeans<double>(new OnlineKMeansOptions<double> { NumClusters = K, Seed = 42 }),
