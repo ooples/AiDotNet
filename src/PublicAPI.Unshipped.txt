@@ -28045,3 +28045,8 @@ override AiDotNet.Classification.MultiLabel.RAkELClassifier<T>.RegisterState(AiD
 AiDotNet.Classification.MultiLabel.MultiLabelClassifierBase<T>.InvalidateParameterComponents() -> void
 override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.PhysicsInformed.ScientificML.SymbolicPhysicsLearner<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.CausalInference.CausalForest<T>.GetAdditionalModelData() -> System.Collections.Generic.Dictionary<string!, object!>!
+override AiDotNet.CausalInference.CausalForest<T>.LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject! modelDataObj) -> void
+override AiDotNet.CausalInference.DoublyRobustEstimator<T>.GetAdditionalModelData() -> System.Collections.Generic.Dictionary<string!, object!>!
+override AiDotNet.CausalInference.DoublyRobustEstimator<T>.LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject! modelDataObj) -> void
+override AiDotNet.CausalInference.SLearner<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

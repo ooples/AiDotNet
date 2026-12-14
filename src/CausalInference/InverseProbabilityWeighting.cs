@@ -582,7 +582,9 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
         {
             { "TrimMin", _trimMin },
             { "TrimMax", _trimMax },
-            { "StabilizedWeights", _stabilizedWeights }
+            { "StabilizedWeights", _stabilizedWeights },
+            // The bootstrap refits draw their resamples from the seed; written as an empty string when unset.
+            { "RandomSeed", RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty }
         };
 
         if (_propensityCoefficients is not null)
@@ -610,6 +612,10 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
         var stabilizedToken = modelDataObj["StabilizedWeights"];
         if (stabilizedToken is not null)
             _stabilizedWeights = stabilizedToken.ToObject<bool>();
+
+        var seedToken = modelDataObj["RandomSeed"];
+        if (seedToken is not null)
+            RestoreRandomSeed(seedToken.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? seedToken.ToObject<int>() : null);
 
         var coeffsToken = modelDataObj["PropensityCoefficients"];
         if (coeffsToken is not null)

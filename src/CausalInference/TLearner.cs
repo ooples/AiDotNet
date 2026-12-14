@@ -92,7 +92,7 @@ public partial class TLearner<T> : CausalModelBase<T>
     /// <summary>
     /// Gets the L2 regularization strength.
     /// </summary>
-    public double Lambda { get; }
+    public double Lambda { get; private set; }
 
     /// <summary>
     /// The removed gradient-descent signature, kept only so that a positional call such as <c>new TLearner&lt;T&gt;(100)</c>
@@ -312,6 +312,8 @@ public partial class TLearner<T> : CausalModelBase<T>
         // The seed makes the standard errors reproducible; the state serializer skips nullable values, so it is
         // written here, as an empty string when unset.
         data["RandomSeed"] = RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty;
+        // The bootstrap refits fit with Lambda, so a restored learner must refit with the one it was saved with.
+        data["Lambda"] = Lambda;
         data["BiasTreated"] = NumOps.ToDouble(_biasTreated);
         data["BiasControl"] = NumOps.ToDouble(_biasControl);
         data["WeightsTreated"] = _weightsTreated.ToArray();
@@ -328,6 +330,9 @@ public partial class TLearner<T> : CausalModelBase<T>
         {
             RestoreRandomSeed(seedToken.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? seedToken.ToObject<int>() : null);
         }
+        // A legacy payload without it keeps this instance's Lambda.
+        if (modelDataObj["Lambda"] is { } lambdaToken)
+            Lambda = lambdaToken.ToObject<double>();
 
         var biasTreated = modelDataObj["BiasTreated"];
         if (biasTreated is not null)

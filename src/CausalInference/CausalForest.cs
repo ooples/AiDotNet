@@ -85,40 +85,43 @@ public partial class CausalForest<T> : CausalModelBase<T>
                 NumFeatures = value.Length - 1;   // -1 for the intercept, as before
             }));
     }
+    // The forest's configuration. Not readonly: LoadAdditionalModelData restores it, because the bootstrap standard
+    // errors refit copies of this forest and a restored forest must refit the forest it was saved as.
+
     /// <summary>
     /// Number of trees in the forest.
     /// </summary>
-    private readonly int _numTrees;
+    private int _numTrees;
 
     /// <summary>
     /// Maximum depth of each tree.
     /// </summary>
-    private readonly int _maxDepth;
+    private int _maxDepth;
 
     /// <summary>
     /// Minimum samples required in a leaf node.
     /// </summary>
-    private readonly int _minSamplesLeaf;
+    private int _minSamplesLeaf;
 
     /// <summary>
     /// Number of features to consider at each split.
     /// </summary>
-    private readonly int? _maxFeatures;
+    private int? _maxFeatures;
 
     /// <summary>
     /// Whether to use honest estimation (separate data for structure vs estimation).
     /// </summary>
-    private readonly bool _honest;
+    private bool _honest;
 
     /// <summary>
     /// Fraction of data to use for tree building when honest=true.
     /// </summary>
-    private readonly double _honestFraction;
+    private double _honestFraction;
 
     /// <summary>
     /// Fraction of the rows each tree subsamples without replacement.
     /// </summary>
-    private readonly double _sampleFraction;
+    private double _sampleFraction;
 
     /// <summary>
     /// Random number generator for reproducibility.
@@ -130,7 +133,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// </summary>
     private List<CausalTree>? _trees;
     // The ATE and ATT bootstrap standard errors of one (x, treatment, outcome), computed together from one set of
-    // refits; cleared by Fit.
+    // refits and kept with a private copy of that data; cleared by Fit and by a restore.
     private BootstrapErrors? _bootstrapErrors;
 
     /// <summary>
@@ -899,13 +902,17 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// <summary>
     /// The refit-bootstrap standard errors of the ATE and the ATT over 50 resamples, from one set of refits shared by
     /// both: each is what refitting for it alone gives (same seeded resamples, same forests), at half the cost. The
-    /// pair is kept for the next call with the same data, so EstimateATE then EstimateATT regrows the 50 forests once.
+    /// pair is kept with a private copy of the data it was computed from, so EstimateATE then EstimateATT on the same
+    /// values regrows the 50 forests once. The copy is compared by value, never by reference: data edited in place
+    /// after the first call, or new arrays with other values, are validated and refitted afresh.
     /// </summary>
     private BootstrapErrors BootstrapStandardErrors(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
     {
+        // Every call validates its data, cached or not.
+        ValidateCausalData(x, treatment, outcome);
+
         var cached = _bootstrapErrors;
-        if (cached is not null && ReferenceEquals(cached.X, x) && ReferenceEquals(cached.Treatment, treatment)
-            && ReferenceEquals(cached.Outcome, outcome))
+        if (cached is not null && cached.Matches(x, treatment, outcome))
         {
             return cached;
         }
@@ -922,23 +929,49 @@ public partial class CausalForest<T> : CausalModelBase<T>
         return _bootstrapErrors;
     }
 
-    /// <summary>The ATE and ATT bootstrap standard errors of one dataset, by reference.</summary>
+    /// <summary>
+    /// The ATE and ATT bootstrap standard errors of one dataset, with a private copy of its values: the caller's
+    /// matrix and vectors are mutable, so only their contents identify the data the errors belong to.
+    /// </summary>
     private sealed class BootstrapErrors
     {
+        private readonly int _columns;
+        private readonly T[] _x;
+        private readonly int[] _treatment;
+        private readonly T[] _outcome;
+
         public BootstrapErrors(Matrix<T> x, Vector<int> treatment, Vector<T> outcome, T ate, T att)
         {
-            X = x;
-            Treatment = treatment;
-            Outcome = outcome;
+            _columns = x.Columns;
+            // Cloned so the snapshot can never share storage with the caller's data.
+            _x = (T[])Tensor<T>.FromMatrix(x).ToArray().Clone();
+            _treatment = (int[])treatment.ToArray().Clone();
+            _outcome = (T[])outcome.ToArray().Clone();
             Ate = ate;
             Att = att;
         }
 
-        public Matrix<T> X { get; }
-        public Vector<int> Treatment { get; }
-        public Vector<T> Outcome { get; }
         public T Ate { get; }
         public T Att { get; }
+
+        /// <summary>Whether the data holds exactly the values these errors were computed from.</summary>
+        public bool Matches(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
+            => x.Columns == _columns
+               && SameValues(_x, Tensor<T>.FromMatrix(x).ToArray())
+               && SameValues(_treatment, treatment.ToArray())
+               && SameValues(_outcome, outcome.ToArray());
+
+        private static bool SameValues<TValue>(TValue[] snapshot, TValue[] current)
+        {
+            if (snapshot.Length != current.Length) return false;
+            var comparer = EqualityComparer<TValue>.Default;
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                if (!comparer.Equals(snapshot[i], current[i])) return false;
+            }
+
+            return true;
+        }
     }
 
     /// <summary>Mean of <paramref name="values"/> over the treated (0 when there are none).</summary>
@@ -989,6 +1022,15 @@ public partial class CausalForest<T> : CausalModelBase<T>
         if (_trees is null || _trees.Count == 0)
         {
             throw new InvalidOperationException("Causal forest has no trees.");
+        }
+
+        // The trees read the input as a flat row-major array, so a narrower matrix would route each row by the next
+        // row's values and a wider one by the wrong columns.
+        if (x.Columns != NumFeatures)
+        {
+            throw new ArgumentException(
+                $"The forest was fitted on {NumFeatures} feature(s) but the input has {x.Columns} column(s).",
+                nameof(x));
         }
 
         var sums = SumOfTreeEffects(_trees, x);
@@ -1044,10 +1086,55 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        return PredictTreatmentEffect(input);
+        // Train takes [treatment | covariates]; Predict accepts that layout or the covariates alone, as the other
+        // causal models do. Passed through whole, the treatment column shifted every split onto its neighbour.
+        return PredictTreatmentEffect(ExtractCovariates(input));
     }
 
     #endregion
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The configuration and seed: the bootstrap standard errors refit copies of this forest, so a forest loaded into
+    /// a default-constructed instance must refit with the settings and resamples it was saved with.
+    /// </remarks>
+    protected override Dictionary<string, object> GetAdditionalModelData()
+    {
+        var data = base.GetAdditionalModelData();
+        data["NumTrees"] = _numTrees;
+        data["MaxDepth"] = _maxDepth;
+        data["MinSamplesLeaf"] = _minSamplesLeaf;
+        // Nullable values are written as an empty string when unset, as the meta-learners write their seed.
+        data["MaxFeatures"] = _maxFeatures.HasValue ? _maxFeatures.Value : (object)string.Empty;
+        data["Honest"] = _honest;
+        data["HonestFraction"] = _honestFraction;
+        data["SampleFraction"] = _sampleFraction;
+        data["RandomSeed"] = RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty;
+        return data;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A legacy payload without a setting keeps this instance's value for it.</remarks>
+    protected override void LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject modelDataObj)
+    {
+        base.LoadAdditionalModelData(modelDataObj);
+        _bootstrapErrors = null;
+        if (modelDataObj["NumTrees"] is { } numTrees) _numTrees = numTrees.ToObject<int>();
+        if (modelDataObj["MaxDepth"] is { } maxDepth) _maxDepth = maxDepth.ToObject<int>();
+        if (modelDataObj["MinSamplesLeaf"] is { } minSamplesLeaf) _minSamplesLeaf = minSamplesLeaf.ToObject<int>();
+        if (modelDataObj["MaxFeatures"] is { } maxFeatures)
+        {
+            _maxFeatures = maxFeatures.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? maxFeatures.ToObject<int>() : null;
+        }
+
+        if (modelDataObj["Honest"] is { } honest) _honest = honest.ToObject<bool>();
+        if (modelDataObj["HonestFraction"] is { } honestFraction) _honestFraction = honestFraction.ToObject<double>();
+        if (modelDataObj["SampleFraction"] is { } sampleFraction) _sampleFraction = sampleFraction.ToObject<double>();
+        if (modelDataObj["RandomSeed"] is { } seed)
+        {
+            RestoreRandomSeed(seed.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? seed.ToObject<int>() : null);
+        }
+    }
 
     #region IFullModel Implementation
 
