@@ -33,33 +33,44 @@ internal static class LinearGaussianStateSpaceEm
     /// <paramref name="tolerance"/> x (|log-likelihood| + 1), or the passes run out. The smoothed states returned
     /// (one per observation) are those of the final parameters.
     /// </summary>
+    /// <remarks>
+    /// Only matrices whose smoothing pass succeeded are returned, always together with that pass's likelihood and
+    /// states: when an M-step produces matrices the filter cannot use (for example H = 0 and R = 0 from an all-zero
+    /// observation column), EM stops at the last matrices that did smooth.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The filter cannot run with the starting matrices.</exception>
     internal static Fit Estimate(double[][] y, double[] mean0, double[,] a, double[,] h, double[,] q, double[,] r, int maxIterations, double tolerance)
     {
-        var fit = new Fit { A = a, H = h, Q = q, R = r };
-        double previous = double.NaN;
-        for (int iteration = 0; iteration < Math.Max(1, maxIterations); iteration++)
+        Fit? fit = null;
+        double[,] currentA = a, currentH = h, currentQ = q, currentR = r;
+        int passes = Math.Max(1, maxIterations);
+
+        // Pass i smooths the matrices after i M-steps; the last pass only smooths, so the states, likelihood and
+        // matrices returned always belong together.
+        for (int iteration = 0; iteration <= passes; iteration++)
         {
-            var pass = Smooth(y, mean0, fit.A, fit.H, fit.Q, fit.R);
+            var pass = Smooth(y, mean0, currentA, currentH, currentQ, currentR);
             if (pass is null) break;
-            fit.LogLikelihood = pass.LogLikelihood;
-            fit.Smoothed = pass.States.Skip(1).ToArray();
-            fit.Iterations = iteration;
+            double previous = fit?.LogLikelihood ?? double.NaN;
+            fit = new Fit
+            {
+                A = currentA,
+                H = currentH,
+                Q = currentQ,
+                R = currentR,
+                LogLikelihood = pass.LogLikelihood,
+                Smoothed = pass.States.Skip(1).ToArray(),
+                Iterations = iteration,
+            };
+            if (iteration == passes) break;
             if (iteration > 0 && Math.Abs(pass.LogLikelihood - previous) <= tolerance * (Math.Abs(previous) + 1.0)) break;
-            previous = pass.LogLikelihood;
-            var next = MStep(y, fit.A, pass);
+            var next = MStep(y, currentA, pass);
             if (next is null) break;
-            (fit.A, fit.H, fit.Q, fit.R) = next.Value;
+            (currentA, currentH, currentQ, currentR) = next.Value;
         }
 
-        // The states of the parameters returned.
-        var last = Smooth(y, mean0, fit.A, fit.H, fit.Q, fit.R);
-        if (last is not null)
-        {
-            fit.LogLikelihood = last.LogLikelihood;
-            fit.Smoothed = last.States.Skip(1).ToArray();
-        }
-
-        return fit;
+        return fit ?? throw new InvalidOperationException(
+            "The Kalman filter cannot run with the starting state-space matrices: an innovation covariance is not positive definite.");
     }
 
     private sealed class Pass
@@ -91,15 +102,15 @@ internal static class LinearGaussianStateSpaceEm
             for (int i = 0; i < m; i++) innovation[i] = y[t - 1][i] - predicted[i];
             var pht = Multiply(pp[t], ht);
             var f = Symmetric(Add(Multiply(h, pht), r));
-            var fInverse = Inverse(f, out double determinant);
-            if (fInverse is null || !(determinant > 0.0)) return null;
+            var fInverse = PositiveDefiniteInverse(f, out double logDeterminant);
+            if (fInverse is null) return null;
             var gain = Multiply(pht, fInverse);
             var update = Multiply(gain, innovation);
             xf[t] = new double[k];
             for (int i = 0; i < k; i++) xf[t][i] = xp[t][i] + update[i];
             pf[t] = Symmetric(Subtract(pp[t], Multiply(gain, Transpose(pht))));
             double distance = Dot(innovation, Multiply(fInverse, innovation));
-            logLikelihood -= 0.5 * ((m * Math.Log(2.0 * Math.PI)) + Math.Log(determinant) + distance);
+            logLikelihood -= 0.5 * ((m * Math.Log(2.0 * Math.PI)) + logDeterminant + distance);
         }
 
         var xs = new double[n + 1][];
@@ -254,6 +265,64 @@ internal static class LinearGaussianStateSpaceEm
         double total = 0.0;
         for (int i = 0; i < x.Length; i++) total += x[i] * y[i];
         return total;
+    }
+
+    /// <summary>
+    /// Inverse of a symmetric positive-definite matrix through its Cholesky factor L (F = L L'), with
+    /// log det F = 2 sum log L_ii. Null when the matrix is not positive definite or the result is not finite.
+    /// </summary>
+    /// <remarks>
+    /// The log determinant is summed from the factor's diagonal rather than taken of a product of pivots, so a
+    /// valid covariance at a tiny scale (diag(1e-170, 1e-170), whose determinant underflows) keeps a finite
+    /// likelihood.
+    /// </remarks>
+    internal static double[,]? PositiveDefiniteInverse(double[,] f, out double logDeterminant)
+    {
+        int k = f.GetLength(0);
+        logDeterminant = 0.0;
+        var l = new double[k, k];
+        for (int j = 0; j < k; j++)
+        {
+            double diagonal = f[j, j];
+            for (int c = 0; c < j; c++) diagonal -= l[j, c] * l[j, c];
+            if (!(diagonal > 0.0) || double.IsInfinity(diagonal)) return null;
+            double pivot = Math.Sqrt(diagonal);
+            l[j, j] = pivot;
+            logDeterminant += 2.0 * Math.Log(pivot);
+            for (int i = j + 1; i < k; i++)
+            {
+                double value = f[i, j];
+                for (int c = 0; c < j; c++) value -= l[i, c] * l[j, c];
+                l[i, j] = value / pivot;
+            }
+        }
+
+        // L^{-1} by forward substitution, then F^{-1} = L^{-T} L^{-1}.
+        var lInverse = new double[k, k];
+        for (int column = 0; column < k; column++)
+        {
+            for (int i = column; i < k; i++)
+            {
+                double value = i == column ? 1.0 : 0.0;
+                for (int c = column; c < i; c++) value -= l[i, c] * lInverse[c, column];
+                lInverse[i, column] = value / l[i, i];
+            }
+        }
+
+        var inverse = new double[k, k];
+        for (int i = 0; i < k; i++)
+        {
+            for (int j = 0; j <= i; j++)
+            {
+                double value = 0.0;
+                for (int c = i; c < k; c++) value += lInverse[c, i] * lInverse[c, j];
+                if (double.IsNaN(value) || double.IsInfinity(value)) return null;
+                inverse[i, j] = value;
+                inverse[j, i] = value;
+            }
+        }
+
+        return double.IsNaN(logDeterminant) || double.IsInfinity(logDeterminant) ? null : inverse;
     }
 
     // Gauss-Jordan inverse with partial pivoting, and the determinant. Null when singular.

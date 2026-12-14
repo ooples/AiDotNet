@@ -131,4 +131,62 @@ public class ARIMAXParameterRoundTripTests
         // Both paths hold the same coefficients, so they forecast the same values
         AssertSame(model.Predict(x), viaWith.Predict(x));
     }
+
+    [Fact]
+    public void Forecast_uses_the_difference_order_it_was_fitted_with_after_the_options_change()
+    {
+        // Trained with d = 0, the stored regressor tail is empty. Raising DifferenceOrder on the retained options
+        // object afterwards used to make the forecast difference the future rows with no tail and index -1.
+        var options = new ARIMAXModelOptions<double> { AROrder = 1, MAOrder = 0, DifferenceOrder = 0, ExogenousVariables = 1 };
+        var model = new ARIMAXModel<double>(options);
+        var (x, y) = Data();
+        model.Train(x, y);
+        var future = new Matrix<double>(1, 1);
+        future[0, 0] = 1.25;
+        double before = model.Predict(future)[0];
+
+        options.DifferenceOrder = 1;
+        double after = model.Predict(future)[0];
+
+        Assert.Equal(before, after);
+        Assert.Equal(0, Convert.ToInt32(model.GetModelMetadata().AdditionalInfo["DifferenceOrder"]));
+    }
+
+    [Fact]
+    public void A_regressor_in_large_units_keeps_the_intercept()
+    {
+        // ARIMAX(0, 0, 0): y = 11 + 1e-12 x exactly. The ones column is independent of x, but the rank test used to
+        // compare it with the largest column's squared norm (4e24) and drop it, so the intercept was zero and the
+        // forecast at x = 0 was 0 instead of 11. Expressed in units of 1e12 the same data kept it.
+        var model = new ARIMAXModel<double>(new ARIMAXModelOptions<double>
+        {
+            AROrder = 0, MAOrder = 0, DifferenceOrder = 0, ExogenousVariables = 1,
+        });
+        var x = new Matrix<double>(4, 1);
+        double[] regressor = { -1e12, 1e12, -1e12, 1e12 };
+        for (int i = 0; i < 4; i++) x[i, 0] = regressor[i];
+        model.Train(x, new Vector<double>(new[] { 10.0, 12.0, 10.0, 12.0 }));
+
+        var future = new Matrix<double>(1, 1);
+        future[0, 0] = 0.0;
+        Assert.Equal(11.0, model.Predict(future)[0], 9);
+        Assert.Equal(11.0, Convert.ToDouble(model.GetModelMetadata().AdditionalInfo["Intercept"]), 9);
+    }
+
+    [Fact]
+    public void Metadata_returns_copies_of_the_fitted_state()
+    {
+        var model = Trained();
+        var (x, _) = Data();
+        var before = model.Predict(x);
+
+        var info = model.GetModelMetadata().AdditionalInfo;
+        foreach (string key in new[] { "ARCoefficients", "MACoefficients", "ExogenousCoefficients", "Differenced" })
+        {
+            var exposed = (Vector<double>)info[key];
+            for (int i = 0; i < exposed.Length; i++) exposed[i] = 1e6;
+        }
+
+        AssertSame(before, model.Predict(x));
+    }
 }

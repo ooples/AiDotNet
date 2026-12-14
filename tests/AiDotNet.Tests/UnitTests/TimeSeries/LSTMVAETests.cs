@@ -3,6 +3,8 @@ using Xunit;
 using System.Threading.Tasks;
 using System.Reflection;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
 
 namespace AiDotNet.Tests.UnitTests.TimeSeries;
 
@@ -397,6 +399,125 @@ public class LSTMVAETests
         var model = new LSTMVAE<float>(options);
 
         Assert.NotNull(model);
+    }
+
+    #endregion
+
+    #region Training Lifecycle Tests
+
+    private static LSTMVAEOptions<double> SmallOptions(int epochs = 2) => new()
+    {
+        WindowSize = 3,
+        LatentDim = 2,
+        HiddenSize = 2,
+        LearningRate = 1e-2,
+        KLWeight = 0.5,
+        Epochs = epochs,
+        BatchSize = 3,
+    };
+
+    // Seven rows of two values: shorter than WindowSize 3, so every window is zero-padded, and three batches (3, 3, 1).
+    private static Matrix<double> ShortRows() => new(new[,]
+    {
+        { 0.25, -0.5 }, { -0.125, 0.75 }, { 0.6, 0.1 }, { -0.9, 0.4 }, { 0.3, 0.3 }, { 1.1, -0.7 }, { -0.2, -0.6 },
+    });
+
+    private static double Threshold(LSTMVAE<double> model)
+        => (double)model.GetModelMetadata().AdditionalInfo["ReconstructionThreshold"];
+
+    // The threshold DetectAnomalies is meant to use: the 95th percentile of the training rows' own scores.
+    private static double ExpectedThreshold(LSTMVAE<double> model, Matrix<double> rows)
+    {
+        var scores = model.ComputeAnomalyScores(rows).ToArray().OrderBy(s => s).ToArray();
+        return scores[Math.Min((int)(0.95 * scores.Length), scores.Length - 1)];
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Train_PaddedWindowsOverSeveralBatches_CalibratesOnTheTrueWindows()
+    {
+        await Task.Yield();
+        // The padded window tensor was built inside the training arena, which the first step's tape resets: later
+        // batches and the threshold calibration could read recycled memory. Calibrated on the true windows, the
+        // threshold is exactly the percentile of the rows' own scores under the final weights.
+        var model = new LSTMVAE<double>(SmallOptions());
+        var rows = ShortRows();
+        model.Train(rows, new Vector<double>(rows.Rows));
+
+        double threshold = Threshold(model);
+        Assert.True(threshold > 0.0 && !double.IsInfinity(threshold));
+        Assert.Equal(ExpectedThreshold(model, rows), threshold, 1e-12);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Train_CallbackStop_StillCalibratesTheThreshold()
+    {
+        await Task.Yield();
+        // A callback (or patience) stop is not a cancellation: the weights reached are kept and calibrated.
+        var model = new LSTMVAE<double>(SmallOptions(epochs: 5));
+        model.TrainingEpochCallback = _ => false;
+        var rows = ShortRows();
+        model.Train(rows, new Vector<double>(rows.Rows));
+
+        Assert.Contains("callback", model.TrainingStopReason ?? string.Empty);
+        Assert.Equal(ExpectedThreshold(model, rows), Threshold(model), 1e-12);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Train_CancelledMidRun_RestoresThePreviousDetector()
+    {
+        await Task.Yield();
+        // Cancelled during the run, the model must not keep partially updated weights next to a threshold that was
+        // calibrated for other weights: it rolls back to the detector the run started from, weights and threshold.
+        var model = new LSTMVAE<double>(SmallOptions());
+        var rows = ShortRows();
+        model.Train(rows, new Vector<double>(rows.Rows));
+        var weightsBefore = model.GetParameters().ToArray();
+        double thresholdBefore = Threshold(model);
+
+        using var cts = new CancellationTokenSource();
+        model.TrainingEpochCallback = _ =>
+        {
+            cts.Cancel();
+            return true;
+        };
+        var shifted = new Matrix<double>(new[,] { { 2.0, -3.0 }, { 4.0, 1.0 }, { -2.5, 3.5 } });
+        model.Train(shifted, new Vector<double>(shifted.Rows), cts.Token);
+
+        Assert.Contains("cancellation", model.TrainingStopReason ?? string.Empty);
+        Assert.Equal(weightsBefore, model.GetParameters().ToArray());
+        Assert.Equal(thresholdBefore, Threshold(model));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Train_MatrixWithNoColumns_IsRejected_OneColumnIsValid()
+    {
+        await Task.Yield();
+        var model = new LSTMVAE<double>(SmallOptions(epochs: 1));
+        // No observed value per window: the reconstruction mean would be over zero values.
+        Assert.Throws<ArgumentException>(() => model.Train(new Matrix<double>(2, 0), new Vector<double>(2)));
+
+        var oneColumn = new Matrix<double>(new[,] { { 0.4 }, { -0.3 }, { 0.8 } });
+        model.Train(oneColumn, new Vector<double>(3));
+        Assert.Equal(ExpectedThreshold(model, oneColumn), Threshold(model), 1e-12);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Deserialize_TrainedCheckpointWithoutTheStateFormat_IsRefused()
+    {
+        await Task.Yield();
+        // A checkpoint saved before the stacked-gate encoder: its encoder slots no longer match and would be skipped,
+        // leaving freshly initialized gates in a model that reports itself trained.
+        var model = new LSTMVAE<double>(SmallOptions(epochs: 1));
+        var rows = ShortRows();
+        model.Train(rows, new Vector<double>(rows.Rows));
+        byte[] current = model.Serialize();
+        Assert.Null(Record.Exception(() => new LSTMVAE<double>(SmallOptions(epochs: 1)).Deserialize(current)));
+
+        byte[] legacy = NHiTSModelExactAnswerTests.WithoutStateFormat(
+            current, LSTMVAE<double>.StateFormatMarker, LSTMVAE<double>.CurrentStateFormat);
+        var ex = Assert.Throws<InvalidOperationException>(() => new LSTMVAE<double>(SmallOptions(epochs: 1)).Deserialize(legacy));
+        var inner = Assert.IsType<System.IO.InvalidDataException>(ex.InnerException);
+        Assert.Contains("Retrain", inner.Message);
     }
 
     #endregion

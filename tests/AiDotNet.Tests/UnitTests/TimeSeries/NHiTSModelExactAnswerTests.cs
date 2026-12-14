@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
@@ -126,6 +127,7 @@ public class NHiTSModelExactAnswerTests
         Assert.Equal(new[] { 8.25, 7.75, 2.75, 3.0 }, expected);
 
         var f = model.ForecastHorizon(x);
+        Assert.Equal(H, f.Length);
         for (int i = 0; i < H; i++) Assert.Equal(expected[i], f[i], Tol);
         Assert.Equal(8.25, model.PredictSingle(x), Tol);
 
@@ -139,6 +141,7 @@ public class NHiTSModelExactAnswerTests
         var avg = CreateModel(mode0: NHiTSPoolingMode.AvgPool);
         avg.SetParameters(new Vector<double>(p));
         var g = avg.ForecastHorizon(x);
+        Assert.Equal(H, g.Length);
         double[] expectedAvg = { 1.5 + 3.5 + 3.75, 2.25 + 1.75 + 3.0, 3.75 - 1.75 + 0, 4.5 - 3.5 + 1 };
         for (int i = 0; i < H; i++) Assert.Equal(expectedAvg[i], g[i], Tol);
     }
@@ -159,6 +162,7 @@ public class NHiTSModelExactAnswerTests
         model.SetParameters(new Vector<double>(p));
 
         var f = model.ForecastHorizon(new Vector<double>(new[] { 0.3, -1.0, 2.0, 0.5, 7.0 }));
+        Assert.Equal(H, f.Length);
         Assert.Equal(f0, f[0], Tol);
         Assert.Equal(f1, f[1], Tol);
         Assert.Equal(f2, f[2], Tol);
@@ -232,6 +236,271 @@ public class NHiTSModelExactAnswerTests
         }
 
         var actual = model.ForecastHorizon(new Vector<double>(x));
+        Assert.Equal(H, actual.Length);
         for (int i = 0; i < H; i++) Assert.Equal(forecast[i], actual[i], 1e-10);
+    }
+
+    [Fact]
+    public void ChangingTheOptionsAfterConstruction_KeepsTheConstructedHorizonForEveryPath()
+    {
+        // The model keeps the caller's options object, but its stacks were built for H = 4. Editing ForecastHorizon
+        // afterwards must not change what either prediction path reads: ForecastHorizon still returns the four
+        // forecasts, and the batched Predict still takes each row's first step at a stride of 4 (a stride of 1 read
+        // row 0's second forecast as row 1's first).
+        var options = new NHiTSOptions<double>
+        {
+            NumStacks = 2,
+            NumBlocksPerStack = Blocks,
+            LookbackWindow = L,
+            ForecastHorizon = H,
+            HiddenLayerSize = Hidden,
+            NumHiddenLayers = 1,
+            PoolingKernelSizes = new[] { Kernel[0], Kernel[1] },
+            PoolingModes = new[] { NHiTSPoolingMode.MaxPool, NHiTSPoolingMode.AvgPool },
+            InterpolationModes = new[] { NHiTSInterpolationMode.Linear, NHiTSInterpolationMode.Linear }
+        };
+        var model = new NHiTSModel<double>(options);
+        var rng = new Random(7);
+        var p = new double[TotalSize];
+        for (int i = 0; i < p.Length; i++) p[i] = Math.Round(rng.NextDouble() * 2.0 - 1.0, 3);
+        model.SetParameters(new Vector<double>(p));
+
+        double[] row0 = { 0.5, -1.25, 2.0, 0.75, -0.5 }, row1 = { 1.5, 0.25, -2.0, 0.5, 1.0 };
+        var before0 = model.ForecastHorizon(new Vector<double>(row0));
+        var before1 = model.ForecastHorizon(new Vector<double>(row1));
+
+        options.ForecastHorizon = 1;
+        options.LookbackWindow = 3;
+
+        var after0 = model.ForecastHorizon(new Vector<double>(row0));
+        Assert.Equal(H, after0.Length);
+        for (int i = 0; i < H; i++) Assert.Equal(before0[i], after0[i]);
+
+        var batch = model.Predict(new Matrix<double>(new[,]
+        {
+            { row0[0], row0[1], row0[2], row0[3], row0[4] },
+            { row1[0], row1[1], row1[2], row1[3], row1[4] },
+        }));
+        Assert.Equal(2, batch.Length);
+        Assert.Equal(before0[0], batch[0], Tol);
+        Assert.Equal(before1[0], batch[1], Tol);
+    }
+
+    [Fact]
+    public void KernelLongerThanAnyWindow_DoesNotOverflowThePooledWidthOrKnotCount()
+    {
+        // ceil(n / k) computed as (n + k - 1) / k overflowed for k = int.MaxValue and gave a negative weight width.
+        // One window of the whole lookback, one knot held constant over the horizon.
+        const int lookback = 2, horizon = 3;
+        var model = new NHiTSModel<double>(new NHiTSOptions<double>
+        {
+            NumStacks = 1,
+            NumBlocksPerStack = 1,
+            LookbackWindow = lookback,
+            ForecastHorizon = horizon,
+            HiddenLayerSize = Hidden,
+            NumHiddenLayers = 1,
+            PoolingKernelSizes = new[] { int.MaxValue },
+            PoolingModes = new[] { NHiTSPoolingMode.MaxPool },
+            InterpolationModes = new[] { NHiTSInterpolationMode.Linear }
+        });
+
+        // Weights: hidden [1, 2], backcast [2, L], knots [2, 1]; then biases [2], [L], [1] (the knot bias last).
+        int weights = 1 * Hidden + Hidden * lookback + Hidden * 1;
+        int total = weights + Hidden + lookback + 1;
+        Assert.Equal((long)total, model.ParameterCount);
+        var p = new double[total];
+        p[total - 1] = 3.5;
+        model.SetParameters(new Vector<double>(p));
+
+        var f = model.ForecastHorizon(new Vector<double>(new[] { 1.0, -2.0 }));
+        Assert.Equal(horizon, f.Length);
+        for (int i = 0; i < horizon; i++) Assert.Equal(3.5, f[i], Tol);
+    }
+
+    [Theory]
+    [InlineData(NHiTSInterpolationMode.Linear, 2, 4)]
+    [InlineData(NHiTSInterpolationMode.Cubic, 2, 4)]
+    [InlineData(NHiTSInterpolationMode.Linear, 3, 7)]
+    [InlineData(NHiTSInterpolationMode.Cubic, 3, 7)]
+    [InlineData(NHiTSInterpolationMode.Cubic, 5, 9)]
+    public void InterpolationTaps_AreTheDenseTorchInterpolationMatrix(NHiTSInterpolationMode mode, int n, int horizon)
+    {
+        // The taps are the nonzero entries of the dense [n, H] interpolation matrix of torch F.interpolate
+        // (align_corners=False), built here independently; endpoint-clamped duplicates are merged into one tap.
+        var (indices, weights, taps) = NHiTSStackTensor<double>.InterpolationTaps(n, horizon, mode);
+        Assert.Equal(mode == NHiTSInterpolationMode.Cubic ? 4 : 2, taps);
+        Assert.Equal(horizon * taps, indices.Length);
+        Assert.Equal(horizon * taps, weights.Length);
+
+        var dense = new double[n, horizon];
+        for (int i = 0; i < horizon; i++)
+        {
+            double src = (i + 0.5) * n / horizon - 0.5;
+            if (mode == NHiTSInterpolationMode.Cubic)
+            {
+                const double a = -0.75;
+                double fl = Math.Floor(src), t = src - fl;
+                double Near(double x) => ((a + 2) * x - (a + 3)) * x * x + 1;
+                double Far(double x) => ((a * x - 5 * a) * x + 8 * a) * x - 4 * a;
+                double[] w = { Far(t + 1), Near(t), Near(1 - t), Far(2 - t) };
+                for (int o = -1; o <= 2; o++) dense[Math.Min(Math.Max((int)fl + o, 0), n - 1), i] += w[o + 1];
+            }
+            else
+            {
+                src = Math.Max(0.0, src);
+                int i0 = (int)src, i1 = Math.Min(i0 + 1, n - 1);
+                dense[i0, i] += 1 - (src - i0);
+                dense[i1, i] += src - i0;
+            }
+        }
+
+        for (int i = 0; i < horizon; i++)
+        {
+            var fromTaps = new double[n];
+            for (int k = 0; k < taps; k++)
+            {
+                int j = indices[i * taps + k];
+                Assert.InRange(j, 0, n - 1);
+                if (k > 0) Assert.True(j >= indices[i * taps + k - 1], "taps are in ascending knot order");
+                fromTaps[j] += weights[i * taps + k];
+            }
+            // Equal to the last bit or two: the taps and the dense matrix sum the same weights in different orders.
+            for (int j = 0; j < n; j++) Assert.Equal(dense[j, i], fromTaps[j], 1e-15);
+        }
+    }
+
+    [Fact]
+    public void LongHorizon_InterpolationStorageIsLinearInTheHorizon()
+    {
+        // H = 16384 with kernel 2 has 8192 knots: a dense [n, H] matrix was 2^27 doubles (1 GiB). The taps hold two
+        // per step, and a constant knot vector still interpolates to that constant at every step.
+        const int horizon = 16384;
+        var (indices, weights, taps) = NHiTSStackTensor<double>.InterpolationTaps(horizon / 2, horizon, NHiTSInterpolationMode.Linear);
+        Assert.Equal(2, taps);
+        Assert.Equal(2 * horizon, indices.Length);
+        for (int i = 0; i < horizon; i++) Assert.Equal(1.0, weights[2 * i] + weights[2 * i + 1], Tol);
+
+        var model = new NHiTSModel<double>(new NHiTSOptions<double>
+        {
+            NumStacks = 1,
+            NumBlocksPerStack = 1,
+            LookbackWindow = L,
+            ForecastHorizon = horizon,
+            HiddenLayerSize = Hidden,
+            NumHiddenLayers = 1,
+            PoolingKernelSizes = new[] { 2 },
+            PoolingModes = new[] { NHiTSPoolingMode.MaxPool },
+            InterpolationModes = new[] { NHiTSInterpolationMode.Linear }
+        });
+        var p = new double[model.ParameterCount];
+        // The knot biases are the last numKnots parameters.
+        for (int j = p.Length - horizon / 2; j < p.Length; j++) p[j] = -1.25;
+        model.SetParameters(new Vector<double>(p));
+        var f = model.ForecastHorizon(new Vector<double>(new[] { 0.1, 0.2, 0.3, 0.4, 0.5 }));
+        Assert.Equal(horizon, f.Length);
+        for (int i = 0; i < horizon; i++) Assert.Equal(-1.25, f[i], Tol);
+    }
+
+    [Fact]
+    public void InvalidDropoutOrModes_AreRejected()
+    {
+        NHiTSOptions<double> Options(double dropout, NHiTSPoolingMode pool, NHiTSInterpolationMode interp) => new()
+        {
+            NumStacks = 1,
+            NumBlocksPerStack = 1,
+            LookbackWindow = L,
+            ForecastHorizon = H,
+            HiddenLayerSize = Hidden,
+            NumHiddenLayers = 1,
+            PoolingKernelSizes = new[] { 2 },
+            PoolingModes = new[] { pool },
+            InterpolationModes = new[] { interp },
+            DropoutRate = dropout,
+        };
+
+        // NaN passed both `< 0` and `>= 1` and then silently disabled dropout.
+        Assert.Throws<ArgumentException>(() => new NHiTSModel<double>(Options(double.NaN, NHiTSPoolingMode.MaxPool, NHiTSInterpolationMode.Linear)));
+        Assert.Throws<ArgumentException>(() => new NHiTSModel<double>(Options(double.PositiveInfinity, NHiTSPoolingMode.MaxPool, NHiTSInterpolationMode.Linear)));
+        Assert.Throws<ArgumentException>(() => new NHiTSModel<double>(Options(0.1, (NHiTSPoolingMode)99, NHiTSInterpolationMode.Linear)));
+        Assert.Throws<ArgumentException>(() => new NHiTSModel<double>(Options(0.1, NHiTSPoolingMode.MaxPool, (NHiTSInterpolationMode)99)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new NHiTSStackTensor<double>(L, H, 2, Hidden, 1, 1, 2,
+            NHiTSPoolingMode.MaxPool, NHiTSInterpolationMode.Linear, double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new NHiTSStackTensor<double>(L, H, 2, Hidden, 1, 1, 2,
+            (NHiTSPoolingMode)99, NHiTSInterpolationMode.Linear));
+
+        // Zero stays valid, and an unused entry past NumStacks needs no validation.
+        var valid = Options(0.0, NHiTSPoolingMode.MaxPool, NHiTSInterpolationMode.Linear);
+        valid.PoolingModes = new[] { NHiTSPoolingMode.AvgPool, (NHiTSPoolingMode)99 };
+        Assert.Equal(1, (int)new NHiTSModel<double>(valid).GetModelMetadata().AdditionalInfo["NumStacks"]);
+    }
+
+    [Fact]
+    public void SerializedDropoutMetadata_MalformedIsRejected_AbsentMeansNone()
+    {
+        Assert.Equal(0.0, AiDotNet.Helpers.DeserializationHelper.ReadNHiTSDropoutRate(new Dictionary<string, object>()));
+        Assert.Equal(0.25, AiDotNet.Helpers.DeserializationHelper.ReadNHiTSDropoutRate(
+            new Dictionary<string, object> { ["DropoutRate"] = "0.25" }));
+        Assert.Equal(0.0, AiDotNet.Helpers.DeserializationHelper.ReadNHiTSDropoutRate(
+            new Dictionary<string, object> { ["DropoutRate"] = "0" }));
+        foreach (string bad in new[] { "invalid", "NaN", "1", "-0.5", "Infinity", "" })
+        {
+            Assert.Throws<InvalidOperationException>(() => AiDotNet.Helpers.DeserializationHelper.ReadNHiTSDropoutRate(
+                new Dictionary<string, object> { ["DropoutRate"] = bad }));
+        }
+    }
+
+    [Fact]
+    public void TrainedCheckpointWithoutTheStateFormat_IsRefusedInsteadOfLoadingRandomHeads()
+    {
+        var options = new NHiTSOptions<double>
+        {
+            NumStacks = 1,
+            NumBlocksPerStack = 1,
+            LookbackWindow = 3,
+            ForecastHorizon = 2,
+            HiddenLayerSize = 2,
+            NumHiddenLayers = 1,
+            PoolingKernelSizes = new[] { 1 },
+            Epochs = 1,
+            BatchSize = 4,
+        };
+        var model = new NHiTSModel<double>(options);
+        var series = new double[12];
+        for (int i = 0; i < series.Length; i++) series[i] = Math.Sin(i);
+        var x = new Matrix<double>(series.Length, 1);
+        for (int i = 0; i < series.Length; i++) x[i, 0] = i;
+        model.Train(x, new Vector<double>(series));
+
+        // The current format loads.
+        byte[] current = model.Serialize();
+        Assert.Null(Record.Exception(() => new NHiTSModel<double>(new NHiTSOptions<double>(options)).Deserialize(current)));
+
+        // A payload written before the state format existed: the same bytes without the format marker and version.
+        byte[] legacy = WithoutStateFormat(current, NHiTSModel<double>.StateFormatMarker, NHiTSModel<double>.CurrentStateFormat);
+        var ex = Assert.Throws<InvalidOperationException>(() => new NHiTSModel<double>(new NHiTSOptions<double>(options)).Deserialize(legacy));
+        var inner = Assert.IsType<System.IO.InvalidDataException>(ex.InnerException);
+        Assert.Contains("Retrain", inner.Message);
+    }
+
+    // The payload with the (marker, version) pair removed; the declared-state trailer is located from the end, so it
+    // still reads back.
+    internal static byte[] WithoutStateFormat(byte[] payload, int marker, int version)
+    {
+        var pattern = new byte[8];
+        BitConverter.GetBytes(marker).CopyTo(pattern, 0);
+        BitConverter.GetBytes(version).CopyTo(pattern, 4);
+        int at = -1;
+        for (int i = payload.Length - pattern.Length; i >= 0 && at < 0; i--)
+        {
+            bool match = true;
+            for (int k = 0; k < pattern.Length && match; k++) match = payload[i + k] == pattern[k];
+            if (match) at = i;
+        }
+        Assert.True(at >= 0, "the serialized payload carries the state-format marker");
+        var result = new byte[payload.Length - pattern.Length];
+        Array.Copy(payload, 0, result, 0, at);
+        Array.Copy(payload, at + pattern.Length, result, at, payload.Length - at - pattern.Length);
+        return result;
     }
 }

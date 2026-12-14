@@ -226,9 +226,14 @@ public class TimeSeriesExtendedDeepMathIntegrationTests
         Assert.True((!double.IsNaN(pred3[0]) && !double.IsInfinity(pred3[0])), "MA(3) predictions should be finite");
 
         // Each converges to its fitted mean, the long-run forecast. The mean is estimated by maximum likelihood with
-        // the MA coefficients, so it is not the sample mean.
-        double mean1 = pred1[9];
-        double mean3 = pred3[9];
+        // the MA coefficients, so it is not the sample mean: it is read from the fitted model, independently of the
+        // forecasts it is checked against (a forecast that dropped the mean would otherwise be its own expectation).
+        double mean1 = (double)model1.GetModelMetadata().AdditionalInfo["Mean"];
+        double mean3 = (double)model3.GetModelMetadata().AdditionalInfo["Mean"];
+        Assert.True(Math.Abs(mean1 - mean) < 0.5, $"MA(1) fitted mean {mean1} should be near the sample mean {mean}");
+        Assert.True(Math.Abs(mean3 - mean) < 0.5, $"MA(3) fitted mean {mean3} should be near the sample mean {mean}");
+        Assert.True(Math.Abs(pred1[9] - mean1) < 1e-9, $"MA(1) long-run forecast {pred1[9]} vs fitted mean {mean1}");
+        Assert.True(Math.Abs(pred3[9] - mean3) < 1e-9, $"MA(3) long-run forecast {pred3[9]} vs fitted mean {mean3}");
 
         // MA(1) should converge to its mean by step 2
         Assert.True(Math.Abs(pred1[2] - mean1) < 0.01,

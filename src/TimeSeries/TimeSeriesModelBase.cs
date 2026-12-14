@@ -629,7 +629,33 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// </summary>
     private protected (double[] Deviations, double[] Ar, double[] Ma) FitBaselineWithArmaErrors(
         double[] series, int p, int q, double[][]? regressors, int maxIterations, double tolerance)
+        => FitBaselineWithArmaErrors(series, p, q, regressors, maxIterations, tolerance, refineFallback: false, out _);
+
+    /// <summary>
+    /// <see cref="FitBaselineWithArmaErrors(double[], int, int, double[][], int, double)"/>, also reporting the
+    /// innovation variance the exact likelihood concentrated out, and optionally refining the fallback.
+    /// </summary>
+    /// <param name="series">The series.</param>
+    /// <param name="p">The autoregressive order of the errors.</param>
+    /// <param name="q">The moving-average order of the errors.</param>
+    /// <param name="regressors">Regressors fitted with the baseline, or null.</param>
+    /// <param name="maxIterations">The most quasi-Newton iterations per start (and fallback refinement passes).</param>
+    /// <param name="tolerance">The improvement of the log-likelihood below which the search stops.</param>
+    /// <param name="refineFallback">
+    /// When the likelihood cannot be evaluated, pass <paramref name="maxIterations"/> and <paramref name="tolerance"/>
+    /// to the conditional (Hannan-Rissanen) fallback so it refines its first estimate, as a model whose options
+    /// configured that refinement asks; otherwise the fallback keeps the unrefined first estimate.
+    /// </param>
+    /// <param name="innovationVariance">
+    /// The concentrated σ² of the exact fit (the mean of the squared innovations, each scaled by its Kalman
+    /// prediction variance), or null when the fallback was taken and the caller must estimate the variance from
+    /// the fallback's own residuals.
+    /// </param>
+    private protected (double[] Deviations, double[] Ar, double[] Ma) FitBaselineWithArmaErrors(
+        double[] series, int p, int q, double[][]? regressors, int maxIterations, double tolerance, bool refineFallback,
+        out double? innovationVariance)
     {
+        innovationVariance = null;
         int period = Options.SeasonalPeriod >= 2
             ? Options.SeasonalPeriod
             : Options.Trend == AiDotNet.Enums.AutoRegressiveTrend.Auto ? ArimaEstimation.DetectSeasonalPeriod(series) : 0;
@@ -640,7 +666,8 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         {
             double[] fallback = FitBaselineAndRemove(series, Math.Max(1, p), regressors);
             var first = ArimaEstimation.FitArma(
-                fallback, Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: false);
+                fallback, Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: false,
+                refineFallback ? maxIterations : 0, refineFallback ? tolerance : 0.0);
             var ar = new double[p];
             var ma = new double[q];
             Array.Copy(first.Ar, ar, Math.Min(p, first.Ar.Length));
@@ -648,6 +675,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
             return (fallback, ar, ma);
         }
 
+        if (fit.Variance > 0.0 && !double.IsInfinity(fit.Variance)) innovationVariance = fit.Variance;
         (_baselineLevel, _baselineSlope, _baselineSeasonal, _baselineCoefficients) = ArimaEstimation.BaselineFromCoefficients(
             fit.Beta, terms.Constant, terms.Linear, terms.Period, regressors?.Length ?? 0);
         double[] deviations = WithoutBaseline(series);
@@ -867,6 +895,17 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         }
         finally
         {
+            // A fit that is not an epoch loop (an exact likelihood search, say) never calls ReportEpoch, yet stops at
+            // its best complete candidate when the token fires and returns a usable model. Record why here, before
+            // the linked token is cleared, so TrainingStopReason keeps its "null only if it ran to completion"
+            // contract; a more specific reason an epoch loop already recorded is kept.
+            if (linkedCts.IsCancellationRequested)
+            {
+                TrainingStopReason ??=
+                    "training stopped: cancellation requested (e.g. MaxTrainingTimeSeconds elapsed or caller " +
+                    "cancellation); the model holds the best fit completed before it";
+            }
+
             TrainingCancellationToken = CancellationToken.None;
             // The compiled training plan and its optimizer moments (GPU buffers on a GPU engine) serve only this
             // run: the next Train call brings a fresh optimizer, which starts a fresh plan anyway.
@@ -1733,6 +1772,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // exactly as it did before this existed.
         byte[] envelopedData = data;
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        ClearStateBeforeRestore();
         data = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedBeforeParameters(DeclaredState, data);
         if (data == null)
         {
@@ -1885,6 +1925,34 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         {
             throw new InvalidOperationException("Failed to deserialize model data. The data may be corrupted or incompatible with this model version.", ex);
         }
+
+        // The stable-ID restore loads every slot the checkpoint names and leaves the rest at their construction
+        // values, so a checkpoint from an earlier version can load "successfully" while lacking fitted state the
+        // model now forecasts from. Such a model is refused here rather than returned trained and unusable.
+        if (IsTrained && MissingFittedState() is string missing)
+        {
+            IsTrained = false;
+            throw new InvalidOperationException(
+                $"This {GetType().Name} checkpoint is marked trained but lacks {missing}, which the model needs to " +
+                "predict; it was probably saved by an earlier version. Retrain the model and save it again.");
+        }
+    }
+
+    /// <summary>
+    /// Describes fitted state a trained model needs but a just-loaded checkpoint did not supply, or returns null when
+    /// nothing is missing. <see cref="Deserialize"/> calls it after every slot has been restored and, on a non-null
+    /// answer, clears the trained flag and throws an <see cref="InvalidOperationException"/> asking for retraining.
+    /// </summary>
+    /// <returns>A short noun phrase naming the missing state (for example "the training series"), or null.</returns>
+    private protected virtual string? MissingFittedState() => null;
+
+    /// <summary>
+    /// Clears optional fitted state before <see cref="Deserialize"/> restores a checkpoint, so state a checkpoint does
+    /// not carry (one saved before that state existed) ends up as it is in a fresh model rather than keeping this
+    /// instance's previous fit. Slots the checkpoint does carry are restored over it.
+    /// </summary>
+    private protected virtual void ClearStateBeforeRestore()
+    {
     }
 
     private static void WriteParameterCheckpointLayout(

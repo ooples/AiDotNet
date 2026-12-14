@@ -354,6 +354,12 @@ public static class DeserializationHelper
                 ? openGenericType.MakeGenericType(typeof(T))
                 : openGenericType;
 
+            // N-HiTS stack metadata is validated before ANY construction path can substitute a default for an
+            // unreadable value: the registry fills an optional argument it cannot parse with the declared default,
+            // which for DropoutRate would silently rebuild the stack with dropout disabled.
+            if (genericDefForValidation.Name == "NHiTSStackTensor`1")
+                ReadNHiTSDropoutRate(additionalParams);
+
             if (AiDotNet.Serialization.LayerFactoryRegistry<T>.TryCreate(
                     closedLayerType,
                     genericDefForValidation,
@@ -3197,7 +3203,9 @@ public static class DeserializationHelper
                 typeof(AiDotNet.Models.Options.NHiTSPoolingMode), RequireNHiTSText("PoolingMode"));
             var interpolationMode = (AiDotNet.Models.Options.NHiTSInterpolationMode)Enum.Parse(
                 typeof(AiDotNet.Models.Options.NHiTSInterpolationMode), RequireNHiTSText("InterpolationMode"));
-            double dropoutRate = TryGetDouble(additionalParams, "DropoutRate") ?? 0.0;
+            // Absent (a record written before dropout was persisted) means no dropout; a present value must be a
+            // valid rate, never silently replaced by zero.
+            double dropoutRate = ReadNHiTSDropoutRate(additionalParams);
 
             var ctorN = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).FirstOrDefault() ?? throw new MissingLayerCtorException($"Cannot find any public constructor for {layerType} during deserialization.");
             var psN = ctorN.GetParameters();
@@ -5039,6 +5047,25 @@ public static class DeserializationHelper
             }
         }
         return result;
+    }
+
+    /// <summary>
+    /// The dropout rate recorded for an N-HiTS stack: 0 when the key is absent (a payload written before the rate was
+    /// persisted), otherwise the recorded value, which must parse as a number in [0, 1).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The key is present but its value is unreadable, NaN, infinite or
+    /// outside [0, 1).</exception>
+    internal static double ReadNHiTSDropoutRate(Dictionary<string, object>? parameters)
+    {
+        if (parameters is null || !parameters.TryGetValue("DropoutRate", out var raw))
+            return 0.0;
+        double? rate = TryGetDouble(parameters, "DropoutRate");
+        if (rate is not double value || !(value >= 0.0 && value < 1.0))
+        {
+            throw new InvalidOperationException(
+                $"NHiTSStackTensor 'DropoutRate' metadata must be a number in [0, 1); got '{raw}'.");
+        }
+        return value;
     }
 
     private static double? TryGetDouble(Dictionary<string, object>? parameters, string key)

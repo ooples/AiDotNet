@@ -808,7 +808,12 @@ def main():
         return
     with open(path) as handle:
         stored = json.load(handle)
-    if stored != json.loads(text):
+    fresh = json.loads(text)
+    # The interpreter version is provenance only: PINNED does not pin it, so a different patch release of Python
+    # must not count as a stale fixture. Every pinned library version and every numerical result is still compared.
+    for document in (stored, fresh):
+        document.get("versions", {}).pop("python", None)
+    if stored != fresh:
         sys.exit("the stored fixture differs from a fresh run; regenerate with --write")
     print("the stored fixture is reproduced")
 

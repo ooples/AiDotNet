@@ -42,7 +42,9 @@ namespace AiDotNet.TimeSeries;
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
 ///     .ConfigureModel(new GARCHModel&lt;double&gt;(options))
 ///     .Build(returnsMatrix, returnsVector);
-/// Vector&lt;double&gt; volatilityForecast = result.Predict(inputMatrix);
+/// // Predict gives the conditional mean; PredictVariance gives the conditional variance of the next steps.
+/// Vector&lt;double&gt; meanForecast = result.Predict(inputMatrix);
+/// Vector&lt;double&gt; volatilityForecast = result.PredictVariance(4);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
@@ -262,9 +264,24 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> xNew)
     {
+        EnsureFitted();
+
         // The point forecast is the conditional mean (the mean model's prediction); the conditional variance of
         // each step is ForecastVariance's.
         return _meanModel.Predict(xNew);
+    }
+
+    /// <summary>
+    /// Rejects use of a model whose variance equation has not been fitted: never trained, reset (which clears the
+    /// variance cache but not the separately trained mean model), or stopped before any candidate fit completed.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The GARCH fit is not available.</exception>
+    private void EnsureFitted()
+    {
+        if (!IsTrained || _conditionalVariances.Length == 0)
+        {
+            throw new InvalidOperationException("The model must be trained before predicting.");
+        }
     }
 
     /// <summary>
@@ -282,10 +299,14 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// <para><b>For Beginners:</b> This says how volatile each of the next few values is expected to be. Far
     /// ahead the forecast settles at the long-run variance omega / (1 - sum alpha - sum beta).
     /// </para>
+    /// <para>
+    /// Callers reach this through <c>AiModelResult.PredictVariance(steps)</c>, which also carries the variance
+    /// back through a fitted target scaling.
+    /// </para>
     /// </remarks>
-    public Vector<T> ForecastVariance(int steps)
+    internal Vector<T> ForecastVariance(int steps)
     {
-        if (_conditionalVariances.Length == 0)
+        if (!IsTrained || _conditionalVariances.Length == 0)
         {
             throw new InvalidOperationException("The model must be trained before forecasting its variance.");
         }
@@ -431,8 +452,21 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         // persistence 1 or near 0 can stall on a flat ridge) and the highest likelihood is kept.
         int p = _alpha.Length, q = _beta.Length;
         int n = yDouble.Length;
+        // The likelihood is conditional on the first max(p, q) residuals: with no residual after them there is
+        // nothing to fit, and the "estimates" would be the search's starting values.
+        if (n <= Math.Max(p, q))
+        {
+            throw new ArgumentException(
+                $"GARCH({p},{q}) needs more than max(ARCHOrder, GARCHOrder) = {Math.Max(p, q)} observations to fit " +
+                $"its variance equation, but got {n}.", nameof(y));
+        }
+
+        // A training deadline or a caller's cancellation stops an evaluation; the shared optimiser then keeps the
+        // last iterate whose evaluation completed.
+        var cancellation = TrainingCancellationToken;
         Func<double[], double> objective = u =>
         {
+            cancellation.ThrowIfCancellationRequested();
             Unpack(u, p, q, minOmega, out double w, out double[] a, out double[] b);
             double ll = CalculateLogLikelihoodDouble(yDouble, unconditionalVariance, w, a, b, minOmega);
             return double.IsNaN(ll) || double.IsInfinity(ll) ? double.PositiveInfinity : -ll / Math.Max(1, n);
@@ -440,15 +474,38 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
 
         double tolerance = _garchOptions.Tolerance > 0 ? _garchOptions.Tolerance : 1e-8;
         int maxIterations = Math.Max(1, _garchOptions.MaxIterations);
-        double[]? best = null;
-        double bestValue = double.PositiveInfinity;
+        var starts = new List<(double[] U, double Value)>();
         foreach (var (a0, b0) in new[] { (0.05, 0.90), (0.10, 0.80), (0.20, 0.60), (0.30, 0.30), (0.50, 0.10) })
         {
             double[] u0 = Pack(unconditionalVariance * (1 - a0 - b0), a0, b0, p, q, minOmega);
-            double f0 = objective(u0);
-            if (double.IsInfinity(f0)) continue;
+            double f0;
+            try
+            {
+                f0 = objective(u0);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            if (double.IsInfinity(f0) || double.IsNaN(f0)) continue;
+            starts.Add((u0, f0));
+        }
+
+        // MaxIterations bounds the whole search, not each start: the budget is shared evenly over the starts, the
+        // start with the lowest objective first taking any remainder. A start left without iterations (or reached
+        // after cancellation) is still a candidate at its starting point.
+        starts = starts.OrderBy(start => start.Value).ToList();
+        double[]? best = null;
+        double bestValue = double.PositiveInfinity;
+        for (int k = 0; k < starts.Count; k++)
+        {
+            var (u0, f0) = starts[k];
+            int budget = maxIterations / starts.Count + (k < maxIterations % starts.Count ? 1 : 0);
             // Tolerance is an improvement of the log-likelihood; the objective is per residual.
-            var (u, value) = ArimaMaximumLikelihood.Minimize(objective, u0, f0, maxIterations, tolerance / Math.Max(1, n));
+            var (u, value) = budget > 0 && !cancellation.IsCancellationRequested
+                ? ArimaMaximumLikelihood.Minimize(objective, u0, f0, budget, tolerance / Math.Max(1, n))
+                : (u0, f0);
             if (value < bestValue)
             {
                 bestValue = value;
@@ -458,6 +515,9 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
 
         if (best is null)
         {
+            // Cancelled before any candidate was evaluated: nothing was fitted, so the variance cache stays empty
+            // and the model rejects predictions rather than reporting the starting values as a fit.
+            cancellation.ThrowIfCancellationRequested();
             throw new InvalidOperationException("Initial GARCH Gaussian log-likelihood is non-finite.");
         }
 
@@ -857,6 +917,9 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override void Reset()
     {
+        // Clears the trained flag too: the mean model keeps its own fit, so without this a reset model would still
+        // answer Predict and Forecast from the discarded training.
+        base.Reset();
         _omega = new Vector<T>(1);
         _alpha = new Vector<T>(_garchOptions.ARCHOrder);
         _beta = new Vector<T>(_garchOptions.GARCHOrder);
@@ -865,6 +928,21 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
 
         // Initialize with reasonable default values
         InitializeParameters();
+    }
+
+    /// <summary>
+    /// Rebuilds the conditional-variance cache from the training residuals after the variance coefficients were
+    /// restored (<see cref="TimeSeriesModelBase{T}.SetParameters"/>), with the recursion training uses, so a
+    /// variance forecast never combines new coefficients with variances computed from the old ones. Without
+    /// residuals (an untrained model) the cache stays empty and the model still rejects variance forecasts.
+    /// </summary>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (_residuals.Length > 0 && _omega.Length == 1)
+        {
+            CalculateResidualsAndVariances(_residuals);
+        }
     }
 
     /// <summary>
@@ -999,10 +1077,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// <exception cref="NotSupportedException">The mean model cannot forecast from a history.</exception>
     public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        if (!IsTrained)
-        {
-            throw new InvalidOperationException("The model must be trained before forecasting.");
-        }
+        EnsureFitted();
 
         if (_meanModel is TimeSeriesModelBase<T> mean)
         {
@@ -1043,10 +1118,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     public override T PredictSingle(Vector<T> input)
     {
         // Make sure we have some volatility estimate to work with
-        if (_conditionalVariances.Length == 0)
-        {
-            throw new InvalidOperationException("Model has not been trained. Cannot make predictions without volatility estimates.");
-        }
+        EnsureFitted();
 
         // Get the mean prediction from the mean model
         T meanPrediction = _meanModel.PredictSingle(input);

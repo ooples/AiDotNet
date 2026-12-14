@@ -145,4 +145,111 @@ public class MAModelIssue2840Tests
             Assert.Equal(mean, shorter[h], 9);
         }
     }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task The_default_forecast_is_flat_at_the_fitted_mean_even_on_a_trending_series()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        // MA(0) on 10 + t, t = 0..19. Under Trend = Auto the default used to fit the line and project it at every
+        // future step; the MA default is a constant level, so every step is the mean, 10 + 9.5.
+        var options = new MAModelOptions<double> { MAOrder = 0 };
+        Assert.Equal(AiDotNet.Enums.AutoRegressiveTrend.Constant, options.Trend);
+        var model = new MAModel<double>(options);
+        var series = Enumerable.Range(0, 20).Select(t => 10.0 + t).ToArray();
+        var x = new Matrix<double>(series.Length, 1);
+        for (int t = 0; t < series.Length; t++) x[t, 0] = t;
+        model.Train(x, new Vector<double>(series));
+
+        Assert.Equal(19.5, (double)model.GetModelMetadata().AdditionalInfo["Mean"], 9);
+        var forecast = model.Forecast(new Vector<double>(series), 5);
+        for (int h = 0; h < 5; h++) Assert.Equal(19.5, forecast[h], 9);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task NoiseVariance_is_the_variance_the_exact_likelihood_concentrated_out()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = Trained();
+        double reported = (double)model.GetModelMetadata().AdditionalInfo["NoiseVariance"];
+
+        // The same fit the model makes: the level (a column of ones) and MA(1) errors by exact likelihood, with
+        // MAModelOptions' default MaxIterations and Tolerance.
+        var ones = Enumerable.Repeat(1.0, Series.Length).ToArray();
+        var fit = ArimaMaximumLikelihood.FitRegression(Series, new[] { ones }, 0, 1, 1000, 1e-6);
+        Assert.NotNull(fit);
+        Assert.Equal(fit!.Variance, reported, 12);
+
+        // It is not the unweighted mean square of the zero-started conditional innovations, which the first
+        // innovation's prediction variance (1 + theta^2, not 1) separates from it.
+        double[] deviations = Series.Select(v => v - fit.Beta[0]).ToArray();
+        double[] innovations = ArimaEstimation.InnovationsOf(
+            new ArmaFit { ArLags = Array.Empty<int>(), Ar = Array.Empty<double>(), MaLags = new[] { 1 }, Ma = fit.Ma }, deviations);
+        double conditional = innovations.Sum(e => e * e) / innovations.Length;
+        Assert.NotEqual(conditional, reported);
+        Assert.True(Math.Abs(reported - 1.0) < 0.2, $"sigma2 {reported} for unit-variance shocks");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task A_trained_checkpoint_without_the_training_series_is_refused_with_a_retrain_message()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        // A checkpoint from before the training series was kept: trained, but with no series to forecast from.
+        var model = Trained();
+        typeof(MAModel<double>)
+            .GetField("_trainedSeries", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(model, Vector<double>.Empty());
+        byte[] legacy = model.Serialize();
+
+        var loaded = new MAModel<double>(new MAModelOptions<double> { MAOrder = 1 });
+        var error = Assert.Throws<InvalidOperationException>(() => loaded.Deserialize(legacy));
+        Assert.Contains("Retrain", error.Message);
+        Assert.Contains("training series", error.Message);
+        Assert.Throws<InvalidOperationException>(() => loaded.PredictSingle(new Vector<double>(1)));
+
+        // A complete checkpoint still loads and forecasts as the model it was saved from.
+        var trained = Trained();
+        var restored = new MAModel<double>(new MAModelOptions<double> { MAOrder = 1 });
+        restored.Deserialize(trained.Serialize());
+        Assert.Equal(trained.PredictSingle(new Vector<double>(1)), restored.PredictSingle(new Vector<double>(1)), 12);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task A_likelihood_fit_stopped_by_cancellation_reports_why()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        using var source = new System.Threading.CancellationTokenSource();
+        var model = new CancelledWhileTraining(source);
+        var x = new Matrix<double>(Series.Length, 1);
+        for (int t = 0; t < Series.Length; t++) x[t, 0] = t;
+        model.Train(x, new Vector<double>(Series), source.Token);
+
+        // The search stops at once and training falls back to the conditional fit: a usable model, but not one that
+        // ran to completion, so the reason is recorded.
+        Assert.NotNull(model.TrainingStopReason);
+        Assert.Contains("cancellation requested", model.TrainingStopReason);
+        Assert.False(double.IsNaN(model.PredictSingle(new Vector<double>(1))));
+
+        // A later run that completes clears it.
+        var complete = new MAModel<double>(new MAModelOptions<double> { MAOrder = 1 });
+        complete.Train(x, new Vector<double>(Series));
+        Assert.Null(complete.TrainingStopReason);
+    }
+
+    // Cancels the caller's token as training starts, so the likelihood search sees it before its first evaluation.
+    private sealed class CancelledWhileTraining : MAModel<double>
+    {
+        private readonly System.Threading.CancellationTokenSource _source;
+
+        public CancelledWhileTraining(System.Threading.CancellationTokenSource source)
+            : base(new MAModelOptions<double> { MAOrder = 1 })
+        {
+            _source = source;
+        }
+
+        protected override void TrainCore(Matrix<double> x, Vector<double> y)
+        {
+            _source.Cancel();
+            base.TrainCore(x, y);
+        }
+    }
 }

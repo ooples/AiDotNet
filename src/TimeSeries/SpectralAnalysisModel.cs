@@ -75,6 +75,14 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     private Vector<T> _harmonic = new Vector<T>(0);
 
     /// <summary>
+    /// The time axis the harmonic is evaluated on, saved with the fitted model:
+    /// [1 when the training rows carried an evenly spaced time index in their first column (else 0), its first
+    /// value, its step, the number of training observations]; empty before training. Kept in double precision
+    /// because time stamps can be far larger than <typeparamref name="T"/> resolves.
+    /// </summary>
+    private double[] _timeAxis = Array.Empty<double>();
+
+    /// <summary>
     /// Initializes a new instance of the SpectralAnalysisModel class with optional configuration options.
     /// </summary>
     /// <param name="options">The configuration options for spectral analysis. If null, default options are used.</param>
@@ -103,13 +111,41 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         // Generate sinusoidal predictions using the dominant frequency component
         // for each input row (time index). This provides a time-domain reconstruction
         // from the spectral analysis.
-        if (_harmonic == null || _harmonic.Length != 4)
+        EnsureFitted();
+        if (input == null) throw new ArgumentNullException(nameof(input));
+
+        // Each row's time, counted from the first training observation (its time index when training had one).
+        return ArimaEstimation.ToVector<T>(
+            Positions(ArimaEstimation.FirstColumn(input), input.Rows).Select(t => HarmonicAt(t)).ToArray());
+    }
+
+    /// <summary>
+    /// The time of each of <paramref name="rows"/> rows whose first column is <paramref name="column"/>, counted
+    /// from the first training observation: with a time index learned in training, a row's own time index mapped
+    /// through that axis's start and step; without one (or for a placeholder column of several equal values)
+    /// row <c>i</c> is the <c>i</c>-th time from the start of training. The same mapping as
+    /// <see cref="TimeSeriesModelBase{T}"/>'s time positions, from the time axis saved with this model, so it
+    /// survives a save and load.
+    /// </summary>
+    private int[] Positions(double[] column, int rows)
+    {
+        bool known = _timeAxis.Length == 4 && _timeAxis[0] != 0.0;
+        bool placeholder = column.Length > 1 && column.All(v => v == column[0]);
+        if (!known || column.Length != rows || placeholder)
+        {
+            return Enumerable.Range(0, rows).ToArray();
+        }
+
+        return ArimaEstimation.ResolvePositions(column, rows, true, _timeAxis[1], _timeAxis[2], (int)_timeAxis[3]);
+    }
+
+    /// <exception cref="InvalidOperationException">The model has not been trained, or has been reset.</exception>
+    private void EnsureFitted()
+    {
+        if (!IsTrained || _harmonic == null || _harmonic.Length != 4)
         {
             throw new InvalidOperationException("Model must be trained before making predictions");
         }
-
-        // Each row's time, counted from the first training observation (its time index when training had one).
-        return ArimaEstimation.ToVector<T>(TimePositions(input).Select(t => HarmonicAt(t)).ToArray());
     }
 
     /// <summary>
@@ -147,6 +183,30 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         return _periodogram;
     }
 
+    /// <summary>
+    /// Clears the fitted spectrum, harmonic and time axis, so no prediction method can use a discarded fit.
+    /// </summary>
+    public override void Reset()
+    {
+        base.Reset();
+        _frequencies = new Vector<T>(1);
+        _periodogram = new Vector<T>(1);
+        _harmonic = new Vector<T>(0);
+        _timeAxis = Array.Empty<double>();
+    }
+
+    /// <summary>
+    /// Names the fitted harmonic as missing when a trained checkpoint carries none, so the load fails with a retrain
+    /// message.
+    /// </summary>
+    /// <remarks>
+    /// A checkpoint saved before the harmonic fit restores its periodogram and skips the harmonic slot it does not
+    /// contain. A periodogram has no phase, so the harmonic cannot be rebuilt from it, and the old prediction (the
+    /// square root of the peak power on a sine with no phase or mean) was wrong; loading such a checkpoint as a
+    /// trained model that rejects every prediction would only defer the failure, so the load fails instead.
+    /// </remarks>
+    private protected override string? MissingFittedState() =>
+        _harmonic == null || _harmonic.Length != 4 ? "the fitted harmonic (a periodogram has no phase to rebuild it from)" : null;
 
     /// <summary>
     /// Serializes the model's core parameters to a binary writer.
@@ -273,22 +333,26 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
             _spectralOptions.NFFT = nfft;
         }
 
+        // The analysed samples: the first nfft when the series is longer (scipy.signal.periodogram truncates it),
+        // all of them otherwise (zero-padded to nfft). The mean, the window and its energy are those of the
+        // analysed samples; the harmonic below is still fitted to the whole series.
+        double[] values = ArimaEstimation.ToDoubles(y);
+        int m = Math.Min(n, nfft);
+
         // The periodogram of a series is the spectrum of its fluctuations: the mean is removed first (scipy's and
         // statsmodels' detrend='constant'), or its power swamps the zero-frequency bin and leaks into its neighbours.
-        double[] values = ArimaEstimation.ToDoubles(y);
-        double mean = values.Average();
-        double[] centred = Array.ConvertAll(values, v => v - mean);
+        double mean = 0.0;
+        for (int i = 0; i < m; i++) mean += values[i];
+        mean /= m;
 
-        double[] window = _spectralOptions.UseWindowFunction
-            ? ArimaEstimation.ToDoubles(_spectralOptions.WindowFunction.Create(n))
-            : Enumerable.Repeat(1.0, n).ToArray();
+        double[] window = AnalysisWindow(m);
         double windowEnergy = window.Sum(w => w * w);
 
-        // nfft points: zero-padded when longer than the series, truncated when shorter.
+        // nfft points: zero-padded when longer than the analysed samples.
         var segment = new double[nfft];
-        for (int i = 0; i < Math.Min(n, nfft); i++)
+        for (int i = 0; i < m; i++)
         {
-            segment[i] = centred[i] * window[i];
+            segment[i] = (values[i] - mean) * window[i];
         }
 
         Complex<double>[] spectrum = new FastFourierTransform<double>().Forward(new Vector<double>(segment)).ToArray();
@@ -311,8 +375,53 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
 
         _harmonic = ArimaEstimation.ToVector<T>(FitHarmonic(values, power, nfft));
 
+        // The time axis Predict maps time stamps through, saved with the fit.
+        bool known = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out double start, out double step);
+        _timeAxis = new[] { known ? 1.0 : 0.0, start, step, n };
+
         // Populate ModelParameters from periodogram for GetParameters()
         ModelParameters = _periodogram.Clone();
+    }
+
+    /// <summary>
+    /// The taper for <paramref name="length"/> analysed samples: the configured window function, or a rectangular
+    /// (boxcar) window when none is used. A tapering window is zero at both ends, so for one or two samples it
+    /// has no energy (a two-sample Hann window is [0, 0]) and every density would be 0 / 0; such a short segment
+    /// is analysed with the rectangular window instead. Any other window whose energy is not positive and finite
+    /// is rejected before the model's output is touched.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The configured window has no usable energy.</exception>
+    private double[] AnalysisWindow(int length)
+    {
+        var rectangular = Enumerable.Repeat(1.0, length).ToArray();
+        if (!_spectralOptions.UseWindowFunction || _spectralOptions.WindowFunction == null)
+        {
+            return rectangular;
+        }
+
+        double[] window = ArimaEstimation.ToDoubles(_spectralOptions.WindowFunction.Create(length));
+        double energy = 0.0;
+        bool finite = window.Length == length;
+        foreach (double w in window)
+        {
+            finite &= !double.IsNaN(w) && !double.IsInfinity(w);
+            energy += w * w;
+        }
+
+        if (finite && energy > 0.0 && !double.IsInfinity(energy))
+        {
+            return window;
+        }
+
+        if (length <= 2)
+        {
+            return rectangular;
+        }
+
+        throw new InvalidOperationException(
+            $"The {_spectralOptions.WindowFunction.GetWindowFunctionType()} window of {length} samples has no " +
+            "usable energy (its squared values do not sum to a positive finite number), so it cannot normalise a " +
+            "power spectral density. Use another window, or set UseWindowFunction to false.");
     }
 
     /// <summary>
@@ -334,17 +443,19 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        if (_harmonic == null || _harmonic.Length != 4)
-        {
-            throw new InvalidOperationException("Model must be trained before making predictions");
-        }
+        EnsureFitted();
 
         if (input == null || input.Length < 1)
         {
             throw new ArgumentException("Input vector must contain at least one element (time index)", nameof(input));
         }
 
-        return NumOps.FromDouble(HarmonicAt(NumOps.ToDouble(input[0])));
+        // The time index goes through the same mapping as a one-row Predict, so a series trained on time stamps
+        // 1..120 evaluates stamp 121 at observation 120 either way. Without a learned time axis the value is
+        // taken as the observation position itself.
+        double time = NumOps.ToDouble(input[0]);
+        bool known = _timeAxis.Length == 4 && _timeAxis[0] != 0.0;
+        return NumOps.FromDouble(HarmonicAt(known ? Positions(new[] { time }, 1)[0] : time));
     }
 
     /// <summary>
@@ -353,7 +464,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// </summary>
     public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        if (_harmonic == null || _harmonic.Length != 4)
+        if (!IsTrained || _harmonic == null || _harmonic.Length != 4)
         {
             throw new InvalidOperationException("The model must be trained before forecasting.");
         }
@@ -495,9 +606,14 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
             metadata.AdditionalInfo["DominantFrequency"] = Convert.ToDouble(_frequencies[dominantIndex]);
             metadata.AdditionalInfo["DominantFrequencyPower"] = Convert.ToDouble(maxPower);
 
-            // Calculate the total power (sum of periodogram)
+            // The total power is the integral of the density over frequency: the sum of the bins times the bin width
+            // fs / nfft (the spacing of the frequencies training produced), so it does not grow with zero padding.
+            // The plain sum still normalises the spectral entropy below.
             T totalPower = Engine.Sum(_periodogram);
-            metadata.AdditionalInfo["TotalPower"] = Convert.ToDouble(totalPower);
+            double binWidth = _frequencies.Length > 1
+                ? Convert.ToDouble(_frequencies[1]) - Convert.ToDouble(_frequencies[0])
+                : (_spectralOptions.SamplingRate > 0 ? _spectralOptions.SamplingRate : 1.0) / Math.Max(1, _spectralOptions.NFFT);
+            metadata.AdditionalInfo["TotalPower"] = Convert.ToDouble(totalPower) * binWidth;
 
             // Calculate the spectral entropy as a measure of randomness: -Σ_{p > 0} q log q with q = p / total
             T logSum = NumOps.Zero;

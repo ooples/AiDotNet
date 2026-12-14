@@ -109,4 +109,21 @@ public class TimeSeriesIsolationForestExactAnswerTests
         // And the pair's from the integer j (closes the loop on c(2) = 1 and the depth-1 leaf).
         Assert.Equal(Math.Pow(2.0, -((whole * c3 + 2.0 * (K - whole)) / K) / c3), scores[2], Tolerance);
     }
+
+    [Fact]
+    public void ThreeObservations_OneRowSubsample_ScoresAreTheNeutralOneHalf()
+    {
+        // Three observations with one lag and a window of 2 give a single feature row, so the subsample is one row
+        // (SampleSize 256 clamped to 1): every tree is a leaf of size 1 (h = 0 + c(1) = 0) and the normaliser c(1) is
+        // 0. The score 2^(-0/0) was NaN, which also became the training threshold; a forest that cannot tell any
+        // point apart scores every point 0.5, as sklearn does when its normaliser is 0.
+        var model = Train(new[] { 1.0, 4.0, 2.0 }, sampleSize: 256, numTrees: 10);
+
+        var scores = model.DetectAnomalies(new Vector<double>(new[] { 1.0, 4.0, 2.0 }));
+        Assert.Equal(3, scores.Length);
+        for (int i = 0; i < scores.Length; i++) Assert.Equal(0.5, scores[i], Tolerance);
+
+        Assert.Equal(0.5, (double)model.GetModelMetadata().AdditionalInfo["AnomalyThreshold"], Tolerance);
+        Assert.Equal(new[] { false, false, false }, model.GetAnomalyLabels(new Vector<double>(new[] { 1.0, 4.0, 2.0 })));
+    }
 }

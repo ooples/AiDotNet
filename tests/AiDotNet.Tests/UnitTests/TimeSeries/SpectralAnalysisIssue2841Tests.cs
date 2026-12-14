@@ -76,6 +76,133 @@ public class SpectralAnalysisIssue2841Tests
         }
     }
 
+    // Time stamps 1..120 label observations 0..119, so stamp 121 is observation 120 for Predict and PredictSingle
+    // alike (PredictSingle used to evaluate observation 121).
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task PredictSingle_maps_time_stamps_like_Predict()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = TrainOnStamps(1.0, 2.0);
+        for (int i = 0; i < 12; i++)
+        {
+            double stamp = 1.0 + 2.0 * (120 + i);
+            var row = new Matrix<double>(1, 1);
+            row[0, 0] = stamp;
+            Assert.Equal(Truth("cos", 120 + i), model.Predict(row)[0], 1e-8);
+            Assert.Equal(Truth("cos", 120 + i), model.PredictSingle(new Vector<double>(new[] { stamp })), 1e-8);
+        }
+    }
+
+    // The time axis is saved with the fit: a fresh model loaded from the checkpoint maps stamp 122 (observation
+    // 121 of a series stamped 1..120) as the trained model does, instead of reading the one row as observation 0.
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task A_loaded_model_keeps_the_time_axis()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = TrainOnStamps(1.0, 1.0);
+        var loaded = new SpectralAnalysisModel<double>(new SpectralAnalysisOptions<double>());
+        loaded.Deserialize(model.Serialize());
+
+        var row = new Matrix<double>(1, 1);
+        row[0, 0] = 122.0;
+        Assert.Equal(Truth("cos", 121), model.Predict(row)[0], 1e-8);
+        Assert.Equal(Truth("cos", 121), loaded.Predict(row)[0], 1e-8);
+        Assert.Equal(Truth("cos", 121), loaded.PredictSingle(new Vector<double>(new[] { 122.0 })), 1e-8);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task Reset_discards_the_fit()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = TrainOnStamps(0.0, 1.0);
+        model.Reset();
+        var row = new Matrix<double>(1, 1);
+        row[0, 0] = 120.0;
+        Assert.Throws<InvalidOperationException>(() => model.Forecast(new Vector<double>(120), 1));
+        Assert.Throws<InvalidOperationException>(() => model.Predict(row));
+        Assert.Throws<InvalidOperationException>(() => model.PredictSingle(new Vector<double>(new[] { 120.0 })));
+    }
+
+    // A trained checkpoint with no harmonic (saved before predictions followed the harmonic fit) is refused with a
+    // retraining message rather than loaded as a trained model that cannot predict.
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task A_trained_checkpoint_without_a_harmonic_is_refused()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = TrainOnStamps(0.0, 1.0);
+        typeof(SpectralAnalysisModel<double>)
+            .GetField("_harmonic", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(model, new Vector<double>(0));
+        byte[] legacy = model.Serialize();
+
+        var loaded = new SpectralAnalysisModel<double>(new SpectralAnalysisOptions<double>());
+        var error = Assert.Throws<InvalidOperationException>(() => loaded.Deserialize(legacy));
+        Assert.Contains("Retrain", error.Message);
+    }
+
+    // Eight alternating 1, -1 samples with NFFT = 4 and no taper: the periodogram analyses the first four (mean 0)
+    // and normalises by their four unit weights, so the Nyquist bin is |4|^2 / 4 = 4 (it was 16 / 8 = 2).
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task A_truncated_segment_is_normalised_by_its_own_samples()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = Alternating(8, new SpectralAnalysisOptions<double> { NFFT = 4, UseWindowFunction = false, SamplingRate = 1.0 });
+        var power = model.GetPeriodogram();
+        Assert.Equal(3, power.Length);
+        Assert.Equal(0.0, power[0], 1e-12);
+        Assert.Equal(0.0, power[1], 1e-12);
+        Assert.Equal(4.0, power[2], 1e-12);
+    }
+
+    // A two-sample Hann window is [0, 0]; the two samples are analysed with a rectangular window instead, so the
+    // spectrum is finite: X_k = 1 - exp(-2 pi i k / 512), P_k = 2 |X_k|^2 / 2 = 2 - 2 cos(2 pi k / 512) inside the
+    // band and |X_256|^2 / 2 = 2 at Nyquist.
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task Two_samples_with_the_default_Hann_window_give_a_finite_spectrum()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = Alternating(2, new SpectralAnalysisOptions<double> { LagOrder = 0, SeasonalPeriod = 0 });
+        var power = model.GetPeriodogram();
+        Assert.Equal(257, power.Length);
+        Assert.Equal(0.0, power[0], 1e-12);
+        Assert.Equal(2.0 - 2.0 * Math.Cos(2 * Math.PI * 64 / 512), power[64], 1e-12);
+        Assert.Equal(2.0, power[128], 1e-12);
+        Assert.Equal(2.0, power[256], 1e-12);
+        Assert.All(power.ToArray(), p => Assert.False(double.IsNaN(p) || double.IsInfinity(p)));
+    }
+
+    // TotalPower integrates the density (sum times fs / NFFT): four alternating samples carry unit power whether
+    // the FFT has 4 or 8 points (the plain sum was 4 and 8).
+    [Theory(Timeout = 120000)]
+    [InlineData(4)]
+    [InlineData(8)]
+    public async System.Threading.Tasks.Task TotalPower_is_the_integrated_density(int nfft)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = Alternating(4, new SpectralAnalysisOptions<double> { NFFT = nfft, UseWindowFunction = false, SamplingRate = 1.0 });
+        Assert.Equal(1.0, (double)model.GetModelMetadata().AdditionalInfo["TotalPower"], 1e-12);
+    }
+
+    private static SpectralAnalysisModel<double> TrainOnStamps(double origin, double step)
+    {
+        var x = new Matrix<double>(120, 1);
+        var y = new Vector<double>(120);
+        for (int t = 0; t < 120; t++) { x[t, 0] = origin + step * t; y[t] = Truth("cos", t); }
+        var model = new SpectralAnalysisModel<double>(new SpectralAnalysisOptions<double>());
+        model.Train(x, y);
+        return model;
+    }
+
+    private static SpectralAnalysisModel<double> Alternating(int n, SpectralAnalysisOptions<double> options)
+    {
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        for (int t = 0; t < n; t++) { x[t, 0] = t; y[t] = t % 2 == 0 ? 1.0 : -1.0; }
+        var model = new SpectralAnalysisModel<double>(options);
+        model.Train(x, y);
+        return model;
+    }
+
     private static readonly double[] AirlineTrain =
     {
         112, 118, 132, 129, 121, 135, 148, 148, 136, 119, 104, 118, 115, 126, 141, 135, 125, 149, 170, 170, 158, 133,

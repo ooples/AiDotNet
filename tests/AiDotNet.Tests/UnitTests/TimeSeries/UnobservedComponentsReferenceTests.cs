@@ -131,4 +131,58 @@ public class UnobservedComponentsReferenceTests
             Assert.Equal(expected[t], filtered[t], Tolerance);
         }
     }
+    private static UnobservedComponentsModel<double, Matrix<double>, Vector<double>> TrainedLocalLinearTrend(
+        AiDotNet.Models.Options.UnobservedComponentsOptions<double, Matrix<double>, Vector<double>> options)
+    {
+        const int n = 40;
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        for (int t = 0; t < n; t++)
+        {
+            x[t, 0] = t;
+            y[t] = 10.0 + (0.5 * t) + Math.Sin(0.7 * t);
+        }
+
+        var model = new UnobservedComponentsModel<double, Matrix<double>, Vector<double>>(options);
+        model.Train(x, y);
+        return model;
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Forecast_uses_the_fitted_layout_when_the_options_change_after_training()
+    {
+        // Fitted with no seasonal and no cycle: three parameters. Turning IncludeCycle on afterwards used to make the
+        // filter read a cycle frequency at index 4 and both forecast overloads threw.
+        var options = new AiDotNet.Models.Options.UnobservedComponentsOptions<double, Matrix<double>, Vector<double>>
+        {
+            OptimizeParameters = false,
+        };
+        var model = TrainedLocalLinearTrend(options);
+        var history = new Vector<double>(new[] { 1.0, 2.0, 3.5, 4.0, 5.5, 6.0 });
+        var before = model.Forecast(3);
+        var beforeHistory = model.Forecast(history, 3);
+
+        options.IncludeCycle = true;
+        var after = model.Forecast(3);
+        var afterHistory = model.Forecast(history, 3);
+
+        for (int h = 0; h < 3; h++)
+        {
+            Assert.False(double.IsNaN(before[h]) || double.IsInfinity(before[h]));
+            Assert.Equal(before[h], after[h]);
+            Assert.Equal(beforeHistory[h], afterHistory[h]);
+        }
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Forecast_rejects_an_empty_history()
+    {
+        // An empty history leaves the filter at its zero starting mean; it used to return three zeros.
+        var model = TrainedLocalLinearTrend(
+            new AiDotNet.Models.Options.UnobservedComponentsOptions<double, Matrix<double>, Vector<double>> { OptimizeParameters = false });
+
+        Assert.Throws<ArgumentException>(() => model.Forecast(new Vector<double>(0), 3));
+    }
 }

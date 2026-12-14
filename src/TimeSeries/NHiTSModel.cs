@@ -104,6 +104,12 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     private T _normMean = MathHelper.GetNumericOperations<T>().Zero;
     private T _normStd = MathHelper.GetNumericOperations<T>().One;
 
+    // The lookback and horizon the stacks were built for. The options object stays caller-owned and mutable, so
+    // training, input preparation and output indexing read these construction-time values rather than the options:
+    // a later edit of LookbackWindow or ForecastHorizon cannot desynchronise them from the stacks' weights.
+    private readonly int _lookback;
+    private readonly int _horizon;
+
     /// <summary>
     /// Initializes a new instance of the NHiTSModel class.
     /// </summary>
@@ -118,6 +124,8 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         _dropoutRandom = RandomHelper.CreateSeededRandom(SeedOr(42) + 7919);
 
         ValidateNHiTSOptions();
+        _lookback = _options.LookbackWindow;
+        _horizon = _options.ForecastHorizon;
         InitializeStacks();
     }
 
@@ -159,7 +167,17 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         if (_options.InterpolationModes is null || _options.InterpolationModes.Length < _options.NumStacks)
             throw new ArgumentException($"Interpolation modes must hold an entry for each of the {_options.NumStacks} stacks.");
 
-        if (_options.DropoutRate < 0.0 || _options.DropoutRate >= 1.0)
+        for (int i = 0; i < _options.NumStacks; i++)
+        {
+            if (!Enum.IsDefined(typeof(NHiTSPoolingMode), _options.PoolingModes[i]))
+                throw new ArgumentException($"Pooling mode at index {i} is not a defined NHiTSPoolingMode (was {(int)_options.PoolingModes[i]}).");
+            if (!Enum.IsDefined(typeof(NHiTSInterpolationMode), _options.InterpolationModes[i]))
+                throw new ArgumentException($"Interpolation mode at index {i} is not a defined NHiTSInterpolationMode (was {(int)_options.InterpolationModes[i]}).");
+        }
+
+        // Written as membership so NaN (which fails every comparison) is rejected too, rather than passing both range
+        // checks and then silently disabling dropout at the `rate > 0` test.
+        if (!(_options.DropoutRate >= 0.0 && _options.DropoutRate < 1.0))
             throw new ArgumentException($"Dropout rate must lie in [0, 1) (was {_options.DropoutRate}).");
     }
 
@@ -180,11 +198,13 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
             // stack's ratio is its pooling kernel: the coarse (large-kernel) stacks emit few knots
             // for the low-frequency part of the horizon, the kernel-1 stack one knot per step. At
             // least one knot, so a kernel longer than the horizon still forecasts (a constant).
-            int numKnots = Math.Max(1, (_options.ForecastHorizon + poolingSize - 1) / poolingSize);
+            // ceil(H / k) as 1 + (H - 1) / k: the same value for positive H and k, without the H + k - 1 that
+            // overflows for a kernel near int.MaxValue. Always at least one knot.
+            int numKnots = NHiTSStackTensor<T>.CeilDiv(_horizon, poolingSize);
 
             var stack = new NHiTSStackTensor<T>(
-                _options.LookbackWindow,
-                _options.ForecastHorizon,
+                _lookback,
+                _horizon,
                 numKnots,
                 _options.HiddenLayerSize,
                 _options.NumHiddenLayers,
@@ -238,12 +258,12 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         // An empty series would divide by zero; any series shorter than
         // LookbackWindow + ForecastHorizon yields no valid windows and would train
         // silently on nothing (zero parameter updates).
-        int requiredLength = checked(_options.LookbackWindow + _options.ForecastHorizon);
+        int requiredLength = checked(_lookback + _horizon);
         if (y.Length < requiredLength)
         {
             throw new ArgumentException(
                 $"Training series must contain at least {requiredLength} values " +
-                $"(LookbackWindow {_options.LookbackWindow} + ForecastHorizon {_options.ForecastHorizon}); " +
+                $"(LookbackWindow {_lookback} + ForecastHorizon {_horizon}); " +
                 $"got {y.Length}.",
                 nameof(y));
         }
@@ -279,8 +299,8 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
 
         var trainingLoss = TrainingLoss;
 
-        int lookback = _options.LookbackWindow;
-        int horizon = _options.ForecastHorizon;
+        int lookback = _lookback;
+        int horizon = _horizon;
         int numSamples = y.Length;
 
         bool timeBounded = _options.MaxTrainingTimeSeconds > 0;
@@ -449,7 +469,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     public override Vector<T> Predict(Matrix<T> input)
     {
         // A one-column time index: the model's own forecasts (in-sample one-step, or past the training series).
-        if (TryForecastTimeIndex(input, _trainingSeries, _options.LookbackWindow, PredictSingle, out var forecasts))
+        if (TryForecastTimeIndex(input, _trainingSeries, _lookback, PredictSingle, out var forecasts))
         {
             return forecasts;
         }
@@ -464,7 +484,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         // of one per row: AiModelBuilder predicts the whole dataset after fitting, so per-row inference was a large
         // share of a production fit. Same values as PredictSingle (NHiTSBatchedPredictTests): ForecastHorizon runs the
         // same batched forward on a one-row batch. Any other row length keeps the per-row path.
-        int lookback = _options.LookbackWindow;
+        int lookback = _lookback;
         bool tailFill = _trainingSeries.Length >= lookback;
 
         // The batching condition depends only on the column count, so either every row is batched or none is.
@@ -488,7 +508,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
             var normalized = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(windows, _normMean), _normStd);
             var outNorm = RunForwardBatched(normalized)
                 ?? throw new InvalidOperationException("N-HiTS has no stacks to run; the model was not initialized.");
-            int horizon = _options.ForecastHorizon;
+            int horizon = _horizon;
             var firstStep = Engine.StridedGather(outNorm.Contiguous().ToVector(), 0, horizon);   // [rows, horizon] -> column 0
             TimeSeriesEngineOps<T>.Destandardize(firstStep, _normStd, _normMean).AsSpan()
                 .CopyTo(predictions.AsWritableSpan().Slice(c0, rows));
@@ -503,10 +523,10 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     public override T PredictSingle(Vector<T> input)
     {
         // If input is shorter than lookback window, construct from training series tail
-        if (input.Length < _options.LookbackWindow && _trainingSeries.Length >= _options.LookbackWindow)
+        if (input.Length < _lookback && _trainingSeries.Length >= _lookback)
         {
-            int start = _trainingSeries.Length - _options.LookbackWindow;
-            input = _trainingSeries.GetSubVector(start, _options.LookbackWindow);
+            int start = _trainingSeries.Length - _lookback;
+            input = _trainingSeries.GetSubVector(start, _lookback);
         }
 
         var forecast = ForecastHorizon(input);
@@ -518,10 +538,11 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     /// </summary>
     /// <param name="input">The lookback window. A longer vector contributes its last <c>LookbackWindow</c> values (the
     /// most recent ones); a shorter one is stretched onto the lookback by nearest-lower resampling.</param>
-    /// <returns>The <c>ForecastHorizon</c> forecasts, in the original scale.</returns>
+    /// <returns>The <c>ForecastHorizon</c> forecasts, in the original scale. The lookback and horizon are the ones the
+    /// model was constructed with; later edits of the options object do not change them.</returns>
     public Vector<T> ForecastHorizon(Vector<T> input)
     {
-        int lookback = _options.LookbackWindow;
+        int lookback = _lookback;
         Vector<T> window;
         if (input.Length >= lookback)
         {
@@ -555,12 +576,12 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
             Name = "N-HiTS",
             Description = "Neural Hierarchical Interpolation for Time Series with multi-rate sampling (Production-Ready)",
             Complexity = ParameterCount,
-            FeatureCount = _options.LookbackWindow,
+            FeatureCount = _lookback,
             AdditionalInfo = new Dictionary<string, object>
             {
-                { "NumStacks", _options.NumStacks },
-                { "LookbackWindow", _options.LookbackWindow },
-                { "ForecastHorizon", _options.ForecastHorizon },
+                { "NumStacks", _stacks.Count },
+                { "LookbackWindow", _lookback },
+                { "ForecastHorizon", _horizon },
                 { "PoolingKernelSizes", _options.PoolingKernelSizes },
                 { "ProductionReady", true }
             }
@@ -571,6 +592,42 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
         return new NHiTSModel<T>(new NHiTSOptions<T>(_options));
+    }
+
+    // Marks the parameter layout of the separate backcast and forecast-knot heads. Checkpoints written before it held
+    // one output head per block; their head slots match nothing in this layout and the stable-ID restore skips them.
+    internal const int StateFormatMarker = 0x4E484954; // "NHIT"
+    internal const int CurrentStateFormat = 1;
+
+    /// <summary>Writes the state-format marker after the base payload.</summary>
+    protected override void SerializeCore(BinaryWriter writer)
+    {
+        writer.Write(StateFormatMarker);
+        writer.Write(CurrentStateFormat);
+    }
+
+    /// <summary>
+    /// Refuses a trained checkpoint from an earlier state format. Its blocks had a single output head, so the
+    /// stable-ID restore would skip every head and leave a model that reports itself trained while forecasting from
+    /// randomly initialized heads; it must be retrained and saved again. An untrained checkpoint carries no fitted
+    /// state and loads as before.
+    /// </summary>
+    /// <exception cref="InvalidDataException">A trained payload is not in the current state format.</exception>
+    protected override void DeserializeCore(BinaryReader reader)
+    {
+        int format = 0;
+        if (reader.BaseStream.Length - reader.BaseStream.Position >= 2 * sizeof(int) && reader.ReadInt32() == StateFormatMarker)
+        {
+            format = reader.ReadInt32();
+        }
+
+        if (IsTrained && format != CurrentStateFormat)
+        {
+            throw new InvalidDataException(
+                $"This {GetType().Name} was saved in state format {format}; only format {CurrentStateFormat} can be " +
+                "loaded. Earlier formats had one output head per block, so the saved heads cannot be restored into the " +
+                "current backcast and forecast-knot heads. Retrain the model and save it again.");
+        }
     }
 }
 
@@ -595,7 +652,9 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
 /// Interpolation follows torch's <c>F.interpolate</c> without corner alignment, as neuralforecast calls it: linear
 /// samples knot position (i + 0.5)·n/H - 0.5 (clamped at 0) between its two neighbours; cubic is the Keys cubic
 /// convolution (a = -0.75) over the four neighbours, with indices clamped to the knot range (torch's bicubic along
-/// the time axis). Both are fixed linear maps, so they run as one [n, H] matrix product.
+/// the time axis). Each horizon step reads at most two (linear) or four (cubic) knots, so the map is stored sparsely
+/// as per-step knot indices and weights, [H, taps], and applied as a gather of the knots and a weighted sum: memory
+/// O(H), where a dense [n, H] matrix would need O(n·H).
 /// </para>
 /// <para>
 /// Parameters are registered per stack as every weight, then every bias, block by block; within a block the hidden
@@ -640,13 +699,22 @@ internal partial class NHiTSStackTensor<T> : NeuralNetworks.Layers.LayerBase<T>,
     private readonly List<Tensor<T>> _weights;
     private readonly List<Tensor<T>> _biases;
 
-    // [numKnots, horizon] interpolation matrix; null when the knots already are the horizon (the identity).
-    private readonly Tensor<T>? _interpolation;
+    // The interpolation as taps: horizon step i is Σ_k knots[_tapIndices[i·taps + k]] · _tapWeights[0, i, k]. Both
+    // are null when the knots already are the horizon (the identity).
+    private readonly Tensor<int>? _tapIndices;   // [H · taps]
+    private readonly Tensor<T>? _tapWeights;     // [1, H, taps]
+    private readonly int _taps;
 
     public int PoolingSize { get; }
 
     /// <summary>The pooled length a block's MLP reads: ceil(lookback / PoolingSize) windows.</summary>
-    public int PooledLength => (_lookback + PoolingSize - 1) / PoolingSize;
+    public int PooledLength => CeilDiv(_lookback, PoolingSize);
+
+    /// <summary>
+    /// ceil(<paramref name="value"/> / <paramref name="divisor"/>) for positive arguments, as 1 + (value - 1) / divisor
+    /// so it cannot overflow (value + divisor - 1 does for a divisor near <see cref="int.MaxValue"/>).
+    /// </summary>
+    internal static int CeilDiv(int value, int divisor) => 1 + (value - 1) / divisor;
 
     /// <summary>The number of forecast knots each block emits.</summary>
     public int NumKnots => _numKnots;
@@ -690,7 +758,10 @@ internal partial class NHiTSStackTensor<T> : NeuralNetworks.Layers.LayerBase<T>,
         if (numLayers <= 0) throw new ArgumentOutOfRangeException(nameof(numLayers));
         if (numBlocks <= 0) throw new ArgumentOutOfRangeException(nameof(numBlocks));
         if (poolingSize <= 0) throw new ArgumentOutOfRangeException(nameof(poolingSize));
-        if (dropoutRate < 0.0 || dropoutRate >= 1.0) throw new ArgumentOutOfRangeException(nameof(dropoutRate));
+        if (!Enum.IsDefined(typeof(NHiTSPoolingMode), poolingMode)) throw new ArgumentOutOfRangeException(nameof(poolingMode));
+        if (!Enum.IsDefined(typeof(NHiTSInterpolationMode), interpolationMode)) throw new ArgumentOutOfRangeException(nameof(interpolationMode));
+        // Membership, so NaN is rejected rather than silently disabling dropout.
+        if (!(dropoutRate >= 0.0 && dropoutRate < 1.0)) throw new ArgumentOutOfRangeException(nameof(dropoutRate));
 
         _lookback = lookback;
         _horizon = horizon;
@@ -709,9 +780,13 @@ internal partial class NHiTSStackTensor<T> : NeuralNetworks.Layers.LayerBase<T>,
 
         InitializeWeights();
 
-        _interpolation = numKnots == horizon
-            ? null
-            : new Tensor<double>(new[] { numKnots, horizon }, new Vector<double>(InterpolationWeights(numKnots, horizon, interpolationMode))).Cast<T>();
+        if (numKnots != horizon)
+        {
+            var (indices, weights, taps) = InterpolationTaps(numKnots, horizon, interpolationMode);
+            _taps = taps;
+            _tapIndices = new Tensor<int>(new[] { horizon * taps }, new Vector<int>(indices));
+            _tapWeights = new Tensor<double>(new[] { 1, horizon, taps }, new Vector<double>(weights)).Cast<T>();
+        }
 
         // Register every weight/bias so TapeTrainingStep.CollectParameters picks
         // them up and the Adam optimizer updates them from tape-computed gradients.
@@ -756,19 +831,33 @@ internal partial class NHiTSStackTensor<T> : NeuralNetworks.Layers.LayerBase<T>,
     }
 
     /// <summary>
-    /// The [n, H] matrix M with forecast = knots · M, row-major: M[j, i] is knot j's weight at horizon step i.
+    /// The interpolation from n knots onto H steps as taps: step i is Σ_k knots[indices[i·taps + k]] · weights[i·taps + k],
+    /// with <c>taps</c> = 2 (linear) or 4 (cubic).
     /// </summary>
     /// <remarks>
+    /// <para>
     /// torch <c>F.interpolate(size=H, align_corners=False)</c>: step i samples source position
     /// s = (i + 0.5)·n/H - 0.5. Linear clamps s at 0 and blends knots ⌊s⌋ and min(⌊s⌋ + 1, n - 1) by s - ⌊s⌋. Cubic
     /// takes knots ⌊s⌋ - 1 .. ⌊s⌋ + 2 (clamped to [0, n - 1]) with the Keys kernel at a = -0.75 for t = s - ⌊s⌋.
+    /// </para>
+    /// <para>
+    /// A knot reached twice by one step (endpoint clamping) gets ONE tap holding its accumulated weight, the value the
+    /// dense [n, H] matrix entry M[j, i] held, and the taps of a step are in ascending knot order; a step's unused
+    /// taps repeat its last knot with weight 0. So each step sums the same nonzero products, in the same order, as the
+    /// dense knots · M product did.
+    /// </para>
     /// </remarks>
-    internal static double[] InterpolationWeights(int numKnots, int horizon, NHiTSInterpolationMode mode)
+    internal static (int[] Indices, double[] Weights, int Taps) InterpolationTaps(int numKnots, int horizon, NHiTSInterpolationMode mode)
     {
-        var m = new double[numKnots * horizon];
+        int taps = mode == NHiTSInterpolationMode.Cubic ? 4 : 2;
+        var indices = new int[checked(horizon * taps)];
+        var weights = new double[indices.Length];
         double scale = (double)numKnots / horizon;
+        var stepIndices = new int[4];
+        var stepWeights = new double[4];
         for (int i = 0; i < horizon; i++)
         {
+            int used = 0;
             double src = (i + 0.5) * scale - 0.5;
             if (mode == NHiTSInterpolationMode.Cubic)
             {
@@ -783,10 +872,7 @@ internal partial class NHiTSStackTensor<T> : NeuralNetworks.Layers.LayerBase<T>,
                     CubicFar(2.0 - t, a),
                 };
                 for (int o = -1; o <= 2; o++)
-                {
-                    int j = Math.Min(Math.Max((int)floor + o, 0), numKnots - 1);
-                    m[j * horizon + i] += w[o + 1];
-                }
+                    AddTap(stepIndices, stepWeights, ref used, Math.Min(Math.Max((int)floor + o, 0), numKnots - 1), w[o + 1]);
             }
             else
             {
@@ -794,11 +880,43 @@ internal partial class NHiTSStackTensor<T> : NeuralNetworks.Layers.LayerBase<T>,
                 int i0 = (int)src;
                 int i1 = i0 < numKnots - 1 ? i0 + 1 : i0;
                 double l1 = src - i0;
-                m[i0 * horizon + i] += 1.0 - l1;
-                m[i1 * horizon + i] += l1;
+                AddTap(stepIndices, stepWeights, ref used, i0, 1.0 - l1);
+                AddTap(stepIndices, stepWeights, ref used, i1, l1);
+            }
+
+            for (int k = 0; k < taps; k++)
+            {
+                indices[i * taps + k] = k < used ? stepIndices[k] : stepIndices[used - 1];
+                weights[i * taps + k] = k < used ? stepWeights[k] : 0.0;
             }
         }
-        return m;
+        return (indices, weights, taps);
+    }
+
+    // Adds weight w for knot j to a step's taps; the clamped indices arrive in non-decreasing order, so a repeat is
+    // always the last tap, and accumulating there reproduces the dense matrix's `M[j, i] += w`.
+    private static void AddTap(int[] stepIndices, double[] stepWeights, ref int used, int j, double w)
+    {
+        if (used > 0 && stepIndices[used - 1] == j)
+        {
+            stepWeights[used - 1] += w;
+            return;
+        }
+        stepIndices[used] = j;
+        stepWeights[used] = 0.0 + w;
+        used++;
+    }
+
+    /// <summary>
+    /// The knots <c>[B, n]</c> interpolated onto the horizon, <c>[B, H]</c>: a gather of each step's taps and their
+    /// weighted sum (tape-recorded, so the knot head trains through it).
+    /// </summary>
+    private Tensor<T> Interpolate(Tensor<T> knots)
+    {
+        if (_tapIndices is null || _tapWeights is null) return knots;
+        int batch = knots.Shape[0];
+        var gathered = Engine.Reshape(Engine.TensorIndexSelect(knots, _tapIndices, 1), new[] { batch, _horizon, _taps });
+        return Engine.ReduceSum(Engine.TensorMultiply(gathered, _tapWeights), new[] { 2 }, keepDims: false);
     }
 
     // Keys cubic convolution kernel: |x| <= 1 and 1 < |x| < 2 branches.
@@ -843,7 +961,7 @@ internal partial class NHiTSStackTensor<T> : NeuralNetworks.Layers.LayerBase<T>,
             int backIdx = baseIdx + _numLayers;
             var backcast = Engine.FusedLinear(h, _weights[backIdx], _biases[backIdx], FusedActivationType.None);      // [B, L]
             var knots = Engine.FusedLinear(h, _weights[backIdx + 1], _biases[backIdx + 1], FusedActivationType.None); // [B, n]
-            var blockForecast = _interpolation is null ? knots : Engine.TensorMatMul(knots, _interpolation);        // [B, H]
+            var blockForecast = Interpolate(knots);                                                                   // [B, H]
 
             residual = Engine.TensorSubtract(residual, backcast);
             forecast = forecast is null ? blockForecast : Engine.TensorAdd(forecast, blockForecast);

@@ -166,16 +166,30 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
 
         _trainedSeries = y.Clone();
         var (deviations, _, ma) = FitBaselineWithArmaErrors(
-            ArimaEstimation.ToDoubles(y), 0, q, null, _maOptions.MaxIterations, _maOptions.Tolerance);
+            ArimaEstimation.ToDoubles(y), 0, q, null, _maOptions.MaxIterations, _maOptions.Tolerance,
+            refineFallback: false, out double? likelihoodVariance);
         var theta = new double[q];
         Array.Copy(ma, theta, Math.Min(q, ma.Length));
         _maCoefficients = ArimaEstimation.ToVector<T>(theta);
         _mean = NumOps.FromDouble(DeterministicBaselineAt(0));
 
         double[] innovations = ArimaEstimation.InnovationsOf(CurrentFit(), deviations);
-        double sum = 0.0;
-        foreach (double e in innovations) sum += e * e;
-        _noiseVariance = NumOps.FromDouble(innovations.Length > 0 ? sum / innovations.Length : 0.0);
+        // The variance of the estimator that fitted the model: the exact likelihood's concentrated σ² (innovations
+        // scaled by their Kalman prediction variances, statsmodels' sigma2), or, when training fell back to the
+        // conditional fit, the mean square of that fit's zero-started innovations.
+        double variance;
+        if (likelihoodVariance.HasValue)
+        {
+            variance = likelihoodVariance.Value;
+        }
+        else
+        {
+            double sum = 0.0;
+            foreach (double e in innovations) sum += e * e;
+            variance = innovations.Length > 0 ? sum / innovations.Length : 0.0;
+        }
+
+        _noiseVariance = NumOps.FromDouble(variance);
         var recent = new double[q];
         for (int i = 0; i < q && innovations.Length - q + i >= 0; i++) recent[i] = innovations[innovations.Length - q + i];
         _recentErrors = ArimaEstimation.ToVector<T>(recent);
@@ -184,6 +198,13 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
         ModelParameters = Vector<T>.Concatenate(new Vector<T>(new[] { _mean }), _maCoefficients);
         IsTrained = true;
     }
+
+    /// <summary>
+    /// A trained MA model forecasts from the end of the series it was trained on. A checkpoint written before that
+    /// series was kept has none, so it is refused on load with a request to retrain (the base class reports it).
+    /// </summary>
+    private protected override string? MissingFittedState()
+        => _trainedSeries.Length == 0 ? "the training series" : null;
 
     // The differencing polynomial of a series that is not differenced.
     private static readonly double[] NoDifferencing = { 1.0 };
@@ -209,7 +230,7 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        if (!IsTrained)
+        if (!IsTrained || _trainedSeries.Length == 0)
         {
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
@@ -251,6 +272,12 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     /// where the training series started: the exact forecast from the Kalman-filtered state of its deviations from
     /// the fitted level, plus the level.
     /// </summary>
+    /// <remarks>
+    /// With the default <see cref="AiDotNet.Enums.AutoRegressiveTrend.Constant"/> trend of
+    /// <see cref="MAModelOptions{T}"/> the forecast reaches the fitted mean after q steps and stays there (issue
+    /// #2840). A trend or seasonal baseline asked for explicitly is added at every future time, so the forecast then
+    /// reverts to that baseline, not to a fixed mean.
+    /// </remarks>
     public override Vector<T> Forecast(Vector<T> history, int steps)
     {
         if (!IsTrained)

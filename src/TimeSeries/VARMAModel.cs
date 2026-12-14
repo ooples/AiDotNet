@@ -197,6 +197,10 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
         _maCoefficients = new Matrix<T>(m, m * q);
         _residuals = Matrix<T>.Empty();
 
+        // Cleared before any early return: a short retrain must not pair the new VAR coefficients with the previous
+        // fit's covariance (which would route predictions through the exact filter of a model never fitted).
+        _innovationCovariance = Matrix<T>.Empty();
+
         // Hannan and Rissanen: a long autoregression stands in for the errors nobody observes, and each series is
         // then regressed on its lags and on the lagged errors together. (The moving-average part was a
         // regression of the autoregression's residuals on themselves, added to every prediction in a cycle.)
@@ -226,13 +230,13 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
             intercepts[i] = beta[0];
             autoregressive[i] = beta.Skip(1).Take(m * p).ToArray();
             movingAverage[i] = beta.Skip(1 + m * p).Take(m * q).ToArray();
-            _maCoefficients.SetRow(i, ArimaEstimation.ToVector<T>(movingAverage[i]));
         }
 
         // Exact maximum likelihood from the Hannan-Rissanen estimate and from the autoregression alone (no moving
         // average), keeping the higher likelihood: the estimate statsmodels' VARMAX makes. Hannan-Rissanen is only
         // its starting point; on its own it is a consistent but inefficient estimate, and its forecasts differ.
-        _innovationCovariance = Matrix<T>.Empty();
+        // The MA coefficients and covariance are staged until the fit is committed. Above the exact fit's budget
+        // (VarmaMaximumLikelihood.WithinExactBudget) the estimate is null and Hannan-Rissanen stands.
         var hannanRissanen = new VarmaMaximumLikelihood.Fit
         {
             Intercepts = intercepts,
@@ -247,18 +251,31 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
             Ma = Enumerable.Range(0, m).Select(_ => new double[m * q]).ToArray(),
             Covariance = hannanRissanen.Covariance,
         };
-        var exact = VarmaMaximumLikelihood.Estimate(rows, p, q, new[] { hannanRissanen, autoregression }, ArmaFitMaxIterations, ArmaFitTolerance);
+        var exact = VarmaMaximumLikelihood.Estimate(
+            rows, p, q, new[] { hannanRissanen, autoregression }, ArmaFitMaxIterations, ArmaFitTolerance, TrainingCancellationToken);
+
+        // Cancelled (deadline or caller): keep the coherent VAR fit base.TrainCore made, with no moving average,
+        // rather than committing a partial search or starting another pass over the history.
+        if (TrainingCancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        Matrix<T> covariance = Matrix<T>.Empty();
         if (exact is not null)
         {
             intercepts = exact.Intercepts;
             autoregressive = exact.Ar;
-            for (int i = 0; i < m; i++) _maCoefficients.SetRow(i, ArimaEstimation.ToVector<T>(exact.Ma[i]));
-            _innovationCovariance = new Matrix<T>(m, m);
+            movingAverage = exact.Ma;
+            covariance = new Matrix<T>(m, m);
             for (int i = 0; i < m; i++)
             {
-                _innovationCovariance.SetRow(i, ArimaEstimation.ToVector<T>(Enumerable.Range(0, m).Select(j => exact.Covariance[i, j]).ToArray()));
+                covariance.SetRow(i, ArimaEstimation.ToVector<T>(Enumerable.Range(0, m).Select(j => exact.Covariance[i, j]).ToArray()));
             }
         }
+
+        for (int i = 0; i < m; i++) _maCoefficients.SetRow(i, ArimaEstimation.ToVector<T>(movingAverage[i]));
+        _innovationCovariance = covariance;
 
         // The residuals of the fitted model itself, each from the residuals before it.
         SetFit(intercepts, autoregressive, Array.Empty<double[]>());
@@ -273,6 +290,28 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
         SetFit(intercepts, autoregressive, residuals);
         _residuals = new Matrix<T>(residuals.Length, m);
         for (int t = 0; t < residuals.Length; t++) _residuals.SetRow(t, ArimaEstimation.ToVector<T>(residuals[t]));
+    }
+
+    /// <summary>
+    /// Clears the fitted state, including the moving-average coefficients and the innovation covariance, so a
+    /// retrain never pairs new coefficients with the previous fit's covariance.
+    /// </summary>
+    public override void Reset()
+    {
+        base.Reset();
+        _maCoefficients = new Matrix<T>(_varmaOptions.OutputDimension, _varmaOptions.OutputDimension * Math.Max(0, _varmaOptions.MaLag));
+        _residuals = Matrix<T>.Empty();
+        _innovationCovariance = Matrix<T>.Empty();
+    }
+
+    /// <summary>
+    /// Clears the innovation covariance before a checkpoint is restored, so a checkpoint that does not carry it (saved
+    /// before it existed) leaves it empty, as it does in a fresh model, instead of keeping an already fitted model's
+    /// covariance; a checkpoint that names it restores it.
+    /// </summary>
+    private protected override void ClearStateBeforeRestore()
+    {
+        _innovationCovariance = Matrix<T>.Empty();
     }
 
     // The covariance of the Hannan-Rissanen regression's residuals, the likelihood search's starting covariance.

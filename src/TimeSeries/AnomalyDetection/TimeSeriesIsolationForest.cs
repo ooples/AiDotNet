@@ -401,8 +401,10 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
 
             double avgPathLength = totalPathLength / _forest.Count;
 
-            // Anomaly score: s(x, n) = 2^(-E(h(x))/c(n))
-            double score = Math.Pow(2, -avgPathLength / c);
+            // Anomaly score: s(x, n) = 2^(-E(h(x))/c(n)). A one-row subsample has c(1) = 0 and every path length 0,
+            // so the ratio is 0/0; such a forest cannot tell any point apart and every point gets the neutral 0.5
+            // (2^-1), as sklearn's IsolationForest does (np.divide(..., out=ones, where=denominator != 0)).
+            double score = c == 0.0 ? 0.5 : Math.Pow(2, -avgPathLength / c);
             scores[i] = _numOps.FromDouble(score);
         }
 

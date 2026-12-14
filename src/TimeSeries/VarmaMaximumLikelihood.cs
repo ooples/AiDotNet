@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace AiDotNet.TimeSeries;
 
@@ -28,18 +29,64 @@ internal static class VarmaMaximumLikelihood
         public double LogLikelihood;
     }
 
-    internal static Fit? Estimate(double[][] rows, int p, int q, IEnumerable<Fit> starts, int maxIterations, double tolerance)
+    // The exact fit's budget: BFGS keeps a dense inverse Hessian (parameters^2 doubles) and its first central-difference
+    // gradient alone is 2 x parameters likelihood evaluations, each a filter pass of about rows x states^3 operations.
+    // 2,048 parameters is a 32 MiB Hessian; 2e10 operations is seconds of gradient on one core.
+    private const int MaxExactParameters = 2048;
+    private const double MaxGradientOperations = 2e10;
+
+    /// <summary>The number of parameters the search runs over: intercepts, AR and MA matrices, and the Cholesky factor of S.</summary>
+    internal static long ParameterCount(int m, int p, int q)
+        => m + ((long)m * m * (p + q)) + ((long)m * (m + 1) / 2);
+
+    /// <summary>
+    /// Whether the exact fit's working set (the dense inverse Hessian) and its first gradient (2 x parameters filter
+    /// passes) fit the budget. Checked before the optimizer starts, because neither cost is bounded once it has:
+    /// 100 series with p = q = 1 have 25,150 parameters, a 4.7 GiB Hessian and 50,300 evaluations per gradient.
+    /// </summary>
+    internal static bool WithinExactBudget(int m, int p, int q, int n)
+    {
+        long parameters = ParameterCount(m, p, q);
+        double states = (double)m * Math.Max(p, q + 1);
+        double gradient = 2.0 * parameters * Math.Max(n, 1) * states * states * states;
+        return parameters <= MaxExactParameters && gradient <= MaxGradientOperations;
+    }
+
+    /// <summary>
+    /// The exact maximum likelihood estimate from the best of <paramref name="starts"/>. Null when no start has a
+    /// finite likelihood, when the model is over the exact fit's budget (<see cref="WithinExactBudget"/>), or when
+    /// <paramref name="cancellationToken"/> is cancelled before every start's search completed (a partial search is
+    /// not the estimate).
+    /// </summary>
+    internal static Fit? Estimate(
+        double[][] rows, int p, int q, IEnumerable<Fit> starts, int maxIterations, double tolerance,
+        CancellationToken cancellationToken = default)
     {
         int n = rows.Length;
         if (n == 0) return null;
         int m = rows[0].Length;
+        if (!WithinExactBudget(m, p, q, n)) return null;
+        double Objective(double[] u) => Negative(u, rows, m, p, q, cancellationToken);
         Fit? best = null;
         foreach (var start in starts)
         {
+            if (cancellationToken.IsCancellationRequested) return null;
             double[] x0 = Pack(start, m, p, q);
-            double f0 = Negative(x0, rows, m, p, q);
+            double f0;
+            try
+            {
+                f0 = Objective(x0);
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+
             if (!IsFinite(f0)) continue;
-            var (x, value) = ArimaMaximumLikelihood.Minimize(u => Negative(u, rows, m, p, q), x0, f0, maxIterations, tolerance);
+
+            // Minimize ends at its last complete iterate when an evaluation is cancelled; that is not a converged fit.
+            var (x, value) = ArimaMaximumLikelihood.Minimize(Objective, x0, f0, maxIterations, tolerance);
+            if (cancellationToken.IsCancellationRequested) return null;
             if (!IsFinite(value) || (best is not null && -value <= best.LogLikelihood)) continue;
             best = Unpack(x, m, p, q);
             best.LogLikelihood = -value;
@@ -60,8 +107,20 @@ internal static class VarmaMaximumLikelihood
         var system = BuildSystem(fit, m, p, q);
         if (system is null) return null;
         var predictions = new double[rows.Length + steps][];
-        double? logLikelihood = Filter(system, rows, predictions, steps);
-        return logLikelihood is null ? null : predictions;
+        double? logLikelihood = Filter(system, rows, predictions, steps, CancellationToken.None);
+        if (logLikelihood is null) return null;
+
+        // A finite covariance does not make the predictions finite: a huge but finite row can make the filtered
+        // state's dot products add opposite infinities. Such a result is no prediction, so the caller falls back.
+        foreach (double[] row in predictions)
+        {
+            foreach (double value in row)
+            {
+                if (!IsFinite(value)) return null;
+            }
+        }
+
+        return predictions;
     }
 
     private sealed class StateSystem
@@ -74,11 +133,12 @@ internal static class VarmaMaximumLikelihood
         public double[,] Initial = new double[0, 0];
     }
 
-    private static double Negative(double[] u, double[][] rows, int m, int p, int q)
+    private static double Negative(double[] u, double[][] rows, int m, int p, int q, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var system = BuildSystem(Unpack(u, m, p, q), m, p, q);
         if (system is null) return double.PositiveInfinity;
-        double? logLikelihood = Filter(system, rows, null, 0);
+        double? logLikelihood = Filter(system, rows, null, 0, cancellationToken);
         return logLikelihood is null ? double.PositiveInfinity : -logLikelihood.Value;
     }
 
@@ -152,8 +212,8 @@ internal static class VarmaMaximumLikelihood
     }
 
     // Runs the filter; fills one-step predictions (and then forecasts) when asked. Null when a step's covariance is
-    // not positive definite.
-    private static double? Filter(StateSystem s, double[][] rows, double[][]? predictions, int steps)
+    // not positive definite. Throws OperationCanceledException when the token is cancelled (checked every row).
+    private static double? Filter(StateSystem s, double[][] rows, double[][]? predictions, int steps, CancellationToken cancellationToken)
     {
         int m = s.M, k = s.K;
         var state = new double[k];
@@ -164,6 +224,7 @@ internal static class VarmaMaximumLikelihood
         for (int i = 0; i < m; i++) f[i] = new double[m];
         for (int t = 0; t < rows.Length; t++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int i = 0; i < m; i++)
             {
                 double predicted = s.Mean[i] + state[i];
@@ -279,17 +340,41 @@ internal static class VarmaMaximumLikelihood
         return companion;
     }
 
-    // A matrix is stable when its powers vanish: square it until its norm is tiny or, for an unstable one, large.
+    /// <summary>
+    /// Whether the matrix's spectral radius is below one, by repeated squaring, A^N with N = 2^j, without a
+    /// threshold on the size of its entries: the power is kept normalised and its log scale tracked.
+    /// </summary>
+    /// <remarks>
+    /// Two bounds decide it. Stable when k max|A^N| &lt; 1, since rho^N &lt;= ||A^N||_2 &lt;= k max|A^N|. Unstable when
+    /// |trace(A^N)| &gt; k, since |trace(A^N)| = |sum of lambda^N| &lt;= k rho^N. A power that is exactly zero is
+    /// nilpotent at any scale. (Fixed cutoffs of 1e-12 and 1e12 on the power's entries rejected a nilpotent MA
+    /// companion with entries of 1e7, invertible at every scale, because its first square had entries of 1e14.)
+    /// </remarks>
     private static bool Stable(double[,] matrix, int k)
     {
+        double logK = Math.Log(Math.Max(1, k));
         var power = (double[,])matrix.Clone();
-        for (int iteration = 0; iteration < 60; iteration++)
+        double logScale = 0.0; // A^N = power x exp(logScale)
+        for (int iteration = 0; iteration < 64; iteration++)
         {
             double norm = 0.0;
             foreach (double value in power) norm = Math.Max(norm, Math.Abs(value));
-            if (norm < 1e-12) return true;
-            if (norm > 1e12 || double.IsNaN(norm)) return false;
-            power = Product(power, power, k);
+            if (norm == 0.0) return true;
+            if (!IsFinite(norm)) return false;
+            if (Math.Log(norm) + logScale < -logK) return true;
+            double trace = 0.0;
+            for (int i = 0; i < k; i++) trace += power[i, i];
+            if (trace != 0.0 && Math.Log(Math.Abs(trace)) + logScale > logK) return false;
+
+            // A^(2N) = (power / norm)^2 x exp(2 (logScale + log norm)): the normalised square cannot overflow.
+            var normalised = new double[k, k];
+            for (int i = 0; i < k; i++)
+            {
+                for (int j = 0; j < k; j++) normalised[i, j] = power[i, j] / norm;
+            }
+
+            power = Product(normalised, normalised, k);
+            logScale = 2.0 * (logScale + Math.Log(norm));
         }
 
         return false;

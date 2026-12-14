@@ -977,45 +977,19 @@ internal static class ArimaEstimation
         return value;
     }
 
-    // Least squares of the series on a constant, optionally time, optionally one dummy per phase after the first.
+    // Least squares of the series on a constant, optionally time, optionally one dummy per phase after the first, and
+    // the regressors: the columns of BaselineColumns, decoded by BaselineFromCoefficients, so candidate selection and
+    // the joint likelihood fit share one definition of where the seasonal terms end and the regressors begin.
     private static (double Level, double Slope, double[] Seasonal, double[] Coefficients) FitBaseline(
         double[] series, bool trend, int period, double[][] regressors)
     {
-        int n = series.Length;
         if (!trend && period == 0 && regressors.Length == 0)
         {
             return (Mean(series), 0.0, Array.Empty<double>(), Array.Empty<double>());
         }
 
-        var columns = new List<double[]>();
-        var ones = new double[n];
-        for (int t = 0; t < n; t++) ones[t] = 1.0;
-        columns.Add(ones);
-        if (trend)
-        {
-            var time = new double[n];
-            for (int t = 0; t < n; t++) time[t] = t;
-            columns.Add(time);
-        }
-
-        for (int phase = 1; phase < period; phase++)
-        {
-            var dummy = new double[n];
-            for (int t = phase; t < n; t += period) dummy[t] = 1.0;
-            columns.Add(dummy);
-        }
-
-        int firstRegressor = columns.Count;
-        columns.AddRange(regressors);
-
-        double[] beta = LeastSquares(columns.ToArray(), series);
-        double slope = trend ? beta[1] : 0.0;
-        var seasonal = new double[period];
-        int firstDummy = trend ? 2 : 1;
-        for (int phase = 1; phase < period; phase++) seasonal[phase] = beta[firstDummy + phase - 1];
-        var coefficients = new double[regressors.Length];
-        Array.Copy(beta, firstRegressor, coefficients, 0, regressors.Length);
-        return (beta[0], slope, seasonal, coefficients);
+        double[] beta = LeastSquares(BaselineColumns(series.Length, true, trend, period, regressors), series);
+        return BaselineFromCoefficients(beta, true, trend, period, regressors.Length);
     }
 
     // BIC of the autoregression fitted on the series less this baseline, on the rows every candidate shares.
@@ -1051,6 +1025,12 @@ internal static class ArimaEstimation
     /// Least squares by Householder QR with column pivoting. A column that adds nothing to the ones already used
     /// (a flat series differences to zeros; two dummies can coincide) gets a zero coefficient instead of failing.
     /// </summary>
+    /// <remarks>
+    /// Every nonzero column is scaled to unit length before the factorisation and its coefficient scaled back after,
+    /// so the rank test compares each column with its own size rather than with the largest column's: a regressor
+    /// in units of 1e12 next to a column of ones would otherwise make the ones column look negligible and drop the
+    /// intercept. Which terms are fitted therefore does not depend on the units of the regressors.
+    /// </remarks>
     /// <param name="columns">The regressors, one array per column, all of the target's length.</param>
     /// <param name="target">The values to fit.</param>
     internal static double[] LeastSquares(double[][] columns, double[] target)
@@ -1064,7 +1044,23 @@ internal static class ArimaEstimation
         }
 
         var a = new double[k][];
-        for (int j = 0; j < k; j++) a[j] = (double[])columns[j].Clone();
+        var scale = new double[k];
+        for (int j = 0; j < k; j++)
+        {
+            a[j] = (double[])columns[j].Clone();
+            // The largest magnitude first, so the length itself neither overflows nor underflows.
+            double magnitude = 0.0;
+            for (int t = 0; t < a[j].Length; t++) magnitude = Math.Max(magnitude, Math.Abs(a[j][t]));
+            double length = magnitude > 0.0 && !double.IsInfinity(magnitude)
+                ? magnitude * Math.Sqrt(SumOfSquares(Scaled(a[j], 1.0 / magnitude), 0))
+                : 0.0;
+            scale[j] = length > 0.0 && !double.IsInfinity(length) ? length : 1.0;
+            if (length > 0.0 && !double.IsInfinity(length))
+            {
+                for (int t = 0; t < a[j].Length; t++) a[j][t] /= length;
+            }
+        }
+
         var b = (double[])target.Clone();
         var order = new int[k];
         var norms = new double[k];
@@ -1126,8 +1122,15 @@ internal static class ArimaEstimation
             solution[i] = value / diagonal[i];
         }
 
-        for (int i = 0; i < k; i++) beta[order[i]] = solution[i];
+        for (int i = 0; i < k; i++) beta[order[i]] = solution[i] / scale[order[i]];
         return beta;
+    }
+
+    private static double[] Scaled(double[] x, double factor)
+    {
+        var scaled = new double[x.Length];
+        for (int i = 0; i < x.Length; i++) scaled[i] = x[i] * factor;
+        return scaled;
     }
 
     /// <summary>Sample autocorrelations at lags 0 to <paramref name="maxLag"/>; empty for a constant series.</summary>

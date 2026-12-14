@@ -129,7 +129,14 @@ internal static class ArimaMaximumLikelihood
 
         var layout = new Layout(p, sp, q, sq, period);
         if (layout.StateDimension > MaxStateDimension) return null;
-        Func<double[], double> objective = u => -Evaluate(layout, u, w, constant, cancellationToken, out _) / w.Length;
+        var record = new BestEvaluation<double>();
+        Func<double[], double> objective = u =>
+        {
+            double evaluated = Evaluate(layout, u, w, constant, cancellationToken, out double profiledMean);
+            double value = -evaluated / w.Length;
+            record.Offer(u, value, evaluated, profiledMean);
+            return value;
+        };
 
         var starts = new List<double[]>
         {
@@ -140,9 +147,21 @@ internal static class ArimaMaximumLikelihood
         double[]? best = Search(objective, starts, parameters, maxIterations, tolerance / w.Length, cancellationToken);
         if (best is null) return null;
 
-        // The committed candidate's profiled mean, from one complete evaluation. It is not interruptible, so a
-        // cancelled search still commits a consistent fit; its cost is bounded by MaxStateDimension.
-        double logLikelihood = Evaluate(layout, best, w, constant, CancellationToken.None, out double mean);
+        // The committed candidate's profiled mean, from one complete evaluation. A cancelled search commits the best
+        // evaluation it completed, with what that evaluation profiled out, instead of filtering the series again
+        // after the caller asked it to stop.
+        double logLikelihood, mean;
+        if (cancellationToken.IsCancellationRequested && record.Point is not null)
+        {
+            best = record.Point;
+            logLikelihood = record.LogLikelihood;
+            mean = record.Profile;
+        }
+        else
+        {
+            logLikelihood = Evaluate(layout, best, w, constant, CancellationToken.None, out mean);
+        }
+
         var (ar, seasonalAr, ma, seasonalMa) = layout.Constrain(best);
         double arSum = Expand(ar, seasonalAr, period, autoregressive: true).Sum();
         return new Result
@@ -190,6 +209,40 @@ internal static class ArimaMaximumLikelihood
         }
 
         return best;
+    }
+
+    /// <summary>
+    /// The best complete evaluation an objective has made: the point, its objective value, its log-likelihood and
+    /// what the evaluation profiled out there (a mean, regression coefficients). A search that is cancelled commits
+    /// this record rather than evaluating its result a second time after the caller asked it to stop; every value
+    /// in it comes from one evaluation that ran to completion, so it is a consistent fit, and its objective is no
+    /// worse than that of any point the search accepted.
+    /// </summary>
+    /// <typeparam name="TProfile">What an evaluation profiles out of the likelihood.</typeparam>
+    private sealed class BestEvaluation<TProfile>
+    {
+        /// <summary>The unconstrained parameters of the best evaluation, or null before any finite one.</summary>
+        internal double[]? Point { get; private set; }
+
+        /// <summary>The objective (the negated log-likelihood per value) at <see cref="Point"/>.</summary>
+        internal double Value { get; private set; } = double.PositiveInfinity;
+
+        /// <summary>The log-likelihood at <see cref="Point"/>.</summary>
+        internal double LogLikelihood { get; private set; }
+
+        /// <summary>What the evaluation at <see cref="Point"/> profiled out.</summary>
+        internal TProfile Profile { get; private set; } = default!;
+
+        /// <summary>Keeps a completed evaluation when its objective is finite and lower than the best so far.</summary>
+        internal void Offer(double[] point, double value, double logLikelihood, TProfile profile)
+        {
+            if (!IsFinite(value) || !(value < Value)) return;
+            // The optimiser's gradient probe reuses its array, so the point is copied.
+            Point = (double[])point.Clone();
+            Value = value;
+            LogLikelihood = logLikelihood;
+            Profile = profile;
+        }
     }
 
     /// <summary>
@@ -255,7 +308,14 @@ internal static class ArimaMaximumLikelihood
         double[] startMa = first.Ma.Take(q).ToArray();
         double[] startSeasonalMa = first.Ma.Skip(q).ToArray();
 
-        Func<double[], double> objective = u => -EvaluateRegression(layout, u, w, design, constant, cancellationToken, out _) / n;
+        var record = new BestEvaluation<double[]>();
+        Func<double[], double> objective = u =>
+        {
+            double evaluated = EvaluateRegression(layout, u, w, design, constant, cancellationToken, out double[] profiled);
+            double value = -evaluated / n;
+            record.Offer(u, value, evaluated, profiled);
+            return value;
+        };
         var starts = new List<double[]>
         {
             layout.Unconstrain(startAr, startSeasonalAr, startMa, startSeasonalMa),
@@ -265,7 +325,19 @@ internal static class ArimaMaximumLikelihood
         double[]? best = Search(objective, starts, parameters, maxIterations, tolerance / n, cancellationToken);
         if (best is null) return beta;
 
-        double logLikelihood = EvaluateRegression(layout, best, w, design, constant, CancellationToken.None, out double[] generalised);
+        // A cancelled search commits its best completed evaluation instead of filtering every column again.
+        double logLikelihood;
+        double[] generalised;
+        if (cancellationToken.IsCancellationRequested && record.Point is not null)
+        {
+            logLikelihood = record.LogLikelihood;
+            generalised = record.Profile;
+        }
+        else
+        {
+            logLikelihood = EvaluateRegression(layout, best, w, design, constant, CancellationToken.None, out generalised);
+        }
+
         if (!IsFinite(logLikelihood)) return beta;
         for (int i = 0; i < used.Length; i++) beta[used[i]] = generalised[i];
         return beta;
@@ -456,6 +528,13 @@ internal static class ArimaMaximumLikelihood
         /// <summary>The maximised log-likelihood.</summary>
         internal double LogLikelihood { get; set; }
 
+        /// <summary>
+        /// The innovation variance σ² concentrated out of the likelihood at the fit: the mean of the squared
+        /// innovations of the regression errors, each scaled by its Kalman prediction variance (statsmodels'
+        /// <c>sigma2</c> with <c>concentrate_scale=True</c>).
+        /// </summary>
+        internal double Variance { get; set; }
+
         /// <summary>The errors' recursion (no constant: the regression carries the mean).</summary>
         internal ArmaFit Recursion => new ArmaFit
         {
@@ -495,7 +574,14 @@ internal static class ArimaMaximumLikelihood
 
         var layout = new Layout(p, 0, q, 0, 0);
         if (layout.StateDimension > MaxStateDimension) return null;
-        Func<double[], double> objective = u => -EvaluateRegression(layout, u, y, columns, cancellationToken, out _) / n;
+        var record = new BestEvaluation<(double[] Beta, double Variance)>();
+        Func<double[], double> objective = u =>
+        {
+            double evaluated = EvaluateRegression(layout, u, y, columns, cancellationToken, out double[] profiled, out double variance);
+            double value = -evaluated / n;
+            record.Offer(u, value, evaluated, (profiled, variance));
+            return value;
+        };
 
         double[] ols = ArimaEstimation.LeastSquares(columns, y);
         var residuals = new double[n];
@@ -543,9 +629,25 @@ internal static class ArimaMaximumLikelihood
 
         if (best is null) return null;
 
-        double logLikelihood = EvaluateRegression(layout, best, y, columns, CancellationToken.None, out double[] beta);
+        // A cancelled search commits the best evaluation it completed, with the coefficients and variance that
+        // evaluation profiled out: filtering the series and every column again would make the caller wait for work
+        // whose size the state bound does not limit (it grows with the observations and the regressors). With no
+        // completed evaluation best is null above and the caller takes its fallback.
+        double logLikelihood, innovationVariance;
+        double[] beta;
+        if (cancellationToken.IsCancellationRequested && record.Point is not null)
+        {
+            best = record.Point;
+            logLikelihood = record.LogLikelihood;
+            (beta, innovationVariance) = record.Profile;
+        }
+        else
+        {
+            logLikelihood = EvaluateRegression(layout, best, y, columns, CancellationToken.None, out beta, out innovationVariance);
+        }
+
         var (ar, _, ma, _) = layout.Constrain(best);
-        return new RegressionResult { Beta = beta, Ar = ar, Ma = ma, LogLikelihood = logLikelihood };
+        return new RegressionResult { Beta = beta, Ar = ar, Ma = ma, LogLikelihood = logLikelihood, Variance = innovationVariance };
     }
 
     /// <summary>
@@ -564,12 +666,14 @@ internal static class ArimaMaximumLikelihood
     }
 
     // The concentrated (σ²) and profiled (β) log-likelihood of the regression with ARMA errors at unconstrained
-    // parameters u; NaN when it cannot be evaluated.
+    // parameters u; NaN when it cannot be evaluated. variance receives the concentrated σ² (NaN when it cannot be).
     private static double EvaluateRegression(
-        Layout layout, double[] u, double[] y, double[][] columns, CancellationToken cancellationToken, out double[] beta)
+        Layout layout, double[] u, double[] y, double[][] columns, CancellationToken cancellationToken, out double[] beta,
+        out double variance)
     {
         int n = y.Length, k = columns.Length;
         beta = new double[k];
+        variance = double.NaN;
         var (ar, _, ma, _) = layout.Constrain(u);
         var filter = new Filter(ar, ma);
         if (!filter.Initialise(cancellationToken)) return double.NaN;
@@ -604,7 +708,7 @@ internal static class ArimaMaximumLikelihood
             sum += residual * residual;
         }
 
-        double variance = sum / n;
+        variance = sum / n;
         if (!(variance > 1e-300) || !IsFinite(variance)) return double.NaN;
         return -0.5 * n * (Math.Log(2.0 * Math.PI) + 1.0 + Math.Log(variance)) - 0.5 * logF;
     }

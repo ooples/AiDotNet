@@ -67,6 +67,15 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
     private const double LogVarianceFloor = -30.0;
     private const double LogVarianceCeiling = 20.0;
 
+    // Windows scored per forward pass when calibrating the threshold: bounds the recurrent state and reconstruction
+    // tensors whatever the number of training rows.
+    private const int CalibrationChunkRows = 1024;
+
+    // The window width the encoder and decoder were built for. The options object stays caller-owned and mutable, so
+    // training, padding and scoring read this construction-time value: a later edit of WindowSize cannot make the
+    // windows narrower or wider than the decoder's reconstruction.
+    private readonly int _windowSize;
+
     // Encoder: an LSTM over the window's values, then the mean and log-variance heads on its last hidden state.
     private LSTMEncoderTensor<T> _encoder;
 
@@ -89,8 +98,9 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
         if (_options.HiddenSize <= 0) throw new ArgumentException("HiddenSize must be positive.", nameof(options));
         if (_options.BatchSize <= 0) throw new ArgumentException("BatchSize must be positive.", nameof(options));
 
-        _encoder = new LSTMEncoderTensor<T>(_options.WindowSize, _options.LatentDim, _options.HiddenSize, SeedOr(42));
-        _decoder = new LSTMDecoderTensor<T>(_options.LatentDim, _options.WindowSize, _options.HiddenSize, SeedOr(43));
+        _windowSize = _options.WindowSize;
+        _encoder = new LSTMEncoderTensor<T>(_windowSize, _options.LatentDim, _options.HiddenSize, SeedOr(42));
+        _decoder = new LSTMDecoderTensor<T>(_options.LatentDim, _windowSize, _options.HiddenSize, SeedOr(43));
 
         _reconstructionThreshold = _numOps.FromDouble(0.1);
     }
@@ -112,15 +122,29 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
     /// The decoder reads the reparametrised sample z = μ + exp(½ logσ²) · ε, ε ~ N(0, I) drawn from the model's
     /// seeded random generator. ε travels in the batch tensor itself, so a compiled training plan sees a fresh
     /// draw on every replay. After training the anomaly threshold is the 95th percentile of the training windows'
-    /// (deterministic) scores.
+    /// (deterministic) scores, scored in bounded chunks.
+    /// </para>
+    /// <para>
+    /// A callback or patience stop ends the epochs early and still calibrates the threshold for the weights reached.
+    /// A cancellation (the caller's token or MaxTrainingTimeSeconds) stops the run before calibration, and the weights
+    /// and threshold are rolled back to the detector the run started from, so the model never pairs partially
+    /// updated weights with a threshold calibrated for other weights.
     /// </para>
     /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        int window = _options.WindowSize, latent = _options.LatentDim;
+        int window = _windowSize, latent = _options.LatentDim;
         if (x.Rows == 0) throw new ArgumentException("LSTM-VAE needs at least one training window.", nameof(x));
         int observed = Math.Min(x.Columns, window);
-        var windows = ToWindows(Tensor<T>.FromMatrix(x));
+
+        // The dataset is allocated outside the base training TensorArena (as DeepANT's): the first step's tape
+        // disposal resets that arena, and a padded window tensor built inside it would be overwritten before the
+        // second batch and the threshold calibration read it.
+        Tensor<T> windows;
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        {
+            windows = ToWindows(Tensor<T>.FromMatrix(x));
+        }
 
         var optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
@@ -132,39 +156,98 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
         var parameters = Training.TapeTrainingStep<T>.CollectParameters(new ILayer<T>[] { _encoder, _decoder });
         var random = RandomHelper.CreateSeededRandom(SeedOr(42));
 
-        for (int epoch = 0; epoch < _options.Epochs; epoch++)
-        {
-            TrainingCancellationToken.ThrowIfCancellationRequested();
-            var batchLosses = new List<T>();
-            for (int start = 0; start < x.Rows; start += _options.BatchSize)
-            {
-                int batch = Math.Min(_options.BatchSize, x.Rows - start);
-                // One step's data [B, WindowSize + LatentDim]: the windows, then their ε.
-                var data = Engine.TensorConcatenate(new[]
-                {
-                    Engine.TensorSlice(windows, new[] { start, 0 }, new[] { batch, window }),
-                    StandardNormal(random, batch, latent),
-                }, 1);
-                T loss = TrainTapeBatch(Array.Empty<ITrainableLayer<T>>(), data, data,
-                    step => Forward(
-                        Engine.TensorSlice(step, new[] { 0, 0 }, new[] { step.Shape[0], window }),
-                        Engine.TensorSlice(step, new[] { 0, window }, new[] { step.Shape[0], latent }),
-                        observed).Loss,
-                    static (value, _) => value, optimizer, extraParameters: parameters);
-                batchLosses.Add(loss);
-            }
-            if (!ReportEpoch(epoch, _options.Epochs, MeanLoss(batchLosses))) break;
-        }
+        // The detector this run starts from (Train does not reinitialize the weights): restored together with its
+        // threshold if a cancellation stops the run before the new threshold is calibrated.
+        var startWeights = SnapshotParameters(parameters, null);
+        T startThreshold = _reconstructionThreshold;
 
-        // Threshold: the 95th percentile of the training windows' scores, scored as DetectAnomalies scores them.
-        var sorted = ArimaEstimation.ToDoubles(Forward(windows, null, observed).ReconstructionError.ToVector())
-            .OrderBy(e => e).ToList();
-        int idx = (int)(0.95 * sorted.Count);
-        _reconstructionThreshold = _numOps.FromDouble(sorted[Math.Min(idx, sorted.Count - 1)]);
+        try
+        {
+            for (int epoch = 0; epoch < _options.Epochs; epoch++)
+            {
+                TrainingCancellationToken.ThrowIfCancellationRequested();
+                var batchSizes = new List<int>();
+                var batchLosses = new List<T>();
+                for (int start = 0; start < x.Rows; start += _options.BatchSize)
+                {
+                    int batch = Math.Min(_options.BatchSize, x.Rows - start);
+                    // One step's data [B, WindowSize + LatentDim]: the windows, then their ε. Outside the arena, like
+                    // the windows it is cut from, so the step's own arena reset cannot recycle it mid-step.
+                    Tensor<T> data;
+                    using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+                    {
+                        data = Engine.TensorConcatenate(new[]
+                        {
+                            Engine.TensorSlice(windows, new[] { start, 0 }, new[] { batch, window }),
+                            StandardNormal(random, batch, latent),
+                        }, 1);
+                    }
+                    T loss = TrainTapeBatch(Array.Empty<ITrainableLayer<T>>(), data, data,
+                        step => Forward(
+                            Engine.TensorSlice(step, new[] { 0, 0 }, new[] { step.Shape[0], window }),
+                            Engine.TensorSlice(step, new[] { 0, window }, new[] { step.Shape[0], latent }),
+                            observed).Loss,
+                        static (value, _) => value, optimizer, extraParameters: parameters);
+                    batchSizes.Add(batch);
+                    batchLosses.Add(loss);
+                }
+                if (!ReportEpoch(epoch, _options.Epochs, _numOps.FromDouble(EpochLoss(batchSizes, ArimaEstimation.ToDoubles(new Vector<T>(batchLosses)))))) break;
+            }
+
+            // ReportEpoch returns false for a cancellation as well as for a callback or patience stop; only the latter
+            // two leave weights worth calibrating.
+            TrainingCancellationToken.ThrowIfCancellationRequested();
+
+            // Threshold: the 95th percentile of the training windows' scores, scored as DetectAnomalies scores them.
+            _reconstructionThreshold = CalibrateThreshold(windows, observed);
+        }
+        catch (OperationCanceledException)
+        {
+            RestoreParameters(parameters, startWeights);
+            _reconstructionThreshold = startThreshold;
+            ModelParameters = new Vector<T>(1);
+            ModelParameters[0] = _reconstructionThreshold;
+            throw;
+        }
 
         // Populate ModelParameters
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = _reconstructionThreshold;
+    }
+
+    /// <summary>
+    /// The 95th percentile of the windows' anomaly scores, scored with the current weights
+    /// <see cref="CalibrationChunkRows"/> windows at a time so only the scalar errors are retained.
+    /// </summary>
+    private T CalibrateThreshold(Tensor<T> windows, int observed)
+    {
+        int rows = windows.Shape[0];
+        var errors = new double[rows];
+        for (int start = 0; start < rows; start += CalibrationChunkRows)
+        {
+            TrainingCancellationToken.ThrowIfCancellationRequested();
+            int count = Math.Min(CalibrationChunkRows, rows - start);
+            // A nested arena per chunk recycles the chunk's scratch without touching the training arena.
+            using var chunkArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
+            var chunk = Engine.TensorSlice(windows, new[] { start, 0 }, new[] { count, _windowSize });
+            var chunkErrors = ArimaEstimation.ToDoubles(Forward(chunk, null, observed).ReconstructionError.ToVector());
+            Array.Copy(chunkErrors, 0, errors, start, count);
+        }
+        Array.Sort(errors);
+        int idx = (int)(0.95 * rows);
+        return _numOps.FromDouble(errors[Math.Min(idx, rows - 1)]);
+    }
+
+    /// <summary>
+    /// Rejects a training matrix with no columns before <c>Train</c> resets the model: a window with no observed
+    /// values has no reconstruction error to minimize (its mean over zero values is undefined), and zero padding does
+    /// not make it one. A one-column matrix stays valid.
+    /// </summary>
+    protected override void ValidateTrainingInputs(Matrix<T> x, Vector<T> y)
+    {
+        base.ValidateTrainingInputs(x, y);
+        if (x.Columns == 0)
+            throw new ArgumentException("LSTM-VAE needs at least one value per training window; the input has no columns.", nameof(x));
     }
 
     /// <summary>
@@ -199,7 +282,7 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
         int batch = windows.Shape[0];
         var target = windows;
         var predicted = reconstruction;
-        if (observed < _options.WindowSize)
+        if (observed < _windowSize)
         {
             target = Engine.TensorSlice(windows, new[] { 0, 0 }, new[] { batch, observed });
             predicted = Engine.TensorSlice(reconstruction, new[] { 0, 0 }, new[] { batch, observed });
@@ -207,10 +290,16 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
         var diff = Engine.TensorSubtract(target, predicted);
         var reconstructionError = Engine.ReduceMean(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false);
 
-        // KL = -1/2 Σ_j (1 + logσ²_j - μ_j² - exp(logσ²_j))
+        // KL = -1/2 Σ_j (1 + logσ²_j - μ_j² - exp(logσ²_j)). Outside [floor, ceiling] exp(logσ²) is continued by its
+        // tangent at the bound, exp(b)·(1 + logσ² - b) with b the clamped value: exp still only sees the bounded value,
+        // but the KL keeps a bounded, nonzero gradient -1/2 (1 - exp(b)) there, which pulls a saturated coordinate back
+        // into range (the clamp alone has zero adjoint outside it, so that coordinate would stop learning). Inside
+        // the range logσ² - b is exactly 0 and the term is exactly exp(logσ²).
+        var expBounded = Engine.TensorExp(boundedLogVar);
+        var variance = Engine.TensorAdd(expBounded, Engine.TensorMultiply(expBounded, Engine.TensorSubtract(logVar, boundedLogVar)));
         var klTerms = Engine.TensorSubtract(
-            Engine.TensorSubtract(Engine.TensorAddScalar(boundedLogVar, _numOps.One), Engine.TensorMultiply(mean, mean)),
-            Engine.TensorExp(boundedLogVar));
+            Engine.TensorSubtract(Engine.TensorAddScalar(logVar, _numOps.One), Engine.TensorMultiply(mean, mean)),
+            variance);
         var kl = Engine.TensorMultiplyScalar(Engine.ReduceSum(klTerms, new[] { 1 }, keepDims: false), _numOps.FromDouble(-0.5));
 
         var perWindow = Engine.TensorAdd(reconstructionError, Engine.TensorMultiplyScalar(kl, _numOps.FromDouble(_options.KLWeight)));
@@ -219,14 +308,26 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
         return (hidden, mean, logVar, latent, reconstruction, reconstructionError, kl, loss);
     }
 
-    // The epoch's loss for reporting: the mean of its batches' scalar losses.
-    private static T MeanLoss(List<T> batchLosses)
-        => _numOps.FromDouble(batchLosses.Count == 0 ? 0.0 : ArimaEstimation.ToDoubles(new Vector<T>(batchLosses)).Average());
+    /// <summary>
+    /// The epoch's loss for reporting: the mean per-window loss, Σ_b n_b·loss_b / Σ_b n_b over its batches, so a short
+    /// last batch carries the weight of its own windows only. Equal-size batches give the plain mean of their losses.
+    /// </summary>
+    internal static double EpochLoss(IReadOnlyList<int> batchSizes, IReadOnlyList<double> batchLosses)
+    {
+        double sum = 0.0;
+        long windows = 0;
+        for (int b = 0; b < batchSizes.Count; b++)
+        {
+            sum += batchSizes[b] * batchLosses[b];
+            windows += batchSizes[b];
+        }
+        return windows == 0 ? 0.0 : sum / windows;
+    }
 
     // Rows [B, n] as windows [B, WindowSize]: truncated past WindowSize, zero-padded on the right below it.
     private Tensor<T> ToWindows(Tensor<T> rows)
     {
-        int batch = rows.Shape[0], columns = rows.Shape[1], window = _options.WindowSize;
+        int batch = rows.Shape[0], columns = rows.Shape[1], window = _windowSize;
         if (columns == window) return rows;
         if (columns > window) return Engine.TensorSlice(rows, new[] { 0, 0 }, new[] { batch, window });
         var padding = new Tensor<T>(new[] { batch, window - columns });
@@ -246,7 +347,7 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
     public override Vector<T> Predict(Matrix<T> input)
     {
         // A one-column input is the series to score: the anomaly score of each value's window.
-        if (TryScoreSeries(input, _options.WindowSize, PredictSingle, out var scores))
+        if (TryScoreSeries(input, _windowSize, PredictSingle, out var scores))
         {
             return scores;
         }
@@ -262,7 +363,7 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
     /// </summary>
     public override T PredictSingle(Vector<T> input)
     {
-        int observed = Math.Min(input.Length, _options.WindowSize);
+        int observed = Math.Min(input.Length, _windowSize);
         if (observed == 0) return _numOps.Zero;
         var windows = ToWindows(Engine.Reshape(Tensor<T>.FromVector(input), new[] { 1, input.Length }));
         return Forward(windows, null, observed).ReconstructionError[0];
@@ -293,11 +394,11 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
             Name = "LSTM-VAE",
             Description = "LSTM Variational Autoencoder for time series anomaly detection",
             Complexity = ParameterCount,
-            FeatureCount = _options.WindowSize,
+            FeatureCount = _windowSize,
             AdditionalInfo = new Dictionary<string, object>
             {
                 { "LatentDim", _options.LatentDim },
-                { "WindowSize", _options.WindowSize },
+                { "WindowSize", _windowSize },
                 { "HiddenSize", _options.HiddenSize },
                 { "ReconstructionThreshold", _numOps.ToDouble(_reconstructionThreshold) }
             }
@@ -316,6 +417,43 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
         var encoderGrads = _encoder.GetParameterGradients();
         var decoderGrads = _decoder.GetParameterGradients();
         return Vector<T>.Concatenate(encoderGrads, decoderGrads);
+    }
+
+    // Marks the stacked-gate LSTM encoder layout (bias [4H], input weights [4H, 1], hidden weights [4H, H]).
+    // Checkpoints written before it held a differently shaped and named encoder recurrence; the stable-ID restore
+    // skips those slots while the mean and log-variance heads still match.
+    internal const int StateFormatMarker = 0x4C564145; // "LVAE"
+    internal const int CurrentStateFormat = 1;
+
+    /// <summary>Writes the state-format marker after the base payload.</summary>
+    protected override void SerializeCore(BinaryWriter writer)
+    {
+        writer.Write(StateFormatMarker);
+        writer.Write(CurrentStateFormat);
+    }
+
+    /// <summary>
+    /// Refuses a trained checkpoint from an earlier state format: its encoder recurrence cannot be restored into the
+    /// current layout, so loading it would score with freshly initialized encoder gates while reporting a trained
+    /// detector. It must be retrained and saved again. An untrained checkpoint carries no fitted state and loads as
+    /// before.
+    /// </summary>
+    /// <exception cref="InvalidDataException">A trained payload is not in the current state format.</exception>
+    protected override void DeserializeCore(BinaryReader reader)
+    {
+        int format = 0;
+        if (reader.BaseStream.Length - reader.BaseStream.Position >= 2 * sizeof(int) && reader.ReadInt32() == StateFormatMarker)
+        {
+            format = reader.ReadInt32();
+        }
+
+        if (IsTrained && format != CurrentStateFormat)
+        {
+            throw new InvalidDataException(
+                $"This {GetType().Name} was saved in state format {format}; only format {CurrentStateFormat} can be " +
+                "loaded. Earlier formats stored a differently shaped LSTM encoder, so its gates cannot be restored into " +
+                "the current layout. Retrain the model and save it again.");
+        }
     }
 }
 

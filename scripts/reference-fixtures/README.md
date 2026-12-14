@@ -77,6 +77,8 @@ aidotnet-ref/bin/python -I scripts/reference-fixtures/timeseries.py           # 
 ```
 
 The script refuses to run on library versions other than the pinned ones (`PINNED`), since the
-reference optimisers' stopping points depend on them. After changing the cases, run
+reference optimisers' stopping points depend on them. The Python interpreter version is recorded in the
+fixture as provenance but is not pinned, so the verify run ignores it; every library version and
+every stored value is still compared. After changing the cases, run
 `TimeSeriesReferenceCoverageTests`: it fails when a time-series model has no case, external
 reference or exemption, and when a stored case is checked by no test.

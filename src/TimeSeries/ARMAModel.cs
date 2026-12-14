@@ -371,8 +371,8 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
             AdditionalInfo = new Dictionary<string, object>
             {
                 // Include the actual model state variables
-                { "ARCoefficients", _arCoefficients },
-                { "MACoefficients", _maCoefficients },
+                { "ARCoefficients", _arCoefficients.Clone() },
+                { "MACoefficients", _maCoefficients.Clone() },
             
                 // Include model configuration as well
                 { "AROrder", armaOptions.AROrder },
@@ -528,9 +528,11 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
         // baseline is profiled out by generalised least squares inside the likelihood. The Hannan-Rissanen
         // regression this used before is only a first estimate (it is where the likelihood search starts); on
         // the Nile flow it forecast about 10% away from every standard estimator, and its moving-average
-        // coefficient was not even invertible.
+        // coefficient was not even invertible. When the likelihood cannot be evaluated (too few values), the
+        // conditional fit it falls back to is refined with the configured MaxIterations and Tolerance, as ARMA's
+        // conditional fit always was.
         var (deviations, ar, ma) = FitBaselineWithArmaErrors(
-            ArimaEstimation.ToDoubles(y), _arOrder, _maOrder, null, _maxIterations, _tolerance);
+            ArimaEstimation.ToDoubles(y), _arOrder, _maOrder, null, _maxIterations, _tolerance, refineFallback: true, out _);
         _arCoefficients = ArimaEstimation.ToVector<T>(PadTo(ar, _arOrder));
         _maCoefficients = ArimaEstimation.ToVector<T>(PadTo(ma, _maOrder));
         _trainedResiduals = ArimaEstimation.ToVector<T>(ArimaEstimation.InnovationsOf(CurrentFit(), deviations));

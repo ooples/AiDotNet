@@ -128,22 +128,38 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     {
         double[] y = ArimaEstimation.ToDoubles(series);
         int n = y.Length;
+        // A period below two (SeasonalPeriod = 0 means no seasonality) has no cycle to smooth: the seasonal
+        // component stays zero and the trend is the loess of the series itself.
+        bool hasSeason = _stlOptions.SeasonalPeriod >= 2;
         int np = Math.Max(2, _stlOptions.SeasonalPeriod);
         int ns = OddWindow(_stlOptions.SeasonalLoessWindow);
         int nt = OddWindow(_stlOptions.TrendLoessWindow);
         int nl = OddWindow(_stlOptions.LowPassFilterWindowSize);
         int isdeg = _stlOptions.SeasonalDegree, itdeg = _stlOptions.TrendDegree;
         int nsjump = Math.Max(1, _stlOptions.SeasonalJump), ntjump = Math.Max(1, _stlOptions.TrendJump);
-        int inner = Math.Max(1, _stlOptions.InnerLoopPasses);
+        // Without a seasonal component every further inner pass would refit the same trend to the same values.
+        int inner = hasSeason ? Math.Max(1, _stlOptions.InnerLoopPasses) : 1;
+        var cancellation = TrainingCancellationToken;
 
         var trend = new double[n];
         var season = new double[n];
         var rw = new double[n];
         bool userw = false;
+        bool complete = false;
         for (int pass = 0; ; pass++)
         {
             for (int j = 0; j < inner; j++)
             {
+                // A training deadline stops the work between two passes, and trend and season keep the last
+                // complete pass; the first pass always runs, so there is a decomposition to keep.
+                if (complete && cancellation.IsCancellationRequested) break;
+                if (!hasSeason)
+                {
+                    trend = LoessFit(y, nt, itdeg, ntjump, userw, rw);
+                    complete = true;
+                    continue;
+                }
+
                 var detrended = new double[n];
                 for (int i = 0; i < n; i++) detrended[i] = y[i] - trend[i];
                 double[] cycle = CycleSubseriesLoess(detrended, np, ns, isdeg, nsjump, userw, rw);
@@ -157,9 +173,10 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
                 }
 
                 trend = LoessFit(deseasonalised, nt, itdeg, ntjump, userw, rw);
+                complete = true;
             }
 
-            if (pass >= robustPasses) break;
+            if (pass >= robustPasses || cancellation.IsCancellationRequested) break;
             var fit = new double[n];
             for (int i = 0; i < n; i++) fit[i] = trend[i] + season[i];
             rw = BisquareWeights(y, fit, _stlOptions.RobustWeightThreshold);
@@ -380,8 +397,10 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         return ys;
     }
 
-    /// <summary>Bisquare robustness weights B(|r| / h), h = 6 median |r|; residuals within
-    /// <paramref name="cutoff"/> h of zero get weight 1 and those within it of h get 0 (the Fortran's stlrwt).</summary>
+    /// <summary>Bisquare robustness weights B(|r| / h), h = 6 median |r| (the Fortran's stlrwt, with its fixed
+    /// edge tolerances: residuals within 0.001 h of zero get weight 1 and those within 0.001 h of h get 0); a
+    /// weight below <paramref name="cutoff"/> (<see cref="STLDecompositionOptions{T}.RobustWeightThreshold"/>, a
+    /// minimum weight) is then set to 0, so the observation is treated as a severe outlier.</summary>
     private static double[] BisquareWeights(double[] y, double[] fit, double cutoff)
     {
         int n = y.Length;
@@ -390,19 +409,22 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         var sorted = (double[])r.Clone();
         Array.Sort(sorted);
         double cmad = 3.0 * (sorted[n / 2] + sorted[n - 1 - n / 2]);
-        double c9 = (1 - cutoff) * cmad, c1 = cutoff * cmad;
+        double c9 = 0.999 * cmad, c1 = 0.001 * cmad;
         var rw = new double[n];
         for (int i = 0; i < n; i++)
         {
+            double weight = 0.0;
             if (r[i] <= c1)
             {
-                rw[i] = 1;
+                weight = 1;
             }
             else if (r[i] <= c9)
             {
                 double u = r[i] / cmad;
-                rw[i] = (1 - u * u) * (1 - u * u);
+                weight = (1 - u * u) * (1 - u * u);
             }
+
+            rw[i] = weight < cutoff ? 0.0 : weight;
         }
 
         return rw;
@@ -618,95 +640,6 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         // VECTORIZED: Use Engine operations for residual calculation
         var yMinusTrend = (Vector<T>)Engine.Subtract(y, trend);
         return (Vector<T>)Engine.Subtract(yMinusTrend, seasonal);
-    }
-
-    /// <summary>
-    /// Calculates the tri-cube weight function used in LOESS smoothing for each distance.
-    /// </summary>
-    /// <param name="distances">The distances of the neighbouring points.</param>
-    /// <param name="window">The window the distances are normalized by.</param>
-    /// <returns>The tri-cube weight of each distance.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The tri-cube function is a special weighting function used in LOESS smoothing.
-    /// It assigns weights based on how far points are from the one being estimated:
-    /// - Points very close get weights near 1 (high influence)
-    /// - Points farther away get progressively smaller weights
-    /// - Points beyond a certain distance get weights of 0 (no influence)
-    /// 
-    /// This creates a smooth transition from high influence to no influence as distance increases,
-    /// which helps LOESS produce smooth trend and seasonal estimates.
-    /// </para>
-    /// </remarks>
-    private Vector<T> TriCubeWeights(Vector<T> distances, T window)
-    {
-        // w(u) = ((1 - |u|)³)² for |u| <= 1, else 0, with u = distance / window
-        var absU = Engine.Abs(Engine.Divide(distances, window));
-        var oneMinusAbsU = Engine.Subtract(Engine.Fill(absU.Length, NumOps.One), absU);
-        var cube = Engine.Multiply(Engine.Multiply(oneMinusAbsU, oneMinusAbsU), oneMinusAbsU);
-        var weights = Tensor<T>.FromVector(Engine.Multiply(cube, cube));
-        return Engine.TensorWhere(
-            Engine.TensorGreaterThan(Tensor<T>.FromVector(absU), NumOps.One),
-            Engine.TensorZerosLike(weights),
-            weights).ToVector();
-    }
-
-    /// <summary>
-    /// Weighted average of every point's neighbours: <c>Σ_k w[|k|] y[i + k] / Σ_k w[|k|]</c> over the
-    /// offsets <c>|k| &lt;= r</c> that fall inside the series, where <paramref name="halfKernel"/> holds
-    /// <c>w[0..r]</c>.
-    /// </summary>
-    private Vector<T> KernelSmooth(Vector<T> y, Vector<T> halfKernel)
-    {
-        int n = y.Length;
-        int radius = halfKernel.Length - 1;
-        var kernel = radius > 0
-            ? Vector<T>.Concatenate(TimeSeriesEngineOps<T>.Reverse(halfKernel.GetSubVector(1, radius)), halfKernel)
-            : halfKernel;
-
-        // Zero padding: out-of-range neighbours add exact zeros to both sums.
-        var padded = Vector<T>.Concatenate(new Vector<T>(radius), y, new Vector<T>(radius));
-        var inRange = Vector<T>.Concatenate(new Vector<T>(radius), Engine.Fill(n, NumOps.One), new Vector<T>(radius));
-        var windows = Engine.TensorUnfold(Tensor<T>.FromVector(padded), 0, 2 * radius + 1, 1).ToMatrix();
-        var masks = Engine.TensorUnfold(Tensor<T>.FromVector(inRange), 0, 2 * radius + 1, 1).ToMatrix();
-        return Engine.Divide(Engine.MatrixVectorMultiply(windows, kernel), Engine.MatrixVectorMultiply(masks, kernel));
-    }
-
-    /// <summary>
-    /// Performs LOESS (locally weighted regression) smoothing on the input data.
-    /// </summary>
-    /// <param name="data">The input data.</param>
-    /// <param name="windowSize">The window size for smoothing.</param>
-    /// <returns>The smoothed data.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// LOESS smoothing is like a sophisticated moving average that adapts to the local structure of the data.
-    /// For each point, it:
-    /// 
-    /// 1. Selects nearby points within a window
-    /// 2. Assigns weights to these points based on their distance (closer points get higher weights)
-    /// 3. Fits a weighted average to estimate the smoothed value
-    /// 
-    /// This approach creates a smooth curve that follows the general pattern of the data while
-    /// reducing the influence of random fluctuations. It's particularly good at handling data
-    /// where the underlying pattern changes gradually over time.
-    /// </para>
-    /// </remarks>
-    private Vector<T> LoessSmoothing(Vector<T> data, int windowSize)
-    {
-        int n = data.Length;
-        if (n == 0 || windowSize < 0)
-        {
-            // No point lies within a negative window: every value is kept.
-            return data.Clone();
-        }
-
-        // Points within windowSize of i, weighted tri-cube(|j - i| / windowSize)
-        int radius = Math.Min(windowSize, n - 1);
-        var distances = Engine.TensorArange<T>(0, radius + 1, 1).ToVector();
-        return KernelSmooth(data, TriCubeWeights(distances, NumOps.FromDouble(windowSize)));
     }
 
     /// <summary>
@@ -1457,48 +1390,6 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
-    /// Improves the standard STL algorithm by attempting to detect and adapt to changing seasonality.
-    /// </summary>
-    /// <param name="y">The original time series data.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This enhanced version of the standard STL algorithm is designed to better handle time series
-    /// where the seasonal pattern might be changing over time.
-    /// 
-    /// It works by:
-    /// 1. First performing a regular STL decomposition
-    /// 2. Then analyzing how the seasonal pattern changes through the series
-    /// 3. If changes are detected, adapting the decomposition to account for evolving seasonality
-    /// 
-    /// This approach is especially valuable for longer time series where seasonal patterns might
-    /// evolve due to changing behaviors, climate shifts, or other factors.
-    /// </para>
-    /// </remarks>
-    private void PerformAdaptiveSTL(Vector<T> y)
-    {
-        // First, perform standard STL decomposition
-        PerformStandardSTL(y);
-
-        int n = y.Length;
-        int period = _stlOptions.SeasonalPeriod;
-
-        // For time series with enough seasonal cycles, check for evolving seasonality
-        if (n >= period * 4)
-        {
-            // Analyze sequential seasons to detect changes
-            Vector<T> seasonalityChange = AnalyzeSeasonalEvolution();
-
-            // If significant seasonal evolution is detected, adapt the decomposition
-            if (HasSignificantSeasonalEvolution(seasonalityChange))
-            {
-                // Perform enhanced decomposition that accounts for changing seasonality
-                PerformEvolvingSeasonalitySTL(y);
-            }
-        }
-    }
-
-    /// <summary>
     /// Analyzes how the seasonal pattern evolves over time.
     /// </summary>
     /// <returns>A vector measuring seasonal pattern changes between consecutive cycles.</returns>
@@ -1530,171 +1421,5 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         var diff = Engine.TensorSubtract(next, previous);
         var sums = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false);
         return Engine.TensorSqrt(sums).Cast<T>().ToVector();
-    }
-
-    /// <summary>
-    /// Determines if the seasonal pattern is evolving significantly over time.
-    /// </summary>
-    /// <param name="seasonalityChange">Vector of seasonal change measurements.</param>
-    /// <returns>True if significant evolution is detected, false otherwise.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method decides whether the seasonal pattern is changing enough to warrant
-    /// special handling. It looks at how much change occurs between consecutive seasonal
-    /// cycles and determines if it exceeds a threshold that indicates meaningful evolution.
-    /// </para>
-    /// </remarks>
-    private bool HasSignificantSeasonalEvolution(Vector<T> seasonalityChange)
-    {
-        if (seasonalityChange.Length < 2)
-        {
-            return false;
-        }
-
-        // Calculate the mean change
-        T meanChange = seasonalityChange.Average();
-
-        // Calculate seasonal standard deviation for comparison
-        T seasonalStdDev = _seasonal.StandardDeviation();
-
-        // If mean change is greater than 20% of the seasonal standard deviation,
-        // consider it significant evolution
-        T threshold = NumOps.Multiply(seasonalStdDev, NumOps.FromDouble(0.2));
-
-        return NumOps.GreaterThan(meanChange, threshold);
-    }
-
-    /// <summary>
-    /// Performs STL decomposition adapted for time series with evolving seasonality.
-    /// </summary>
-    /// <param name="y">The original time series data.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This specialized decomposition method handles time series where the seasonal pattern
-    /// changes over time. Instead of assuming a fixed seasonal pattern, it allows the
-    /// pattern to evolve gradually.
-    /// 
-    /// For example, if the summer sales peak is getting stronger each year, or the
-    /// winter dip is shifting earlier, this method will capture those changes.
-    /// </para>
-    /// </remarks>
-    private void PerformEvolvingSeasonalitySTL(Vector<T> y)
-    {
-        int n = y.Length;
-        int period = _stlOptions.SeasonalPeriod;
-
-        // Use a smaller seasonal smoother window to allow more flexibility in the seasonal pattern
-        int adaptiveSeasonalWindow = Math.Max(7, period / 2);
-
-        // Detrend the series
-        Vector<T> detrended = SubtractVectors(y, _trend);
-
-        // Use a moving window approach for seasonal extraction
-        _seasonal = new Vector<T>(n);
-        int windowSize = period * 3; // Use 3 periods for each seasonal estimation
-
-        for (int center = windowSize / 2; center < n - windowSize / 2; center += period)
-        {
-            // Extract local window
-            int start = Math.Max(0, center - windowSize / 2);
-            int end = Math.Min(n, center + windowSize / 2);
-
-            // Create vector from the window
-            Vector<T> localWindow = detrended.GetSubVector(start, end - start);
-
-            // Extract seasonal pattern from this window
-            Vector<T> localSeasonal = ExtractLocalSeasonalPattern(localWindow, period, adaptiveSeasonalWindow);
-
-            // Apply the pattern to the center period
-            int targetStart = center - period / 2;
-            int applied = Math.Min(period, n - targetStart);
-            localSeasonal.AsSpan().Slice(0, applied).CopyTo(_seasonal.AsWritableSpan().Slice(targetStart, applied));
-        }
-
-        // Handle edge cases (beginning and end of series)
-        // For beginning, use the first estimated seasonal pattern
-        int edge = Math.Min(period / 2, n);
-        _seasonal.AsSpan().Slice(period, edge).CopyTo(_seasonal.AsWritableSpan().Slice(0, edge));
-
-        // For end, use the last estimated seasonal pattern
-        int tailStart = Math.Max(0, n - period / 2);
-        _seasonal.AsSpan().Slice(tailStart - period, n - tailStart)
-            .CopyTo(_seasonal.AsWritableSpan().Slice(tailStart, n - tailStart));
-
-        // Smooth transitions between adjacent seasonal patterns
-        _seasonal = SmoothSeasonalTransitions(_seasonal, period);
-
-        // Re-extract trend after seasonal component is determined
-        Vector<T> deseasonalized = SubtractVectors(y, _seasonal);
-        _trend = LoessSmoothing(deseasonalized, _stlOptions.TrendLoessWindow);
-
-        // Calculate residuals
-        _residual = CalculateResiduals(y, _trend, _seasonal);
-    }
-
-    /// <summary>
-    /// Extracts a seasonal pattern from a local window of the time series.
-    /// </summary>
-    /// <param name="window">The local window of detrended data.</param>
-    /// <param name="period">The seasonal period.</param>
-    /// <param name="loessWindow">The window size for LOESS smoothing.</param>
-    /// <returns>The extracted seasonal pattern (one full period).</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method finds the seasonal pattern within a specific section of your data.
-    /// It's like looking at just a few years of monthly data to find the pattern for those
-    /// specific years, rather than assuming the pattern is the same across the entire dataset.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ExtractLocalSeasonalPattern(Vector<T> window, int period, int loessWindow)
-    {
-        // Get the seasonal pattern by averaging values at the same phase in the cycle
-        Vector<T> pattern = new Vector<T>(period);
-        if (window.Length > 0)
-        {
-            // Phases without values keep a zero sum
-            var (sums, counts) = TimeSeriesEngineOps<T>.PhaseSums(window, period);
-            var countsT = Tensor<T>.FromVector(counts);
-            var sumsT = Tensor<T>.FromVector(sums);
-            var hasValues = Engine.TensorGreaterThan(countsT, NumOps.Zero);
-            var divisors = Engine.TensorWhere(hasValues, countsT, Engine.TensorOnesLike(countsT));
-            pattern = Engine.TensorWhere(hasValues, Engine.TensorDivide(sumsT, divisors), sumsT).ToVector();
-        }
-
-        // Smooth the pattern
-        pattern = SmoothSeasonal(pattern, period, loessWindow);
-
-        // Ensure the pattern sums to zero
-        T mean = pattern.Average();
-        return Engine.Subtract(pattern, Engine.Fill(pattern.Length, mean));
-    }
-
-    /// <summary>
-    /// Smooths transitions between adjacent seasonal patterns.
-    /// </summary>
-    /// <param name="seasonal">The seasonal component with potentially abrupt transitions.</param>
-    /// <param name="period">The seasonal period.</param>
-    /// <returns>The smoothed seasonal component.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method ensures that the seasonal pattern changes gradually over time rather
-    /// than having sudden jumps. It's like blending between different seasonal patterns
-    /// to create smooth transitions, which is usually more realistic for real-world data.
-    /// </para>
-    /// </remarks>
-    private Vector<T> SmoothSeasonalTransitions(Vector<T> seasonal, int period)
-    {
-        // Averaging the same-phase points of [i - period / 2, i + period / 2] only ever finds i itself
-        // (the window is narrower than one period), so each value is its own average.
-        if (period == 0 && seasonal.Length > 0)
-        {
-            throw new DivideByZeroException(); // the phase j % period is undefined
-        }
-
-        return seasonal.Clone();
     }
 }

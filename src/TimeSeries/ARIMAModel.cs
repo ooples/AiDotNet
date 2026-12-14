@@ -572,10 +572,11 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
                 { "SeasonalPeriod", _fitPeriod },
                 { "Q", _arimaOptions.Q },
             
-                // Model coefficients
+                // Model coefficients, as copies: a caller may write to what it is given, and that write must not
+                // reach the coefficients the model forecasts with.
                 { "ARCoefficientsCount", _arCoefficients.Length },
-                { "ARCoefficients", _arCoefficients },
-                { "MACoefficients", _maCoefficients },
+                { "ARCoefficients", _arCoefficients.Clone() },
+                { "MACoefficients", _maCoefficients.Clone() },
                 { "MACoefficientsCount", _maCoefficients.Length },
                 { "Constant", Convert.ToDouble(_constant) },
             

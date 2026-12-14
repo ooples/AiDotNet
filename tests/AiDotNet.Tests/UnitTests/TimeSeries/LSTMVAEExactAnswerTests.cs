@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
+using AiDotNet.Models.Options;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.TimeSeries.AnomalyDetection;
 using Xunit;
 
@@ -309,5 +312,147 @@ public class LSTMVAEExactAnswerTests
 
         var x = new[] { 0.6, -0.9, 1.4 };
         Assert.Equal(Hand(w, x, null, hidden, window).Error, target.PredictSingle(new Vector<double>(x)), Tolerance);
+    }
+
+    // The batch loss of the hand pass: (error + β·KL) averaged over the rows.
+    private static double HandLoss(Weights w, double[][] rows, double[][] eps, int hidden, int window, double beta)
+    {
+        double sum = 0;
+        for (int r = 0; r < rows.Length; r++)
+        {
+            var pass = Hand(w, rows[r], eps[r], hidden, window);
+            sum += pass.Error + beta * pass.KL;
+        }
+        return sum / rows.Length;
+    }
+
+    [Fact]
+    public void TapeGradients_OfARecurrentAndALogVarianceWeight_MatchCentralDifferencesOfTheHandLoss()
+    {
+        // Every forward quantity is pinned above, but a wrong backward (a negated decoder gradient, say) can still
+        // move every tensor. Compare the tape's gradient of the batch loss with a central difference of the loss
+        // computed entirely in this file, at fixed weights and fixed ε: one encoder recurrent weight (the gradient
+        // runs back through z, both recurrences and the KL) and one log-variance head weight.
+        const int window = 3, latent = 2, hidden = 2;
+        const double beta = 0.5, h = 1e-6;
+        var model = CreateModel(window, latent, hidden, beta);
+        var w = MakeWeights(latent, hidden);
+        SetWeights(model, w);
+        double[][] rows = { new[] { 0.5, -0.25, 1.0 }, new[] { -1.2, 0.4, 0.9 } };
+        double[][] eps = { new[] { 0.3, -1.1 }, new[] { -0.7, 0.45 } };
+
+        object encoder = GetField(model, "_encoder");
+        var hiddenWeights = Assert.IsType<Tensor<double>>(GetField(encoder, "_hiddenWeights"));
+        var logVarWeights = Assert.IsType<Tensor<double>>(GetField(encoder, "_logVarWeights"));
+        Dictionary<Tensor<double>, Tensor<double>> grads;
+        using (var tape = new GradientTape<double>())
+        {
+            var loss = model.Forward(Rows(rows), Rows(eps), window).Loss;
+            grads = tape.ComputeGradients(loss, sources: new[] { hiddenWeights, logVarWeights });
+        }
+
+        // Every entry of both weight tensors is compared, and at least one entry of each must move the loss
+        // noticeably, so a zero or sign-flipped backward cannot pass on entries the loss barely depends on.
+        foreach (var (tensor, values) in new (Tensor<double>, double[])[]
+        {
+            (hiddenWeights, w.EncWh),
+            (logVarWeights, w.LogVarW),
+        })
+        {
+            Assert.True(grads.TryGetValue(tensor, out var g), "the tape returned a gradient for the weight");
+            double largest = 0.0;
+            for (int index = 0; index < values.Length; index++)
+            {
+                double saved = values[index];
+                values[index] = saved + h;
+                double up = HandLoss(w, rows, eps, hidden, window, beta);
+                values[index] = saved - h;
+                double down = HandLoss(w, rows, eps, hidden, window, beta);
+                values[index] = saved;
+                double numeric = (up - down) / (2 * h);
+                largest = Math.Max(largest, Math.Abs(numeric));
+                Assert.Equal(numeric, g![index], 1e-7);
+            }
+
+            Assert.True(largest > 1e-4, $"some entry must matter to the loss (largest |d| = {largest})");
+        }
+    }
+
+    [Fact]
+    public void SaturatedLogVariance_KeepsABoundedRestoringKLGradient()
+    {
+        // logσ² above the ceiling (20) or below the floor (-30): the clamp has zero adjoint there, so a KL routed
+        // only through the clamped value gave the coordinate no gradient and it could stay saturated for the rest of
+        // training. The KL continues exp(logσ²) by its tangent at the bound, so dKL/dlogσ² = -1/2 (1 - exp(bound)):
+        // positive above the ceiling (descent lowers it) and negative below the floor (descent raises it). Sampling
+        // still reads the clamped value, so the reconstruction contributes nothing to these coordinates.
+        const int window = 3, latent = 2, hidden = 2;
+        const double beta = 0.5;
+        var model = CreateModel(window, latent, hidden, beta);
+        var w = MakeWeights(latent, hidden);
+        w.LogVarB = new[] { 25.0, -45.0 };
+        SetWeights(model, w);
+        double[][] rows = { new[] { 0.5, -0.25, 1.0 }, new[] { -1.2, 0.4, 0.9 } };
+        double[][] eps = { new[] { 0.3, -1.1 }, new[] { -0.7, 0.45 } };
+
+        object encoder = GetField(model, "_encoder");
+        var logVarBias = Assert.IsType<Tensor<double>>(GetField(encoder, "_logVarBias"));
+        Dictionary<Tensor<double>, Tensor<double>> grads;
+        Tensor<double> kl;
+        using (var tape = new GradientTape<double>())
+        {
+            var pass = model.Forward(Rows(rows), Rows(eps), window);
+            kl = pass.KL;
+            for (int r = 0; r < rows.Length; r++)
+            {
+                Assert.True(pass.LogVar[r, 0] > 20.0, "coordinate 0 is above the ceiling");
+                Assert.True(pass.LogVar[r, 1] < -30.0, "coordinate 1 is below the floor");
+            }
+            grads = tape.ComputeGradients(pass.Loss, sources: new[] { logVarBias });
+        }
+
+        Assert.True(grads.TryGetValue(logVarBias, out var g));
+        Assert.Equal(beta * -0.5 * (1.0 - Math.Exp(20.0)), g![0], 1e-12 * Math.Exp(20.0));
+        Assert.Equal(beta * -0.5 * (1.0 - Math.Exp(-30.0)), g[1], 1e-12);
+        Assert.True(g[0] > 0.0 && g[1] < 0.0);
+        for (int r = 0; r < rows.Length; r++) Assert.False(double.IsNaN(kl[r]) || double.IsInfinity(kl[r]));
+    }
+
+    [Fact]
+    public void ChangingWindowSizeAfterConstruction_KeepsScoringWithTheConstructedWidth()
+    {
+        // The encoder and decoder were built for WindowSize 3. Editing the caller-owned options afterwards made the
+        // padded windows 2 wide while the decoder still emitted 3 values; scoring keeps the constructed width, so a
+        // two-value input is still zero-padded to three and scored over its two values.
+        const int window = 3, latent = 2, hidden = 2;
+        var options = new LSTMVAEOptions<double>
+        {
+            WindowSize = window,
+            LatentDim = latent,
+            HiddenSize = hidden,
+            KLWeight = 0.5,
+            Epochs = 1,
+            BatchSize = 1
+        };
+        var model = new LSTMVAE<double>(options);
+        var w = MakeWeights(latent, hidden);
+        SetWeights(model, w);
+        options.WindowSize = 2;
+
+        var full = Hand(w, new[] { 0.8, -0.6, 0.0 }, null, hidden, window);
+        double expected = ((0.8 - full.Reconstruction[0]) * (0.8 - full.Reconstruction[0])
+            + (-0.6 - full.Reconstruction[1]) * (-0.6 - full.Reconstruction[1])) / 2;
+        Assert.Equal(expected, model.PredictSingle(new Vector<double>(new[] { 0.8, -0.6 })), Tolerance);
+    }
+
+    [Fact]
+    public void EpochLoss_WeightsEachBatchByItsWindows()
+    {
+        // Batches of 2 and 1 windows with mean losses 1 and 4: three windows of total loss 2·1 + 1·4 = 6, mean 2
+        // (the plain mean of the two batch losses, 2.5, gave the last window twice the weight of the others).
+        Assert.Equal(2.0, LSTMVAE<double>.EpochLoss(new[] { 2, 1 }, new[] { 1.0, 4.0 }));
+        // Equal batches: the plain mean.
+        Assert.Equal(2.5, LSTMVAE<double>.EpochLoss(new[] { 3, 3 }, new[] { 1.0, 4.0 }));
+        Assert.Equal(0.0, LSTMVAE<double>.EpochLoss(Array.Empty<int>(), Array.Empty<double>()));
     }
 }

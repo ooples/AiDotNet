@@ -629,6 +629,30 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     }
 
     /// <summary>
+    /// The structure the model was fitted with, read off the fitted state rather than the options: the options
+    /// object can be changed after training (setting <c>IncludeCycle</c> on a model fitted without a cycle used to
+    /// make the filter read a cycle frequency past the end of the three fitted parameters). The parameter count
+    /// (3, plus 1 for a seasonal, plus 2 for a cycle) fixes which components were fitted, and the transition's size
+    /// (2 + period - 1, plus 2 for a cycle) the seasonal period. The frequency bounds only matter to the search.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The fitted parameters and transition do not describe one structure.</exception>
+    private StructuralTimeSeriesLikelihood.Structure FittedStructure()
+    {
+        int count = _parameters.Length, k = _stateTransition.Rows;
+        bool cycle = count >= 5;
+        bool seasonal = count == 4 || count == 6;
+        int period = seasonal ? k - 1 - (cycle ? 2 : 0) : 0;
+        var s = new StructuralTimeSeriesLikelihood.Structure(period, cycle, 0.0, 0.0);
+        if (count < 3 || count > 6 || s.ParameterCount != count || s.StateCount != k)
+        {
+            throw new InvalidOperationException(
+                $"The fitted state ({count} parameters, {k} states) does not describe a structural model; retrain the model.");
+        }
+
+        return s;
+    }
+
+    /// <summary>
     /// The variances the likelihood search starts from, read off the moving-average decomposition: the irregular's
     /// variance, the variances of the first and second differences of the trend, of the seasonal's sum over a
     /// period, and of the cycle; the cycle's frequency in the middle of its bounds.
@@ -743,7 +767,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// <summary>The forecasts after the first <paramref name="length"/> values of a series, under the fitted model.</summary>
     private Vector<T> ForecastAfter(double[] series, int length, int steps)
     {
-        var s = Structure();
+        var s = FittedStructure();
         double[] parameters = FittedParameters();
         StructuralTimeSeriesLikelihood.LogLikelihood(s, parameters, series.Take(length).ToArray(), out double[] state, out _);
         return ArimaEstimation.ToVector<T>(StructuralTimeSeriesLikelihood.Forecast(s, parameters, state, steps));
@@ -1047,6 +1071,12 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
         if (steps <= 0)
         {
             throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        }
+
+        if (history.Length == 0)
+        {
+            // An empty history leaves the filter at its zero starting mean, which is no forecast of anything.
+            throw new ArgumentException("History must contain at least one observation.", nameof(history));
         }
 
         // The exact diffuse Kalman filter over the history at the fitted variances, carried forward.

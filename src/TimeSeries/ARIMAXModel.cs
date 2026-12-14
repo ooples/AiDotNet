@@ -135,6 +135,14 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
     private Vector<T> _exogenousTail = Vector<T>.Empty();
 
     /// <summary>
+    /// The differencing order the stored coefficients, errors and regressor tail were fitted with, or -1 when no fit
+    /// recorded one. Forecasts use this order, not the options object (which the caller can still change), until the
+    /// next successful fit. A checkpoint saved before the order was kept leaves it at -1, and the options' order,
+    /// which that checkpoint restored and its state was fitted with, is used instead.
+    /// </summary>
+    private int _fittedDifferenceOrder = -1;
+
+    /// <summary>
     /// The constant term (intercept) in the ARIMAX equation.
     /// </summary>
     /// <remarks>
@@ -229,8 +237,9 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
 
         // The rows are the periods right after the training series. On the differenced scale the forecast is the
         // regression on the (differenced) future regressors plus the forecast of the ARMA errors from the
-        // Kalman-filtered state at the end of training; integrating restores the original scale.
-        int d = Math.Max(0, _arimaxOptions.DifferenceOrder);
+        // Kalman-filtered state at the end of training; integrating restores the original scale. The order is the one
+        // the stored state was fitted with: the tail holds exactly that many rows.
+        int d = _fittedDifferenceOrder >= 0 ? _fittedDifferenceOrder : Math.Max(0, _arimaxOptions.DifferenceOrder);
         double[] polynomial = ArimaEstimation.DifferencingPolynomial(d, 0, 0);
         double[] beta = ArimaEstimation.ToDoubles(_exogenousCoefficients);
         double[] tail = ArimaEstimation.ToDoubles(_exogenousTail);
@@ -344,6 +353,7 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
             for (int i = 0; i < d; i++) tail[i * k + j] = column[column.Length - d + i];
         }
         _exogenousTail = ArimaEstimation.ToVector<T>(tail);
+        _fittedDifferenceOrder = d;
     }
     /// <summary>
     /// Updates model parameters after fitting.
@@ -504,17 +514,18 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         {
             AdditionalInfo = new Dictionary<string, object>
             {
-                // Include the actual model state variables
-                { "ARCoefficients", _arCoefficients },
-                { "MACoefficients", _maCoefficients },
-                { "ExogenousCoefficients", _exogenousCoefficients },
-                { "Differenced", _differenced },
+                // The model state, as copies: a caller may write to what it is given, and that write must not
+                // reach the state the model forecasts with.
+                { "ARCoefficients", _arCoefficients.Clone() },
+                { "MACoefficients", _maCoefficients.Clone() },
+                { "ExogenousCoefficients", _exogenousCoefficients.Clone() },
+                { "Differenced", _differenced.Clone() },
                 { "Intercept", Convert.ToDouble(_intercept) },
             
                 // Include model configuration as well
                 { "AROrder", arimaxOptions.AROrder },
                 { "MAOrder", arimaxOptions.MAOrder },
-                { "DifferenceOrder", arimaxOptions.DifferenceOrder },
+                { "DifferenceOrder", _differenced.Length > 0 && _fittedDifferenceOrder >= 0 ? _fittedDifferenceOrder : arimaxOptions.DifferenceOrder },
                 { "ExogenousVariables", arimaxOptions.ExogenousVariables },
                 { "DecompositionType", arimaxOptions.DecompositionType }
             },
@@ -653,6 +664,7 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         _differenced = new Vector<T>(0);
         _trainingErrors = Vector<T>.Empty();
         _exogenousTail = Vector<T>.Empty();
+        _fittedDifferenceOrder = -1;
 
         // Reset intercept
         _intercept = NumOps.Zero;
