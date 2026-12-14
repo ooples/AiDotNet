@@ -313,7 +313,9 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     /// <param name="channelMultipliers">Channel multipliers per level (default: [1, 2, 4, 4]).</param>
     /// <param name="numResBlocks">Number of residual blocks per level (default: 2).</param>
     /// <param name="attentionResolutions">Resolution indices for attention (default: [1, 2, 3]).</param>
-    /// <param name="numTemporalLayers">Number of temporal transformer layers (default: 1).</param>
+    /// <param name="numTemporalLayers">Number of temporal layers after each spatial block (default: 1): a temporal
+    /// ResNet block, plus temporal attention where the block has attention (Upscale-A-Video: temporal modules per
+    /// stage). Must be at least 1.</param>
     /// <param name="contextDim">Context dimension for cross-attention (default: 1024).</param>
     /// <param name="numHeads">Number of attention heads (default: 8).</param>
     /// <param name="supportsImageConditioning">Whether to support image conditioning (default: true).</param>
@@ -365,6 +367,10 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         _imageConditionChannels = imageConditionChannels ?? inputChannels;
         _concatenateImageCondition = concatenateImageCondition;
         _numClassEmbeddings = numClassEmbeddings;
+        if (_numTemporalLayers < 1)
+            throw new ArgumentOutOfRangeException(
+                nameof(numTemporalLayers), numTemporalLayers,
+                "A video U-Net needs at least one temporal layer per block.");
         if (_imageConditionChannels <= 0)
             throw new ArgumentOutOfRangeException(nameof(imageConditionChannels));
         if (_numClassEmbeddings < 0)
@@ -470,6 +476,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
                     CrossAttention = useAttention && _contextDim > 0 ? CreateCrossAttention(outChannels, level) : null,
                     TimeCondProjection = CreateTimeCondProjection(outChannels)
                 });
+                AddExtraTemporalLayers(_encoderBlocks, outChannels, useAttention);
                 inChannels = outChannels;
             }
 
@@ -494,12 +501,14 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
             CrossAttention = _contextDim > 0 ? CreateCrossAttention(inChannels, middleLevel) : null,
             TimeCondProjection = CreateTimeCondProjection(inChannels)
         });
+        AddExtraTemporalLayers(_middleBlocks, inChannels, withAttention: true);
         _middleBlocks.Add(new VideoBlock
         {
             SpatialResBlock = CreateSpatialResBlock(inChannels, inChannels),
             TemporalResBlock = CreateTemporalResBlock(inChannels),
             TimeCondProjection = CreateTimeCondProjection(inChannels)
         });
+        AddExtraTemporalLayers(_middleBlocks, inChannels, withAttention: false);
 
         // Build decoder (reverse of encoder).
         //
@@ -563,6 +572,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
                     CrossAttention = useAttention && _contextDim > 0 ? CreateCrossAttention(outChannels, level) : null,
                     TimeCondProjection = CreateTimeCondProjection(outChannels)
                 });
+                AddExtraTemporalLayers(_decoderBlocks, outChannels, useAttention);
                 inChannels = outChannels;
             }
 
@@ -1668,6 +1678,28 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     private ILayer<T> CreateTemporalResBlock(int channels)
     {
         return new TemporalResnetBlock3DLayer<T>(channels, _timeEmbeddingDim);
+    }
+
+    /// <summary>
+    /// Stacks the 2nd..Nth temporal layers after a generic block whose first temporal layer it already owns.
+    /// </summary>
+    /// <remarks>
+    /// A temporal layer is the temporal ResNet block plus, where the block has attention, its temporal
+    /// self-attention, the factorized pair that follows each spatial layer in VDM/ModelScope/VideoCrafter-style
+    /// U-Nets. Each extra layer is its own temporal-only block that runs right after the block it deepens, so the
+    /// skip bookkeeping (which keys on Downsample/Upsample blocks) is unchanged. Depth 1 adds nothing and
+    /// reproduces the single-temporal-layer topology exactly.
+    /// </remarks>
+    private void AddExtraTemporalLayers(List<VideoBlock> target, int channels, bool withAttention)
+    {
+        for (int t = 1; t < _numTemporalLayers; t++)
+        {
+            target.Add(new VideoBlock
+            {
+                TemporalResBlock = CreateTemporalResBlock(channels),
+                TemporalAttention = withAttention ? CreateTemporalAttention(channels) : null
+            });
+        }
     }
 
     /// <summary>
