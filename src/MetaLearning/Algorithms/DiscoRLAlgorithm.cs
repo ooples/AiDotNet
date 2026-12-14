@@ -55,10 +55,12 @@ public partial class DiscoRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
 {
 
     private readonly DiscoRLOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _numSkills;
     private readonly int _skillRank;
-    private readonly int _compressedDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _compressedDim;
 
     private const double SpsaLearningRateMultiplier = 0.1;
 
@@ -87,9 +89,20 @@ public partial class DiscoRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
             throw new ArgumentOutOfRangeException(nameof(options), "SelectionTemperature must be positive.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _numSkills = options.NumSkills;
         _skillRank = options.SkillRank;
+        SizeForMetaModel();
+    }
+
+    /// <summary>
+    /// Derives the parameter and compressed widths from the meta-model and allocates the skill basis and
+    /// gating parameters sized by them.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_skillBasis), nameof(_gatingParams))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
         _compressedDim = Math.Min(_paramDim, 64);
 
         _skillBasis = new Vector<T>(_numSkills * _skillRank * _compressedDim);
@@ -99,6 +112,14 @@ public partial class DiscoRLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         _gatingParams = new Vector<T>(_compressedDim * _numSkills);
         for (int i = 0; i < _gatingParams.Length; i++)
             _gatingParams[i] = NumOps.FromDouble(0.01 * (RandomGenerator.NextDouble() - 0.5));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

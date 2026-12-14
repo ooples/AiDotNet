@@ -1,5 +1,3 @@
-using AiDotNet.DecompositionMethods.MatrixDecomposition;
-using AiDotNet.Exceptions;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Engines;
@@ -36,15 +34,16 @@ internal static class ControlMath<T>
     /// </remarks>
     public static Matrix<T>? TryInvert(Matrix<T> matrix)
     {
-        Matrix<T> inverse;
-        try
-        {
-            inverse = new LuDecomposition<T>(matrix).Invert();
-        }
-        catch (MatrixFactorizationException)
-        {
-            return null;
-        }
+        if (matrix is null) throw new ArgumentNullException(nameof(matrix));
+        if (matrix.Rows != matrix.Columns)
+            throw new ArgumentException($"Only a square matrix can be inverted; this one is {matrix.Rows}-by-{matrix.Columns}.", nameof(matrix));
+
+        // One batched engine solve of A X = I with partial pivoting; Info > 0 reports a zero pivot. The
+        // LuDecomposition class did the same factorisation column by column through tensor slices, about
+        // ten times slower, and the Kalman filter calls this once per observation per EM iteration.
+        var (solution, info) = LinalgDispatch<T>.SolveEx(Tensor<T>.FromMatrix(matrix), Engine.TensorEye<T>(matrix.Rows));
+        if (Engine.TensorCountNonzero(info) > 0) return null;
+        var inverse = solution.ToMatrix();
 
         for (int r = 0; r < inverse.Rows; r++)
         {
