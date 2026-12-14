@@ -4,7 +4,6 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Options;
-using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -93,17 +92,12 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     private Vector<T>? _coefficients;
 
     /// <summary>
-    /// The gradient-based optimizer for parameter updates.
-    /// </summary>
-    private readonly IGradientBasedOptimizer<T, Matrix<T>, Vector<T>> _paramOptimizer;
-
-    /// <summary>
-    /// Maximum iterations for optimization.
+    /// Maximum Newton iterations.
     /// </summary>
     private readonly int _maxIterations;
 
     /// <summary>
-    /// Convergence tolerance.
+    /// Convergence tolerance on half the Newton decrement of the mean negative log-likelihood.
     /// </summary>
     private readonly double _tolerance;
 
@@ -113,24 +107,22 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     private readonly double _regularizationStrength;
 
     /// <summary>
-    /// Random number generator for initialization.
-    /// </summary>
-    private readonly Random _random;
-
-    /// <summary>
-    /// Legacy learning rate field — kept for backward compatibility with serialization/clone.
-    /// The optimizer handles learning rate internally.
+    /// The learning rate the model was constructed with, kept so that <see cref="WithParameters"/> rebuilds the same
+    /// configuration. The Newton fit does not use it.
     /// </summary>
     private readonly double _learningRate;
 
     /// <summary>
     /// Initializes a new instance of OrdinalLogisticRegression.
     /// </summary>
-    /// <param name="optimizer">Gradient-based optimizer for training. Defaults to AdamOptimizer with industry-standard settings.</param>
-    /// <param name="maxIterations">Maximum training iterations. Default is 1000.</param>
-    /// <param name="tolerance">Convergence tolerance. Default is 1e-6.</param>
-    /// <param name="regularization">L2 regularization strength. Default is 0.0.</param>
-    /// <param name="seed">Random seed for reproducibility.</param>
+    /// <param name="optimizer">Not used: the model is fitted by Newton's method on the exact likelihood (see
+    /// <see cref="Train"/>), which needs no step size or optimizer. Kept so existing calls compile.</param>
+    /// <param name="maxIterations">Maximum Newton iterations. Default is 1000; a fit normally converges in under 20.</param>
+    /// <param name="tolerance">Convergence tolerance on half the Newton decrement of the mean negative
+    /// log-likelihood. Default is 1e-6.</param>
+    /// <param name="regularization">L2 penalty 0.5 * regularization * ||β||² on the summed negative log-likelihood
+    /// (the thresholds are not penalized). Default is 0.0, the plain maximum-likelihood fit.</param>
+    /// <param name="seed">Not used: the fit is deterministic. Kept so existing calls compile.</param>
     public OrdinalLogisticRegression(
         IGradientBasedOptimizer<T, Matrix<T>, Vector<T>>? optimizer = null,
         int maxIterations = 1000,
@@ -149,21 +141,17 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
         _maxIterations = maxIterations;
         _tolerance = tolerance;
         _regularizationStrength = regularization;
-        _learningRate = 0.01; // Legacy field for serialization
-        _random = RandomHelper.CreateSeededRandom(seed ?? 42);
-        // Default to Adam optimizer with learning rate 0.01, which is appropriate for
-        // logistic regression models with a small number of parameters. The default Adam
-        // LR of 0.001 (designed for neural networks with millions of params) is too small
-        // for models with O(features) parameters.
-        _paramOptimizer = optimizer ?? new AdamOptimizer<T, Matrix<T>, Vector<T>>(
-            null,
-            new AdamOptimizerOptions<T, Matrix<T>, Vector<T>> { InitialLearningRate = 0.01 });
+        _learningRate = 0.01;
     }
 
     /// <summary>
     /// Legacy constructor for backward compatibility with existing code and serialization.
-    /// The learningRate is passed to the Adam optimizer as its initial learning rate.
     /// </summary>
+    /// <param name="learningRate">Not used by the Newton fit (validated and kept for <see cref="WithParameters"/>).</param>
+    /// <param name="maxIterations">Maximum Newton iterations.</param>
+    /// <param name="tolerance">Convergence tolerance on half the Newton decrement of the mean negative log-likelihood.</param>
+    /// <param name="regularization">L2 penalty strength on the coefficients.</param>
+    /// <param name="seed">Not used: the fit is deterministic.</param>
     public OrdinalLogisticRegression(
         double learningRate,
         int maxIterations = 1000,
@@ -185,23 +173,7 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
         _maxIterations = maxIterations;
         _tolerance = tolerance;
         _regularizationStrength = regularization;
-        _random = RandomHelper.CreateSeededRandom(seed ?? 42);
-        // Use Adam optimizer with the user-specified learning rate
-        var adamOptions = new AdamOptimizerOptions<T, Matrix<T>, Vector<T>>
-        {
-            InitialLearningRate = learningRate
-        };
-        _paramOptimizer = new AdamOptimizer<T, Matrix<T>, Vector<T>>(null, adamOptions);
     }
-
-    /// <summary>
-    /// Gets the model type.
-    /// </summary>
-    /// <returns>ModelType.OrdinalLogisticRegression.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Returns an identifier for this model type,
-    /// used internally for serialization and model management.</para>
-    /// </remarks>
 
     /// <summary>
     /// Trains the ordinal logistic regression model.
@@ -214,10 +186,13 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     /// <item>Coefficients (β) that show how features affect the ordinal outcome</item>
     /// <item>Thresholds (θ) that separate the ordered classes</item>
     /// </list>
-    ///
-    /// The training uses gradient descent to minimize the negative log-likelihood:
-    /// minimize -Σᵢ log P(Yᵢ = yᵢ | Xᵢ)
+    /// that minimize the negative log-likelihood -Σᵢ log P(Yᵢ = yᵢ | Xᵢ) (plus the L2 penalty, if any).
     /// </para>
+    /// <para>The problem is convex in the coefficients and the ordered thresholds, so it is solved by Newton's method
+    /// with the exact Hessian and step halving, as statsmodels' OrderedModel and R's polr do, and it reaches the
+    /// maximum-likelihood estimate wherever the features sit: shifting a feature by a constant only moves the
+    /// thresholds. A step that would put the thresholds out of order makes a class probability non-positive and is
+    /// halved, so the thresholds stay strictly increasing.</para>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
@@ -229,82 +204,360 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
         NumFeatures = x.Columns;
         ExtractOrderedClasses(y);
 
-        int K = NumClasses;  // Number of classes
-        int P = NumFeatures; // Number of features
-
-        // Initialize coefficients and thresholds
-        _coefficients = new Vector<T>(P);
-        _thresholds = new Vector<T>(K - 1);
-
-        // Initialize thresholds to evenly spaced values: -2 + 4 * (k + 1) / K
-        var engine = Engine;
-        _thresholds = K <= 1
-            ? new Vector<T>(0)
-            : engine.TensorAddScalar(
-                engine.TensorDivideScalar(engine.TensorMultiplyScalar(engine.TensorArange<T>(1, K), NumOps.FromDouble(4.0)),
-                    NumOps.FromDouble(K)),
-                NumOps.FromDouble(-2.0)).ToVector();
-
-        // Initialize coefficients to small random values
-        var initialCoefficients = new T[P];
-        for (int p = 0; p < P; p++)
+        int K = NumClasses;
+        int P = NumFeatures;
+        int n = x.Rows;
+        if (K <= 1 || n == 0)
         {
-            initialCoefficients[p] = NumOps.FromDouble(0.01 * (_random.NextDouble() - 0.5));
+            _coefficients = new Vector<T>(P);
+            _thresholds = new Vector<T>(Math.Max(0, K - 1));
+            return;
         }
 
-        _coefficients = Vector<T>.Wrap(initialCoefficients);
+        double[] features = P == 0 ? Array.Empty<double>() : Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
+        int[] classes = GetOrdinalClassIndices(y).ToArray();
+        var (coefficients, thresholds) = new CumulativeLogitNewton(features, classes, n, P, K, _regularizationStrength)
+            .Fit(_maxIterations, _tolerance);
 
-        // Convert labels to class indices
-        var yIndices = GetOrdinalClassIndices(y);
-        var features = Tensor<T>.FromMatrix(x);
-        T regularization = NumOps.FromDouble(_regularizationStrength);
-        T halfRegularization = NumOps.FromDouble(0.5 * _regularizationStrength);
-        T minGap = NumOps.FromDouble(0.001);
-
-        // Optimization using the configured gradient-based optimizer (Adam by default).
-        T prevLoss = NumOps.FromDouble(double.MaxValue);
-
-        for (int iter = 0; iter < _maxIterations; iter++)
-        {
-            var (gradCoef, gradThresh, loss) = ComputeNegativeLogLikelihoodGradients(features, yIndices, _coefficients, _thresholds);
-
-            // Add L2 regularization to coefficients gradient
-            gradCoef = engine.Add(gradCoef, engine.Multiply(_coefficients, regularization));
-            loss = NumOps.Add(loss, NumOps.Multiply(halfRegularization, engine.DotProduct(_coefficients, _coefficients)));
-
-            // Pack coefficients + thresholds into a single parameter vector for the optimizer.
-            // Pass the raw (summed) gradient — the optimizer's adaptive learning rate (Adam's v_t)
-            // naturally scales with gradient magnitude, so pre-averaging by N is redundant and
-            // causes underflow when combined with the optimizer's own learning rate.
-            var paramVec = Vector<T>.Concatenate(_coefficients, _thresholds);
-            var gradVec = Vector<T>.Concatenate(gradCoef, gradThresh);
-
-            // Let the optimizer (Adam by default) handle the update with adaptive learning rates
-            var updatedParams = _paramOptimizer.UpdateParameters(paramVec, gradVec);
-
-            // Unpack updated parameters back into coefficients and thresholds
-            _coefficients = updatedParams.GetSubVector(0, P);
-            _thresholds = updatedParams.GetSubVector(P, K - 1);
-
-            // Ensure thresholds are monotonically increasing
-            _thresholds = EnforceIncreasing(_thresholds, minGap);
-
-            // Check convergence
-            loss = NumOps.Divide(loss, NumOps.FromDouble(x.Rows));
-            if (HasConverged(prevLoss, loss))
-            {
-                break;
-            }
-            prevLoss = loss;
-        }
+        _coefficients = P == 0 ? new Vector<T>(0) : new Vector<double>(coefficients).AsTensor().Cast<T>().ToVector();
+        _thresholds = new Vector<double>(thresholds).AsTensor().Cast<T>().ToVector();
     }
 
     /// <summary>
-    /// Whether the loss changed by less than the tolerance.
+    /// Newton's method for the cumulative-logit (proportional odds) likelihood on plain doubles.
     /// </summary>
-    private bool HasConverged(T previousLoss, T loss)
+    /// <remarks>
+    /// The features are centred internally (β·(x - m) + θ = β·x + (θ - β·m)), which leaves the model, the
+    /// likelihood and the coefficient penalty unchanged and only keeps the Hessian well conditioned when the
+    /// features sit far from zero; the thresholds are moved back by β·m at the end.
+    /// </remarks>
+    private sealed class CumulativeLogitNewton
     {
-        return NumOps.LessThan(NumOps.Abs(NumOps.Subtract(previousLoss, loss)), NumOps.FromDouble(_tolerance));
+        // The most times one iteration halves its step looking for a decrease of the objective.
+        private const int MaxStepHalvings = 60;
+
+        private readonly double[] _x;
+        private readonly int[] _y;
+        private readonly int _n;
+        private readonly int _p;
+        private readonly int _k;
+        private readonly int _m;
+        private readonly double _lambda;
+        private readonly double[] _mean;
+
+        public CumulativeLogitNewton(double[] features, int[] classes, int n, int p, int k, double lambda)
+        {
+            _n = n;
+            _p = p;
+            _k = k;
+            _m = p + k - 1;
+            _y = classes;
+            _lambda = lambda;
+            _mean = new double[p];
+            for (int i = 0; i < n; i++)
+            {
+                for (int c = 0; c < p; c++) _mean[c] += features[i * p + c] / n;
+            }
+
+            _x = new double[features.Length];
+            for (int i = 0; i < n; i++)
+            {
+                for (int c = 0; c < p; c++) _x[i * p + c] = features[i * p + c] - _mean[c];
+            }
+        }
+
+        public (double[] Coefficients, double[] Thresholds) Fit(int maxIterations, double tolerance)
+        {
+            // Start where statsmodels does: no slope, thresholds at the logits of the cumulative class shares
+            var theta = new double[_m];
+            var counts = new double[_k];
+            for (int i = 0; i < _n; i++) counts[_y[i]]++;
+            double cumulative = 0;
+            for (int j = 0; j < _k - 1; j++)
+            {
+                cumulative += counts[j];
+                double share = Math.Min(Math.Max(cumulative / _n, 1e-6), 1 - 1e-6);
+                theta[_p + j] = Math.Log(share / (1 - share));
+            }
+
+            // Equal shares would give equal starting thresholds (a class with no rows): keep them strictly increasing
+            for (int j = 1; j < _k - 1; j++)
+            {
+                if (theta[_p + j] <= theta[_p + j - 1]) theta[_p + j] = theta[_p + j - 1] + 1e-3;
+            }
+
+            var gradient = new double[_m];
+            var hessian = new double[_m * _m];
+            double objective = Evaluate(theta, gradient, hessian);
+            var direction = new double[_m];
+            var candidate = new double[_m];
+            for (int iteration = 0; iteration < maxIterations && !double.IsInfinity(objective); iteration++)
+            {
+                if (!SolveDamped(hessian, gradient, direction))
+                {
+                    break;
+                }
+
+                // Newton decrement: -g.d is twice the predicted decrease of the (convex) objective
+                double slope = 0;
+                for (int j = 0; j < _m; j++) slope += gradient[j] * direction[j];
+                if (!(slope < 0))
+                {
+                    break;
+                }
+
+                bool converged = -slope / 2 / _n < tolerance;
+                double step = 1.0;
+                double accepted = double.NaN;
+                for (int attempt = 0; attempt < MaxStepHalvings; attempt++, step /= 2)
+                {
+                    for (int j = 0; j < _m; j++) candidate[j] = theta[j] + step * direction[j];
+                    double value = Evaluate(candidate, null, null);
+
+                    // Armijo decrease, or (at a full step next to the optimum) no rise beyond rounding
+                    if (value <= objective + 1e-4 * step * slope
+                        || (step == 1.0 && value - objective <= 1e-13 * Math.Max(1.0, Math.Abs(objective))))
+                    {
+                        accepted = value;
+                        break;
+                    }
+                }
+
+                if (double.IsNaN(accepted))
+                {
+                    // No step along the Newton direction lowers the objective: the optimum to rounding
+                    break;
+                }
+
+                Array.Copy(candidate, theta, _m);
+                objective = Evaluate(theta, gradient, hessian);
+                if (converged)
+                {
+                    break;
+                }
+            }
+
+            var coefficients = new double[_p];
+            Array.Copy(theta, coefficients, _p);
+            double shift = 0;
+            for (int c = 0; c < _p; c++) shift += coefficients[c] * _mean[c];
+            var thresholds = new double[_k - 1];
+            for (int j = 0; j < _k - 1; j++) thresholds[j] = theta[_p + j] + shift;
+            return (coefficients, thresholds);
+        }
+
+        /// <summary>
+        /// The penalized negative log-likelihood at <paramref name="theta"/> (coefficients, then thresholds), with its
+        /// gradient and Hessian when the buffers are given. Infinite when a class probability is not positive, which
+        /// includes thresholds out of order.
+        /// </summary>
+        private double Evaluate(double[] theta, double[]? gradient, double[]? hessian)
+        {
+            int m = _m;
+            if (gradient is not null)
+            {
+                Array.Clear(gradient, 0, m);
+                Array.Clear(hessian!, 0, m * m);
+            }
+
+            double objective = 0;
+            for (int i = 0; i < _n; i++)
+            {
+                int row = i * _p;
+                double eta = 0;
+                for (int c = 0; c < _p; c++) eta += theta[c] * _x[row + c];
+
+                // Upper cut point (index y) and lower cut point (index y - 1) of the row's class
+                int cls = _y[i];
+                bool hasUpper = cls < _k - 1;
+                bool hasLower = cls > 0;
+                double zu = hasUpper ? theta[_p + cls] - eta : 0;
+                double zl = hasLower ? theta[_p + cls - 1] - eta : 0;
+
+                // P(Y = y) = F(zu) - F(zl), written as F(-zl) - F(-zu) when both are in the upper tail
+                double probability;
+                if (hasUpper && hasLower)
+                {
+                    probability = zl > 0 ? Sigmoid(-zl) - Sigmoid(-zu) : Sigmoid(zu) - Sigmoid(zl);
+                }
+                else if (hasUpper)
+                {
+                    probability = Sigmoid(zu);
+                }
+                else
+                {
+                    probability = Sigmoid(-zl);
+                }
+
+                if (!(probability > 0))
+                {
+                    return double.PositiveInfinity;
+                }
+
+                objective -= Math.Log(probability);
+                if (gradient is null)
+                {
+                    continue;
+                }
+
+                // Density f = F(1 - F) and its derivative g = f(1 - 2F) at each cut point
+                double fu = 0, gu = 0, fl = 0, gl = 0;
+                if (hasUpper)
+                {
+                    double s = Sigmoid(zu), t = Sigmoid(-zu);
+                    fu = s * t;
+                    gu = fu * (t - s);
+                }
+
+                if (hasLower)
+                {
+                    double s = Sigmoid(zl), t = Sigmoid(-zl);
+                    fl = s * t;
+                    gl = fl * (t - s);
+                }
+
+                // Derivatives of log P: d/dθu = au, d/dθl = -al, d/dη = -(au - al)
+                double au = fu / probability;
+                double al = fl / probability;
+                double de = -(au - al);
+                double huu = gu / probability - au * au;
+                double hll = -gl / probability - al * al;
+                double hul = au * al;
+                double hee = (gu - gl) / probability - (au - al) * (au - al);
+                double heu = -gu / probability + au * (au - al);
+                double hel = gl / probability - al * (au - al);
+
+                int u = _p + cls;
+                int l = _p + cls - 1;
+                for (int c = 0; c < _p; c++)
+                {
+                    double xc = _x[row + c];
+                    gradient[c] -= de * xc;
+                    for (int d = 0; d <= c; d++) hessian![c * m + d] -= hee * xc * _x[row + d];
+                    if (hasUpper) hessian![u * m + c] -= heu * xc;
+                    if (hasLower) hessian![l * m + c] -= hel * xc;
+                }
+
+                if (hasUpper)
+                {
+                    gradient[u] -= au;
+                    hessian![u * m + u] -= huu;
+                }
+
+                if (hasLower)
+                {
+                    gradient[l] += al;
+                    hessian![l * m + l] -= hll;
+                }
+
+                if (hasUpper && hasLower)
+                {
+                    hessian![u * m + l] -= hul;
+                }
+            }
+
+            for (int c = 0; c < _p; c++)
+            {
+                objective += 0.5 * _lambda * theta[c] * theta[c];
+                if (gradient is not null)
+                {
+                    gradient[c] += _lambda * theta[c];
+                    hessian![c * m + c] += _lambda;
+                }
+            }
+
+            if (hessian is not null)
+            {
+                // Only the lower triangle was accumulated (thresholds come after coefficients, and u > l)
+                for (int r = 0; r < m; r++)
+                {
+                    for (int c = r + 1; c < m; c++) hessian[r * m + c] = hessian[c * m + r];
+                }
+            }
+
+            return objective;
+        }
+
+        /// <summary>
+        /// Solves H d = -g by Cholesky, adding a growing multiple of the identity when H is not numerically positive
+        /// definite (a constant feature, or classes the features separate).
+        /// </summary>
+        private bool SolveDamped(double[] hessian, double[] gradient, double[] direction)
+        {
+            int m = _m;
+            double scale = 0;
+            for (int j = 0; j < m; j++) scale = Math.Max(scale, Math.Abs(hessian[j * m + j]));
+            if (!(scale > 0) || double.IsInfinity(scale))
+            {
+                return false;
+            }
+
+            var factor = new double[m * m];
+            for (double damping = 0; damping <= scale * 1e6; damping = damping == 0 ? scale * 1e-12 : damping * 100)
+            {
+                if (TryCholesky(hessian, damping, factor))
+                {
+                    // Forward then back substitution with L Lᵀ d = -g
+                    for (int r = 0; r < m; r++)
+                    {
+                        double sum = -gradient[r];
+                        for (int c = 0; c < r; c++) sum -= factor[r * m + c] * direction[c];
+                        direction[r] = sum / factor[r * m + r];
+                    }
+
+                    for (int r = m - 1; r >= 0; r--)
+                    {
+                        double sum = direction[r];
+                        for (int c = r + 1; c < m; c++) sum -= factor[c * m + r] * direction[c];
+                        direction[r] = sum / factor[r * m + r];
+                    }
+
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool TryCholesky(double[] hessian, double damping, double[] factor)
+        {
+            int m = _m;
+            Array.Clear(factor, 0, m * m);
+            for (int r = 0; r < m; r++)
+            {
+                for (int c = 0; c <= r; c++)
+                {
+                    double sum = hessian[r * m + c] + (r == c ? damping : 0);
+                    for (int q = 0; q < c; q++) sum -= factor[r * m + q] * factor[c * m + q];
+                    if (r == c)
+                    {
+                        if (!(sum > 1e-300) || double.IsInfinity(sum))
+                        {
+                            return false;
+                        }
+
+                        factor[r * m + r] = Math.Sqrt(sum);
+                    }
+                    else
+                    {
+                        factor[r * m + c] = sum / factor[c * m + c];
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        private static double Sigmoid(double z)
+        {
+            if (z >= 0)
+            {
+                return 1.0 / (1.0 + Math.Exp(-z));
+            }
+
+            double e = Math.Exp(z);
+            return e / (1.0 + e);
+        }
     }
 
     /// <summary>
