@@ -89,22 +89,10 @@ public class PagedKVCache<T> : IDisposable
         if (_elementsPerBlock > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(config), $"PagedKVCache requires elementsPerBlock <= {int.MaxValue}, but got {_elementsPerBlock}. Reduce BlockSize/model dimensions.");
 
-        // Allocate physical storage per block to avoid single large allocations (notably on .NET Framework).
+        // Block storage is allocated on first use. The pool is sized from a memory budget (1 GiB by default), and
+        // allocating all of it up front made every cache cost its full budget at construction: under memory pressure
+        // that threw OutOfMemoryException for a cache that would only ever touch a few blocks.
         _kvBlocks = new T[config.NumBlocks][];
-        for (int i = 0; i < _kvBlocks.Length; i++)
-        {
-            try
-            {
-                _kvBlocks[i] = new T[(int)_elementsPerBlock];
-            }
-            catch (OutOfMemoryException ex)
-            {
-                throw new InvalidOperationException(
-                    $"Failed to allocate PagedKVCache block storage ({_elementsPerBlock} elements per block, {config.NumBlocks} blocks). " +
-                    "Reduce available memory/NumBlocks or use a runtime that supports larger allocations.",
-                    ex);
-            }
-        }
 
         _sequenceMetadata = new Dictionary<long, SequenceMetadata>();
     }
@@ -263,7 +251,7 @@ public class PagedKVCache<T> : IDisposable
             }
 
             // Write key data for all heads
-            var blockStorage = _kvBlocks[blockId];
+            var blockStorage = BlockStorage(blockId);
             for (int head = 0; head < _config.NumHeads; head++)
             {
                 int storageOffset = GetBlockStorageOffset(layer, isValue: false, offset, head);
@@ -298,7 +286,7 @@ public class PagedKVCache<T> : IDisposable
             }
 
             // Write value data for all heads
-            var blockStorage = _kvBlocks[blockId];
+            var blockStorage = BlockStorage(blockId);
             for (int head = 0; head < _config.NumHeads; head++)
             {
                 int storageOffset = GetBlockStorageOffset(layer, isValue: true, offset, head);
@@ -324,7 +312,7 @@ public class PagedKVCache<T> : IDisposable
 
             var (blockId, offset) = table.GetBlockAndOffset(tokenPosition);
 
-            var blockStorage = _kvBlocks[blockId];
+            var blockStorage = BlockStorage(blockId);
             for (int head = 0; head < _config.NumHeads; head++)
             {
                 int storageOffset = GetBlockStorageOffset(layer, isValue: false, offset, head);
@@ -349,7 +337,7 @@ public class PagedKVCache<T> : IDisposable
 
             var (blockId, offset) = table.GetBlockAndOffset(tokenPosition);
 
-            var blockStorage = _kvBlocks[blockId];
+            var blockStorage = BlockStorage(blockId);
             for (int head = 0; head < _config.NumHeads; head++)
             {
                 int storageOffset = GetBlockStorageOffset(layer, isValue: true, offset, head);
@@ -384,7 +372,7 @@ public class PagedKVCache<T> : IDisposable
             {
                 int pos = startPosition + i;
                 var (blockId, offset) = table.GetBlockAndOffset(pos);
-                var blockStorage = _kvBlocks[blockId];
+                var blockStorage = BlockStorage(blockId);
                 int posBase = i * perPos;
                 for (int head = 0; head < _config.NumHeads; head++)
                 {
@@ -524,7 +512,14 @@ public class PagedKVCache<T> : IDisposable
     /// <summary>
     /// Gets the underlying storage blocks (for GPU transfer).
     /// </summary>
-    public IReadOnlyList<T[]> GetStorageBlocks() => _kvBlocks;
+    public IReadOnlyList<T[]> GetStorageBlocks()
+    {
+        lock (_lock)
+        {
+            for (int i = 0; i < _kvBlocks.Length; i++) BlockStorage(i);
+            return _kvBlocks;
+        }
+    }
 
     /// <summary>
     /// Releases resources.
@@ -543,7 +538,39 @@ public class PagedKVCache<T> : IDisposable
 
     private void CopyBlockData(int sourceBlockId, int destBlockId)
     {
-        Array.Copy(_kvBlocks[sourceBlockId], 0, _kvBlocks[destBlockId], 0, (int)_elementsPerBlock);
+        Array.Copy(BlockStorage(sourceBlockId), 0, BlockStorage(destBlockId), 0, (int)_elementsPerBlock);
+    }
+
+    /// <summary>How many blocks have storage allocated: the blocks used so far.</summary>
+    internal int AllocatedStorageBlockCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                int count = 0;
+                foreach (var block in _kvBlocks) if (block is not null) count++;
+                return count;
+            }
+        }
+    }
+
+    /// <summary>The storage of one block, allocated (zeroed) the first time it is used. Callers hold <c>_lock</c>.</summary>
+    private T[] BlockStorage(int blockId)
+    {
+        var storage = _kvBlocks[blockId];
+        if (storage is not null) return storage;
+        try
+        {
+            storage = new T[(int)_elementsPerBlock];
+        }
+        catch (OutOfMemoryException ex)
+        {
+            throw new InvalidOperationException(
+                $"Failed to allocate PagedKVCache block storage ({_elementsPerBlock} elements for block {blockId}).", ex);
+        }
+        _kvBlocks[blockId] = storage;
+        return storage;
     }
 
     private double CalculateMemoryEfficiency()
