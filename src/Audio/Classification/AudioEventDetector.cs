@@ -133,6 +133,7 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
         : base(architecture)
     {
         _options = options ?? new AudioEventDetectorOptions();
+        ValidateOptions(_options);
         Options = _options;
         _useNativeMode = false;
 
@@ -194,6 +195,7 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
         : base(architecture, lossFunction ?? new BinaryCrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new AudioEventDetectorOptions();
+        ValidateOptions(_options);
         Options = _options;
         _useNativeMode = true;
         // Section 3.1: trained with Adam (learning rate by grid search), no dropout or weight decay.
@@ -936,6 +938,41 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
     private Dictionary<string, EventStatistics<T>> ComputeEventStatistics(IReadOnlyList<AudioEvent<T>> events)
         => AudioEventDetectionOps.ComputeEventStatistics(Engine, events);
 
+    /// <summary>
+    /// Throws when an option cannot produce a working detector: a mel band outside (0, Nyquist], a window that spans
+    /// no sample, an overlap that never advances, or a threshold no probability can be compared with.
+    /// </summary>
+    private static void ValidateOptions(AudioEventDetectorOptions options)
+    {
+        static void Positive(int value, string name)
+        {
+            if (value <= 0) throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
+        }
+
+        Positive(options.SampleRate, nameof(options.SampleRate));
+        Positive(options.FftSize, nameof(options.FftSize));
+        Positive(options.HopLength, nameof(options.HopLength));
+        Positive(options.NumMels, nameof(options.NumMels));
+        Positive(options.PatchFrames, nameof(options.PatchFrames));
+        if (options.FMin < 0 || options.FMin >= options.FMax || options.FMax > options.SampleRate / 2)
+            throw new ArgumentOutOfRangeException(nameof(options.FMax), options.FMax,
+                $"The mel band must satisfy 0 <= FMin ({options.FMin}) < FMax ({options.FMax}) <= SampleRate / 2 ({options.SampleRate / 2}).");
+        if (double.IsNaN(options.WindowSize) || options.WindowSize * options.SampleRate < 1.0)
+            throw new ArgumentOutOfRangeException(nameof(options.WindowSize), options.WindowSize,
+                "WindowSize must span at least one sample.");
+        if (double.IsNaN(options.WindowOverlap) || options.WindowOverlap < 0.0 || options.WindowOverlap >= 1.0)
+            throw new ArgumentOutOfRangeException(nameof(options.WindowOverlap), options.WindowOverlap,
+                "WindowOverlap must lie in [0, 1).");
+        int windowSamples = (int)(options.WindowSize * options.SampleRate);
+        if ((int)(windowSamples * (1 - options.WindowOverlap)) < 1)
+            throw new ArgumentOutOfRangeException(nameof(options.WindowOverlap), options.WindowOverlap,
+                $"WindowOverlap leaves a hop of less than one sample for a {windowSamples}-sample window, so the "
+                + "window would never advance.");
+        if (double.IsNaN(options.Threshold) || options.Threshold < 0.0 || options.Threshold > 1.0)
+            throw new ArgumentOutOfRangeException(nameof(options.Threshold), options.Threshold,
+                "Threshold is a presence probability and must lie in [0, 1].");
+    }
+
     private void ThrowIfDisposed()
     {
         if (_disposed)
@@ -1065,7 +1102,9 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
                     }
 
                     // Advance buffer (with overlap)
-                    int hopSamples = (int)(_windowSamples * (1 - _detector._options.WindowOverlap));
+                    // A stream's own sample rate can shorten the window below the one the options were validated for,
+                    // so the hop is kept at one sample or more here too: a zero hop would repeat the window forever.
+                    int hopSamples = Math.Max(1, (int)(_windowSamples * (1 - _detector._options.WindowOverlap)));
                     _buffer.RemoveRange(0, hopSamples);
                     _processedTime += hopSamples / (double)_sampleRate;
                 }

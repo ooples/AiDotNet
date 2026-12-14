@@ -1,0 +1,274 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks;
+using AiDotNet.UncertaintyQuantification.Layers;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.UncertaintyQuantification;
+
+/// <summary>
+/// Review findings on the Monte Carlo networks (#2846): the encoder boundary over the architecture's own dropout
+/// layers, the Bayesian encoder split after a mode change, a rejected EncoderLayerCount, and MC dropout's draw counter.
+/// </summary>
+public class UncertaintyNetworkReviewTests
+{
+    private static Tensor<double> Input()
+    {
+        var input = new Tensor<double>(new[] { 3, 4 });
+        for (int i = 0; i < input.Length; i++) input[i] = 0.1 * (i % 7) - 0.3;
+        return input;
+    }
+
+    private static NeuralNetworkArchitecture<double> Architecture(List<ILayer<double>> layers) =>
+        new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 2, layers: layers);
+
+    [Fact]
+    public void McDropout_EncoderBoundary_KeepsTheArchitecturesOwnEncoderDropoutDeterministic()
+    {
+        var layers = new List<ILayer<double>>
+        {
+            new DenseLayer<double>(8, (IActivationFunction<double>?)null),
+            new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()),
+            new MCDropoutLayer<double>(0.5, randomSeed: 3),
+            new DenseLayer<double>(2, (IActivationFunction<double>?)null),
+        };
+        var model = new MCDropoutNeuralNetwork<double>(Architecture(layers),
+            new MCDropoutNeuralNetworkOptions { EncoderLayerCount = 3, NumSamples = 8, Seed = 1 });
+
+        // The only dropout layer sits inside the encoder, so every sample is the same pass.
+        var result = model.PredictWithUncertainty(Input());
+        Assert.All(result.Variance!.ToArray(), v => Assert.Equal(0.0, v, 12));
+    }
+
+    [Fact]
+    public void Bayesian_RejectedEncoderLayerCount_LeavesTheArchitectureFreeForACorrectedModel()
+    {
+        var layers = new List<ILayer<double>>
+        {
+            new BayesianDenseLayer<double>(4, 8, randomSeed: 1),
+            new BayesianDenseLayer<double>(8, 2, randomSeed: 2),
+        };
+        var architecture = Architecture(layers);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new BayesianNeuralNetwork<double>(architecture,
+            new BayesianNeuralNetworkOptions { EncoderLayerCount = 3 }));
+        var corrected = new BayesianNeuralNetwork<double>(architecture,
+            new BayesianNeuralNetworkOptions { EncoderLayerCount = 1, NumSamples = 4, Seed = 1 });
+        Assert.Equal(2, corrected.Layers.Count);
+    }
+
+    [Fact]
+    public void Bayesian_EncoderSplit_IsReappliedToLayersInstalledLater()
+    {
+        var model = new BayesianNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(inputFeatures: 4, outputSize: 2),
+            new BayesianNeuralNetworkOptions { EncoderLayerCount = 1, NumSamples = 4, Seed = 1 });
+        var encoder = Assert.IsType<BayesianDenseLayer<double>>(model.Layers[0]);
+        encoder.UsePosteriorMeanOnly = false; // as a freshly restored layer would be
+
+        model.SetTrainingMode(false);
+
+        Assert.True(encoder.UsePosteriorMeanOnly);
+        Assert.All(model.Layers.Skip(1).OfType<BayesianDenseLayer<double>>(), l => Assert.False(l.UsePosteriorMeanOnly));
+    }
+
+    [Fact]
+    public void McDropoutLayer_DrawCounter_IsCheckpointable()
+    {
+        var layer = new MCDropoutLayer<double>(0.5, randomSeed: 4);
+        Assert.Equal(0L, layer.StochasticDrawCounter);
+        layer.SetTrainingMode(true);
+        var x = new Tensor<double>(new[] { 2, 6 });
+        for (int i = 0; i < x.Length; i++) x[i] = 1.0;
+        var first = layer.Forward(x).ToArray();
+        Assert.Equal(1L, layer.StochasticDrawCounter);
+
+        // Restoring the counter replays the mask the run drew at that point.
+        layer.StochasticDrawCounter = 0L;
+        Assert.Equal(first, layer.Forward(x).ToArray());
+    }
+
+    [Fact]
+    public void McDropout_EncoderDropoutBuiltInMonteCarloMode_StaysDeterministic()
+    {
+        var layers = new List<ILayer<double>>
+        {
+            new DenseLayer<double>(8, (IActivationFunction<double>?)null),
+            new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()),
+            new MCDropoutLayer<double>(0.5, mcMode: true, randomSeed: 3),
+            new DenseLayer<double>(2, (IActivationFunction<double>?)null),
+        };
+        var model = new MCDropoutNeuralNetwork<double>(Architecture(layers),
+            new MCDropoutNeuralNetworkOptions { EncoderLayerCount = 3, NumSamples = 4, Seed = 1 });
+
+        var first = model.Predict(Input()).ToArray();
+        Assert.Equal(first, model.Predict(Input()).ToArray());
+        Assert.All(model.PredictWithUncertainty(Input()).Variance!.ToArray(), v => Assert.Equal(0.0, v, 12));
+    }
+
+    [Fact]
+    public void McDropout_RejectedEncoderLayerCount_LeavesTheArchitectureFreeForACorrectedModel()
+    {
+        var architecture = Architecture(new List<ILayer<double>>
+        {
+            new DenseLayer<double>(8, (IActivationFunction<double>?)null),
+            new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()),
+            new DenseLayer<double>(2, (IActivationFunction<double>?)null),
+        });
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MCDropoutNeuralNetwork<double>(architecture,
+            new MCDropoutNeuralNetworkOptions { EncoderLayerCount = 4 }));
+        var corrected = new MCDropoutNeuralNetwork<double>(architecture,
+            new MCDropoutNeuralNetworkOptions { EncoderLayerCount = 1 });
+        Assert.NotEmpty(corrected.Layers);
+    }
+
+    [Fact]
+    public void Bayesian_SamplesAreIndependentCopies()
+    {
+        var model = new BayesianNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(inputFeatures: 4, outputSize: 2),
+            new BayesianNeuralNetworkOptions { NumSamples = 6, Seed = 2 });
+
+        // Distinct weight samples give distinct outputs, so the spread is nonzero unless the samples alias one buffer.
+        Assert.Contains(model.PredictWithUncertainty(Input()).Variance!.ToArray(), v => v > 0.0);
+    }
+
+    private sealed class CountingBayesianNetwork : BayesianNeuralNetwork<double>
+    {
+        public CountingBayesianNetwork()
+            : base(new NeuralNetworkArchitecture<double>(inputFeatures: 4, outputSize: 2),
+                new BayesianNeuralNetworkOptions { Seed = 3 })
+        {
+        }
+
+        public List<int?> Counts { get; } = new();
+
+        protected override Tensor<double>? ConsumeAuxiliaryTapeLoss()
+        {
+            Counts.Add(AccumulationLogicalBatchExamples);
+            return base.ConsumeAuxiliaryTapeLoss();
+        }
+    }
+
+    [Fact]
+    public void Bayesian_MicroBatchesShareTheLogicalBatchExampleCount()
+    {
+        static (Tensor<double>, Tensor<double>) Batch(int rows)
+        {
+            var x = new Tensor<double>(new[] { rows, 4 });
+            for (int i = 0; i < x.Length; i++) x[i] = 0.05 * (i % 9) - 0.2;
+            var y = new Tensor<double>(new[] { rows, 2 });
+            for (int i = 0; i < y.Length; i++) y[i] = 0.5;
+            return (x, y);
+        }
+
+        var model = new CountingBayesianNetwork();
+        model.TrainWithTapeAccumulated(new[] { Batch(2), Batch(2), Batch(1) });
+
+        // The model prepares its own inputs (it overrides PredictCore), yet every micro-batch divides by all 5 examples.
+        Assert.NotEmpty(model.Counts);
+        Assert.All(model.Counts, c => Assert.Equal(5, c));
+    }
+
+    private sealed class KlProbeNetwork : BayesianNeuralNetwork<double>
+    {
+        public KlProbeNetwork(int? trainingSetSize)
+            : base(new NeuralNetworkArchitecture<double>(inputFeatures: 4, outputSize: 2),
+                new BayesianNeuralNetworkOptions { Seed = 9, TrainingSetSize = trainingSetSize })
+        {
+        }
+
+        public double Complexity() => base.ConsumeAuxiliaryTapeLoss()!.ToArray()[0];
+
+        public double TotalKl() => Layers.OfType<BayesianDenseLayer<double>>()
+            .Where(l => !l.UsePosteriorMeanOnly).Sum(l => l.ComplexityCost().ToArray()[0]);
+
+        // The KL one training-mode forward of a batch with this many rows contributes, scaled back to the epoch's
+        // summed objective (the training loss is a per-example mean, so a batch carries its cost times its rows).
+        public double EpochShare(int rows)
+        {
+            var x = new Tensor<double>(new[] { rows, 4 });
+            for (int i = 0; i < x.Length; i++) x[i] = 0.05 * (i % 9) - 0.2;
+            ForwardForTraining(x);
+            return rows * Complexity();
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Bayesian_MinibatchAndFullBatchEpochs_CarryTheSameKl(bool fromOptions)
+    {
+        // A training set of 8: four minibatches of 2 against one full batch. Blundell et al. (2015, eq. 8) weight each
+        // of M minibatches by KL/M, so an epoch carries the KL exactly once either way. N comes from the option, or
+        // from the fitting optimizer's training set (the scope it sets around each batch step).
+        double Epoch(int batch)
+        {
+            var model = new KlProbeNetwork(fromOptions ? 8 : null);
+            model.SetTrainingMode(true);
+            using var trainingSet = NeuralNetworkBase<double>.ScopeTrainingSetExamples(fromOptions ? null : 8);
+            double total = 0.0;
+            for (int seen = 0; seen < 8; seen += batch) total += model.EpochShare(batch);
+            return total;
+        }
+
+        double minibatch = Epoch(2), fullBatch = Epoch(8);
+        Assert.True(fullBatch > 0.0);
+        Assert.Equal(fullBatch, minibatch, 9);
+    }
+
+    [Fact(Timeout = 180000)]
+    public async System.Threading.Tasks.Task Bayesian_TwoRanksWithShardsOfFour_CarryTheKlOfOneRankWithEight()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        // Each rank's optimizer holds a shard of 4; the data-parallel training set is 8, so the KL per example is KL/8 and
+        // the two ranks' epochs (two minibatches of 2 each) together carry the KL once, as one rank's epoch over 8 does.
+        string session = "bnn_kl_" + Guid.NewGuid().ToString("N");
+        var backends = Enumerable.Range(0, 2)
+            .Select(r => new AiDotNet.DistributedTraining.InMemoryCommunicationBackend<double>(r, 2, session)).ToArray();
+        try
+        {
+            var tasks = Enumerable.Range(0, 2).Select(rank => System.Threading.Tasks.Task.Run(() =>
+            {
+                backends[rank].Initialize();
+                var model = new KlProbeNetwork(null);
+                model.DistributedCoordinator = new AiDotNet.DistributedTraining.DistributedTapeCoordinator<double>(
+                    backends[rank], AiDotNet.Enums.DistributedStrategy.DDP);
+                var fit = new object();
+                using var shard = NeuralNetworkBase<double>.ScopeTrainingSetExamples(4, fit);
+
+                // One real data-parallel step: the first step of the fit sums the shard sizes across the ranks.
+                var x = new Tensor<double>(new[] { 2, 4 });
+                for (int i = 0; i < x.Length; i++) x[i] = 0.05 * (i % 9) - 0.2 + 0.01 * rank;
+                var y = new Tensor<double>(new[] { 2, 2 });
+                for (int i = 0; i < y.Length; i++) y[i] = 0.5;
+                model.Train(x, y);
+                model.Train(x, y); // the same fit: the cached total is reused, so the ranks exchange it once
+
+                model.SetTrainingMode(true);
+                double share = model.EpochShare(2) + model.EpochShare(2);
+                return (Global: model.StepTrainingSetExamples, Share: share, Kl: model.TotalKl());
+            })).ToArray();
+            Assert.True(System.Threading.Tasks.Task.WaitAll(tasks, TimeSpan.FromSeconds(150)), "a rank did not finish");
+            var results = tasks.Select(t => t.Result).ToArray();
+
+            Assert.All(results, r => Assert.Equal(8, r.Global));
+            // The ranks hold the same synchronized weights, so the same KL; their epochs together carry it once.
+            Assert.Equal(results[0].Kl, results[1].Kl, 9);
+            Assert.Equal(results[0].Kl, results[0].Share + results[1].Share, 9);
+        }
+        finally
+        {
+            foreach (var backend in backends)
+            {
+                try { if (backend.IsInitialized) backend.Shutdown(); } catch (InvalidOperationException) { }
+            }
+        }
+    }
+}

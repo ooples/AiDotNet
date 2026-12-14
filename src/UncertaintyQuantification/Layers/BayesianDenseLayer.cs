@@ -1,4 +1,4 @@
-// File-level, deliberately: two Tensors namespaces in the project's global usings also define a
+﻿// File-level, deliberately: two Tensors namespaces in the project's global usings also define a
 // TensorLayout, so [TensorLayout(...)] only binds when this import shadows them from a nearer scope.
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
@@ -129,6 +129,13 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
     private Tensor<T>? _sampledBiasEpsilon;
     [Scratch]
     private bool _samplePending;
+    // The complexity cost of the latest training forward, per example, until the network takes it.
+    [Scratch]
+    [KeepsActivation("Handed to the training objective after the forward by the network's auxiliary tape loss.")]
+    private Tensor<T>? _pendingComplexityCost;
+    // The example count of the forward that produced _pendingComplexityCost.
+    [Scratch]
+    private int _pendingComplexityExamples;
 
     /// <summary>
     /// Gets a value indicating whether this layer supports training mode.
@@ -265,6 +272,33 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
         _samplePending = true;
     }
 
+    /// <summary>
+    /// Draws the next forward's weights from <paramref name="generator"/> instead of the layer's own stream, so a
+    /// caller can repeat a set of posterior samples exactly without moving the stream training draws from.
+    /// </summary>
+    internal void SampleWeights(Random generator)
+    {
+        FillSampleEpsilon(generator);
+        _samplePending = true;
+    }
+
+    /// <summary>
+    /// When true the layer is a point estimate: every forward, training included, uses the posterior means and the
+    /// variances receive no gradient. A partially Bayesian network sets it on the layers it keeps deterministic.
+    /// </summary>
+    internal bool UsePosteriorMeanOnly { get; set; }
+
+    /// <summary>Fills the weight and bias noise with standard normal draws seeded from <paramref name="generator"/>.</summary>
+    private void FillSampleEpsilon(Random generator)
+    {
+        _sampledWeightEpsilon ??= new Tensor<T>([_outputSize, _inputSize]);
+        _sampledBiasEpsilon ??= new Tensor<T>([_outputSize]);
+        Engine.TensorRandnLike(_sampledWeightEpsilon, generator.Next()).AsSpan().CopyTo(_sampledWeightEpsilon.AsWritableSpan());
+        Engine.TensorRandnLike(_sampledBiasEpsilon, generator.Next()).AsSpan().CopyTo(_sampledBiasEpsilon.AsWritableSpan());
+        Engine.InvalidatePersistentTensor(_sampledWeightEpsilon);
+        Engine.InvalidatePersistentTensor(_sampledBiasEpsilon);
+    }
+
     private void FillSampleEpsilon()
     {
         _sampledWeightEpsilon ??= new Tensor<T>([_outputSize, _inputSize]);
@@ -316,6 +350,42 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
         return NumOps.Add(GaussianKL(_weightMean, _weightLogVar), GaussianKL(_biasMean, _biasLogVar));
     }
 
+    /// <summary>
+    /// The same KL divergence as <see cref="GetKLDivergence"/>, built from engine operations on the parameters so a
+    /// training step can back-propagate through it (the complexity cost of Blundell et al. 2015, eq. 2).
+    /// </summary>
+    /// <summary>
+    /// Takes the complexity cost of the latest training forward, per example: divided by
+    /// <paramref name="logicalExamples"/> when the forward is one micro-batch of a larger logical batch, otherwise by
+    /// the forward's own example count. Null when no training forward is pending.
+    /// </summary>
+    internal Tensor<T>? TakeComplexityCost(int? logicalExamples)
+    {
+        var cost = _pendingComplexityCost;
+        _pendingComplexityCost = null;
+        if (cost is null) return null;
+        int examples = logicalExamples is > 0 ? logicalExamples.Value : _pendingComplexityExamples;
+        return Engine.TensorDivideScalar(cost, NumOps.FromDouble(Math.Max(1, examples)));
+    }
+
+    /// <summary>Drops a complexity cost no objective took (a failed step, or a forward outside a step).</summary>
+    internal void ClearComplexityCost() => _pendingComplexityCost = null;
+
+    internal Tensor<T> ComplexityCost()
+        => Engine.TensorAdd(GaussianKLTensor(_weightMean, _weightLogVar), GaussianKLTensor(_biasMean, _biasLogVar));
+
+    private Tensor<T> GaussianKLTensor(Tensor<T> mean, Tensor<T> logVar)
+    {
+        var logPriorVar = NumOps.Log(NumOps.Multiply(_priorSigma, _priorSigma));
+        var logRatio = Engine.TensorSubtractScalar(logVar, logPriorVar);
+        var varianceRatio = Engine.TensorExp(logRatio);
+        var meanRatioSquared = Engine.TensorSquare(Engine.TensorDivideScalar(mean, _priorSigma));
+        var terms = Engine.TensorSubtract(
+            Engine.TensorSubtractScalar(Engine.TensorAdd(varianceRatio, meanRatioSquared), NumOps.One), logRatio);
+        var flat = Engine.Reshape(terms, new[] { terms.Length });
+        return Engine.TensorMultiplyScalar(Engine.ReduceSum(flat, new[] { 0 }, keepDims: true), NumOps.FromDouble(0.5));
+    }
+
     private T GaussianKL(Tensor<T> mean, Tensor<T> logVar)
     {
         var logPriorVar = NumOps.Log(NumOps.Multiply(_priorSigma, _priorSigma));
@@ -347,8 +417,8 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
         // (PredictWithUncertainty) are consumed once. Training draws a fresh
         // reparameterized sample for every eager forward; compiled replay
         // refreshes the same captured tensor references between steps.
-        bool useSample = IsTrainingMode || _samplePending;
-        if (IsTrainingMode && !_samplePending)
+        bool useSample = !UsePosteriorMeanOnly && (IsTrainingMode || _samplePending);
+        if (useSample && IsTrainingMode && !_samplePending)
         {
             // A forward that is not a training step (shape resolution before a compiled trace, a closure objective's
             // warm-up) must not consume the generator, or every later step samples what the eager tape samples one
@@ -407,6 +477,15 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
         // Retain the historical [output,input] parameter layout used by
         // GetParameters/SetParameters, transposing through the Engine so the
         // operation remains connected to the tape.
+        // The complexity cost belongs to the forward being trained on, whichever path ran it (the plain, fused-readout
+        // or checkpointed forward), so the layer produces it here for the network to take once.
+        if (useSample && IsTrainingMode && !AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward)
+        {
+            _pendingComplexityCost = ComplexityCost();
+            // Examples are counted on the leading axis, as an accumulated step counts its micro-batches.
+            _pendingComplexityExamples = input.Rank > 1 ? input.Shape[0] : 1;
+        }
+
         var weightTranspose = Engine.TensorTranspose(effectiveWeights);
         var preActivation = Engine.TensorMatMul(flatInput, weightTranspose);
         preActivation = Engine.TensorAdd(
@@ -496,6 +575,7 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
         _sampledWeightEpsilon = null;
         _sampledBiasEpsilon = null;
         _samplePending = false;
+        _pendingComplexityCost = null;
         ClearGradients();
     }
 
