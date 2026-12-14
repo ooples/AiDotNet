@@ -2003,4 +2003,214 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return gradientOptimizer.GetCurrentLearningRate();
         return _optimizer?.GetOptions().InitialLearningRate ?? double.NaN;
     }
+
+    /// <summary>
+    /// Creates a per-epoch / per-step STE QAT session for streaming training and streaming distillation
+    /// when a quantizer with <see cref="Deployment.Optimization.Quantization.QuantizationConfiguration.UseQuantizationAwareTraining"/>
+    /// is configured, or <c>null</c> otherwise.
+    /// </summary>
+    private StreamingQatSession? CreateStreamingQatSession(int totalEpochs)
+    {
+        if (_quantizer is null) return null;
+
+        var config = _quantizer.Configuration;
+        if (!config.UseQuantizationAwareTraining
+            || config.Mode == QuantizationMode.None
+            || config.Mode == QuantizationMode.Float32)
+        {
+            return null;
+        }
+
+        return new StreamingQatSession(config, Math.Max(1, totalEpochs));
+    }
+
+    /// <summary>
+    /// Collects up to <see cref="Deployment.Optimization.Quantization.QuantizationConfiguration.NumCalibrationSamples"/>
+    /// preprocessed inputs from a streaming batch for post-training quantization calibration.
+    /// </summary>
+    private void CollectStreamingCalibrationSamples(List<TInput>? buffer, TInput[] processedInputs)
+    {
+        if (buffer is null || _quantizer is null || processedInputs.Length == 0) return;
+
+        int maxSamples = Math.Max(1, _quantizer.Configuration.NumCalibrationSamples);
+        for (int i = 0; i < processedInputs.Length && buffer.Count < maxSamples; i++)
+        {
+            buffer.Add(processedInputs[i]);
+        }
+    }
+
+    /// <summary>
+    /// Applies the configured quantizer to the stream-trained (or stream-distilled) model, mirroring the
+    /// in-memory <see cref="BuildSupervisedInternalAsync"/> pipeline.
+    /// </summary>
+    private QuantizationInfo? ApplyStreamingPostTrainingQuantization(
+        OptimizationResult<T, TInput, TOutput> optimizationResult,
+        List<TInput>? calibrationSamples,
+        bool skipPostTrainingQatSimulation)
+    {
+        if (_quantizer is null || optimizationResult.BestSolution is null)
+        {
+            return null;
+        }
+
+        ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
+        try
+        {
+            IEnumerable<TInput>? calibrationData = calibrationSamples is not null && calibrationSamples.Count > 0
+                ? calibrationSamples
+                : null;
+
+            var (quantizedModel, quantizationInfo) = ApplyQuantizationIfConfigured(
+                optimizationResult.BestSolution,
+                _quantizer,
+                calibrationData,
+                skipPostTrainingQatSimulation: skipPostTrainingQatSimulation);
+
+            if (quantizedModel is not null && quantizationInfo is not null)
+            {
+                optimizationResult.BestSolution = quantizedModel;
+                return quantizationInfo;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Warning: Streaming quantization failed: {ex}. Model will use original precision.");
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Manages real per-epoch and per-step straight-through-estimator (STE) fake-quantization conditioning
+    /// during streaming training and streaming distillation using existing <see cref="Deployment.Optimization.Quantization.Training.QATTrainingHook{T}"/>
+    /// and <see cref="Deployment.Optimization.Quantization.Training.EfficientQATOptimizer{T}"/>.
+    /// </summary>
+    private sealed class StreamingQatSession
+    {
+        private readonly Deployment.Optimization.Quantization.QuantizationConfiguration _config;
+        private readonly Deployment.Optimization.Quantization.Training.QATTrainingHook<T>? _qatHook;
+        private readonly Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>? _efficientQat;
+        private readonly int _totalEpochs;
+
+        public StreamingQatSession(Deployment.Optimization.Quantization.QuantizationConfiguration config, int totalEpochs)
+        {
+            _config = config;
+            _totalEpochs = Math.Max(1, totalEpochs);
+            if (config.EnableTwoStageScaleInvariantSte || config.QATMethod == QATMethod.EfficientQAT)
+            {
+                _efficientQat = new Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>(config, _totalEpochs);
+            }
+            else
+            {
+                _qatHook = new Deployment.Optimization.Quantization.Training.QATTrainingHook<T>(config);
+            }
+        }
+
+        public int AppliedStepCount { get; private set; }
+
+        private bool IsQuantizationEnabled =>
+            _efficientQat is not null ? _efficientQat.QATHook.IsQuantizationEnabled :
+            _qatHook is not null && _qatHook.IsQuantizationEnabled;
+
+        public void OnEpochStart(int epoch)
+        {
+            if (_efficientQat is not null)
+            {
+                _efficientQat.OnEpochStart(epoch);
+                if (_config.EnableTwoStageScaleInvariantSte && epoch >= _config.QATWarmupEpochs)
+                {
+                    int postWarmup = epoch - _config.QATWarmupEpochs;
+                    int stageOneEpochs = Math.Max(1, (_totalEpochs - _config.QATWarmupEpochs) / 2);
+                    _efficientQat.SetQatStage(postWarmup < stageOneEpochs ? 1 : 2);
+                }
+            }
+            else if (_qatHook is not null)
+            {
+                _qatHook.OnEpochStart(epoch);
+            }
+        }
+
+        public (Vector<T> ShadowWeights, Vector<T> FakeQuantizedWeights)? BeginStep(IFullModel<T, TInput, TOutput> model)
+        {
+            if (!IsQuantizationEnabled) return null;
+
+            var paramModel = InterfaceGuard.Parameterizable(model);
+            var shadowWeights = paramModel.GetParameters();
+            if (shadowWeights.Length == 0) return null;
+
+            Vector<T> fakeQuantized;
+            if (_efficientQat is not null)
+            {
+                fakeQuantized = ConditionPerLayer(
+                    model,
+                    shadowWeights,
+                    _config,
+                    _efficientQat.SetLayerBitWidth,
+                    _efficientQat.ApplyBlockWiseQuantization);
+            }
+            else if (_qatHook is not null)
+            {
+                fakeQuantized = ConditionPerLayer(
+                    model,
+                    shadowWeights,
+                    _config,
+                    _qatHook.SetLayerBitWidth,
+                    _qatHook.ApplyFakeQuantization);
+            }
+            else
+            {
+                return null;
+            }
+
+            paramModel.SetParameters(fakeQuantized);
+            return (shadowWeights, fakeQuantized);
+        }
+
+        public void CommitStep(
+            IFullModel<T, TInput, TOutput> model,
+            (Vector<T> ShadowWeights, Vector<T> FakeQuantizedWeights)? stepState)
+        {
+            if (stepState is null) return;
+
+            var (shadowWeights, fakeQuantizedWeights) = stepState.Value;
+            var paramModel = InterfaceGuard.Parameterizable(model);
+            var updatedQuantized = paramModel.GetParameters();
+            if (updatedQuantized.Length != shadowWeights.Length)
+            {
+                paramModel.SetParameters(shadowWeights);
+                return;
+            }
+
+            var engine = AiDotNetEngine.Current;
+            var numOps = MathHelper.GetNumericOperations<T>();
+            var delta = engine.Subtract(updatedQuantized, fakeQuantizedWeights);
+            T maxAbsDelta = engine.TensorMaxValue(engine.TensorAbs(delta.AsTensor()));
+
+            if (!numOps.GreaterThan(maxAbsDelta, numOps.Zero))
+            {
+                paramModel.SetParameters(shadowWeights);
+                return;
+            }
+
+            Vector<T> steDelta = ApplySteToDelta(delta, fakeQuantizedWeights, shadowWeights);
+            var nextShadow = engine.Add(shadowWeights, steDelta);
+            paramModel.SetParameters(nextShadow);
+            AppliedStepCount++;
+        }
+
+        private Vector<T> ApplySteToDelta(Vector<T> delta, Vector<T> fakeQuantizedWeights, Vector<T> shadowWeights)
+        {
+            if (_qatHook is not null)
+            {
+                return _qatHook.StraightThroughEstimator(delta, fakeQuantizedWeights, shadowWeights);
+            }
+
+            if (_efficientQat is not null && _config.EnableTwoStageScaleInvariantSte)
+            {
+                return _efficientQat.QATHook.StraightThroughEstimator(delta, fakeQuantizedWeights, shadowWeights);
+            }
+
+            return delta;
+        }
+    }
 }
