@@ -215,7 +215,11 @@ public class MultilayerPerceptronRepeatedFitTests
                 model.Train(x, y);
                 long allocated = 0;
 #endif
-                return (model.GetParameters(), allocated);
+                // GetParameters() is the base class's B and Alphas, which these networks never train: compare the
+                // network's own weights and biases instead.
+                var parameters = NetworkParameters(model);
+                Assert.Equal(outputs == 1 ? 71 : 82, parameters.Length);
+                return (parameters, allocated);
             }
 
             Fit(new MeanSquaredErrorLoss<double>()); // JIT and one-time caches out of the measurement
@@ -239,6 +243,117 @@ public class MultilayerPerceptronRepeatedFitTests
                 "per sample; expected under 40% (measured about 25%).");
 #endif
         }
+    }
+
+    /// <summary>
+    /// Every trained weight and bias of a multilayer perceptron or neural network regression, layer by layer: weights
+    /// row-major, then biases. (Their GetParameters() returns the inherited B and Alphas, which neither trains.)
+    /// </summary>
+    private static Vector<double> NetworkParameters(object model)
+    {
+        const System.Reflection.BindingFlags flags =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var type = model.GetType();
+        var weights = (List<Matrix<double>>)type.GetField("_weights", flags)!.GetValue(model)!;
+        var biases = (List<Vector<double>>)type.GetField("_biases", flags)!.GetValue(model)!;
+        return Vector<double>.Concatenate(
+            weights.Select(w => AiDotNet.Regression.RegressionEngineOps.FlattenRowMajor(w)).Concat(biases).ToList());
+    }
+
+    /// <summary>
+    /// RReLU draws a new slope in every training forward pass and its derivative reads the last slope drawn, so a
+    /// sample's backward pass is only correct when no other sample's forward pass ran since its own. This records
+    /// every slope drawn for a negative input (forward) and every slope a derivative used (backward).
+    /// </summary>
+    private sealed class RecordingRReLU : AiDotNet.ActivationFunctions.RReLUActivation<double>
+    {
+        public List<(bool Forward, double Alpha)> Events { get; } = new();
+
+        public override double Activate(double input)
+        {
+            double output = base.Activate(input);
+            if (input < 0)
+            {
+                Events.Add((true, Alpha));
+            }
+
+            return output;
+        }
+
+        public override double Derivative(double input)
+        {
+            double derivative = base.Derivative(input);
+            if (input < 0)
+            {
+                Events.Add((false, derivative));
+            }
+
+            return derivative;
+        }
+    }
+
+    /// <summary>
+    /// A stateful activation (RReLU), whether set as the vector or the scalar hidden activation, trains each sample with
+    /// its own forward and backward pass back to back, so every derivative uses the slope drawn in that same sample's
+    /// forward pass: each backward event directly follows the forward event that drew its slope. Neither model may
+    /// batch it (the batch eligibility checks the scalar activation when there is no vector one), and the per-sample
+    /// fallback may not forward the whole minibatch before back-propagating, both of which make every sample but the
+    /// last differentiate with another sample's slope. A width-one hidden layer gives one slope per sample.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void StatefulActivation_EachSampleBackPropagatesWithItsOwnForwardState(bool mlp, bool vectorActivation)
+    {
+        const int rows = 64, features = 3;
+        var rng = new Random(13);
+        var x = new Matrix<double>(rows, features);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < features; j++)
+            {
+                x[i, j] = rng.NextDouble() * 2.0 - 1.0;
+            }
+
+            y[i] = x[i, 0] - 2.0 * x[i, 1] + 0.5 * x[i, 2];
+        }
+
+        var rrelu = new RecordingRReLU();
+        IFullModel<double, Matrix<double>, Vector<double>> model = mlp
+            ? new MultilayerPerceptronRegression<double>(new MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>>
+            {
+                LayerSizes = new List<int> { features, 1, 1 }, MaxEpochs = 3, BatchSize = 16, LearningRate = 0.01, Seed = 3,
+                HiddenVectorActivation = vectorActivation ? rrelu : null,
+                HiddenActivation = vectorActivation ? null : rrelu
+            })
+            : new NeuralNetworkRegression<double>(new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
+            {
+                LayerSizes = new List<int> { features, 1, 1 }, Epochs = 3, BatchSize = 16, LearningRate = 0.01, Seed = 3,
+                HiddenVectorActivation = vectorActivation ? rrelu : null,
+                HiddenActivationFunction = vectorActivation ? null : rrelu
+            });
+
+        model.Train(x, y);
+
+        var events = rrelu.Events;
+        int backward = 0;
+        for (int k = 0; k < events.Count; k++)
+        {
+            if (events[k].Forward)
+            {
+                continue;
+            }
+
+            backward++;
+            Assert.True(k > 0 && events[k - 1].Forward && events[k - 1].Alpha.Equals(events[k].Alpha),
+                $"Backward event {k} (slope {events[k].Alpha:R}) does not directly follow the forward pass that drew its " +
+                $"slope; previous event: {(k > 0 ? (events[k - 1].Forward ? "forward " : "backward ") + events[k - 1].Alpha.ToString("R") : "none")}.");
+        }
+
+        Assert.True(backward >= 20, $"Only {backward} samples back-propagated through a negative RReLU input.");
     }
 
     /// <summary>
