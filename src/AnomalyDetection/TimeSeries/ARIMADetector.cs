@@ -66,6 +66,11 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
 
     private T _residualStd;
 
+    // The largest k^2 m (k = 1 + p + q parameters, m errors) and k m (the polishing Jacobian's doubles) Fit accepts:
+    // ARIMA(5,d,5) on 3 million samples, or ARIMA(50,d,50) on 98 thousand, still fits.
+    private const long MaxFitWork = 1_000_000_000L;
+    private const long MaxJacobianElements = 1L << 25;
+
     /// <summary>
     /// Gets the AR order (p).
     /// </summary>
@@ -80,6 +85,12 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
     /// Gets the MA order (q).
     /// </summary>
     public int Q => _q;
+
+    // 1: the conditional-sum-of-squares fit, whose saved level is the constant c of the one-step prediction and
+    // whose errors start at time p. Checkpoints written before it carry no version: their level was the differenced
+    // series' mean and their coefficients the Yule-Walker/autocorrelation ones, so their state and threshold are
+    // refused on load.
+    private protected override int ScoringVersion => 1;
 
     /// <summary>
     /// Creates a new ARIMA anomaly detector.
@@ -147,6 +158,22 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
+        // The fit's cost grows with the parameter count k = 1 + p + q and the m = n - d - p errors: each search
+        // gradient takes 2k residual passes of m (p + q) operations, and the polishing Jacobian holds k m doubles.
+        // Orders far beyond what an ARIMA detector is meant for (thousands of lags) would run for hours and allocate
+        // gigabytes, so they are refused before any work starts.
+        long parameters = 1L + _p + _q;
+        long errors = Math.Max(1L, (long)n - _d - _p);
+        if (parameters * parameters * errors > MaxFitWork || parameters * errors > MaxJacobianElements)
+        {
+            throw new ArgumentException(
+                $"ARIMA({_p},{_d},{_q}) on {n} samples is too large to fit: its {parameters} parameters over {errors} " +
+                $"errors exceed the fit's work limit ({parameters}^2 x {errors} must stay at or below {MaxFitWork:N0}, " +
+                $"and {parameters} x {errors} at or below {MaxJacobianElements:N0}). Use smaller orders (p and q are " +
+                "usually 5 or less) or a shorter series.",
+                nameof(X));
+        }
+
         double[] w = ApplyDifferencing(Values(X), _d);
 
         // Conditional sum of squares (Box and Jenkins): the ARMA(p, q) with a constant on the differenced series
@@ -165,9 +192,15 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
         Array.Copy(start.Ar, 0, x0, 1, _p);
         Array.Copy(start.Ma, 0, x0, 1 + _p, _q);
         int count = Math.Max(1, w.Length - _p);
+        // The search stays in the invertible region (statsmodels' enforce_invertibility): a non-invertible MA
+        // polynomial can attain a lower conditional sum of squares on a short series, but it amplifies every later
+        // prediction error geometrically, so scoring a long series would overflow. Both the BFGS search and the
+        // Gauss-Newton polish accept a point only through this objective.
         Func<double[], double> objective = x =>
         {
-            double[] e = Residuals(w, ConstantOf(x), x.Skip(1).Take(_p).ToArray(), x.Skip(1 + _p).ToArray());
+            double[] ma = x.Skip(1 + _p).ToArray();
+            if (!AiDotNet.TimeSeries.ArimaEstimation.IsInvertibleMa(ma)) return double.PositiveInfinity;
+            double[] e = Residuals(w, ConstantOf(x), x.Skip(1).Take(_p).ToArray(), ma);
             double sum = 0;
             for (int t = _p; t < e.Length; t++) sum += e[t] * e[t];
             return double.IsNaN(sum) || double.IsInfinity(sum) ? double.PositiveInfinity : sum / count;

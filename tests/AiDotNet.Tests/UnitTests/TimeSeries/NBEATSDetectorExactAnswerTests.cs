@@ -39,6 +39,8 @@ public class NBEATSDetectorExactAnswerTests
     {
         var detector = new NBEATSDetector<double>(numStacks: 1, numBlocks: 1, hiddenDim: 8, lookback: 4, epochs: 2);
         detector.Fit(Column(new double[] { 1, 3, 2, 5, 4, 6, 5, 8, 7, 9 }));
-        Assert.All(detector.ScoreAnomalies(Column(new double[] { 2, 40, -7, 3 })).ToArray(), s => Assert.Equal(0.0, s));
+        double[] scores = detector.ScoreAnomalies(Column(new double[] { 2, 40, -7, 3 })).ToArray();
+        Assert.Equal(4, scores.Length);
+        Assert.All(scores, s => Assert.Equal(0.0, s));
     }
 }

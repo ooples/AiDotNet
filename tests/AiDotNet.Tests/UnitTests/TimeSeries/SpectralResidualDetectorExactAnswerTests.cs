@@ -98,6 +98,7 @@ public class SpectralResidualDetectorExactAnswerTests
         // A constant c: F_0 = n c, every other bin 0 (zeroed). With q = 1 the residual at bin 0 is 0, so the spectrum
         // becomes F_0 / |F_0| = 1 at bin 0 and the inverse transform is 1 / n at every time.
         double[] actual = Scores(new[] { 4.0, 4.0, 4.0, 4.0, 4.0, 4.0 }, 1);
+        Assert.Equal(6, actual.Length);
         foreach (double s in actual) Assert.True(Math.Abs(s - 1.0 / 6) <= 1e-12, $"saliency {s:R}, expected 1/6");
     }
 }
