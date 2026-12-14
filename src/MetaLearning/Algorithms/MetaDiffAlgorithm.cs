@@ -85,9 +85,11 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _taskEncoderParams;
 
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _condDim;
-    private readonly int _compressedDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _compressedDim;
     private readonly int _diffusionSteps;
 
     /// <inheritdoc/>
@@ -104,11 +106,7 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             throw new ArgumentOutOfRangeException(nameof(options), "BetaStart and BetaEnd must be less than 1.0.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _condDim = Math.Max(1, options.TaskConditionDim);
-        if (_paramDim == 0)
-            throw new ArgumentException("MetaModel has zero parameters.", nameof(options));
-        _compressedDim = Math.Min(_paramDim, 128);
         _diffusionSteps = Math.Max(1, options.DiffusionSteps);
 
         // Compute linear noise schedule
@@ -123,6 +121,18 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         _alphas = alphas.ToVector();
         _alphasCumprod = Engine.TensorCumProd(alphas, 0).ToVector();
 
+        SizeForMetaModel();
+    }
+
+    /// <summary>Sizes the task encoder and denoiser from the meta-model's parameter count.</summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_taskEncoderParams), nameof(_denoiserParams))]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
+        if (_paramDim == 0)
+            throw new ArgumentException("MetaModel has zero parameters.");
+        _compressedDim = Math.Min(_paramDim, 128);
+
         // Task encoder: feature_dim → condDim (linear + tanh)
         int featureDim = Math.Min(_paramDim, 64);
         int encoderSize = featureDim * _condDim + _condDim;
@@ -136,6 +146,14 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         int denoiserSize = denoiserInput * hidden + hidden + hidden * _compressedDim + _compressedDim;
         _denoiserParams = new Vector<T>(denoiserSize);
         InitGaussian(_denoiserParams, 1.0 / Math.Sqrt(denoiserInput));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>
