@@ -1519,6 +1519,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     #region DataLoader Integration
 
+    // The row count of the training set the latest batcher was built over; null before any.
+    private int? _fitTrainingSetExamples;
+    // Identity of the training set the current fit runs over. Held weakly: the optimizer outlives its fits, and a
+    // strong reference would keep the last training set (XTrain, YTrain and the rest) alive with it.
+    private WeakReference<object>? _fitInputData;
+    private object? _fitToken;
+
     /// <summary>
     /// Creates a data batcher for the given optimization input data using configured sampling options.
     /// </summary>
@@ -1549,7 +1556,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         int batchSize,
         int epoch = 0)
     {
-        return new OptimizationDataBatcher<T, TInput, TOutput>(
+        var batcher = new OptimizationDataBatcher<T, TInput, TOutput>(
             inputData,
             batchSize,
             shuffle: GradientOptions.ShuffleData,
@@ -1557,6 +1564,18 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             seed: GradientOptions.Seed,
             sampler: GradientOptions.DataSampler,
             epoch: epoch);
+        // The training set the batches come from, for a model whose objective spreads a per-dataset term over it. A new
+        // training set starts a new fit, so a data-parallel total derived from it is computed again once.
+        object? previousInputData = null;
+        _fitInputData?.TryGetTarget(out previousInputData);
+        if (!ReferenceEquals(inputData, previousInputData) || _fitTrainingSetExamples != batcher.DataSize)
+        {
+            _fitInputData = new WeakReference<object>(inputData);
+            _fitToken = new object();
+        }
+
+        _fitTrainingSetExamples = batcher.DataSize;
+        return batcher;
     }
 
     /// <summary>
@@ -2013,6 +2032,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         TInput X,
         TOutput y)
     {
+        using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken);
         string cacheKey = GenerateGradientCacheKey(solution, X, y);
         var cachedGradient = GradientCache.GetCachedGradient(cacheKey);
         if (cachedGradient != null)
@@ -2791,6 +2811,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             GradientOptions.EnableGradientClipping = effectiveClip > 0.0;
             if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
+            using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken);
             if (!network.TryTrainStepWithOptimizer(xTensor, yTensor, self, out string? networkDeclineReason))
                 return Decline(networkDeclineReason ?? "network " + network.GetType().Name + " declined the model step");
         }

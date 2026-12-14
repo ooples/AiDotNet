@@ -27772,6 +27772,21 @@ override AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.Min
 override AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier<T>.MinimumAlignmentSamples.get -> int
 virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.MinimumAlignmentSamples.get -> int
 override AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetworkOptions.DropoutRate.get -> double
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetworkOptions.DropoutRate.set -> void
+override AiDotNet.Audio.Classification.CRNNEventDetector<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Classification.CRNNEventDetector<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T>.InitializeLayers() -> void
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T>.MaxGradNormValue.get -> double
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Classification.CRNNEventDetector<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.MaxGradNormValue.get -> double
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork<T>.SetTrainingMode(bool isTraining) -> void
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetworkOptions.TrainingSetSize.get -> int?
+AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetworkOptions.TrainingSetSize.set -> void
 AiDotNet.Interfaces.IDistillationTaskLoss<T>
 AiDotNet.Interfaces.IDistillationTaskLoss<T>.ComputePerSample(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! studentLogits, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! taskTargets) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Interfaces.IImitationGapProbe<T>
@@ -27996,6 +28011,7 @@ override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SpecialTok
 virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
 virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TimeSeries.DLinearModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.get -> int?
 AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.set -> void
 override AiDotNet.Optimizers.GeneticAlgorithmOptimizer<T, TInput, TOutput>.SkipTrainingInEvaluation.get -> bool

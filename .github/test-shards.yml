@@ -1545,6 +1545,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Helpers.LicensingEndpointFallbackTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.SelfHostedLicenseKeyTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.OnlineLicenseServicesTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.LicenseSeatIdentityTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.TrialStateManagerTests.|
       FullyQualifiedName~AiDotNet.Tests.IntegrationTests.ComputerVision.ConcertoPretrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.BatchNormalizationInvariantTests.|
@@ -1818,6 +1819,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.ConvSubsamplingLayerInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.WhisperConvStemLayerInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.TemporalResnetBlock3DLayerInvariantTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Layers.BilinearGLUFeedForwardLayerInvariantTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.GgufEndToEndTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.LlamaRopePermuteTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.ModelHubCatalogParityTests.|

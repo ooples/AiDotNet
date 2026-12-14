@@ -646,6 +646,10 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
         try
         {
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            // Outside the caller's inference arena, as in ChronosT5.SamplePaths: Predict's per-call arena keeps every
+            // buffer until the call returns, and this loop runs NumDiffusionSteps denoiser passes, so all of them
+            // stayed live (3.5 GB for one default-sized series). Each pass's output is dead once copied into x.
+            using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
             var noisy = new Tensor<T>(new[] { paths, Window, _numFeatures });
             var steps = new Tensor<T>(new[] { paths, 1 });
             for (int k = _numDiffusionSteps - 1; k >= 0; k--)

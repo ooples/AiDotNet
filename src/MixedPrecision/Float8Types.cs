@@ -42,6 +42,47 @@ internal static class BitConverterHelper
     }
 
     /// <summary>
+    /// Round-trips <paramref name="value"/> through IEEE 754 binary16 (FP16) with round-to-nearest-even: the FP32 value
+    /// an FP16 copy of it holds. Out-of-range magnitudes become infinity, values below FP16's subnormal range become
+    /// signed zero, NaN and infinity pass through.
+    /// </summary>
+    /// <remarks>
+    /// On net471/net462/netstandard2.0 the <c>System.Half</c> available is a polyfill that stores the full float, so
+    /// <c>(float)(Half)x</c> there returns <c>x</c> unchanged and nothing is rounded. This computes the rounding from
+    /// the bit layout there, and is <c>(float)(Half)x</c> where the framework's own Half exists.
+    /// </remarks>
+    public static float Fp16RoundTrip(float value)
+    {
+#if AIDN_LEGACY_TFM
+        if (float.IsNaN(value) || float.IsInfinity(value)) return value;
+        uint bits = unchecked((uint)SingleToInt32Bits(value));
+        uint sign = bits & 0x80000000u;
+        uint magnitude = bits & 0x7FFFFFFFu;
+        uint rounded;
+        if (magnitude >= 0x477FF000u)
+        {
+            // 65520 and up: halfway between FP16's largest finite value (65504, odd mantissa) and 2^16, so to infinity.
+            rounded = 0x7F800000u;
+        }
+        else if (magnitude >= 0x38800000u)
+        {
+            // FP16 normal range [2^-14, 65504]: keep 10 of the 23 mantissa bits, rounding to nearest even (a carry
+            // into the exponent is the correct next binade).
+            rounded = (magnitude + 0x0FFFu + ((magnitude >> 13) & 1u)) & ~0x1FFFu;
+        }
+        else
+        {
+            // FP16 subnormals are whole multiples of 2^-24. Scaling by 2^24 and back is exact in float/double.
+            double steps = Math.Round(Int32BitsToSingle(unchecked((int)magnitude)) * 16777216.0, MidpointRounding.ToEven);
+            rounded = unchecked((uint)SingleToInt32Bits((float)(steps / 16777216.0)));
+        }
+        return Int32BitsToSingle(unchecked((int)(sign | rounded)));
+#else
+        return (float)(Half)value;
+#endif
+    }
+
+    /// <summary>
     /// FP32 → BF16 → FP32 round-trip with round-to-nearest-even on the
     /// dropped low 16 mantissa bits. Models the precision loss of a
     /// hardware BF16 working-weight pass without ever materializing a BF16

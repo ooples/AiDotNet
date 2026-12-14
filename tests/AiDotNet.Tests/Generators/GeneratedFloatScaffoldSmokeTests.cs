@@ -156,7 +156,13 @@ public class GeneratedFloatScaffoldSmokeTests
         Assert.Contains(floatScaffolds, t => t.Name == "BinaryRelevanceTests");
         Assert.Contains(floatScaffolds, t => t.Name == "CNNBiLSTMCRFTests");
         Assert.Contains(floatScaffolds, t => t.Name == "OnlineSGDRegressorTests");
-        Assert.Contains(floatScaffolds, t => t.Name == "OnlineSGDClassifierTests");
+        // #2858 gave every classifier a hand-written test that checks it against its pinned reference
+        // implementation (river for OnlineSGDClassifier) in <double>, the precision those references are
+        // recorded in. That manual scaffold replaces the generated <float> one, so the generator must emit no
+        // duplicate; the online-learning family's float route stays pinned by OnlineSGDRegressorTests above.
+        var onlineSgdClassifierScaffold = typeof(global::AiDotNet.Tests.ModelFamilyTests.Classification.OnlineSGDClassifierTests);
+        Assert.Equal(typeof(double), ScaffoldPrecision(onlineSgdClassifierScaffold));
+        Assert.DoesNotContain(scaffolds, t => t.Name == onlineSgdClassifierScaffold.Name);
         Assert.Contains(floatScaffolds, t => t.Name == "PCAlgorithmTests");
 
         Assert.Contains(doubleScaffolds, t => t.Name == "GraFPrintTests");
