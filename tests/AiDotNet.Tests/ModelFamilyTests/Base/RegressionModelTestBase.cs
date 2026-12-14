@@ -143,6 +143,48 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     }
 
     /// <summary>
+    /// Maps a continuous target to a strictly positive one, monotone in <paramref name="y"/>: exp of the standardized
+    /// target. For models whose response must be positive (Gamma, inverse Gaussian, Tweedie).
+    /// </summary>
+    protected static Vector<double> ToPositive(Vector<double> y)
+    {
+        var (mean, sd) = MeanAndSd(y);
+        var positive = new Vector<double>(y.Length);
+        for (int i = 0; i < y.Length; i++)
+        {
+            positive[i] = Math.Exp(0.5 * (y[i] - mean) / sd);
+        }
+
+        return positive;
+    }
+
+    /// <summary>
+    /// Maps a continuous target to non-negative counts, monotone in <paramref name="y"/>: the rounded
+    /// <c>3 exp(z / 2)</c> of the standardized target. For count models (Poisson, negative binomial).
+    /// </summary>
+    protected static Vector<double> ToCounts(Vector<double> y)
+    {
+        var (mean, sd) = MeanAndSd(y);
+        var counts = new Vector<double>(y.Length);
+        for (int i = 0; i < y.Length; i++)
+        {
+            counts[i] = Math.Round(3.0 * Math.Exp(0.5 * (y[i] - mean) / sd));
+        }
+
+        return counts;
+    }
+
+    private static (double Mean, double Sd) MeanAndSd(Vector<double> y)
+    {
+        double mean = 0.0;
+        for (int i = 0; i < y.Length; i++) mean += y[i] / y.Length;
+        double variance = 0.0;
+        for (int i = 0; i < y.Length; i++) variance += (y[i] - mean) * (y[i] - mean) / y.Length;
+        double sd = Math.Sqrt(variance);
+        return (mean, sd > 1e-12 ? sd : 1.0);
+    }
+
+    /// <summary>
     /// Bins a continuous target into <paramref name="classCount"/> equal-width, ordered classes.
     /// </summary>
     /// <param name="y">The continuous target.</param>
@@ -243,11 +285,117 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     /// equivariance, residual-mean-zero on the response scale, or R-squared against that data
     /// measures the mismatch rather than the estimator.
     ///
-    /// These models are exercised on domain-appropriate data by
-    /// <c>GLMFamilyRegressionIntegrationTests</c> instead, which is where their correctness is
-    /// actually established. Override to <c>false</c> for any non-identity-link GLM.
+    /// These models are checked instead by <see cref="ReferenceImplementation_ReproducesHeldOutPredictions"/>
+    /// against statsmodels' GLM fit on real data in the model's own domain (issue #2809), and by
+    /// <c>GLMFamilyRegressionIntegrationTests</c>. Override to <c>false</c> for any non-identity-link GLM.
     /// </remarks>
     protected virtual bool IdentityLinkInvariantsApplicable => true;
+
+    /// <summary>
+    /// The reference implementation this model is checked against: the <c>reference</c> string of an entry in
+    /// <c>ModelFamilyTests/Regression/ReferenceData/regression-references.json</c> (issue #2809), e.g.
+    /// <c>"sklearn.linear_model.Lasso(alpha=1.0)"</c>. Every concrete regression model must have one; the coverage
+    /// gate (<c>RegressionReferenceCoverageTests</c>) fails for a model type that does not.
+    /// </summary>
+    protected virtual string? Reference => null;
+
+    /// <summary>
+    /// Builds the model for the reference check, configured to match the reference estimator's settings explicitly
+    /// (never relying on a default happening to agree). Defaults to <see cref="CreateModel(int)"/>.
+    /// </summary>
+    protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => CreateModel(featureCount);
+
+    /// <summary>
+    /// Builds the model for one seed of a randomized reference, with <paramref name="seed"/> wired into the model's
+    /// own random state. A randomized model's test class must override this; the reference check fails when every
+    /// seed gives the same predictions.
+    /// </summary>
+    protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateReferenceModel(RegressionReference reference, int featureCount, int seed)
+        => CreateReferenceModel(reference, featureCount);
+
+    /// <summary>
+    /// Further fixture references this test class checks in its own tests (e.g. one per output or per class
+    /// probability), so the coverage gate can see that they are checked.
+    /// </summary>
+    protected virtual IEnumerable<string> AdditionalReferences => FurtherReferences;
+
+    /// <summary>
+    /// Further deterministic fixture references checked exactly like <see cref="Reference"/> by
+    /// <see cref="FurtherReferences_ReproduceHeldOutPredictions"/>, each model built by
+    /// <see cref="CreateReferenceModel(RegressionReference, int)"/> -- e.g. the exact case an issue reported, at the
+    /// model's default options.
+    /// </summary>
+    protected virtual IEnumerable<string> FurtherReferences => Array.Empty<string>();
+
+    // =====================================================
+    // REFERENCE ORACLE (issue #2809)
+    // Every held-out prediction must match an independent implementation of the same algorithm -- scikit-learn,
+    // statsmodels or SciPy -- on a real public dataset, within the tolerance stored with its reason. A randomized
+    // model must land inside the reference's own spread over 10 seeds. The invariants below catch broken
+    // estimators; only this catches a model that is consistently fitting the wrong algorithm.
+    // =====================================================
+
+    [Fact(Timeout = 300000)]
+    public async Task ReferenceImplementation_ReproducesHeldOutPredictions()
+    {
+        await Task.Yield();
+        if (Reference is null || typeof(T) != typeof(double))
+        {
+            // Only concrete regression model types are covered (RegressionReferenceCoverageTests enforces it); the
+            // fixtures are double precision.
+            return;
+        }
+
+        var reference = RegressionReferenceFixtures.Get(Reference);
+        var data = reference.LoadData();
+        if (!reference.IsSeedSpread)
+        {
+            reference.AssertMatches(FitAndPredict(CreateReferenceModel(reference, data.TrainX.Columns)), data.TestY);
+            return;
+        }
+
+        // A randomized model runs seeds 0..9; the median of its held-out MSEs must lie in the reference's 5th-95th percentile.
+        var runs = reference.Seeds
+            .Select(seed => FitAndPredict(CreateReferenceModel(reference, data.TrainX.Columns, seed)))
+            .ToList();
+        reference.AssertSeedRunsMatch(runs, data.TestY);
+
+        Vector<double> FitAndPredict(IFullModel<T, Matrix<T>, Vector<T>> created)
+        {
+            var model = (IFullModel<double, Matrix<double>, Vector<double>>)(object)created;
+            Assert.Equal(reference.Model, StripArity(model.GetType().Name));
+            model.Train(data.TrainX, data.TrainY);
+            return model.Predict(data.TestX);
+        }
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task FurtherReferences_ReproduceHeldOutPredictions()
+    {
+        await Task.Yield();
+        if (typeof(T) != typeof(double))
+        {
+            return;
+        }
+
+        foreach (var name in FurtherReferences)
+        {
+            var reference = RegressionReferenceFixtures.Get(name);
+            Assert.False(reference.IsSeedSpread, $"{name}: further references must be deterministic.");
+            var data = reference.LoadData();
+            var model = (IFullModel<double, Matrix<double>, Vector<double>>)(object)CreateReferenceModel(reference, data.TrainX.Columns);
+            Assert.Equal(reference.Model, StripArity(model.GetType().Name));
+            model.Train(data.TrainX, data.TrainY);
+            reference.AssertMatches(model.Predict(data.TestX), data.TestY);
+        }
+    }
+
+    private static string StripArity(string name)
+    {
+        int tick = name.IndexOf('`');
+        return tick < 0 ? name : name.Substring(0, tick);
+    }
 
     protected virtual int TrainSamples => 100;
     protected virtual int TestSamples => 30;

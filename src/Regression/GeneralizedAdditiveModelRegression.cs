@@ -177,53 +177,32 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     /// </remarks>
     public override bool SupportsParameterInitialization => false;
 
-    /// <summary>Tracks whether OLS fallback was used.</summary>
-    [Buffer]
-    private bool _useOLS;
-
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         ValidateInputs(x, y);
         TrainingFeatureCount = x.Columns;
 
-        // Fit spline basis per Hastie & Tibshirani 1986: each feature gets a
-        // smooth (truncated-power spline) basis with NumSplines knots and a
-        // small ridge penalty for stability — that's the "Additive" of GAM.
-        // The earlier OLS fallback collapsed every feature to a linear term,
-        // so GAM on quadratic data y = x₀² + 0.5·x₁ + noise scored R² ≈ 0.1
-        // (the linear part of a quadratic only explains a small fraction of
-        // variance). Spline fitting captures the curvature and lifts R² above
-        // the 0.3 detection threshold the integration test asserts.
-        _useOLS = false;
+        // An additive regression spline (Hastie & Tibshirani 1986): every feature gets the cubic (Degree) polynomial
+        // terms x, ..., x^Degree plus a truncated-power term (x - k)_+^Degree at each of its NumSplines knots, and the
+        // whole additive basis is fitted by least squares. Three things here made it something else: the basis had
+        // only the truncated-power terms (no polynomial part, so below the first knot every feature's function was
+        // flat zero), a fixed ridge of 0.001 was added to the normal equations, and Intercept / Coefficients were then
+        // overwritten by a separate ordinary-least-squares fit of the raw features that has nothing to do with the
+        // model that predicts.
         _basisFunctions = CreateBasisFunctions(x, storeFittedKnots: true);
         FitModel(y);
 
-        // Also seed the linear (intercept + coeffs) path so callers that
-        // read Intercept / Coefficients directly (metadata, feature
-        // importance, downstream classification heads) still see sensible
-        // first-order summaries — OLS on the raw features alongside the
-        // spline fit. This doesn't drive Predict (which now always uses
-        // the spline path) but keeps the publicly-exposed linear
-        // descriptors meaningful.
-        if (Options.UseIntercept)
-        {
-            var xWithInt = x.AddConstantColumn(NumOps.One);
-            var xTx = xWithInt.Transpose().Multiply(xWithInt);
-            var xTy = xWithInt.Transpose().Multiply(y);
-            xTx = AddToDiagonal(xTx, NumOps.FromDouble(1e-10));
-            var solution = SolveSystem(xTx, xTy);
-            Intercept = solution[0];
-            Coefficients = solution.Slice(1, x.Columns);
-        }
-        else
-        {
-            var xTx = x.Transpose().Multiply(x);
-            var xTy = x.Transpose().Multiply(y);
-            xTx = AddToDiagonal(xTx, NumOps.FromDouble(1e-10));
-            Coefficients = SolveSystem(xTx, xTy);
-        }
+        // The linear descriptors come from the fitted model itself: the intercept, and each feature's coefficient on
+        // its linear term, both on the caller's scale.
+        var unscaled = Engine.Divide(_coefficients, _basisScales);
+        Intercept = unscaled[0];
+        int block = BasisColumnsPerFeature;
+        Coefficients = RegressionEngineOps.Gather(unscaled, Enumerable.Range(0, x.Columns).Select(i => 1 + i * block).ToArray());
     }
+
+    /// <summary>Basis columns per feature: the polynomial terms x..x^Degree, then one per knot.</summary>
+    private int BasisColumnsPerFeature => _options.Degree + _options.NumSplines;
 
     /// <summary>
     /// Validates that the input data dimensions are compatible.
@@ -231,14 +210,6 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     /// <param name="x">The feature matrix.</param>
     /// <param name="y">The target vector.</param>
     /// <exception cref="ArgumentException">Thrown when the number of rows in x doesn't match the length of y.</exception>
-    /// <summary>
-    /// Returns <paramref name="matrix"/> + <paramref name="value"/> * I.
-    /// </summary>
-    private Matrix<T> AddToDiagonal(Matrix<T> matrix, T value)
-    {
-        return Engine.MatrixAdd(matrix, Matrix<T>.CreateDiagonal(Engine.Fill(matrix.Rows, value)));
-    }
-
     /// <summary>
     /// Divides every column j of <paramref name="matrix"/> by <paramref name="scales"/>[j].
     /// </summary>
@@ -274,7 +245,8 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     {
         int numFeatures = x.Columns;
         // +1 for the intercept column
-        int numBasisFunctions = _options.NumSplines * numFeatures + 1;
+        int block = BasisColumnsPerFeature;
+        int numBasisFunctions = block * numFeatures + 1;
         Matrix<T> basisFunctions = new Matrix<T>(x.Rows, numBasisFunctions);
 
         // First column is the intercept (all 1s)
@@ -306,12 +278,16 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
                 knots = _trainingKnots[i];
             }
 
-            int j = 0;
+            int column = 1 + i * block;
+            for (int power = 1; power <= _options.Degree; power++)
+            {
+                basisFunctions.SetColumn(column++,
+                    Engine.TensorPower(Tensor<T>.FromVector(feature), NumOps.FromDouble(power)).ToVector());
+            }
+
             foreach (var knot in knots.Take(_options.NumSplines))
             {
-                Vector<T> spline = CreateSpline(feature, knot, _options.Degree);
-                basisFunctions.SetColumn(1 + i * _options.NumSplines + j, spline);
-                j++;
+                basisFunctions.SetColumn(column++, CreateSpline(feature, knot, _options.Degree));
             }
         }
 
@@ -373,10 +349,6 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         Matrix<T> xTx = _basisFunctions.Transpose().Multiply(_basisFunctions);
         var regularizedXTx = xTx.Add(Regularization.Regularize(xTx));
 
-        // Add small ridge penalty for additional stability with ill-conditioned spline bases
-        T ridgePenalty = NumOps.FromDouble(0.001);
-        regularizedXTx = AddToDiagonal(regularizedXTx, ridgePenalty);
-
         Vector<T> xTy = _basisFunctions.Transpose().Multiply(y);
 
         _coefficients = SolveSystem(regularizedXTx, xTy);
@@ -411,12 +383,6 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        // OLS path for reliable predictions on generic data
-        if (_useOLS)
-        {
-            return base.Predict(input);
-        }
-
         Matrix<T> inputBasisFunctions = CreateBasisFunctions(input, storeFittedKnots: false);
 
         // Apply the same scaling used during training
@@ -485,16 +451,17 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     /// <returns>A vector of feature importance scores.</returns>
     protected override Vector<T> CalculateFeatureImportances()
     {
-        int numFeatures = _basisFunctions.Columns / _options.NumSplines;
+        int block = BasisColumnsPerFeature;
+        int numFeatures = _coefficients.Length > 0 ? (_coefficients.Length - 1) / block : 0;
         if (numFeatures <= 0)
         {
-            return new Vector<T>(Math.Max(0, numFeatures));
+            return new Vector<T>(0);
         }
 
-        // importance_i = sum_j |coefficient[i * NumSplines + j]| over each feature's block of splines
-        int span = numFeatures * _options.NumSplines;
-        var absCoefficients = Engine.Abs(_coefficients.GetSubVector(0, span));
+        // importance_i = sum_j |coefficient| over feature i's block of basis columns (column 0 is the intercept)
+        int span = numFeatures * block;
+        var absCoefficients = Engine.Abs(_coefficients.GetSubVector(1, span));
         return Engine.ReduceSum(
-            new Tensor<T>(new[] { numFeatures, _options.NumSplines }, absCoefficients), new[] { 1 }, keepDims: false).ToVector();
+            new Tensor<T>(new[] { numFeatures, block }, absCoefficients), new[] { 1 }, keepDims: false).ToVector();
     }
 }

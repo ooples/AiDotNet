@@ -223,8 +223,23 @@ public partial class SplineRegression<T> : NonLinearRegressionBase<T>
         // Generate basis functions
         var basisFunctions = GenerateBasisFunctions(x);
 
-        // Solve for coefficients with optional ridge regularization
-        var xTx = basisFunctions.Transpose().Multiply(basisFunctions);
+        // Least squares on the spline basis. The basis spans powers of x up to the degree, so its raw columns
+        // differ in scale by orders of magnitude (cond(B'B) = 2e11 on one Diabetes feature); each column is
+        // scaled to unit norm first, which brings that to 6e5 and leaves the fitted function unchanged. The
+        // ridge of 1e-4 that used to be added unconditionally "for stability" changed the fit itself (by up to
+        // 39 on Diabetes against an unpenalized cubic spline) and is gone; a regularization the caller
+        // configures is still applied, with its strength measured in the original basis units.
+        int basisCount = basisFunctions.Columns;
+        var norms = Engine.TensorSqrt(Engine.ReduceSum(
+            Engine.TensorSquare(Tensor<T>.FromMatrix(basisFunctions)), new[] { 0 }, keepDims: false));
+        var scales = Engine.TensorWhere(
+            Engine.TensorGreaterThan(norms, NumOps.Zero), norms, Engine.TensorOnesLike(norms)).ToVector();
+
+        var scaledBasis = Engine.TensorDivide(
+            Tensor<T>.FromMatrix(basisFunctions),
+            Engine.TensorBroadcastTo(Tensor<T>.FromVector(scales).Reshape(new[] { 1, basisCount }),
+                new[] { basisFunctions.Rows, basisCount })).ToMatrix();
+        var xTx = scaledBasis.Transpose().Multiply(scaledBasis);
 
         // Symmetrize X'X to handle floating-point rounding in matrix multiplication
         // (X'X is mathematically symmetric but may have tiny asymmetries)
@@ -234,26 +249,33 @@ public partial class SplineRegression<T> : NonLinearRegressionBase<T>
         xTx = Engine.MatrixAdd(
             Engine.MatrixMultiplyScalar(xTx, half), Engine.MatrixMultiplyScalar(Engine.MatrixTranspose(xTx), half));
 
-        // Always add minimum ridge regularization for numerical stability (prevents
-        // Cholesky failure on collinear/degenerate data).
-        // Use 1e-4 minimum: 1e-6 is insufficient for nearly-perfect collinearity
-        // where off-diagonal values dominate the diagonal.
         var regularizationStrength = Regularization?.GetOptions().Strength ?? 0.0;
-        var effectiveReg = Math.Max(regularizationStrength, 1e-4);
-        T regTerm = NumOps.FromDouble(effectiveReg);
-        xTx = RegressionEngineOps2.AddDiagonal(xTx, regTerm);
+        if (regularizationStrength > 0)
+        {
+            // lambda * ||b||^2 in the original units is lambda * ||b_scaled / s||^2 here.
+            var penalty = Engine.Divide(
+                Engine.Fill(basisCount, NumOps.FromDouble(regularizationStrength)), Engine.Multiply(scales, scales));
+            xTx = RegressionEngineOps2.AddDiagonal(xTx, penalty);
+        }
 
-        var xTy = basisFunctions.Transpose().Multiply(y);
+        var xTy = scaledBasis.Transpose().Multiply(y);
+        Vector<T> scaledCoefficients;
         try
         {
-            _coefficients = MatrixSolutionHelper.SolveLinearSystem(xTx, xTy, _options.DecompositionType);
+            scaledCoefficients = MatrixSolutionHelper.SolveLinearSystem(xTx, xTy, _options.DecompositionType);
         }
-        catch (ArgumentException)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or ArithmeticException)
         {
-            // Cholesky can still fail on severely ill-conditioned matrices;
-            // fall back to QR decomposition which handles rank deficiency.
-            _coefficients = MatrixSolutionHelper.SolveLinearSystem(xTx, xTy, MatrixDecompositionType.Qr);
+            // A rank-deficient basis (collinear features): the minimum-norm least-squares solution.
+            scaledCoefficients = RegressionEngineOps2.SolveLeastSquares(scaledBasis, y);
         }
+
+        if (!RegressionEngineOps2.AllFinite(scaledCoefficients))
+        {
+            scaledCoefficients = RegressionEngineOps2.SolveLeastSquares(scaledBasis, y);
+        }
+
+        _coefficients = Engine.Divide(scaledCoefficients, scales);
     }
 
     /// <summary>

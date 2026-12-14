@@ -1,4 +1,5 @@
 ﻿using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
@@ -9,12 +10,19 @@ public class GammaRegressionTests : RegressionModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new GammaRegression<double>();
+
+    protected override string? Reference => "statsmodels.GLM(family=Gamma(link=Log()))";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new GammaRegression<double>(new GammaRegressionOptions<double> { MaxIterations = 1000, Tolerance = 1e-12 });
     /// <summary>
-    /// This is a generalized linear model with a non-identity link, so it is multiplicative rather
-    /// than additive and restricts its response domain. The base class's equivariance and
-    /// generic-quality invariants assume an additive identity-link estimator over unrestricted
-    /// continuous data, which this model is not. Its correctness is established on
-    /// domain-appropriate data by GLMFamilyRegressionIntegrationTests.
+    /// A log-link GLM is multiplicative, not additive, so the base class's translation-equivariance and
+    /// identity-link quality invariants do not apply. The replacement is the reference check,
+    /// <see cref="RegressionModelTestBase{T}.ReferenceImplementation_ReproducesHeldOutPredictions"/>: every held-out
+    /// prediction against statsmodels' GLM maximum-likelihood fit on real data.
     /// </summary>
     protected override bool IdentityLinkInvariantsApplicable => false;
+
+    /// <summary>The response must be strictly positive values; the structural invariants run on a monotone map of the target.</summary>
+    protected override Vector<double> ToTarget(Vector<double> y) => ToPositive(y);
 }

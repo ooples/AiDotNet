@@ -66,9 +66,9 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
 {
     private const double MinVariance = 1e-6;
     private const double MaxStdDevMultiplier = 4.0;
-    private const double MatrixRegularization = 1e-4;
-    private const double DeterminantThreshold = 1e-10;
-    private const double PivotThreshold = 1e-10;
+
+    /// <summary>The reference implementation's tolerance on the mean norm of a fitted gradient step.</summary>
+    private const double GradientTolerance = 1e-4;
 
     /// <summary>
     /// Base learners for each distribution parameter.
@@ -97,13 +97,9 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     private int _numParams;
 
     /// <summary>
-    /// Y standardization parameters for scale-invariant training.
+    /// The line-search scaling factor rho of every boosting iteration.
     /// </summary>
-
-    private T _yMean;
-
-
-    private T _yStd;
+    private Vector<T> _scalings;
 
 
     /// <inheritdoc/>
@@ -122,8 +118,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     public NGBoostRegression(NGBoostRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(options, regularization)
     {
-        _yMean = NumOps.Zero;
-        _yStd = NumOps.Zero;
+        _scalings = new Vector<T>(0);
         _options = options ?? new NGBoostRegressionOptions<T>();
         _trees = [];
         _initialParameters = new Vector<T>(0);
@@ -139,126 +134,90 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        if (x.Rows != y.Length)
+        {
+            throw new ArgumentException(
+                $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
+        }
+
         int n = x.Rows;
+        var targets = DecisionTreeRegression<T>.ToDoubles(y);
 
-        // Standardize y for scale-invariant training (SIMD-accelerated via Engine)
-        T yMeanT = Engine.Mean(y);
-        var centered = new Vector<T>(y);
-        centered.SubtractInPlace(Vector<T>.CreateDefault(n, yMeanT));
-        T yVarT = Engine.DotProduct(centered, centered);
-        T yStdT = NumOps.Sqrt(NumOps.Divide(yVarT, NumOps.FromDouble(n)));
-        T eps = NumOps.FromDouble(1e-10);
-        if (NumOps.LessThan(yStdT, eps)) yStdT = NumOps.One;
-        _yMean = yMeanT;
-        _yStd = yStdT;
-
-        var yStandardized = new Vector<T>(centered);
-        yStandardized.MultiplyInPlace(NumOps.Divide(NumOps.One, yStdT));
-        y = yStandardized;
-
-        // Initialize distribution and get number of parameters
+        // theta^(0): the marginal fit of the distribution to all targets (Algorithm 1, line 1).
         var initialDist = CreateDistribution(y);
         _numParams = initialDist.NumParameters;
-        _initialParameters = initialDist.Parameters;
-
-        var currentParams = _initialParameters.Take(_numParams).Select(value => Engine.Fill(n, value)).ToArray();
+        _initialParameters = initialDist.Parameters.GetSubVector(0, _numParams);
+        var start = ToUnconstrained(DecisionTreeRegression<T>.ToDoubles(_initialParameters));
+        var current = start.Select(value => Enumerable.Repeat(value, n).ToArray()).ToArray();
 
         _trees = [];
+        var scalings = new List<double>();
         FeatureImportances = new Vector<T>(x.Columns);
 
-        T bestScore = NumOps.MaxValue;
+        double bestScore = double.MaxValue;
         int roundsWithoutImprovement = 0;
-        T lr = NumOps.FromDouble(_options.LearningRate);
 
         for (int iter = 0; iter < _options.NumberOfIterations; iter++)
         {
-            int[] sampleIndices = GetSampleIndices(n);
-            int sampleSize = sampleIndices.Length;
+            int[] batch = GetSampleIndices(n);
+            var xBatch = x.GetRows(batch);
 
-            // Accumulate Fisher Information Matrix
-            var fisherSum = new Matrix<T>(_numParams, _numParams);
+            // Lines 3-4: the (natural) gradient of the score at every batch row, in the unconstrained parameters.
+            var gradients = Gradients(current, batch, targets);
 
-            // Score gradient of every sampled row's distribution, one row per sample
-            var sampleParameters = StackParameters(currentParams).GetRows(sampleIndices);
-            var sampleTargets = RegressionEngineOps.Gather(y, sampleIndices);
-            var scoreGradients = new List<Vector<T>>(sampleSize);
-            foreach (var (parameters, target) in sampleParameters.GetRows().Zip(sampleTargets, (row, value) => (row, value)))
-            {
-                // Create distribution with current parameters
-                var dist = CreateDistributionWithParams(parameters);
-
-                // Compute score gradient
-                scoreGradients.Add(_scoringRule.ScoreGradient(dist, target).GetSubVector(0, _numParams));
-
-                // Accumulate Fisher Information if using natural gradients
-                if (_options.UseNaturalGradient)
-                {
-                    fisherSum = Engine.MatrixAdd(fisherSum, LeadingBlock(dist.FisherInformation()));
-                }
-            }
-
-            // gradients[p] = the p-th score-gradient component over the sample
-            var gradients = UnstackParameters(scoreGradients, sampleSize);
-
-            // Compute natural gradients by preconditioning with Fisher
-            var naturalGradients = gradients;
-            if (_options.UseNaturalGradient)
-            {
-                naturalGradients = ComputeNaturalGradients(gradients, fisherSum, sampleSize);
-            }
-
-            // Build trees for each parameter
+            // Line 5: one base learner per parameter, fitted to that parameter's gradient component.
             var iterTrees = new DecisionTreeRegression<T>[_numParams];
-
-            var xSample = x.GetRows(sampleIndices);
-
+            var batchFit = new double[_numParams][];
             for (int p = 0; p < _numParams; p++)
             {
-                var residuals = new Vector<T>(naturalGradients[p]);
-                residuals.MultiplyInPlace(NumOps.Negate(NumOps.One));
-
                 var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
                 {
                     MaxDepth = _options.MaxDepth,
                     MinSamplesSplit = _options.MinSamplesSplit,
+                    MinSamplesLeaf = _options.MinSamplesLeaf,
                     MaxFeatures = _options.MaxFeatures,
                     SplitCriterion = _options.SplitCriterion,
                     Seed = Random.Next()
                 });
-
-                tree.Train(xSample, residuals);
+                tree.Train(xBatch, new Vector<T>(gradients[p].Select(NumOps.FromDouble)));
                 iterTrees[p] = tree;
+                batchFit[p] = DecisionTreeRegression<T>.ToDoubles(tree.Predict(xBatch));
+            }
 
-                // Copy before mutating — tree may cache prediction vector
-                var treePredictions = tree.Predict(x);
-                var scaled = new Vector<T>(treePredictions);
-                scaled.MultiplyInPlace(lr);
-                currentParams[p].AddInPlace(scaled);
+            // Line 6: the scaling factor rho by line search on the batch; line 7: the shrunken update on every row.
+            double scale = LineSearch(batchFit, current, batch, targets);
+            double step = _options.LearningRate * scale;
+            for (int p = 0; p < _numParams; p++)
+            {
+                var fit = DecisionTreeRegression<T>.ToDoubles(iterTrees[p].Predict(x));
+                current[p] = current[p].Zip(fit, (value, f) => value - step * f).ToArray();
             }
 
             _trees.Add(iterTrees);
+            scalings.Add(scale);
 
-            // Early stopping check
             if (_options.EarlyStoppingRounds.HasValue)
             {
-                T currentScore = ComputeMeanScore(currentParams, y);
-                if (Improves(currentScore, bestScore))
+                double score = TotalScore(current, Enumerable.Range(0, n).ToArray(), targets);
+                if (score < bestScore)
                 {
-                    bestScore = currentScore;
+                    bestScore = score;
                     roundsWithoutImprovement = 0;
                 }
-                else
+                else if (++roundsWithoutImprovement >= _options.EarlyStoppingRounds.Value)
                 {
-                    roundsWithoutImprovement++;
-                    if (roundsWithoutImprovement >= _options.EarlyStoppingRounds.Value)
-                    {
-                        break;
-                    }
+                    break;
                 }
             }
 
+            // The reference implementation stops once the fitted gradient step has vanished.
+            if (MeanRowNorm(batchFit, 1.0) < GradientTolerance)
+            {
+                break;
+            }
         }
 
+        _scalings = new Vector<T>(scalings.Select(NumOps.FromDouble));
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
@@ -268,14 +227,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
         var distributions = await PredictDistributionsAsync(input).ConfigureAwait(false);
-        if (distributions.Length == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        // Denormalize: prediction = standardized_mean * yStd + yMean
-        var means = new Vector<T>(distributions.Select(distribution => distribution.Mean));
-        return Engine.Add(Engine.Multiply(means, _yStd), Engine.Fill(means.Length, _yMean));
+        return new Vector<T>(distributions.Select(distribution => distribution.Mean));
     }
 
     /// <summary>
@@ -300,39 +252,29 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     public async Task<IParametricDistribution<T>[]> PredictDistributionsAsync(Matrix<T> input)
     {
         int n = input.Rows;
-        var distributions = new IParametricDistribution<T>[n];
+        if (n == 0 || _numParams == 0)
+        {
+            return new IParametricDistribution<T>[0];
+        }
 
-        var currentParams = _initialParameters.Take(_numParams).Select(value => Engine.Fill(n, value)).ToArray();
+        var start = ToUnconstrained(DecisionTreeRegression<T>.ToDoubles(_initialParameters));
+        var current = start.Select(value => Enumerable.Repeat(value, n).ToArray()).ToArray();
 
         var treePredictionTasks = _trees.Select(iterTrees =>
-            Task.Run(() =>
-            {
-                var treePreds = new Vector<T>[_numParams];
-                for (int p = 0; p < _numParams; p++)
-                    treePreds[p] = iterTrees[p].Predict(input);
-                return treePreds;
-            }));
-
+            Task.Run(() => iterTrees.Select(tree => DecisionTreeRegression<T>.ToDoubles(tree.Predict(input))).ToArray()));
         var allTreePredictions = await ParallelProcessingHelper.ProcessTasksInParallel(treePredictionTasks).ConfigureAwait(false);
 
-        T lr = NumOps.FromDouble(_options.LearningRate);
-        foreach (var treePreds in allTreePredictions)
+        var scalings = DecisionTreeRegression<T>.ToDoubles(_scalings);
+        for (int m = 0; m < allTreePredictions.Count; m++)
         {
+            double step = _options.LearningRate * (m < scalings.Length ? scalings[m] : 1.0);
             for (int p = 0; p < _numParams; p++)
             {
-                var scaled = new Vector<T>(treePreds[p]);
-                scaled.MultiplyInPlace(lr);
-                currentParams[p].AddInPlace(scaled);
+                current[p] = current[p].Zip(allTreePredictions[m][p], (value, f) => value - step * f).ToArray();
             }
         }
 
-        // Create distributions
-        if (n > 0)
-        {
-            distributions = StackParameters(currentParams, n).GetRows().Select(CreateDistributionWithParams).ToArray();
-        }
-
-        return distributions;
+        return Enumerable.Range(0, n).Select(i => Distribution(current, i)).ToArray();
     }
 
     /// <summary>
@@ -419,51 +361,219 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
-    /// Stacks the per-parameter vectors as the columns of a [samples, numParameters] matrix.
+    /// Per parameter, the factor c of the unconstrained coordinate <c>u = c log(theta)</c>, or 0 for a parameter that is
+    /// boosted as it is.
     /// </summary>
-    private Matrix<T> StackParameters(Vector<T>[] currentParams, int rowsWhenEmpty = 0)
+    /// <remarks>
+    /// Boosting works in unconstrained coordinates, as the reference implementation does: a location stays as it is and a
+    /// scale, rate, shape or count parameter is replaced by its logarithm. The Normal distribution is parameterized by its
+    /// variance, so its second coordinate is <c>log(sigma) = log(variance) / 2</c>; the line search measures step norms in
+    /// these coordinates, so the scale of each one matters.
+    /// </remarks>
+    private double[] LogFactors()
     {
-        // With no parameters (an untrained model) keep one empty row per sample, as before.
-        int rows = currentParams.Length == 0 ? rowsWhenEmpty : currentParams[0].Length;
-        if (currentParams.Length == 0)
+        var factors = new double[_numParams];
+        for (int p = 0; p < _numParams; p++)
         {
-            return new Matrix<T>(rows, 0);
+            factors[p] = _options.DistributionType switch
+            {
+                NGBoostDistributionType.Exponential or NGBoostDistributionType.Gamma or NGBoostDistributionType.Poisson => 1.0,
+                NGBoostDistributionType.Normal => p > 0 ? 0.5 : 0.0,
+                _ => p > 0 ? 1.0 : 0.0
+            };
         }
 
-        var columns = currentParams.Select(column => new Tensor<T>(new[] { rows, 1 }, column)).ToArray();
-        return Engine.TensorConcatenate(columns, 1).ToMatrix();
+        return factors;
     }
 
-    /// <summary>
-    /// Splits per-sample [numParams] vectors into numParams per-parameter vectors over the samples.
-    /// </summary>
-    private Vector<T>[] UnstackParameters(List<Vector<T>> perSample, int sampleCount)
+    private double[] ToUnconstrained(double[] parameters)
     {
-        if (sampleCount == 0 || _numParams == 0)
+        var factors = LogFactors();
+        return parameters.Select((value, p) => factors[p] > 0 ? factors[p] * Math.Log(value) : value).ToArray();
+    }
+
+    /// <summary>The distribution of row <paramref name="row"/> from its unconstrained parameters.</summary>
+    private IParametricDistribution<T> Distribution(double[][] unconstrained, int row)
+    {
+        var factors = LogFactors();
+        var parameters = new double[_numParams];
+        for (int p = 0; p < _numParams; p++)
         {
-            return Enumerable.Range(0, _numParams).Select(_ => new Vector<T>(sampleCount)).ToArray();
+            parameters[p] = factors[p] > 0 ? Math.Exp(unconstrained[p][row] / factors[p]) : unconstrained[p][row];
         }
 
-        var stacked = new Tensor<T>(new[] { sampleCount, _numParams }, Vector<T>.Concatenate(perSample));
-        return Engine.MatrixTranspose(stacked.ToMatrix()).GetRows().ToArray();
+        return CreateDistributionWithParams(new Vector<T>(parameters.Select(NumOps.FromDouble)));
     }
 
     /// <summary>
-    /// The leading [numParams, numParams] block of a Fisher information matrix.
+    /// Per parameter, the gradient of the score at every batch row with respect to the unconstrained parameters; with
+    /// <see cref="NGBoostRegressionOptions{T}.UseNaturalGradient"/> the natural gradient
+    /// <c>I(theta_i)^-1 grad S(theta_i, y_i)</c> of every row under its own Riemannian metric (Duan et al. 2019, eq. 4).
     /// </summary>
-    private Matrix<T> LeadingBlock(Matrix<T> fisher)
+    /// <remarks>
+    /// With <c>u = c log(theta)</c> for a positive parameter the chain rule gives <c>grad_u = J grad_theta</c> and
+    /// <c>I_u = J I_theta J</c> for <c>J = diag(dtheta/du) = diag(theta / c)</c>, so the natural gradient in u is
+    /// <c>J^-1 I_theta^-1 grad_theta</c>: the native natural gradient times c / theta on the positive coordinates.
+    /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Every row has its own distribution object, score gradient and Fisher information; the per-row metric solve has no batched form.")]
+    private double[][] Gradients(double[][] unconstrained, int[] rows, double[] targets)
     {
-        return fisher.Rows == _numParams && fisher.Columns == _numParams
-            ? fisher
-            : fisher.GetSubMatrix(0, 0, _numParams, _numParams);
+        var factors = LogFactors();
+        var result = Enumerable.Range(0, _numParams).Select(_ => new double[rows.Length]).ToArray();
+        for (int k = 0; k < rows.Length; k++)
+        {
+            int row = rows[k];
+            var dist = Distribution(unconstrained, row);
+            var parameters = DecisionTreeRegression<T>.ToDoubles(dist.Parameters);
+            var gradient = DecisionTreeRegression<T>.ToDoubles(_scoringRule.ScoreGradient(dist, NumOps.FromDouble(targets[row])));
+            double[] direction;
+            if (_options.UseNaturalGradient)
+            {
+                var fisher = dist.FisherInformation();
+                var metric = new double[_numParams, _numParams];
+                for (int a = 0; a < _numParams; a++)
+                    for (int b = 0; b < _numParams; b++)
+                        metric[a, b] = NumOps.ToDouble(fisher[a, b]);
+                direction = Solve(metric, gradient.Take(_numParams).ToArray());
+                for (int p = 0; p < _numParams; p++)
+                    if (factors[p] > 0) direction[p] *= factors[p] / parameters[p];
+            }
+            else
+            {
+                direction = gradient.Take(_numParams).ToArray();
+                for (int p = 0; p < _numParams; p++)
+                    if (factors[p] > 0) direction[p] *= parameters[p] / factors[p];
+            }
+
+            for (int p = 0; p < _numParams; p++)
+            {
+                result[p][k] = direction[p];
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Solves the small dense system <c>A z = b</c> by Gaussian elimination with partial pivoting.</summary>
+    private static double[] Solve(double[,] a, double[] b)
+    {
+        int n = b.Length;
+        var m = (double[,])a.Clone();
+        var z = (double[])b.Clone();
+        for (int col = 0; col < n; col++)
+        {
+            int pivot = col;
+            for (int r = col + 1; r < n; r++)
+                if (Math.Abs(m[r, col]) > Math.Abs(m[pivot, col])) pivot = r;
+            if (pivot != col)
+            {
+                for (int c = 0; c < n; c++) (m[col, c], m[pivot, c]) = (m[pivot, c], m[col, c]);
+                (z[col], z[pivot]) = (z[pivot], z[col]);
+            }
+
+            for (int r = col + 1; r < n; r++)
+            {
+                double factor = m[r, col] / m[col, col];
+                for (int c = col; c < n; c++) m[r, c] -= factor * m[col, c];
+                z[r] -= factor * z[col];
+            }
+        }
+
+        for (int r = n - 1; r >= 0; r--)
+        {
+            double sum = z[r];
+            for (int c = r + 1; c < n; c++) sum -= m[r, c] * z[c];
+            z[r] = sum / m[r, r];
+        }
+
+        return z;
+    }
+
+    /// <summary>The mean score of the given rows at their unconstrained parameters.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Every row has its own distribution object whose score is evaluated once.")]
+    private double TotalScore(double[][] unconstrained, int[] rows, double[] targets)
+    {
+        double sum = 0.0;
+        foreach (int row in rows)
+        {
+            sum += NumOps.ToDouble(_scoringRule.Score(Distribution(unconstrained, row), NumOps.FromDouble(targets[row])));
+        }
+
+        return rows.Length == 0 ? 0.0 : sum / rows.Length;
+    }
+
+    /// <summary>The mean over rows of the Euclidean norm of <c>scale * fit</c> across the parameters.</summary>
+    private double MeanRowNorm(double[][] fit, double scale)
+    {
+        int rows = fit.Length == 0 ? 0 : fit[0].Length;
+        double total = 0.0;
+        for (int k = 0; k < rows; k++)
+        {
+            double squares = 0.0;
+            for (int p = 0; p < fit.Length; p++) squares += fit[p][k] * scale * (fit[p][k] * scale);
+            total += Math.Sqrt(squares);
+        }
+
+        return rows == 0 ? 0.0 : total / rows;
     }
 
     /// <summary>
-    /// Whether <paramref name="score"/> is strictly lower (better) than <paramref name="best"/>.
+    /// The scaling factor rho of Algorithm 1, line 6, by the line search of the NGBoost reference implementation.
     /// </summary>
-    private bool Improves(T score, T best)
+    /// <param name="fit">Per parameter, the base learners' outputs on the batch rows.</param>
+    /// <param name="current">The unconstrained parameters of every training row.</param>
+    /// <param name="rows">The batch rows.</param>
+    /// <param name="targets">The training targets.</param>
+    /// <returns>The scaling factor.</returns>
+    /// <remarks>
+    /// Starting from 1, the scale doubles while the batch's mean score at <c>theta - scale * fit</c> is finite and not
+    /// above the score at <c>theta</c> (stopping once it exceeds 256); it then halves until that score is finite, below
+    /// the starting score (or the step's mean row norm is below 1e-4), and the step's mean row norm is below 5.
+    /// </remarks>
+    private double LineSearch(double[][] fit, double[][] current, int[] rows, double[] targets)
     {
-        return NumOps.LessThan(score, best);
+        double initial = TotalScore(current, rows, targets);
+        double ScoreAt(double scale)
+        {
+            var moved = new double[_numParams][];
+            for (int p = 0; p < _numParams; p++)
+            {
+                moved[p] = (double[])current[p].Clone();
+                for (int k = 0; k < rows.Length; k++) moved[p][rows[k]] -= scale * fit[p][k];
+            }
+
+            return TotalScore(moved, rows, targets);
+        }
+
+        double s = 1.0;
+        while (true)
+        {
+            double loss = ScoreAt(s);
+            if (double.IsNaN(loss) || double.IsInfinity(loss) || loss > initial || s > 256)
+            {
+                break;
+            }
+
+            s *= 2;
+        }
+
+        while (true)
+        {
+            double loss = ScoreAt(s);
+            double norm = MeanRowNorm(fit, s);
+            if (!double.IsNaN(loss) && !double.IsInfinity(loss) && (loss < initial || norm < GradientTolerance) && norm < 5.0)
+            {
+                break;
+            }
+
+            s *= 0.5;
+            if (s == 0.0)
+            {
+                break;
+            }
+        }
+
+        return s;
     }
 
     /// <summary>
@@ -494,102 +604,6 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
-    /// Computes natural gradients by preconditioning with Fisher Information.
-    /// </summary>
-    private Vector<T>[] ComputeNaturalGradients(Vector<T>[] gradients, Matrix<T> fisherSum, int sampleSize)
-    {
-        var naturalGrads = new Vector<T>[_numParams];
-
-        // Average Fisher Information Matrix
-        T sampleSizeT = NumOps.FromDouble(sampleSize);
-        var fisherAvg = Engine.TensorDivideScalar(Tensor<T>.FromMatrix(fisherSum), sampleSizeT).ToMatrix();
-
-        // Invert Fisher Information Matrix (with regularization for stability)
-        var fisherInv = InvertMatrix(fisherAvg);
-
-        // Apply Fisher inverse to gradients: natural[p] = sum_q fisherInv[p, q] * gradients[q]
-        int sampleCount = gradients[0].Length;
-        if (sampleCount == 0)
-        {
-            for (int p = 0; p < _numParams; p++)
-            {
-                naturalGrads[p] = new Vector<T>(0);
-            }
-
-            return naturalGrads;
-        }
-
-        var gradientRows = Engine.TensorConcatenate(
-            gradients.Select(g => new Tensor<T>(new[] { 1, sampleCount }, g)).ToArray(), 0).ToMatrix();
-        return Engine.MatrixMultiply(fisherInv, gradientRows).GetRows().ToArray();
-    }
-
-    /// <summary>
-    /// Inverts a small matrix with regularization.
-    /// </summary>
-    private Matrix<T> InvertMatrix(Matrix<T> matrix)
-    {
-        int n = matrix.Rows;
-        T reg = NumOps.FromDouble(MatrixRegularization);
-        T detThreshold = NumOps.FromDouble(DeterminantThreshold);
-
-        // Add small regularization for numerical stability
-        matrix = Engine.MatrixAdd(matrix, Matrix<T>.CreateDiagonal(Engine.Fill(n, reg)));
-
-        // For small matrices (2x2 or 3x3), use analytical formulas
-        if (n == 1)
-        {
-            var result1 = new Matrix<T>(1, 1);
-            result1[0, 0] = NumOps.Divide(NumOps.One, matrix[0, 0]);
-            return result1;
-        }
-        else if (n == 2)
-        {
-            T det = NumOps.Subtract(
-                NumOps.Multiply(matrix[0, 0], matrix[1, 1]),
-                NumOps.Multiply(matrix[0, 1], matrix[1, 0]));
-            if (NumOps.LessThan(NumOps.Abs(det), detThreshold))
-            {
-                det = detThreshold;
-            }
-            var result2 = new Matrix<T>(2, 2);
-            result2[0, 0] = NumOps.Divide(matrix[1, 1], det);
-            result2[0, 1] = NumOps.Divide(NumOps.Negate(matrix[0, 1]), det);
-            result2[1, 0] = NumOps.Divide(NumOps.Negate(matrix[1, 0]), det);
-            result2[1, 1] = NumOps.Divide(matrix[0, 0], det);
-            return result2;
-        }
-
-        // For larger matrices, use Gaussian elimination
-        return GaussianElimination(matrix, n);
-    }
-
-    /// <summary>
-    /// Matrix inversion using Gaussian elimination.
-    /// </summary>
-    private Matrix<T> GaussianElimination(Matrix<T> matrix, int n)
-    {
-        T pivotThreshold = NumOps.FromDouble(PivotThreshold);
-
-        // Create augmented matrix [A | I]
-        var augmented = Engine.TensorConcatenate(
-            new[]
-            {
-                Tensor<T>.FromMatrix(matrix.GetSubMatrix(0, 0, n, n)),
-                Tensor<T>.FromMatrix(Matrix<T>.CreateDiagonal(Engine.Fill(n, NumOps.One)))
-            }, 1).ToMatrix();
-
-        // Forward elimination, one pivot column at a time
-        for (int col = 0; col < n; col++)
-        {
-            augmented = RegressionEngineOps.GaussJordanStep(augmented, col, n, pivotThreshold);
-        }
-
-        // Extract inverse
-        return augmented.GetSubMatrix(0, n, n, n);
-    }
-
-    /// <summary>
     /// Gets sample indices for subsampling.
     /// </summary>
     private int[] GetSampleIndices(int n)
@@ -601,23 +615,6 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
         int sampleSize = Math.Max(1, (int)(n * _options.SubsampleRatio));
         return SamplingHelper.SampleWithoutReplacement(n, sampleSize);
-    }
-
-    /// <summary>
-    /// Computes the mean score for the current parameter values.
-    /// </summary>
-    private T ComputeMeanScore(Vector<T>[] currentParams, Vector<T> y)
-    {
-        T sum = NumOps.Zero;
-        if (y.Length > 0)
-        {
-            var scores = StackParameters(currentParams).GetRows()
-                .Zip(y, (parameters, target) => _scoringRule.Score(CreateDistributionWithParams(parameters), target))
-                .ToList();
-            sum = Engine.Sum(new Vector<T>(scores));
-        }
-
-        return NumOps.Divide(sum, NumOps.FromDouble(y.Length));
     }
 
     /// <inheritdoc/>

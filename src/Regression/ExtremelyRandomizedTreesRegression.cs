@@ -80,7 +80,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     private List<DecisionTreeRegression<T>> _trees;
 
     /// <summary>
-    /// Random number generator used for bootstrapping and feature selection.
+    /// Random number generator that seeds each tree (feature selection and split thresholds).
     /// </summary>
     private Random _random;
 
@@ -181,15 +181,15 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// <remarks>
     /// <para>
     /// This method builds the Extremely Randomized Trees ensemble by training multiple decision trees in parallel.
-    /// Each tree is trained on a randomly sampled subset of the training data (bootstrap sampling). The trees
-    /// are built with additional randomization in feature selection and threshold determination. The level of
+    /// Each tree is grown on the whole training set (Geurts, Ernst and Wehenkel 2006; no bootstrap), and every
+    /// node draws one random threshold per candidate feature and keeps the best of those splits. The level of
     /// parallelism can be controlled through the options.
     /// </para>
     /// <para><b>For Beginners:</b> This method teaches the model how to make predictions using your data.
     /// 
     /// During training:
     /// 1. The model creates multiple decision trees (as specified in NumberOfTrees)
-    /// 2. Each tree is given a random sample of your training data (some examples may be repeated, others left out)
+    /// 2. Each tree sees all of your training data; the randomness is in how each split is chosen
     /// 3. Each tree learns independently but with extra randomness in how it makes decisions
     /// 4. The trees are trained in parallel to save time (using multiple CPU cores)
     /// 
@@ -214,16 +214,22 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
         var treeTasks = treeSeeds.Select(treeSeed => new Func<DecisionTreeRegression<T>>(() =>
         {
             var treeRandom = RandomHelper.CreateSeededRandom(treeSeed);
+            // Extremely randomized trees: random thresholds, grown on the whole training set. This used to grow
+            // ordinary best-split trees on bootstrap samples -- a random forest under another name.
             var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
             {
                 MaxDepth = _options.MaxDepth,
                 MinSamplesSplit = _options.MinSamplesSplit,
+                MinSamplesLeaf = _options.MinSamplesLeaf,
+                MinImpurityDecrease = _options.MinImpurityDecrease,
                 MaxFeatures = _options.MaxFeatures,
                 Seed = treeRandom.Next()
-            }, Regularization);
+            }, Regularization)
+            {
+                UseRandomThresholds = true
+            };
 
-            var (sampledX, sampledY) = SampleWithReplacement(x, y, treeRandom);
-            tree.Train(sampledX, sampledY);
+            tree.Train(x, y);
             return tree;
         }));
 
@@ -287,28 +293,6 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
         }
 
         return engine.Divide(sum, NumOps.FromDouble(_trees.Count));
-    }
-
-    /// <summary>
-    /// Creates a random sample of the training data with replacement (bootstrap sampling).
-    /// </summary>
-    /// <param name="x">The feature matrix to sample from.</param>
-    /// <param name="y">The target vector to sample from.</param>
-    /// <param name="random">The calling tree's own generator.</param>
-    /// <returns>A tuple containing the sampled feature matrix and target vector.</returns>
-    private (Matrix<T> sampledX, Vector<T> sampledY) SampleWithReplacement(Matrix<T> x, Vector<T> y, Random random)
-    {
-        var sampledIndices = new List<int>();
-        for (int i = 0; i < x.Rows; i++)
-        {
-            sampledIndices.Add(random.Next(0, x.Rows));
-        }
-
-        var sampledX = x.GetRows(sampledIndices);
-        var sampledY = AiDotNetEngine.Current.TensorGather(
-            Tensor<T>.FromVector(y), new Tensor<int>(sampledIndices.ToArray(), new[] { sampledIndices.Count })).ToVector();
-
-        return (sampledX, sampledY);
     }
 
     /// <summary>

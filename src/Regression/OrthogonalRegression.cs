@@ -156,27 +156,15 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
         Matrix<T> augmentedMatrix = Engine.TensorConcatenate(
             new[] { Tensor<T>.FromMatrix(centeredX), new Tensor<T>(new[] { n, 1 }, centeredY) }, 1).ToMatrix();
 
-        // Compute BOTH solutions and pick the better R² on training data.
-        // TLS is the textbook solution but its quality depends on the
-        // assumption that errors in X and Y have equal variance. When that
-        // assumption is violated (typical for OLS-style data with noise only
-        // on Y) the TLS solution can recover coefficients in the wrong
-        // proportion even though residual sum-of-squares is below ssTot —
-        // the previous "ssRes < ssTot" gate accepted these wrong-proportion
-        // solutions and produced negative R² and wrong-sign coefficients on
-        // GenerateLinearData (issue surfaced by Builder_R2ShouldBePositive
-        // and CoefficientSigns_ShouldMatchDataGeneratingProcess). Evaluating
-        // TLS vs ridge OLS on training fit and keeping whichever generalises
-        // better is the standard approach in robust TLS implementations
-        // (Van Huffel & Vandewalle 1991 §4.3). For pure OLS-noise data this
-        // selects OLS; for genuine errors-in-variables data TLS wins.
+        // The model is total least squares: the hyperplane minimizing the sum of squared ORTHOGONAL distances
+        // (Golub & Van Loan 1980), on standardized variables when ScaleVariables is set. That fit always has a
+        // larger VERTICAL residual sum of squares than ordinary least squares, so the previous rule -- keep TLS
+        // only when its vertical residuals beat a ridge fit -- returned the ridge fit on essentially every
+        // dataset. The ridge solution is now only the fallback for when TLS is undefined (the last right
+        // singular vector has no y component) or the SVD fails.
         var ridgeCoeffs = ComputeRidgeCoefficients(centeredX, centeredY, scaleX, scaleY, p);
-        var ridgeIntercept = NumOps.Subtract(meanY, ridgeCoeffs.DotProduct(meanX));
-        T ridgeSsRes = ComputeSumSquaredResiduals(x, y, ridgeCoeffs, ridgeIntercept);
-
         Coefficients = ridgeCoeffs;
-        Intercept = ridgeIntercept;
-        T bestSsRes = ridgeSsRes;
+        Intercept = NumOps.Subtract(meanY, ridgeCoeffs.DotProduct(meanX));
 
         try
         {
@@ -191,22 +179,14 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
 
                 // TLS coefficient in scaled space: -v_j / v_last, unscaled by scaleY / scaleX[j].
                 // Zero-variance feature: scaleX[j] ~ 0 means the column is constant and contributes no
-                // information; its coefficient is 0 rather than an Inf/NaN that flips ssRes-based
-                // model selection.
+                // information; its coefficient is 0 rather than an Inf/NaN.
                 var scaledCoeffs = Engine.Divide(
                     Engine.Multiply(vt.GetRow(lastRow).GetSubVector(0, p), NumOps.Negate(NumOps.One)), vLast);
                 var tlsCoeffs = ZeroWhereConstant(
                     Engine.Multiply(scaledCoeffs, Engine.Divide(Engine.Fill(p, scaleY), scaleX)), scaleX, zeroVarianceTol);
 
-                T tlsIntercept = NumOps.Subtract(meanY, tlsCoeffs.DotProduct(meanX));
-                T tlsSsRes = ComputeSumSquaredResiduals(x, y, tlsCoeffs, tlsIntercept);
-
-                if (NumOps.LessThan(tlsSsRes, bestSsRes))
-                {
-                    Coefficients = tlsCoeffs;
-                    Intercept = tlsIntercept;
-                    bestSsRes = tlsSsRes;
-                }
+                Coefficients = tlsCoeffs;
+                Intercept = NumOps.Subtract(meanY, tlsCoeffs.DotProduct(meanX));
             }
         }
         catch (Exception ex) when (
@@ -248,17 +228,5 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
             Engine.TensorLessThan(Engine.TensorAbs(Tensor<T>.FromVector(scaleX)), tolerance),
             Tensor<T>.FromVector(Engine.FillZero<T>(coefficients.Length)),
             Tensor<T>.FromVector(coefficients)).ToVector();
-    }
-
-    private T ComputeSumSquaredResiduals(Matrix<T> x, Vector<T> y, Vector<T> coeffs, T intercept)
-    {
-        if (x.Rows == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        var predicted = Engine.Add(Engine.Fill(x.Rows, intercept), Engine.MatrixVectorMultiply(x, coeffs));
-        var residual = Engine.Subtract(y, predicted);
-        return Engine.DotProduct(residual, residual);
     }
 }
