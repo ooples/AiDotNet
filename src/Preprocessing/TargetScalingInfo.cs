@@ -1,6 +1,7 @@
 using AiDotNet.Interfaces;
 using AiDotNet.Preprocessing.Scalers;
 using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json;
 
 namespace AiDotNet.Preprocessing;
 
@@ -22,6 +23,10 @@ namespace AiDotNet.Preprocessing;
 /// </remarks>
 public sealed class TargetStandardScaler<T, TOutput> : IDataTransformer<T, TOutput, TOutput>
 {
+    // Persisted under the constructor parameter's name, so deserialization hands the fitted scaler back to the
+    // constructor. Issue #2851: unserialized, a model saved with ConfigureTargetScaling() reloaded with a fresh,
+    // unfitted scaler and every Predict failed with "StandardScaler`1 has not been fitted".
+    [JsonProperty("scaler")]
     private readonly StandardScaler<T> _scaler;
 
     public TargetStandardScaler(StandardScaler<T>? scaler = null)
@@ -38,6 +43,7 @@ public sealed class TargetStandardScaler<T, TOutput> : IDataTransformer<T, TOutp
     }
 
     /// <inheritdoc/>
+    [JsonProperty]
     public bool IsFitted { get; private set; }
 
     /// <inheritdoc/>
