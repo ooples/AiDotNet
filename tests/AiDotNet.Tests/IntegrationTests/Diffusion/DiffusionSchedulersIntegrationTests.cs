@@ -355,7 +355,8 @@ public class DiffusionSchedulersIntegrationTests
         var config = SchedulerConfig<double>.CreateDefault();
         var scheduler = new HeunDiscreteScheduler<double>(config);
         scheduler.SetTimesteps(30);
-        Assert.Equal(30, scheduler.Timesteps.Length);
+        // As in diffusers, every timestep after the first is listed twice (predictor and corrector entries).
+        Assert.Equal(59, scheduler.Timesteps.Length);
     }
 
     [Fact(Timeout = 120000)]
@@ -368,7 +369,7 @@ public class DiffusionSchedulersIntegrationTests
             betaSchedule: BetaSchedule.SquaredCosine);
         var scheduler = new HeunDiscreteScheduler<double>(config);
         scheduler.SetTimesteps(20);
-        Assert.Equal(20, scheduler.Timesteps.Length);
+        Assert.Equal(39, scheduler.Timesteps.Length);
     }
 
     #endregion
