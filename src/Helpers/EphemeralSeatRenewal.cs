@@ -23,7 +23,8 @@ namespace AiDotNet.Helpers;
 internal static class EphemeralSeatRenewal
 {
     /// <summary>How often a tracked ephemeral seat is revalidated: a quarter of the default 2-hour lease and half
-    /// of the 1-hour minimum the server enforces.</summary>
+    /// of the 1-hour minimum the server enforces on <c>ephemeral_activation_lease</c>. The effective lease is the
+    /// lesser of that and <c>activation_lease</c>, so the margin holds when both are at least an hour.</summary>
     internal static readonly TimeSpan RenewalInterval = TimeSpan.FromMinutes(30);
 
     private static readonly ConcurrentDictionary<string, Renewal> Renewals = new(StringComparer.Ordinal);
@@ -32,6 +33,12 @@ internal static class EphemeralSeatRenewal
     // before it reuses a cached Active result or falls back to a grace window, so a seat lost in the background is
     // not hidden behind a cached Active. A later successful online validation clears the denial.
     private static readonly ConcurrentDictionary<string, LicenseKeyStatus> Denials = new(StringComparer.Ordinal);
+
+    // Acceptances by renewal id: bumped (under CommitGate) whenever the server accepts the key. A renewal reads it
+    // before it calls the server and commits a denial only if no acceptance came in meanwhile, so a slow renewal that
+    // was denied before a later acceptance cannot store its stale denial or stop the renewal that acceptance kept.
+    private static readonly ConcurrentDictionary<string, long> Acceptances = new(StringComparer.Ordinal);
+    private static readonly object CommitGate = new();
 
     static EphemeralSeatRenewal()
     {
@@ -48,13 +55,26 @@ internal static class EphemeralSeatRenewal
         if (LicenseSeatIdentity.GetSeatMode() != LicenseSeatMode.Ephemeral) return;
         if (licenseKey.ServerUrl is { } url && url.Trim().Length == 0) return; // offline-only: no server seat
 
+        // A snapshot of the key's configuration, taken once: the id and every renewal use the same server, so a
+        // caller that later changes ServerUrl cannot make this registration renew (or record a denial) for another.
+        var snapshot = new AiDotNetLicenseKey(licenseKey.Key)
+        {
+            ServerUrl = licenseKey.ServerUrl,
+            Environment = licenseKey.Environment,
+            OfflineGracePeriod = licenseKey.OfflineGracePeriod,
+            EnableTelemetry = licenseKey.EnableTelemetry
+        };
+
         // A fresh validator per renewal, so its one-hour result cache cannot answer instead of the server.
-        Track(RenewalIdFor(licenseKey), () => new LicenseValidator(licenseKey).Validate().Status, RenewalInterval);
+        Track(RenewalIdFor(snapshot), () => new LicenseValidator(snapshot).Validate().Status, RenewalInterval);
     }
 
     /// <summary>Tracks <paramref name="id"/>, renewed by <paramref name="renew"/> every <paramref name="interval"/>.
     /// Returns false when it was already tracked.</summary>
-    internal static bool Track(string id, Func<LicenseKeyStatus> renew, TimeSpan interval)
+    /// <remarks><paramref name="timerFactory"/> creates the repeating timer from its callback and period (a
+    /// <see cref="System.Threading.Timer"/> by default); tests pass one they fire by hand.</remarks>
+    internal static bool Track(string id, Func<LicenseKeyStatus> renew, TimeSpan interval,
+        Func<Action, TimeSpan, IDisposable>? timerFactory = null)
     {
         if (id is null) throw new ArgumentNullException(nameof(id));
         if (renew is null) throw new ArgumentNullException(nameof(renew));
@@ -62,7 +82,7 @@ internal static class EphemeralSeatRenewal
         if (Renewals.ContainsKey(id)) return false;
 
         // A renewal owns nothing until Start creates its timer, so one that loses the race is simply dropped.
-        var renewal = new Renewal(id, renew);
+        var renewal = new Renewal(id, renew, timerFactory ?? CreateTimer);
         if (!Renewals.TryAdd(id, renewal)) return false;
 
         bool started = false;
@@ -83,6 +103,9 @@ internal static class EphemeralSeatRenewal
         }
     }
 
+    private static IDisposable CreateTimer(Action callback, TimeSpan interval) =>
+        new System.Threading.Timer(_ => callback(), null, interval, interval);
+
     internal static bool IsTracked(string id) => Renewals.ContainsKey(id);
 
     /// <summary>The definitive denial a background renewal of <paramref name="licenseKey"/> received, if any.</summary>
@@ -97,10 +120,33 @@ internal static class EphemeralSeatRenewal
     internal static void ClearDenial(AiDotNetLicenseKey licenseKey)
     {
         if (licenseKey is null) throw new ArgumentNullException(nameof(licenseKey));
-        if (!Denials.IsEmpty) ClearDenial(RenewalIdFor(licenseKey));
+        ClearDenial(RenewalIdFor(licenseKey));
     }
 
-    internal static void ClearDenial(string id) => Denials.TryRemove(id, out _);
+    /// <summary>Records that the server accepted <paramref name="id"/>: forgets its denial and invalidates any
+    /// renewal decision taken before now.</summary>
+    internal static void ClearDenial(string id)
+    {
+        lock (CommitGate)
+        {
+            Acceptances.AddOrUpdate(id, 1, (_, generation) => generation + 1);
+            Denials.TryRemove(id, out _);
+        }
+    }
+
+    private static long AcceptanceGeneration(string id) => Acceptances.TryGetValue(id, out var generation) ? generation : 0;
+
+    // Stores a renewal's denial and stops its renewal, unless the server accepted the key after that renewal began.
+    private static bool CommitDenial(string id, long observedGeneration, LicenseKeyStatus status)
+    {
+        lock (CommitGate)
+        {
+            if (AcceptanceGeneration(id) != observedGeneration) return false;
+            Denials[id] = status;
+            Stop(id);
+            return true;
+        }
+    }
 
     internal static bool IsDenied(string id) => Denials.ContainsKey(id);
 
@@ -147,21 +193,23 @@ internal static class EphemeralSeatRenewal
     {
         private readonly string _id;
         private readonly Func<LicenseKeyStatus> _renew;
+        private readonly Func<Action, TimeSpan, IDisposable> _timerFactory;
         private readonly object _timerGate = new();
-        private System.Threading.Timer? _timer;
+        private IDisposable? _timer;
         private int _running;
         private int _cancelled;
 
-        public Renewal(string id, Func<LicenseKeyStatus> renew)
+        public Renewal(string id, Func<LicenseKeyStatus> renew, Func<Action, TimeSpan, IDisposable> timerFactory)
         {
             _id = id;
             _renew = renew;
+            _timerFactory = timerFactory;
         }
 
         public void Start(TimeSpan interval)
         {
-            var timer = new System.Threading.Timer(_ => Renew(), null, interval, interval);
-            System.Threading.Timer? replaced;
+            var timer = _timerFactory(() => Renew(), interval);
+            IDisposable? replaced;
             lock (_timerGate)
             {
                 replaced = _timer;
@@ -177,9 +225,12 @@ internal static class EphemeralSeatRenewal
         /// <summary>One renewal; false when another one is still running.</summary>
         public bool Renew()
         {
+            // A tick already queued when the renewal was stopped (a disposed timer can still deliver one) does nothing.
+            if (System.Threading.Volatile.Read(ref _cancelled) != 0) return false;
             if (System.Threading.Interlocked.CompareExchange(ref _running, 1, 0) != 0) return false;
             try
             {
+                long observedGeneration = AcceptanceGeneration(_id);
                 LicenseKeyStatus status;
                 try
                 {
@@ -193,12 +244,10 @@ internal static class EphemeralSeatRenewal
                     return true;
                 }
 
-                if (IsDefinitiveDenial(status))
+                if (IsDefinitiveDenial(status) && CommitDenial(_id, observedGeneration, status))
                 {
                     System.Diagnostics.Trace.TraceWarning(
                         "EphemeralSeatRenewal: the license server denied the seat renewal (" + status + "); renewal stopped.");
-                    Denials[_id] = status;
-                    Stop(_id);
                 }
 
                 return true;
@@ -213,7 +262,7 @@ internal static class EphemeralSeatRenewal
         public void Cancel()
         {
             System.Threading.Volatile.Write(ref _cancelled, 1);
-            System.Threading.Timer? timer;
+            IDisposable? timer;
             lock (_timerGate)
             {
                 timer = _timer;

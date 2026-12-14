@@ -301,20 +301,111 @@ public class LicenseSeatIdentityTests
     [Fact]
     public void Renewal_StoppedRenewalNeverTicks()
     {
-        // Stop releases the timer: a renewal stopped before its first tick never calls the server.
+        // Stop releases the timer, and a tick that was already queued when it stopped (a disposed timer can still
+        // deliver one) never calls the server. The test fires the timer by hand: no wall clock, no race.
         string id = RenewalId();
         int calls = 0;
-        EphemeralSeatRenewal.Track(id, () =>
+        var timer = new ManualTimer();
+        Assert.True(EphemeralSeatRenewal.Track(id, () =>
         {
             System.Threading.Interlocked.Increment(ref calls);
             return LicenseKeyStatus.Active;
-        }, System.TimeSpan.FromMilliseconds(100));
+        }, System.TimeSpan.FromMinutes(30), timer.Create));
+        Assert.Equal(System.TimeSpan.FromMinutes(30), timer.Interval);
         EphemeralSeatRenewal.Stop(id);
 
-        System.Threading.Thread.Sleep(400);
+        Assert.True(timer.Disposed);
+        timer.Fire();
         Assert.Equal(0, System.Threading.Volatile.Read(ref calls));
         Assert.False(EphemeralSeatRenewal.IsTracked(id));
-        Assert.True(EphemeralSeatRenewal.Track(id, () => LicenseKeyStatus.Active, System.TimeSpan.FromHours(1)));
+        Assert.True(EphemeralSeatRenewal.Track(id, () => LicenseKeyStatus.Active, System.TimeSpan.FromHours(1), new ManualTimer().Create));
         EphemeralSeatRenewal.Stop(id);
+    }
+
+    [Fact]
+    public void Renewal_TicksOnItsTimer()
+    {
+        string id = RenewalId();
+        int calls = 0;
+        var timer = new ManualTimer();
+        try
+        {
+            EphemeralSeatRenewal.Track(id, () => { calls++; return LicenseKeyStatus.Active; }, System.TimeSpan.FromMinutes(30), timer.Create);
+            timer.Fire();
+            timer.Fire();
+            Assert.Equal(2, calls);
+            Assert.True(EphemeralSeatRenewal.IsTracked(id));
+        }
+        finally
+        {
+            EphemeralSeatRenewal.Stop(id);
+        }
+    }
+
+    [Fact]
+    public void Renewal_DenialReceivedBeforeALaterAcceptance_IsDropped()
+    {
+        // A renewal is denied (seat limit), but before it commits that verdict a foreground validation succeeds (a seat
+        // was freed) and records the acceptance. The older denial must not be stored or stop the renewal.
+        string id = RenewalId();
+        try
+        {
+            EphemeralSeatRenewal.Track(id, () =>
+            {
+                EphemeralSeatRenewal.ClearDenial(id); // the later acceptance, landing while this renewal is in flight
+                return LicenseKeyStatus.SeatLimitReached;
+            }, System.TimeSpan.FromHours(1), new ManualTimer().Create);
+
+            Assert.True(EphemeralSeatRenewal.RenewNow(id));
+            Assert.False(EphemeralSeatRenewal.IsDenied(id));
+            Assert.True(EphemeralSeatRenewal.IsTracked(id));
+        }
+        finally
+        {
+            EphemeralSeatRenewal.Stop(id);
+            EphemeralSeatRenewal.ClearDenial(id);
+        }
+    }
+
+    [Fact]
+    public void Renewal_DenialWithNoLaterAcceptance_IsStoredAndStopsTheRenewal()
+    {
+        string id = RenewalId();
+        try
+        {
+            EphemeralSeatRenewal.ClearDenial(id); // an acceptance before the renewal began does not cancel its denial
+            EphemeralSeatRenewal.Track(id, () => LicenseKeyStatus.SeatLimitReached, System.TimeSpan.FromHours(1), new ManualTimer().Create);
+
+            Assert.True(EphemeralSeatRenewal.RenewNow(id));
+            Assert.True(EphemeralSeatRenewal.IsDenied(id));
+            Assert.False(EphemeralSeatRenewal.IsTracked(id));
+        }
+        finally
+        {
+            EphemeralSeatRenewal.Stop(id);
+            EphemeralSeatRenewal.ClearDenial(id);
+        }
+    }
+
+    // A renewal timer the test fires by hand. Like a real timer, Fire still delivers the callback after Dispose: a
+    // tick can be queued when the timer is disposed.
+    private sealed class ManualTimer : System.IDisposable
+    {
+        private System.Action? _callback;
+
+        public bool Disposed { get; private set; }
+
+        public System.TimeSpan Interval { get; private set; }
+
+        public System.IDisposable Create(System.Action callback, System.TimeSpan interval)
+        {
+            _callback = callback;
+            Interval = interval;
+            return this;
+        }
+
+        public void Fire() => _callback?.Invoke();
+
+        public void Dispose() => Disposed = true;
     }
 }
