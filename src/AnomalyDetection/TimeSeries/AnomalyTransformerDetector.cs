@@ -224,6 +224,22 @@ public partial class AnomalyTransformerDetector<T> : AnomalyDetectorBase<T>
         return (normalized.ToMatrix(), mean.ToVector(), stds.ToVector());
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Every weight matrix is sized by <c>Fit</c> from the input width, so a freshly constructed detector had none
+    /// and loading threw ParameterLayoutNotReadyException. They are allocated here at the saved width, before the saved
+    /// values are poured in; the restored prior sigma is kept rather than reset by the allocation.
+    /// </remarks>
+    protected override void PrepareFittedShapesForRestore()
+    {
+        if (_inputDim > 0 && _inputProj is null)
+        {
+            var priorSigma = _priorSigma;
+            InitializeWeights();
+            _priorSigma = priorSigma;
+        }
+    }
+
     private void InitializeWeights()
     {
         double scale = Math.Sqrt(2.0 / _modelDim);

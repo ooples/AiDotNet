@@ -327,7 +327,10 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        int payloadLength = modelData.Length;
         modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
+        // The declared state carries IsTrained itself; only a payload written before that existed needs it inferred.
+        bool stateCarriedTrainedFlag = modelData.Length != payloadLength;
         var jsonString = Encoding.UTF8.GetString(modelData);
         var modelMetadata = JsonConvert.DeserializeObject<ModelMetadata<T>>(jsonString);
 
@@ -383,7 +386,12 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             }
         }
 
-        IsTrained = NumClusters > 0 && (ClusterCenters is not null || Labels is not null);
+        // Inferring it overrode the restored flag: a fitted DENCLUE (or any density model) that found no clusters has
+        // NumClusters == 0, so a model loaded into a fresh instance reported itself untrained.
+        if (!stateCarriedTrainedFlag)
+        {
+            IsTrained = NumClusters > 0 && (ClusterCenters is not null || Labels is not null);
+        }
     }
 
     /// <summary>

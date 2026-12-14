@@ -83,6 +83,30 @@ public readonly struct FastFourierTransform<T>
     }
 
     /// <summary>
+    /// The inverse transform with its complex result: x[t] = (1/N) Σ_k X[k] e^{2πikt/N}. <see cref="Inverse"/>
+    /// keeps only the real part, which is all a spectrum with conjugate symmetry has; a spectrum without it (such as
+    /// a reweighted one) needs the imaginary part too.
+    /// </summary>
+    /// <param name="input">The frequency-domain values.</param>
+    /// <returns>The time-domain values, complex.</returns>
+    [AiDotNet.Attributes.ScalarKernel("the 1/N normalisation of a complex vector: Complex<T> has no engine op, and the transform before it is the cost")]
+    internal Vector<Complex<T>> InverseComplex(Vector<Complex<T>> input)
+    {
+        int n = input.Length;
+        var complexOutput = FFTInternal(input, true);
+        var result = new Vector<Complex<T>>(n);
+        T scale = _numOps.FromDouble(n);
+        for (int i = 0; i < n; i++)
+        {
+            result[i] = new Complex<T>(
+                _numOps.Divide(complexOutput[i].Real, scale),
+                _numOps.Divide(complexOutput[i].Imaginary, scale));
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Internal FFT implementation. Power-of-two inputs use radix-2 Cooley-Tukey;
     /// all other lengths use Bluestein's chirp-z reduction to a power-of-two convolution.
     /// </summary>
