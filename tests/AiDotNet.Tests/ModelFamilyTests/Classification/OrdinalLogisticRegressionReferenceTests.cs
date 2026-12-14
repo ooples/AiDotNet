@@ -1,5 +1,6 @@
 using System.Reflection;
 using AiDotNet.Classification.Ordinal;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -71,13 +72,183 @@ public class OrdinalLogisticRegressionReferenceTests
     public async Task Regularization_PenalizesOnlyTheCoefficients()
     {
         await Task.Yield();
-        var model = new OrdinalLogisticRegression<double>(regularization: (double)Fixture.Value["penalty"]!);
+        var model = new OrdinalLogisticRegression<double>(
+            new OrdinalLogisticRegressionOptions<double> { Regularization = (double)Fixture.Value["penalty"]! });
         model.Train(Matrix("trainX", 0), Labels());
 
         // The penalized reference is a BFGS fit (gradient 2e-6 on the summed objective), a little looser than Newton
         AssertClose(Doubles("penalizedCoefficients"), Coefficients(model), "penalized coefficient", 1e-5);
         AssertClose(Doubles("penalizedCutPoints"), CutPoints(model), "penalized cut point", 1e-5);
         AssertProbabilities((JArray)Fixture.Value["penalizedProbabilities"]!, model.PredictProbabilities(Matrix("testX", 0)), 1e-5);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Default_ReachesTheMaximumLikelihoodEstimate()
+    {
+        // PR #2889 review: (1, 1000) once meant learningRate 1 and maxIterations 1000; settings now come only through
+        // the options type, so that call no longer compiles, and the default fit reaches the MLE log(9)
+        await Task.Yield();
+        Assert.All(typeof(OrdinalLogisticRegression<double>).GetConstructors(), constructor =>
+            Assert.Equal(new[] { typeof(OrdinalLogisticRegressionOptions<double>) },
+                constructor.GetParameters().Select(p => p.ParameterType).ToArray()));
+        var model = new OrdinalLogisticRegression<double>();
+        model.Train(Column(0, 0, 0, 0, 1, 1, 1, 1), new Vector<double>(new double[] { 0, 0, 0, 1, 0, 1, 1, 1 }));
+        // The default tolerance bounds the Newton decrement, which leaves the estimate within ~1e-5 of the MLE
+        Assert.True(Math.Abs(Coefficients(model)[0] - Math.Log(9)) <= 1e-4, $"coefficient {Coefficients(model)[0]:R}, MLE {Math.Log(9):R}.");
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task HugeFeatureMagnitudes_FitInsteadOfKeepingTheStart()
+    {
+        // PR #2889 review: at +-1e155 the unscaled Hessian overflowed, the solve failed and the starting point
+        // (probability 0.5 for both groups) was published as the fit
+        await Task.Yield();
+        var model = new OrdinalLogisticRegression<double>();
+        model.Train(Column(-1e155, -1e155, -1e155, 1e155, 1e155, 1e155), new Vector<double>(new double[] { 0, 0, 1, 0, 1, 1 }));
+        var probabilities = model.PredictProbabilities(Column(-1e155, 1e155));
+        AssertNear(1.0 / 3, probabilities[0, 1], "P(1 | x = -1e155)");
+        AssertNear(2.0 / 3, probabilities[1, 1], "P(1 | x = 1e155)");
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task ConstantColumnBesideLargeNuisance_ConvergesToTheOptimum()
+    {
+        // PR #2889 review: a constant column forced damping and a 1e10 nuisance column made the damped step tiny, and
+        // its decrement passed the convergence test with both probabilities still near 0.5
+        await Task.Yield();
+        var rows = new List<double[]>();
+        var labels = new List<double>();
+        foreach (double z in new[] { -1e10, 1e10 })
+        {
+            foreach (var (x, ys) in new[] { (-1.0, new double[] { 0, 0, 1 }), (1.0, new double[] { 0, 1, 1 }) })
+            {
+                foreach (double label in ys)
+                {
+                    rows.Add(new[] { z, x, 0 });
+                    labels.Add(label);
+                }
+            }
+        }
+
+        var model = new OrdinalLogisticRegression<double>();
+        model.Train(Rows(rows), new Vector<double>(labels.ToArray()));
+        var probabilities = model.PredictProbabilities(Rows(new List<double[]> { new[] { 1e10, -1, 0 }, new[] { -1e10, 1, 0 } }));
+        AssertNear(1.0 / 3, probabilities[0, 1], "P(1 | x = -1)");
+        AssertNear(2.0 / 3, probabilities[1, 1], "P(1 | x = 1)");
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task FeaturesAt2Pow53_KeepDistinctCutPoints()
+    {
+        // PR #2889 review: folding the centre into the cut points (theta + beta * 2^53) rounded both cut points to
+        // one double and gave the middle class probability 0; the model now keeps the centre
+        await Task.Yield();
+        double offset = Math.Pow(2, 53);
+        var values = new List<double>();
+        var labels = new List<double>();
+        foreach (var (x, counts) in new[] { (offset - 2, new[] { 104, 8, 16 }), (offset + 2, new[] { 16, 8, 104 }) })
+        {
+            for (int label = 0; label < 3; label++)
+            {
+                for (int i = 0; i < counts[label]; i++)
+                {
+                    values.Add(x);
+                    labels.Add(label);
+                }
+            }
+        }
+
+        var model = new OrdinalLogisticRegression<double>();
+        model.Train(Column(values.ToArray()), new Vector<double>(labels.ToArray()));
+        var probe = Column(offset - 2, offset + 2);
+        var restored = new OrdinalLogisticRegression<double>();
+        restored.Deserialize(model.Serialize());
+        foreach (var probabilities in new[] { model.PredictProbabilities(probe), restored.PredictProbabilities(probe) })
+        {
+            AssertNear(104.0 / 128, probabilities[0, 0], "P(0 | low)");
+            AssertNear(8.0 / 128, probabilities[0, 1], "P(1 | low)");
+            AssertNear(8.0 / 128, probabilities[1, 1], "P(1 | high)");
+            AssertNear(104.0 / 128, probabilities[1, 2], "P(2 | high)");
+        }
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task SqrtMaxValueFeature_FinishesWithTheOptimum()
+    {
+        // PR #2889 review: every damping overflowed the first Cholesky pivot, the damping reached infinity and the
+        // retry loop never ended
+        await Task.Yield();
+        double a = Math.Sqrt(double.MaxValue);
+        var model = new OrdinalLogisticRegression<double>();
+        model.Train(Rows(new List<double[]> { new[] { -a, 0 }, new[] { a, 0 }, new[] { -a, 0 }, new[] { a, 0 } }),
+            new Vector<double>(new double[] { 0, 0, 1, 1 }));
+        var probabilities = model.PredictProbabilities(Rows(new List<double[]> { new[] { -a, 0 }, new[] { a, 0 } }));
+        AssertNear(0.5, probabilities[0, 1], "P(1 | -a)");
+        AssertNear(0.5, probabilities[1, 1], "P(1 | a)");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task WideInput_FitsInBoundedMemoryToAStationaryPoint()
+    {
+        // PR #2889 review: 46,341 parameters overflowed the int size of the dense m x m Hessian (and narrower inputs
+        // needed gigabytes); past the dense budget the same objective is minimized by L-BFGS
+        await Task.Yield();
+        const int n = 6, p = 46340;
+        const double lambda = 1.0;
+        var random = new Random(2889);
+        var x = new Matrix<double>(n, p);
+        for (int i = 0; i < n; i++)
+        {
+            for (int c = 0; c < p; c++) x[i, c] = random.NextDouble() * 2 - 1;
+        }
+
+        var y = new Vector<double>(new double[] { 0, 1, 0, 1, 1, 0 });
+        var model = new OrdinalLogisticRegression<double>(new OrdinalLogisticRegressionOptions<double> { Regularization = lambda });
+        model.Train(x, y);
+
+        // Stationarity of the penalized mean objective: mean score + lambda * beta / n = 0
+        var gradient = model.ComputeGradients(x, y);
+        var coefficients = Coefficients(model);
+        double largest = 0;
+        for (int j = 0; j < gradient.Length; j++)
+            largest = Math.Max(largest, Math.Abs(gradient[j] + (j < p ? lambda * coefficients[j] / n : 0)));
+        Assert.True(largest <= 1e-5, $"Largest penalized score {largest:R}.");
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task RejectedRefit_KeepsThePreviousModel()
+    {
+        // PR #2889 review: class and feature metadata are committed only with a successful fit
+        await Task.Yield();
+        var model = new OrdinalLogisticRegression<double>();
+        model.Train(Column(0, 0, 0, 0, 1, 1, 1, 1), new Vector<double>(new double[] { 0, 0, 0, 1, 0, 1, 1, 1 }));
+        var before = model.PredictProbabilities(Column(0, 1));
+        var bad = Rows(new List<double[]> { new[] { 1.0, double.NaN }, new[] { 2.0, 3.0 }, new[] { 4.0, 5.0 } });
+        Assert.Throws<ArgumentException>(() => model.Train(bad, new Vector<double>(new double[] { 0, 1, 2 })));
+        Assert.Equal(1, model.NumFeatures);
+        Assert.Equal(2, model.NumClasses);
+        var after = model.PredictProbabilities(Column(0, 1));
+        for (int i = 0; i < 2; i++)
+        {
+            for (int c = 0; c < 2; c++) Assert.Equal(before[i, c], after[i, c]);
+        }
+    }
+
+    private static void AssertNear(double expected, double actual, string what)
+        => Assert.True(Math.Abs(expected - actual) <= Tolerance, $"{what}: {actual:R}, expected {expected:R}.");
+
+    private static Matrix<double> Column(params double[] values)
+        => Rows(values.Select(v => new[] { v }).ToList());
+
+    private static Matrix<double> Rows(List<double[]> rows)
+    {
+        var matrix = new Matrix<double>(rows.Count, rows[0].Length);
+        for (int i = 0; i < rows.Count; i++)
+        {
+            for (int j = 0; j < rows[i].Length; j++) matrix[i, j] = rows[i][j];
+        }
+
+        return matrix;
     }
 
     private static void AssertClose(double[] expected, double[] actual, string what, double tolerance = Tolerance)
@@ -107,7 +278,15 @@ public class OrdinalLogisticRegressionReferenceTests
 
     private static double[] Coefficients(OrdinalLogisticRegression<double> model) => Field(model, "_coefficients");
 
-    private static double[] CutPoints(OrdinalLogisticRegression<double> model) => Field(model, "_thresholds");
+    // The model keeps its cut points at the training feature means; statsmodels reports them at x = 0
+    private static double[] CutPoints(OrdinalLogisticRegression<double> model)
+    {
+        var coefficients = Coefficients(model);
+        var means = Field(model, "_featureMeans");
+        double shift = 0;
+        for (int c = 0; c < coefficients.Length; c++) shift += coefficients[c] * means[c];
+        return Field(model, "_thresholds").Select(t => t + shift).ToArray();
+    }
 
     private static double[] Field(object target, string name)
     {

@@ -92,48 +92,50 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     private Vector<T>? _coefficients;
 
     /// <summary>
-    /// Maximum Newton iterations.
+    /// The feature means the fit was centred on: the model is P(Y ≤ k) = sigmoid(θₖ - β·(x - mean)).
     /// </summary>
-    private readonly int _maxIterations;
+    /// <remarks>
+    /// Keeping the centre in the model, instead of folding it into the cut points as θₖ + β·mean, is what keeps
+    /// distinct cut points distinct when the features sit far from zero: at a mean of 2^53 adjacent doubles are 1
+    /// apart, so the folded cut points of a fit whose centred cut points differ by less than that would round to
+    /// one value and give a middle class zero probability. Null (a model restored from a file written before the
+    /// centre was kept) means no centring, the raw-coordinate interpretation those files were written with.
+    /// </remarks>
+    [Buffer(Availability = ParameterAvailability.Fit)]
+    private Vector<T>? _featureMeans;
 
     /// <summary>
-    /// Convergence tolerance on half the Newton decrement of the mean negative log-likelihood.
+    /// The Newton settings.
     /// </summary>
-    private readonly double _tolerance;
-
-    /// <summary>
-    /// L2 regularization strength.
-    /// </summary>
-    private readonly double _regularizationStrength;
+    private readonly OrdinalLogisticRegressionOptions<T> _options;
 
     /// <summary>
     /// Initializes a new instance of OrdinalLogisticRegression.
     /// </summary>
-    /// <param name="maxIterations">Maximum Newton iterations. Default is 1000; a fit normally converges in under 20.</param>
-    /// <param name="tolerance">Convergence tolerance on half the Newton decrement of the mean negative
-    /// log-likelihood. Default is 1e-6.</param>
-    /// <param name="regularization">L2 penalty 0.5 * regularization * ||β||² on the summed negative log-likelihood
-    /// (the thresholds are not penalized). Default is 0.0, the plain maximum-likelihood fit.</param>
+    /// <param name="options">The Newton settings (maximum iterations, tolerance and L2 regularization); null for
+    /// the defaults, the plain maximum-likelihood fit.</param>
     /// <remarks>
     /// The model is fitted by Newton's method on the exact likelihood (see <see cref="Train"/>), which is
     /// deterministic and needs no optimizer, learning rate or seed.
     /// </remarks>
-    public OrdinalLogisticRegression(
-        int maxIterations = 1000,
-        double tolerance = 1e-6,
-        double regularization = 0.0)
-        : base()
+    public OrdinalLogisticRegression(OrdinalLogisticRegressionOptions<T>? options = null)
+        : base(options)
     {
-        if (maxIterations < 1)
-            throw new ArgumentOutOfRangeException(nameof(maxIterations), "Must be >= 1.");
-        if (double.IsNaN(tolerance) || double.IsInfinity(tolerance) || tolerance <= 0)
-            throw new ArgumentOutOfRangeException(nameof(tolerance), "Must be a positive finite number.");
-        if (double.IsNaN(regularization) || double.IsInfinity(regularization) || regularization < 0)
-            throw new ArgumentOutOfRangeException(nameof(regularization), "Must be a non-negative finite number.");
+        _options = options ?? new OrdinalLogisticRegressionOptions<T>();
+        ValidateOptions(_options);
+    }
 
-        _maxIterations = maxIterations;
-        _tolerance = tolerance;
-        _regularizationStrength = regularization;
+    /// <inheritdoc />
+    public override ModelOptions GetOptions() => _options;
+
+    private static void ValidateOptions(OrdinalLogisticRegressionOptions<T> options)
+    {
+        if (options.MaxIterations < 1)
+            throw new ArgumentOutOfRangeException(nameof(options), $"{nameof(options.MaxIterations)} must be >= 1.");
+        if (double.IsNaN(options.Tolerance) || double.IsInfinity(options.Tolerance) || options.Tolerance <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), $"{nameof(options.Tolerance)} must be a positive finite number.");
+        if (double.IsNaN(options.Regularization) || double.IsInfinity(options.Regularization) || options.Regularization < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), $"{nameof(options.Regularization)} must be a non-negative finite number.");
     }
 
     /// <summary>
@@ -141,6 +143,9 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     /// </summary>
     /// <param name="x">Feature matrix [n_samples, n_features].</param>
     /// <param name="y">Ordinal class labels.</param>
+    /// <exception cref="ArgumentException">The shapes disagree, or a feature or label is not finite.</exception>
+    /// <exception cref="InvalidOperationException">The likelihood could not be optimized in floating point; the
+    /// model keeps its previous state.</exception>
     /// <remarks>
     /// <para><b>For Beginners:</b> Training finds:
     /// <list type="number">
@@ -151,9 +156,11 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     /// </para>
     /// <para>The problem is convex in the coefficients and the ordered thresholds, so it is solved by Newton's method
     /// with the exact Hessian and step halving, as statsmodels' OrderedModel and R's polr do, and it reaches the
-    /// maximum-likelihood estimate wherever the features sit: shifting a feature by a constant only moves the
-    /// thresholds. A step that would put the thresholds out of order makes a class probability non-positive and is
-    /// halved, so the thresholds stay strictly increasing.</para>
+    /// maximum-likelihood estimate wherever the features sit: the features are centred and the centre is kept in the
+    /// model, so shifting a feature by a constant only moves the centre. A step that would put the thresholds out of
+    /// order makes a class probability non-positive and is halved, so the thresholds stay strictly increasing. When
+    /// the Hessian and its factor would not fit the dense workspace budget (very many features), the same objective
+    /// is minimized by L-BFGS instead.</para>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
@@ -162,40 +169,80 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
             throw new ArgumentException("Number of samples must match number of labels.");
         }
 
-        NumFeatures = x.Columns;
-        ExtractOrderedClasses(y);
-
-        int K = NumClasses;
-        int P = NumFeatures;
+        ValidateOptions(_options);
+        int P = x.Columns;
         int n = x.Rows;
-        if (K <= 1 || n == 0)
+        double[] features = P == 0 || n == 0 ? Array.Empty<double>() : Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
+        if (Array.Exists(features, v => double.IsNaN(v) || double.IsInfinity(v)))
         {
-            _coefficients = new Vector<T>(P);
-            _thresholds = new Vector<T>(Math.Max(0, K - 1));
-            return;
+            throw new ArgumentException("Features must be finite.", nameof(x));
         }
 
-        double[] features = P == 0 ? Array.Empty<double>() : Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
-        int[] classes = GetOrdinalClassIndices(y).ToArray();
-        var (coefficients, thresholds) = new CumulativeLogitNewton(features, classes, n, P, K, _regularizationStrength)
-            .Fit(_maxIterations, _tolerance);
+        double[] labels = n == 0 ? Array.Empty<double>() : y.AsTensor().Contiguous().Cast<double>().ToArray();
+        if (Array.Exists(labels, v => double.IsNaN(v) || double.IsInfinity(v)))
+        {
+            throw new ArgumentException("Labels must be finite.", nameof(y));
+        }
 
-        _coefficients = P == 0 ? new Vector<T>(0) : new Vector<double>(coefficients).AsTensor().Cast<T>().ToVector();
-        _thresholds = new Vector<double>(thresholds).AsTensor().Cast<T>().ToVector();
+        // Nothing is committed until the fit has succeeded: a failure leaves the previous model intact
+        var previousLabels = ClassLabels;
+        int previousClasses = NumClasses;
+        int previousFeatures = NumFeatures;
+        try
+        {
+            NumFeatures = P;
+            ExtractOrderedClasses(y);
+            int K = NumClasses;
+            if (K <= 1 || n == 0)
+            {
+                _coefficients = new Vector<T>(P);
+                _thresholds = new Vector<T>(Math.Max(0, K - 1));
+                _featureMeans = null;
+                return;
+            }
+
+            int[] classes = GetOrdinalClassIndices(y).ToArray();
+            var fit = new CumulativeLogitFit(features, classes, n, P, K, _options.Regularization)
+                .Fit(_options.MaxIterations, _options.Tolerance);
+
+            _coefficients = P == 0 ? new Vector<T>(0) : new Vector<double>(fit.Coefficients).AsTensor().Cast<T>().ToVector();
+            _thresholds = new Vector<double>(fit.Thresholds).AsTensor().Cast<T>().ToVector();
+            _featureMeans = P == 0 ? null : new Vector<double>(fit.Means).AsTensor().Cast<T>().ToVector();
+        }
+        catch
+        {
+            ClassLabels = previousLabels;
+            NumClasses = previousClasses;
+            NumFeatures = previousFeatures;
+            throw;
+        }
     }
 
     /// <summary>
-    /// Newton's method for the cumulative-logit (proportional odds) likelihood on plain doubles.
+    /// The penalized cumulative-logit (proportional odds) likelihood on plain doubles, minimized by damped Newton or,
+    /// past the dense workspace budget, by L-BFGS.
     /// </summary>
     /// <remarks>
-    /// The features are centred internally (β·(x - m) + θ = β·x + (θ - β·m)), which leaves the model, the
-    /// likelihood and the coefficient penalty unchanged and only keeps the Hessian well conditioned when the
-    /// features sit far from zero; the thresholds are moved back by β·m at the end.
+    /// Each feature is centred on its mean and divided by its largest centred magnitude, so every working column
+    /// lies in [-1, 1] and the Hessian stays finite and well conditioned wherever the features sit. The working
+    /// coefficient γ = β·scale carries the penalty 0.5·λ·(γ/scale)², which is exactly the caller's 0.5·λ·β², so the
+    /// optimum is unchanged; β = γ/scale is returned, with the cut points left centred (the model keeps the means).
+    /// A constant column centres to exact zeros: nothing depends on its coefficient, which stays 0.
     /// </remarks>
-    private sealed class CumulativeLogitNewton
+    private sealed class CumulativeLogitFit
     {
         // The most times one iteration halves its step looking for a decrease of the objective.
         private const int MaxStepHalvings = 60;
+
+        // Damping 0, then scale * 1e-12 up to scale * 1e6 by factors of 100: eleven Cholesky attempts.
+        private const int MaxDampingAttempts = 11;
+
+        // The dense Newton solve holds the Hessian and its Cholesky factor, 2 m² doubles (256 MiB at this budget,
+        // m ≈ 4096 parameters); a wider problem is solved by L-BFGS in O(m) memory.
+        private const long MaxDenseWorkspaceElements = 1L << 25;
+
+        // Correction pairs kept by L-BFGS.
+        private const int LbfgsHistory = 10;
 
         private readonly double[] _x;
         private readonly int[] _y;
@@ -205,8 +252,10 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
         private readonly int _m;
         private readonly double _lambda;
         private readonly double[] _mean;
+        private readonly double[] _scale;
+        private readonly bool[] _flat;
 
-        public CumulativeLogitNewton(double[] features, int[] classes, int n, int p, int k, double lambda)
+        public CumulativeLogitFit(double[] features, int[] classes, int n, int p, int k, double lambda)
         {
             _n = n;
             _p = p;
@@ -215,19 +264,53 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
             _y = classes;
             _lambda = lambda;
             _mean = new double[p];
+            _scale = new double[p];
+            _flat = new bool[p];
+
+            // Mean in two passes (x / n cannot overflow; the second pass removes the first one's rounding)
             for (int i = 0; i < n; i++)
             {
                 for (int c = 0; c < p; c++) _mean[c] += features[i * p + c] / n;
             }
 
+            var correction = new double[p];
+            for (int i = 0; i < n; i++)
+            {
+                for (int c = 0; c < p; c++) correction[c] += (features[i * p + c] - _mean[c]) / n;
+            }
+
+            for (int c = 0; c < p; c++) _mean[c] += correction[c];
+
             _x = new double[features.Length];
             for (int i = 0; i < n; i++)
             {
-                for (int c = 0; c < p; c++) _x[i * p + c] = features[i * p + c] - _mean[c];
+                for (int c = 0; c < p; c++)
+                {
+                    double centred = features[i * p + c] - _mean[c];
+                    if (double.IsInfinity(centred) || double.IsNaN(centred) || double.IsInfinity(_mean[c]))
+                    {
+                        throw new ArgumentException(
+                            $"Feature {c} spans more than the double range, so it cannot be centred.", "x");
+                    }
+
+                    _x[i * p + c] = centred;
+                    _scale[c] = Math.Max(_scale[c], Math.Abs(centred));
+                }
+            }
+
+            for (int c = 0; c < p; c++)
+            {
+                _flat[c] = _scale[c] == 0;
+                if (_flat[c]) _scale[c] = 1;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                for (int c = 0; c < p; c++) _x[i * p + c] /= _scale[c];
             }
         }
 
-        public (double[] Coefficients, double[] Thresholds) Fit(int maxIterations, double tolerance)
+        public (double[] Coefficients, double[] Thresholds, double[] Means) Fit(int maxIterations, double tolerance)
         {
             // Start where statsmodels does: no slope, thresholds at the logits of the cumulative class shares
             var theta = new double[_m];
@@ -247,79 +330,241 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
                 if (theta[_p + j] <= theta[_p + j - 1]) theta[_p + j] = theta[_p + j - 1] + 1e-3;
             }
 
+            // Sized in long: m² overflows int from m = 46,341
+            long denseElements = 2L * _m * _m;
+            if (denseElements <= MaxDenseWorkspaceElements)
+            {
+                FitNewton(theta, maxIterations, tolerance);
+            }
+            else
+            {
+                FitLbfgs(theta, maxIterations, tolerance);
+            }
+
+            var coefficients = new double[_p];
+            for (int c = 0; c < _p; c++) coefficients[c] = theta[c] / _scale[c];
+            var thresholds = new double[_k - 1];
+            Array.Copy(theta, _p, thresholds, 0, _k - 1);
+            if (!AllFinite(coefficients) || !AllFinite(thresholds))
+            {
+                throw Failure("the fitted parameters are not finite");
+            }
+
+            return (coefficients, thresholds, (double[])_mean.Clone());
+        }
+
+        private void FitNewton(double[] theta, int maxIterations, double tolerance)
+        {
             var gradient = new double[_m];
             var hessian = new double[_m * _m];
+            var factor = new double[_m * _m];
             double objective = Evaluate(theta, gradient, hessian);
+            RequireFinite(objective, gradient, hessian);
             var direction = new double[_m];
             var candidate = new double[_m];
-            for (int iteration = 0; iteration < maxIterations && !double.IsInfinity(objective); iteration++)
+            for (int iteration = 0; iteration < maxIterations; iteration++)
             {
-                if (!SolveDamped(hessian, gradient, direction))
+                if (!SolveDamped(hessian, gradient, direction, factor, out bool damped))
                 {
-                    break;
+                    if (IsStationary(gradient))
+                    {
+                        return;
+                    }
+
+                    throw Failure("the Newton system could not be solved at any damping");
                 }
 
                 // Newton decrement: -g.d is twice the predicted decrease of the (convex) objective
                 double slope = 0;
                 for (int j = 0; j < _m; j++) slope += gradient[j] * direction[j];
+                if (double.IsNaN(slope) || double.IsInfinity(slope))
+                {
+                    throw Failure("the Newton step is not finite");
+                }
+
                 if (!(slope < 0))
                 {
-                    break;
+                    // A zero score, or a step below rounding: the optimum
+                    return;
                 }
 
-                bool converged = -slope / 2 / _n < tolerance;
-                double step = 1.0;
-                double accepted = double.NaN;
-                for (int attempt = 0; attempt < MaxStepHalvings; attempt++, step /= 2)
-                {
-                    for (int j = 0; j < _m; j++) candidate[j] = theta[j] + step * direction[j];
-                    double value = Evaluate(candidate, null, null);
-
-                    // Armijo decrease, or (at a full step next to the optimum) no rise beyond rounding
-                    if (value <= objective + 1e-4 * step * slope
-                        || (step == 1.0 && value - objective <= 1e-13 * Math.Max(1.0, Math.Abs(objective))))
-                    {
-                        accepted = value;
-                        break;
-                    }
-                }
-
+                // A damped step is shorter than Newton's, so its decrement says nothing about the distance to the
+                // optimum; the diagonally scaled score does, and it is zero only at a stationary point.
+                bool converged = damped
+                    ? ScaledScore(gradient, hessian) / 2 / _n < tolerance
+                    : -slope / 2 / _n < tolerance;
+                double accepted = LineSearch(theta, direction, slope, objective, candidate);
                 if (double.IsNaN(accepted))
                 {
                     // No step along the Newton direction lowers the objective: the optimum to rounding
-                    break;
+                    return;
                 }
 
                 Array.Copy(candidate, theta, _m);
                 objective = Evaluate(theta, gradient, hessian);
+                RequireFinite(objective, gradient, hessian);
                 if (converged)
                 {
-                    break;
+                    return;
                 }
             }
+        }
 
-            var coefficients = new double[_p];
-            Array.Copy(theta, coefficients, _p);
-            double shift = 0;
-            for (int c = 0; c < _p; c++) shift += coefficients[c] * _mean[c];
-            var thresholds = new double[_k - 1];
-            for (int j = 0; j < _k - 1; j++) thresholds[j] = theta[_p + j] + shift;
-            return (coefficients, thresholds);
+        private void FitLbfgs(double[] theta, int maxIterations, double tolerance)
+        {
+            var gradient = new double[_m];
+            double objective = Evaluate(theta, gradient, null);
+            RequireFinite(objective, gradient, null);
+            var s = new double[LbfgsHistory][];
+            var yv = new double[LbfgsHistory][];
+            var rho = new double[LbfgsHistory];
+            var alpha = new double[LbfgsHistory];
+            int stored = 0, newest = -1;
+            var direction = new double[_m];
+            var candidate = new double[_m];
+            var previousGradient = new double[_m];
+            for (int iteration = 0; iteration < maxIterations; iteration++)
+            {
+                // Mean score in the scaled coordinates, where every feature column lies in [-1, 1]
+                double largest = 0;
+                for (int j = 0; j < _m; j++) largest = Math.Max(largest, Math.Abs(gradient[j]));
+                if (largest / _n < tolerance)
+                {
+                    return;
+                }
+
+                // Two-loop recursion: direction = -H g with H the L-BFGS inverse Hessian
+                for (int j = 0; j < _m; j++) direction[j] = -gradient[j];
+                for (int h = 0; h < stored; h++)
+                {
+                    int slot = ((newest - h) % LbfgsHistory + LbfgsHistory) % LbfgsHistory;
+                    alpha[slot] = rho[slot] * Dot(s[slot], direction);
+                    for (int j = 0; j < _m; j++) direction[j] -= alpha[slot] * yv[slot][j];
+                }
+
+                double gamma = stored > 0 ? Dot(s[newest], yv[newest]) / Dot(yv[newest], yv[newest]) : 1.0 / Math.Max(1.0, largest);
+                for (int j = 0; j < _m; j++) direction[j] *= gamma;
+                for (int h = stored - 1; h >= 0; h--)
+                {
+                    int slot = ((newest - h) % LbfgsHistory + LbfgsHistory) % LbfgsHistory;
+                    double beta = rho[slot] * Dot(yv[slot], direction);
+                    for (int j = 0; j < _m; j++) direction[j] += (alpha[slot] - beta) * s[slot][j];
+                }
+
+                double slope = Dot(gradient, direction);
+                double accepted = slope < 0 ? LineSearch(theta, direction, slope, objective, candidate) : double.NaN;
+                if (double.IsNaN(accepted) && stored > 0)
+                {
+                    // The curvature pairs misled the step: restart from the scaled steepest descent
+                    stored = 0;
+                    newest = -1;
+                    for (int j = 0; j < _m; j++) direction[j] = -gradient[j] / Math.Max(1.0, largest);
+                    slope = Dot(gradient, direction);
+                    accepted = slope < 0 ? LineSearch(theta, direction, slope, objective, candidate) : double.NaN;
+                }
+
+                if (double.IsNaN(accepted))
+                {
+                    // No step lowers the objective: the optimum to rounding
+                    return;
+                }
+
+                int next = (newest + 1) % LbfgsHistory;
+                s[next] ??= new double[_m];
+                yv[next] ??= new double[_m];
+                Array.Copy(gradient, previousGradient, _m);
+                for (int j = 0; j < _m; j++) s[next][j] = candidate[j] - theta[j];
+                Array.Copy(candidate, theta, _m);
+                objective = Evaluate(theta, gradient, null);
+                RequireFinite(objective, gradient, null);
+                for (int j = 0; j < _m; j++) yv[next][j] = gradient[j] - previousGradient[j];
+                double curvature = Dot(s[next], yv[next]);
+                if (curvature > 1e-12 * Math.Sqrt(Dot(s[next], s[next]) * Dot(yv[next], yv[next])))
+                {
+                    rho[next] = 1.0 / curvature;
+                    newest = next;
+                    stored = Math.Min(stored + 1, LbfgsHistory);
+                }
+            }
         }
 
         /// <summary>
-        /// The penalized negative log-likelihood at <paramref name="theta"/> (coefficients, then thresholds), with its
-        /// gradient and Hessian when the buffers are given. Infinite when a class probability is not positive, which
-        /// includes thresholds out of order.
+        /// Armijo step halving along <paramref name="direction"/>; the accepted objective (with the point in
+        /// <paramref name="candidate"/>), or NaN when no step lowers it.
+        /// </summary>
+        private double LineSearch(double[] theta, double[] direction, double slope, double objective, double[] candidate)
+        {
+            double step = 1.0;
+            for (int attempt = 0; attempt < MaxStepHalvings; attempt++, step /= 2)
+            {
+                for (int j = 0; j < _m; j++) candidate[j] = theta[j] + step * direction[j];
+                double value = Evaluate(candidate, null, null);
+
+                // Armijo decrease, or (at a full step next to the optimum) no rise beyond rounding
+                if (value <= objective + 1e-4 * step * slope
+                    || (step == 1.0 && value - objective <= 1e-13 * Math.Max(1.0, Math.Abs(objective))))
+                {
+                    return value;
+                }
+            }
+
+            return double.NaN;
+        }
+
+        /// <summary>
+        /// Σ g_j² / H_jj: the Newton decrement of the diagonal model, zero only where the score is zero.
+        /// </summary>
+        private double ScaledScore(double[] gradient, double[] hessian)
+        {
+            double total = 0;
+            for (int j = 0; j < _m; j++)
+            {
+                if (gradient[j] == 0) continue;
+                double curvature = hessian[j * _m + j];
+                if (!(curvature > 0)) return double.PositiveInfinity;
+                total += gradient[j] * gradient[j] / curvature;
+            }
+
+            return total;
+        }
+
+        private static bool IsStationary(double[] gradient) => Array.TrueForAll(gradient, g => g == 0);
+
+        private static bool AllFinite(double[] values) => Array.TrueForAll(values, v => !double.IsNaN(v) && !double.IsInfinity(v));
+
+        private static double Dot(double[] a, double[] b)
+        {
+            double sum = 0;
+            for (int j = 0; j < a.Length; j++) sum += a[j] * b[j];
+            return sum;
+        }
+
+        private static void RequireFinite(double objective, double[] gradient, double[]? hessian)
+        {
+            if (double.IsNaN(objective) || double.IsInfinity(objective))
+            {
+                throw Failure("the likelihood is not finite at the iterate");
+            }
+
+            if (!AllFinite(gradient) || (hessian is not null && !AllFinite(hessian)))
+            {
+                throw Failure("the score or the Hessian is not finite");
+            }
+        }
+
+        private static InvalidOperationException Failure(string reason) => new(
+            $"OrdinalLogisticRegression could not fit the data: {reason}. No fitted state was changed.");
+
+        /// <summary>
+        /// The penalized negative log-likelihood at <paramref name="theta"/> (working coefficients, then thresholds),
+        /// with its gradient and Hessian when the buffers are given. Infinite when a class probability is not
+        /// positive, which includes thresholds out of order.
         /// </summary>
         private double Evaluate(double[] theta, double[]? gradient, double[]? hessian)
         {
             int m = _m;
-            if (gradient is not null)
-            {
-                Array.Clear(gradient, 0, m);
-                Array.Clear(hessian!, 0, m * m);
-            }
+            if (gradient is not null) Array.Clear(gradient, 0, m);
+            if (hessian is not null) Array.Clear(hessian, 0, m * m);
 
             double objective = 0;
             for (int i = 0; i < _n; i++)
@@ -381,54 +626,52 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
                 double au = fu / probability;
                 double al = fl / probability;
                 double de = -(au - al);
+                int u = _p + cls;
+                int l = _p + cls - 1;
+                for (int c = 0; c < _p; c++) gradient[c] -= de * _x[row + c];
+                if (hasUpper) gradient[u] -= au;
+                if (hasLower) gradient[l] += al;
+                if (hessian is null)
+                {
+                    continue;
+                }
+
                 double huu = gu / probability - au * au;
                 double hll = -gl / probability - al * al;
                 double hul = au * al;
                 double hee = (gu - gl) / probability - (au - al) * (au - al);
                 double heu = -gu / probability + au * (au - al);
                 double hel = gl / probability - al * (au - al);
-
-                int u = _p + cls;
-                int l = _p + cls - 1;
                 for (int c = 0; c < _p; c++)
                 {
                     double xc = _x[row + c];
-                    gradient[c] -= de * xc;
-                    for (int d = 0; d <= c; d++) hessian![c * m + d] -= hee * xc * _x[row + d];
-                    if (hasUpper) hessian![u * m + c] -= heu * xc;
-                    if (hasLower) hessian![l * m + c] -= hel * xc;
+                    for (int d = 0; d <= c; d++) hessian[c * m + d] -= hee * xc * _x[row + d];
+                    if (hasUpper) hessian[u * m + c] -= heu * xc;
+                    if (hasLower) hessian[l * m + c] -= hel * xc;
                 }
 
-                if (hasUpper)
-                {
-                    gradient[u] -= au;
-                    hessian![u * m + u] -= huu;
-                }
-
-                if (hasLower)
-                {
-                    gradient[l] += al;
-                    hessian![l * m + l] -= hll;
-                }
-
-                if (hasUpper && hasLower)
-                {
-                    hessian![u * m + l] -= hul;
-                }
+                if (hasUpper) hessian[u * m + u] -= huu;
+                if (hasLower) hessian[l * m + l] -= hll;
+                if (hasUpper && hasLower) hessian[u * m + l] -= hul;
             }
 
+            // 0.5 λ β² with β = γ / scale
             for (int c = 0; c < _p; c++)
             {
-                objective += 0.5 * _lambda * theta[c] * theta[c];
-                if (gradient is not null)
-                {
-                    gradient[c] += _lambda * theta[c];
-                    hessian![c * m + c] += _lambda;
-                }
+                double weight = _lambda / (_scale[c] * _scale[c]);
+                objective += 0.5 * weight * theta[c] * theta[c];
+                if (gradient is not null) gradient[c] += weight * theta[c];
+                if (hessian is not null) hessian[c * m + c] += weight;
             }
 
             if (hessian is not null)
             {
+                // A constant column contributes nothing: unit curvature keeps its coefficient at 0 in the solve
+                for (int c = 0; c < _p; c++)
+                {
+                    if (_flat[c] && hessian[c * m + c] == 0) hessian[c * m + c] = 1;
+                }
+
                 // Only the lower triangle was accumulated (thresholds come after coefficients, and u > l)
                 for (int r = 0; r < m; r++)
                 {
@@ -440,12 +683,14 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
         }
 
         /// <summary>
-        /// Solves H d = -g by Cholesky, adding a growing multiple of the identity when H is not numerically positive
-        /// definite (a constant feature, or classes the features separate).
+        /// Solves H d = -g by Cholesky, adding a growing multiple of the identity (at most
+        /// <see cref="MaxDampingAttempts"/> tries) when H is not numerically positive definite (classes the features
+        /// separate, or collinear features). False when no tried damping gives a factor.
         /// </summary>
-        private bool SolveDamped(double[] hessian, double[] gradient, double[] direction)
+        private bool SolveDamped(double[] hessian, double[] gradient, double[] direction, double[] factor, out bool damped)
         {
             int m = _m;
+            damped = false;
             double scale = 0;
             for (int j = 0; j < m; j++) scale = Math.Max(scale, Math.Abs(hessian[j * m + j]));
             if (!(scale > 0) || double.IsInfinity(scale))
@@ -453,28 +698,32 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
                 return false;
             }
 
-            var factor = new double[m * m];
-            for (double damping = 0; damping <= scale * 1e6; damping = damping == 0 ? scale * 1e-12 : damping * 100)
+            double damping = 0;
+            for (int attempt = 0; attempt < MaxDampingAttempts && !double.IsInfinity(damping);
+                attempt++, damping = damping == 0 ? scale * 1e-12 : damping * 100)
             {
-                if (TryCholesky(hessian, damping, factor))
+                if (!TryCholesky(hessian, damping, factor))
                 {
-                    // Forward then back substitution with L Lᵀ d = -g
-                    for (int r = 0; r < m; r++)
-                    {
-                        double sum = -gradient[r];
-                        for (int c = 0; c < r; c++) sum -= factor[r * m + c] * direction[c];
-                        direction[r] = sum / factor[r * m + r];
-                    }
-
-                    for (int r = m - 1; r >= 0; r--)
-                    {
-                        double sum = direction[r];
-                        for (int c = r + 1; c < m; c++) sum -= factor[c * m + r] * direction[c];
-                        direction[r] = sum / factor[r * m + r];
-                    }
-
-                    return true;
+                    continue;
                 }
+
+                // Forward then back substitution with L Lᵀ d = -g
+                for (int r = 0; r < m; r++)
+                {
+                    double sum = -gradient[r];
+                    for (int c = 0; c < r; c++) sum -= factor[r * m + c] * direction[c];
+                    direction[r] = sum / factor[r * m + r];
+                }
+
+                for (int r = m - 1; r >= 0; r--)
+                {
+                    double sum = direction[r];
+                    for (int c = r + 1; c < m; c++) sum -= factor[c * m + r] * direction[c];
+                    direction[r] = sum / factor[r * m + r];
+                }
+
+                damped = damping > 0;
+                return true;
             }
 
             return false;
@@ -663,17 +912,32 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
             return new Matrix<T>(n, Math.Max(0, K - 1));
         }
 
-        // P(Y <= k) = sigmoid(threshold_k - x * coef)
+        // P(Y <= k) = sigmoid(threshold_k - (x - mean) * coef), centred before the product so no precision is lost
         var engine = Engine;
+        var x = CentredFeatures(features);
+        var eta = engine.TensorMatMul(x, _coefficients.AsTensor().Reshape(NumFeatures, 1));
+        var thresholds = _thresholds.AsTensor().Reshape(1, K - 1);
+        return engine.TensorSigmoid(engine.TensorSubtract(thresholds, eta)).ToMatrix();
+    }
+
+    /// <summary>
+    /// The first <see cref="ClassifierBase{T}.NumFeatures"/> columns of <paramref name="features"/>, minus the
+    /// feature means the fit was centred on (none for a model without them).
+    /// </summary>
+    private Tensor<T> CentredFeatures(Matrix<T> features)
+    {
         var x = Tensor<T>.FromMatrix(features);
         if (features.Columns != NumFeatures)
         {
             x = x.Slice(1, 0, NumFeatures);
         }
 
-        var eta = engine.TensorMatMul(x, _coefficients.AsTensor().Reshape(NumFeatures, 1));
-        var thresholds = _thresholds.AsTensor().Reshape(1, K - 1);
-        return engine.TensorSigmoid(engine.TensorSubtract(thresholds, eta)).ToMatrix();
+        if (_featureMeans is null || _featureMeans.Length != NumFeatures || NumFeatures == 0)
+        {
+            return x;
+        }
+
+        return Engine.TensorSubtract(x, _featureMeans.AsTensor().Reshape(1, NumFeatures));
     }
 
     /// <summary>
@@ -684,6 +948,8 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     /// <para><b>For Beginners:</b> This packs all learned parameters into a single vector
     /// for serialization or optimization purposes. The coefficients come first, followed
     /// by the thresholds.</para>
+    /// <para>The thresholds are the cut points at the training feature means (the model's centre), so a model and
+    /// its parameters keep distinct cut points however far the features sit from zero.</para>
     /// </remarks>
     private Vector<T> PackParameters()
     {
@@ -745,7 +1011,8 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     /// </remarks>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var model = new OrdinalLogisticRegression<T>(_maxIterations, _tolerance, _regularizationStrength);
+        var model = new OrdinalLogisticRegression<T>(_options);
+        model._featureMeans = _featureMeans is null ? null : Vector<T>.Wrap(_featureMeans.ToArray());
         model.NumFeatures = NumFeatures;
         model.NumClasses = NumClasses;
         if (ClassLabels is not null)
@@ -797,11 +1064,9 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
 
         int K = NumClasses;
         int P = NumFeatures;
-        var features = Tensor<T>.FromMatrix(input);
-        if (input.Columns != P)
-        {
-            features = features.Slice(1, 0, P);
-        }
+
+        // The parameters are relative to the model's centre, so the gradient is too
+        var features = CentredFeatures(input);
 
         // NLL gradients (same sign convention as Train())
         var (gradCoef, gradThresh, _) = ComputeNegativeLogLikelihoodGradients(

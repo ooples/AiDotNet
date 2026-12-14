@@ -14,7 +14,8 @@ public class OrdinalLogisticRegressionTests : ClassificationModelTestBase
     // Run to the maximum-likelihood optimum the reference reports (statsmodels BFGS at gtol 1e-10), with a
     // tolerance far below the default so the Newton fit stops only at that optimum.
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
-        => new OrdinalLogisticRegression<double>(maxIterations: 100000, tolerance: 1e-14, regularization: 0.0);
+        => new OrdinalLogisticRegression<double>(
+            new AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<double> { MaxIterations = 100000, Tolerance = 1e-14, Regularization = 0.0 });
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new OrdinalLogisticRegression<double>();

@@ -28072,7 +28072,16 @@ override AiDotNet.TimeSeries.NHiTSModel<T>.DeserializeCore(System.IO.BinaryReade
 override AiDotNet.TimeSeries.NHiTSModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
-AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(int maxIterations = 1000, double tolerance = 1E-06, double regularization = 0) -> void
+AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>? options = null) -> void
+override AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.OrdinalLogisticRegressionOptions() -> void
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.MaxIterations.get -> int
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.MaxIterations.set -> void
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.Tolerance.get -> double
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.Tolerance.set -> void
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.Regularization.get -> double
+AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>.Regularization.set -> void
 *REMOVED*AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? optimizer = null, int maxIterations = 1000, double tolerance = 1E-06, double regularization = 0, int? seed = null) -> void
 *REMOVED*AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(double learningRate, int maxIterations = 1000, double tolerance = 1E-06, double regularization = 0, int? seed = null) -> void
 override AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.OptimizeWeights(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

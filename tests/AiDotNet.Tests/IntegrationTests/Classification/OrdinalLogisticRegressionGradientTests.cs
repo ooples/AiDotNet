@@ -37,7 +37,7 @@ public class OrdinalLogisticRegressionGradientTests
             y[i] = labels[i];
         }
 
-        var trained = new OrdinalLogisticRegression<double>(maxIterations: 5);
+        var trained = new OrdinalLogisticRegression<double>(new AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<double> { MaxIterations = 5 });
         trained.Train(x, y);
         var parameters = new Vector<double>(new[] { Coefficients[0], Coefficients[1], Thresholds[0], Thresholds[1] });
 
@@ -47,6 +47,9 @@ public class OrdinalLogisticRegressionGradientTests
         // unpacked as one coefficient and one threshold.
         SetField(trained, "_coefficients", new Vector<double>(Coefficients));
         SetField(trained, "_thresholds", new Vector<double>(Thresholds));
+
+        // No centre: the parameters are the raw-coordinate ones the finite differences below use
+        SetField(trained, "_featureMeans", null!);
         var model = trained;
 
         // Act
