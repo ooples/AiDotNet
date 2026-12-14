@@ -239,12 +239,13 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: CASCADE_LATENT_CHANNELS,
             outputChannels: CASCADE_LATENT_CHANNELS,
-            baseChannels: 384,
+            baseChannels: PredictorSize.BaseChannels ?? 384,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 3,
+            numResBlocks: PredictorSize.NumResBlocks ?? 3,
             attentionResolutions: [4, 2, 1],
             contextDim: CASCADE_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Stage B: Decoder U-Net (~700M parameters)
         // Expands prior latent to 4-channel 256×256 latent
@@ -252,21 +253,22 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: CASCADE_STAGE_B_LATENT_CHANNELS,
             outputChannels: CASCADE_STAGE_B_LATENT_CHANNELS,
-            baseChannels: 320,
+            baseChannels: PredictorSize.BaseChannels ?? 320,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: [4, 2, 1],
             contextDim: CASCADE_CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         // Stage A: VQGAN decoder (frozen during training)
         // Decodes 4-channel 256×256 latent to 1024×1024 image
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: CASCADE_STAGE_B_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.3611,
             seed: seed);
     }

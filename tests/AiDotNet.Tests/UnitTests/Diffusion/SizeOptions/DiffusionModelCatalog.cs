@@ -24,26 +24,6 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.AutoML.DiffusionAutoMLModel"] = "its sizes are the trial configuration the architecture search chose",
     };
 
-    /// <summary>
-    /// Namespaces whose models are not yet wired to the size settings; they land in the follow-up pull requests of this
-    /// series, which shrink this list until it is gone. Their default construction is still checked.
-    /// </summary>
-    internal static readonly IReadOnlyList<string> NotYetSizedNamespaces = new[]
-    {
-        "AiDotNet.Diffusion.TextToImage",
-        "AiDotNet.Diffusion.Video",
-    };
-
-    /// <summary>Models in a not-yet-sized namespace that this pull request already wires.</summary>
-    internal static readonly IReadOnlyList<string> SizedAhead = new[]
-    {
-        "AiDotNet.Diffusion.TextToImage.PixArtModel",
-    };
-
-    internal static bool NotYetSized(string name) =>
-        !SizedAhead.Contains(name, StringComparer.Ordinal)
-        && NotYetSizedNamespaces.Any(ns => name.StartsWith(ns + ".", StringComparison.Ordinal));
-
     /// <summary>Open generic definitions of every concrete diffusion model, by full name.</summary>
     internal static IReadOnlyList<Type> ModelTypes { get; } = typeof(DiffusionModelBase<>).Assembly.GetTypes()
         .Where(t => t.IsClass && !t.IsAbstract && t.IsGenericTypeDefinition && t.GetGenericArguments().Length == 1)
@@ -322,7 +302,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.Video.AnimateDiffModel"] = 643792419L,
         ["AiDotNet.Diffusion.Video.AudioVisual.EmuVideo2Model"] = 4829918179L,
         ["AiDotNet.Diffusion.Video.AudioVisual.EmuVideoModel"] = 2858247651L,
-        ["AiDotNet.Diffusion.Video.CogVideoModel"] = 1738801331L,
+        // CogVideo: the paper default of 2 temporal layers per block is now built; was 1,738,801,331 (+344,942,208).
+        ["AiDotNet.Diffusion.Video.CogVideoModel"] = 2083743539L,
         ["AiDotNet.Diffusion.Video.CogVideoX15Model"] = 5444841187L,
         ["AiDotNet.Diffusion.Video.HunyuanVideo15Model"] = 7997947107L,
         ["AiDotNet.Diffusion.Video.HunyuanVideoModel"] = 8374288867L,
@@ -362,7 +343,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.Video.Veo3Model"] = 17159970275L,
         ["AiDotNet.Diffusion.Video.VeoModel"] = 5994288099L,
         ["AiDotNet.Diffusion.Video.VideoCrafter2Model"] = 1092427407L,
-        ["AiDotNet.Diffusion.Video.VideoCrafterModel"] = 973490319L,
+        // VideoCrafter: the paper default of 2 temporal layers per block is now built; was 973,490,319 (+206,795,200).
+        ["AiDotNet.Diffusion.Video.VideoCrafterModel"] = 1180285519L,
         ["AiDotNet.Diffusion.Video.VideoEditing.FateZeroModel"] = 1092427407L,
         ["AiDotNet.Diffusion.Video.VideoEditing.FlowVidModel"] = 1092427407L,
         ["AiDotNet.Diffusion.Video.VideoEditing.InstructVid2VidModel"] = 1092427407L,
