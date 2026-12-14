@@ -359,13 +359,28 @@ public partial class BayesianDenseLayer<T> : LayerBase<T>, IBayesianLayer<T>, IS
     /// <paramref name="logicalExamples"/> when the forward is one micro-batch of a larger logical batch, otherwise by
     /// the forward's own example count. Null when no training forward is pending.
     /// </summary>
-    internal Tensor<T>? TakeComplexityCost(int? logicalExamples)
+    /// <remarks>
+    /// The divisor enters the graph as a one-element tensor, not a scalar constant, and is registered with the compiled
+    /// step: a plan is cached by the shapes of its micro-batch, so a later logical batch of another size (micro-batches
+    /// [2, 2] and then [2, 2, 2, 2]) replays the same plan, and a constant would keep dividing by the traced batch's
+    /// count. Every replay re-reads <paramref name="logicalExamples"/> and refills the tensor in place.
+    /// </remarks>
+    internal Tensor<T>? TakeComplexityCost(Func<int?> logicalExamples)
     {
         var cost = _pendingComplexityCost;
         _pendingComplexityCost = null;
         if (cost is null) return null;
-        int examples = logicalExamples is > 0 ? logicalExamples.Value : _pendingComplexityExamples;
-        return Engine.TensorDivideScalar(cost, NumOps.FromDouble(Math.Max(1, examples)));
+        int forwardExamples = _pendingComplexityExamples;
+        void FillPerExampleScale(Tensor<T> scale)
+        {
+            int examples = logicalExamples() is int n and > 0 ? n : forwardExamples;
+            scale.AsWritableSpan()[0] = NumOps.FromDouble(1.0 / Math.Max(1, examples));
+        }
+
+        var perExample = new Tensor<T>(new[] { 1 });
+        FillPerExampleScale(perExample);
+        AiDotNet.Training.CompiledStepRandom<T>.RecordDerived(perExample, FillPerExampleScale);
+        return Engine.TensorMultiply(cost, Engine.Reshape(perExample, cost._shape));
     }
 
     /// <summary>Drops a complexity cost no objective took (a failed step, or a forward outside a step).</summary>

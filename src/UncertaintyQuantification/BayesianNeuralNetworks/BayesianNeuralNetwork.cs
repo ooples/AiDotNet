@@ -100,11 +100,13 @@ public partial class BayesianNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEs
         // every epoch carries the KL once whatever the batch size. N is the option, else the training set the fitting
         // optimizer batches (summed over the ranks of a data-parallel world), else the logical batch (each Train call
         // then is the training set).
-        int? logicalExamples = _options?.TrainingSetSize ?? StepTrainingSetExamples ?? AccumulationLogicalBatchExamples;
+        // Read again on every compiled replay of this step (TakeComplexityCost), so a cached plan divides by the current
+        // logical batch rather than the one it was traced on.
+        int? LogicalExamples() => _options?.TrainingSetSize ?? StepTrainingSetExamples ?? AccumulationLogicalBatchExamples;
         foreach (var layer in Layers)
         {
             if (layer is not BayesianDenseLayer<T> bayesian
-                || bayesian.TakeComplexityCost(logicalExamples) is not { } cost) continue;
+                || bayesian.TakeComplexityCost(LogicalExamples) is not { } cost) continue;
             total = total is null ? cost : Engine.TensorAdd(total, cost);
         }
 
@@ -283,7 +285,10 @@ public partial class BayesianNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEs
         }
 
         // The layers run directly: a compiled replay of one pass would repeat its weight sample. The result is copied,
-        // since a layer can return a buffer it reuses on the next pass, which would overwrite earlier samples.
+        // since a layer can return a buffer it reuses on the next pass, which would overwrite earlier samples. Each pass
+        // gets its own arena, as each Predict call did, so its scratch is released after the copy instead of piling up
+        // in the enclosing Predict's arena for every sample.
+        using var passArena = TensorArena.Create(poolWhenNested: ReleasesPredictResults);
         var current = input;
         foreach (var layer in Layers)
             current = layer.Forward(current);

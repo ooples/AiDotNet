@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.ActivationFunctions;
@@ -104,5 +104,143 @@ public class SoundEventDetectorReviewTests
         var field = typeof(CRNNEventDetector<double>).GetField("_sequentialLayers",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
         Assert.True((bool)field.GetValue(model)!);
+    }
+
+    [Fact]
+    public void WindowScores_TrailingSingletonAxis_KeepsTheRowMajorClassOrder()
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        // An ONNX graph's window-level output [1, classes, 1]: the trailing 1 is not the class axis.
+        var windowLevel = new Tensor<double>(new[] { 0.119, 0.881 }, new[] { 1, 2, 1 });
+        Assert.Equal(new[] { 0.119, 0.881 }, AudioEventDetectionOps.WindowScores(engine, windowLevel, 2));
+
+        // Class-last frame-level output [frames, classes]: each class's largest frame probability.
+        var frameLevel = new Tensor<double>(new[] { 0.1, 0.7, 0.6, 0.2, 0.3, 0.4 }, new[] { 3, 2 });
+        Assert.Equal(new[] { 0.6, 0.7 }, AudioEventDetectionOps.WindowScores(engine, frameLevel, 2));
+    }
+
+    private static (int Frames, int Mels) WindowGeometry(int sampleRate, int fftSize, int hop, int mels, int fMax, int samples)
+    {
+        var mel = new AiDotNet.Diffusion.Audio.MelSpectrogram<double>(sampleRate: sampleRate, nMels: mels, nFft: fftSize,
+            hopLength: hop, fMin: 0, fMax: fMax, logMel: true);
+        var spec = mel.Forward(new Tensor<double>(new[] { samples }));
+        return (spec.Length / mels, mels);
+    }
+
+    private static NeuralNetworkArchitecture<double> FlatWindowArchitecture(int inputSize) =>
+        new(InputType.OneDimensional, NeuralNetworkTaskType.MultiLabelClassification, inputSize: inputSize,
+            outputSize: Labels.Length);
+
+    [Fact]
+    public void AudioSep_DefaultLayersSizedForTheFlatWindow_StillDetect()
+    {
+        var (frames, mels) = WindowGeometry(16000, 512, 160, 16, 8000, 1600);
+        Assert.True(frames > 1);
+        var options = new AudioSepOptions
+        {
+            SampleRate = 16000, FftSize = 512, HopLength = 160, NumMels = 16, FMax = 8000,
+            CLAPEmbeddingDim = 8, SeparationDim = 8, NumSeparationLayers = 1, NumHeads = 2, EncoderChannels = new[] { 8 },
+            DetectionWindowSize = 0.1, CustomLabels = Labels, DropoutRate = 0.0,
+        };
+        using var model = new AudioSep<double>(FlatWindowArchitecture(frames * mels), options);
+
+        // A first Predict on a flattened mel window sizes the default stack's input width to frames x bins.
+        model.Predict(new Tensor<double>(new[] { frames * mels }));
+
+        var scores = model.GetEventProbabilities(new Tensor<double>(new[] { 1600 }));
+        // 1600 samples in 1600-sample windows at half overlap: the full window and the 800-sample tail.
+        Assert.Equal(new[] { 2, Labels.Length }, scores.Shape.ToArray());
+        Assert.NotNull(model.Detect(new Tensor<double>(new[] { 1600 })));
+    }
+
+    [Fact]
+    public void Fdysed_DefaultLayersSizedForTheFlatWindow_StillDetect()
+    {
+        var (frames, mels) = WindowGeometry(16000, 512, 160, 16, 8000, 1600);
+        Assert.True(frames > 1);
+        var options = new FDYSEDOptions
+        {
+            SampleRate = 16000, FftSize = 512, HopLength = 160, NumMels = 16, FMax = 8000,
+            CNNChannels = new[] { 8 }, NumFrequencyGroups = 2, EmbeddingDim = 8, RNNHiddenSize = 4, NumRNNLayers = 1,
+            DetectionWindowSize = 0.1, CustomLabels = Labels, DropoutRate = 0.0,
+        };
+        using var model = new FDYSED<double>(FlatWindowArchitecture(frames * mels), options);
+
+        model.Predict(new Tensor<double>(new[] { frames * mels }));
+
+        var scores = model.GetEventProbabilities(new Tensor<double>(new[] { 1600 }));
+        // 1600 samples in 1600-sample windows at half overlap: the full window and the 800-sample tail.
+        Assert.Equal(new[] { 2, Labels.Length }, scores.Shape.ToArray());
+        Assert.NotNull(model.Detect(new Tensor<double>(new[] { 1600 })));
+    }
+
+    [Fact]
+    public void Crnn_StridedConvolution_KeepsTheSequentialRoute()
+    {
+        // A stride-2 convolution halves the frames, so this stack cannot give one prediction per input frame.
+        var layers = new List<ILayer<double>>
+        {
+            new ConvolutionalLayer<double>(4, kernelSize: 3, stride: 2, padding: 1, activationFunction: new IdentityActivation<double>()),
+            new BatchNormalizationLayer<double>(numFeatures: 4),
+            new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()),
+            new GRULayer<double>(8, returnSequences: true, new TanhActivation<double>(), new SigmoidActivation<double>()),
+            new FullyConnectedLayer<double>(Labels.Length, (IActivationFunction<double>?)null),
+        };
+        var options = CrnnOptions();
+        options.Bidirectional = false;
+        using var model = new CRNNEventDetector<double>(Architecture(layers), options);
+
+        var field = typeof(CRNNEventDetector<double>).GetField("_sequentialLayers",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        Assert.True((bool)field.GetValue(model)!);
+    }
+
+    [Fact]
+    public void Crnn_OptionsMutatedAfterConstruction_KeepTheInstalledGraph()
+    {
+        var options = CrnnOptions();
+        options.Bidirectional = false;
+        using var model = new CRNNEventDetector<double>(Architecture(), options);
+        var before = model.Predict(Spectrogram(32, 16)).ToArray();
+
+        // The same options object now claims a backward GRU the installed graph never had, and coarser pooling.
+        options.Bidirectional = true;
+        options.PoolSize = 4;
+
+        var probabilities = model.Predict(Spectrogram(32, 16));
+        Assert.Equal(new[] { 32, Labels.Length }, probabilities.Shape.ToArray());
+        Assert.Equal(before, probabilities.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Crnn_RejectsADetectionWindowNoSampleCountCanHold(bool finite)
+    {
+        var options = CrnnOptions();
+        // 2^31 samples is one more than an int holds.
+        options.DetectionWindowSize = finite ? 2147483648.0 / options.SampleRate : double.PositiveInfinity;
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CRNNEventDetector<double>(Architecture(), options));
+    }
+
+    [Fact]
+    public void Crnn_RejectsANonFiniteLearningRate()
+    {
+        var options = CrnnOptions();
+        options.LearningRate = double.PositiveInfinity;
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CRNNEventDetector<double>(Architecture(), options));
+    }
+
+    [Theory]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(2147483648.0 / 16000.0)]
+    public void AudioEventDetector_RejectsAWindowNoSampleCountCanHold(double seconds)
+    {
+        var options = new AudioEventDetectorOptions
+        {
+            SampleRate = 16000, WindowSize = seconds, NumMels = 16, PatchFrames = 32,
+            BaseChannels = 4, StageDepths = new[] { 1, 1, 1, 1 }, CustomLabels = Labels,
+        };
+        Assert.Throws<ArgumentOutOfRangeException>(() => new AudioEventDetector<double>(Architecture(), options));
     }
 }

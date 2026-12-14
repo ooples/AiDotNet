@@ -3,6 +3,7 @@ using System.Threading;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.Training;
 
 namespace AiDotNet.UncertaintyQuantification.Layers;
 
@@ -129,21 +130,56 @@ public partial class MCDropoutLayer<T> : LayerBase<T>, IShapeContract
         // A training step draws its mask from the layer's seed and a step counter, as DropoutLayer does, so two
         // trainings at one seed draw the same masks on any thread. A Monte Carlo sample draws from the generator,
         // which ResetRng sets per sample when the caller wants a reproducible set of samples.
-        int maskSeed;
-        if (IsTrainingMode && TrainingDrawSeed(unchecked(_trainingDraws++)) is int stepSeed)
+        if (IsTrainingMode)
         {
-            maskSeed = stepSeed;
-        }
-        else
-        {
-            var rng = _rng.Value ?? throw new InvalidOperationException("Value has not been initialized.");
-            maskSeed = rng.Next();
+            // A forward that is not a training step (sizing lazy layers before a compiled trace) builds the mask from
+            // the current counter without advancing it, so the next real step draws the mask the eager tape would.
+            ulong counter = CompiledStepRandom<T>.InNonStepForward
+                ? _trainingDraws
+                : CompiledStepRandom<T>.StepCounter(AdvanceTrainingDraws);
+            var trainingMask = Engine.TensorDropoutMask<T>(input._shape, NumOps.FromDouble(_dropoutRate), _scale,
+                TrainingMaskSeed(counter));
+            // A compiled training plan captures the mask by reference: every replay refills it in place from the
+            // advancing counter, as DropoutLayer's mask is, instead of replaying the traced step's mask forever.
+            CompiledStepRandom<T>.RecordCustom(trainingMask, RefreshTrainingMask, onDevice: true);
+            _dropoutMask.Value = trainingMask.ToVector();
+            return Engine.TensorMultiply(input, trainingMask);
         }
 
-        var mask = Engine.TensorDropoutMask<T>(input._shape, NumOps.FromDouble(_dropoutRate), _scale, maskSeed);
+        var mask = Engine.TensorDropoutMask<T>(input._shape, NumOps.FromDouble(_dropoutRate), _scale, NextSampleSeed());
 
         _dropoutMask.Value = mask.ToVector();
         return Engine.TensorMultiply(input, mask);
+    }
+
+    private ulong AdvanceTrainingDraws() => unchecked(_trainingDraws++);
+
+    private int NextSampleSeed()
+    {
+        var rng = _rng.Value ?? throw new InvalidOperationException("Value has not been initialized.");
+        return rng.Next();
+    }
+
+    // The seed of training draw counter: the layer's seed mixed with the counter, else (an unseeded layer) the generator.
+    private int TrainingMaskSeed(ulong counter) => TrainingDrawSeed(counter) ?? NextSampleSeed();
+
+    /// <summary>
+    /// Refills a training mask a compiled plan captured, in place, with the next training draw, so each replay trains
+    /// on a fresh mask without replacing the tensor reference embedded in the plan.
+    /// </summary>
+    private void RefreshTrainingMask(Tensor<T> targetMask)
+    {
+        if (!IsTrainingMode || targetMask.Length == 0)
+            return;
+
+        // Through StepCounter, so a fused session that may still undo this replay keeps the counter it took.
+        ulong counter = CompiledStepRandom<T>.StepCounter(AdvanceTrainingDraws);
+        using var refreshed = Engine.TensorDropoutMask<T>(targetMask._shape, NumOps.FromDouble(_dropoutRate), _scale,
+            TrainingMaskSeed(counter));
+        if (refreshed.Length != targetMask.Length)
+            throw new InvalidOperationException(
+                $"Compiled dropout mask length changed from {targetMask.Length} to {refreshed.Length}.");
+        Engine.TensorCopy(refreshed, targetMask);
     }
 
     /// <summary>
