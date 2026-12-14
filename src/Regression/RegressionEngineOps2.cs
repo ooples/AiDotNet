@@ -8,6 +8,50 @@ namespace AiDotNet.Regression;
 /// </summary>
 internal static class RegressionEngineOps2
 {
+    /// <summary>A rows x columns matrix over <paramref name="flat"/> read in row-major order (bulk copy).</summary>
+    public static Matrix<T> FromRowMajor<T>(Vector<T> flat, int rows, int columns)
+    {
+        var matrix = new Matrix<T>(rows, columns);
+        flat.AsSpan().Slice(0, rows * columns).CopyTo(matrix.AsWritableSpan());
+        return matrix;
+    }
+
+    /// <summary>
+    /// One dense layer over a batch: every row of <paramref name="inputs"/> (batch x in) times the transpose of
+    /// <paramref name="weights"/> (out x in), plus <paramref name="bias"/>: batch x out.
+    /// </summary>
+    public static Matrix<T> DenseForward<T>(Matrix<T> inputs, Matrix<T> weights, Vector<T> bias)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var product = engine.TensorMatMul(Tensor<T>.FromMatrix(inputs), Tensor<T>.FromMatrix(weights.Transpose()));
+        var rowBias = engine.TensorBroadcastTo(new Tensor<T>(new[] { 1, bias.Length }, bias), new[] { inputs.Rows, bias.Length });
+        return engine.TensorAdd(product, rowBias).ToMatrix();
+    }
+
+    /// <summary>
+    /// The sum over the batch of each sample's weight gradient delta_s a_s' (deltas: batch x out, inputs: batch x in),
+    /// as one product: deltas' inputs (out x in).
+    /// </summary>
+    public static Matrix<T> BatchOuterProductSum<T>(Matrix<T> deltas, Matrix<T> inputs)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        return engine.TensorMatMul(Tensor<T>.FromMatrix(deltas.Transpose()), Tensor<T>.FromMatrix(inputs)).ToMatrix();
+    }
+
+    /// <summary>The sum of each column over the rows (the batch sum of per-sample bias gradients).</summary>
+    public static Vector<T> ColumnSums<T>(Matrix<T> m)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        return engine.ReduceSum(Tensor<T>.FromMatrix(m), new[] { 0 }, keepDims: false).ToVector();
+    }
+
+    /// <summary>Each row of <paramref name="deltas"/> (batch x out) times <paramref name="weights"/> (out x in).</summary>
+    public static Matrix<T> BackpropagateThroughDense<T>(Matrix<T> deltas, Matrix<T> weights)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        return engine.TensorMatMul(Tensor<T>.FromMatrix(deltas), Tensor<T>.FromMatrix(weights)).ToMatrix();
+    }
+
     /// <summary>
     /// <paramref name="count"/> elements of <paramref name="source"/> from <paramref name="start"/>, or an empty vector
     /// when <paramref name="count"/> is 0.
@@ -19,6 +63,41 @@ internal static class RegressionEngineOps2
     /// </remarks>
     public static Vector<T> Slice<T>(Vector<T> source, int start, int count)
         => count == 0 ? new Vector<T>(0) : source.GetSubVector(start, count);
+
+    /// <summary>
+    /// The minimum-norm least-squares solution of <c>design * b = target</c>, computed from the design itself
+    /// rather than from the normal equations.
+    /// </summary>
+    /// <remarks>
+    /// Forming X'X squares the condition number, and the usual remedy -- adding a small ridge to the diagonal --
+    /// changes the answer: on the Diabetes data a ridge of 1e-9 times the mean diagonal moved every prediction by
+    /// up to 5e-5. Here the columns are scaled to unit norm (so a feature's units cannot make it look negligible)
+    /// and the system is solved with the SVD pseudo-inverse, which is exact for a full-rank design and returns the
+    /// minimum-norm solution, with finite predictions, when columns are collinear.
+    /// </remarks>
+    public static Vector<T> SolveLeastSquares<T>(Matrix<T> design, Vector<T> target)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int columns = design.Columns;
+        if (columns == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var designTensor = Tensor<T>.FromMatrix(design);
+        var norms = engine.TensorSqrt(engine.ReduceSum(engine.TensorSquare(designTensor), new[] { 0 }, keepDims: false));
+        var scales = engine.TensorWhere(
+            engine.TensorGreaterThan(norms, numOps.Zero), norms, engine.TensorOnesLike(norms)).ToVector();
+        var scaled = engine.TensorDivide(
+            designTensor,
+            engine.TensorBroadcastTo(Tensor<T>.FromVector(scales).Reshape(new[] { 1, columns }), new[] { design.Rows, columns }))
+            .ToMatrix();
+
+        var solution = engine.Divide(
+            new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(scaled).Solve(target), scales);
+        return solution;
+    }
 
     /// <summary>
     /// Wraps integer positions as a rank-1 <see cref="Tensor{T}"/> of <see cref="int"/> for the

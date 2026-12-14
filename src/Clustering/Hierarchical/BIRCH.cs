@@ -66,8 +66,9 @@ public partial class BIRCH<T> : ClusteringBase<T>
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
-    private CFNode? _root;
     private List<CFEntry>? _leafEntries;
+    private Matrix<T>? _subclusterCenters;
+    private int[]? _subclusterLabels;
 
     /// <summary>
     /// Initializes a new BIRCH instance.
@@ -100,373 +101,284 @@ public partial class BIRCH<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
-
-        // Initialize root
-        T threshold = NumOps.FromDouble(_options.Threshold);
-        _root = new CFNode(_options.BranchingFactor, threshold, true);
-
-        // Insert each point into the CF-tree
-        for (int i = 0; i < n; i++)
+        if (_options.BranchingFactor < 2)
         {
-            var entry = CFEntry.FromPoint(x.GetRow(i).ToArray());
-            InsertEntry(_root, entry);
+            throw new ArgumentOutOfRangeException(nameof(x), "BIRCH BranchingFactor must be at least 2.");
         }
 
-        // Collect leaf entries
-        _leafEntries = new List<CFEntry>();
-        CollectLeafEntries(_root, _leafEntries);
-
-        // Determine clusters
-        if (_options.NumClusters.HasValue && _options.NumClusters.Value < _leafEntries.Count)
+        // Build the CF tree point by point (Zhang et al. 1996, as scikit-learn's Birch builds it): a point joins the
+        // closest leaf subcluster when the merged radius stays within Threshold, a full node splits around its two
+        // farthest subclusters, and a split propagates up to the root
+        var tree = new CfTree(_options.Threshold, _options.BranchingFactor, d);
+        var rows = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
+        for (int i = 0; i < n; i++)
         {
-            // Apply global clustering to leaf entries
-            ApplyGlobalClustering(_leafEntries, _options.NumClusters.Value, d);
+            var point = new double[d];
+            Array.Copy(rows, i * d, point, 0, d);
+            tree.Insert(point);
+        }
+
+        // Leaf subclusters, leaf by leaf from the left
+        var leaves = tree.LeafSubclusters();
+        int count = leaves.Count;
+        var linearSums = new Tensor<double>(leaves.SelectMany(s => s.LinearSum).ToArray(), new[] { count, d }).Cast<T>().ToMatrix();
+        var squaredSums = new Tensor<double>(leaves.Select(s => s.SquaredSum).ToArray(), new[] { count }).Cast<T>().ToArray();
+        _leafEntries = Enumerable.Range(0, count)
+            .Select(i => new CFEntry(leaves[i].Count, linearSums.GetRow(i).ToArray(), squaredSums[i]))
+            .ToList();
+        _subclusterCenters = new Tensor<double>(leaves.SelectMany(s => s.Centroid).ToArray(), new[] { count, d }).Cast<T>().ToMatrix();
+
+        // Global step: Ward agglomeration of the subcluster centroids into NumClusters (scikit-learn's default global
+        // clusterer); with no NumClusters, or fewer subclusters than that, every subcluster is a cluster
+        if (_options.NumClusters.HasValue && _options.NumClusters.Value <= count && count > 0)
+        {
+            var global = new AgglomerativeClustering<T>(new HierarchicalOptions<T>
+            {
+                NumClusters = _options.NumClusters.Value,
+                Linkage = LinkageMethod.Ward
+            });
+            global.Train(_subclusterCenters, new Vector<T>(count));
+            _subclusterLabels = ClusteringTensorOps.ToIntArray(global.Labels ?? new Vector<T>(count));
+            NumClusters = _options.NumClusters.Value;
         }
         else
         {
-            // Each leaf entry is a cluster
-            NumClusters = _leafEntries.Count;
-            ClusterCenters = StackCentroids(_leafEntries, d);
+            _subclusterLabels = Enumerable.Range(0, count).ToArray();
+            NumClusters = count;
         }
+
+        // Cluster centers: the point-weighted mean of each cluster's subcluster centroids
+        var sizes = ClusteringTensorOps.FromIntArray<T>(leaves.Select(s => s.Count).ToArray());
+        var members = Engine.TensorTranspose(ClusteringTensorOps.OneHotRows<T>(_subclusterLabels, NumClusters));
+        var sums = Engine.TensorMatMul(members, Tensor<T>.FromMatrix(linearSums)).ToMatrix();
+        var counts = Engine.TensorMatMul(members, Tensor<T>.FromVector(sizes, new[] { count, 1 })).ToVector();
+        ClusterCenters = ClusteringTensorOps.RowsWherePositive(
+            counts, ClusteringTensorOps.DivideRows(sums, counts), new Matrix<T>(NumClusters, d));
 
         IsTrained = true;
+        Labels = _options.ComputeLabels ? Predict(x) : new Vector<T>(n);
+    }
 
-        // Assign labels if requested
-        if (_options.ComputeLabels)
+    /// <summary>A subcluster of the CF tree: its point count, linear sum and squared sum, and its child node.</summary>
+    private sealed class Subcluster
+    {
+        public Subcluster(int d)
         {
-            Labels = Predict(x);
+            LinearSum = new double[d];
+            Centroid = new double[d];
         }
-        else
+
+        public Subcluster(double[] point)
         {
-            Labels = new Vector<T>(n);
+            Count = 1;
+            LinearSum = (double[])point.Clone();
+            Centroid = (double[])point.Clone();
+            SquaredSum = SquaredNorm = Dot(point, point);
+        }
+
+        public int Count { get; private set; }
+
+        public double[] LinearSum { get; private set; }
+
+        public double SquaredSum { get; private set; }
+
+        public double[] Centroid { get; private set; }
+
+        public double SquaredNorm { get; private set; }
+
+        public CfNode? Child { get; set; }
+
+        public void Update(Subcluster other)
+        {
+            Count += other.Count;
+            for (int j = 0; j < LinearSum.Length; j++) LinearSum[j] += other.LinearSum[j];
+            SquaredSum += other.SquaredSum;
+            Centroid = LinearSum.Select(v => v / Count).ToArray();
+            SquaredNorm = Dot(Centroid, Centroid);
+        }
+
+        /// <summary>Absorbs <paramref name="nominee"/> when the merged radius is at most the threshold.</summary>
+        public bool TryMerge(Subcluster nominee, double threshold)
+        {
+            double squaredSum = SquaredSum + nominee.SquaredSum;
+            var linearSum = LinearSum.Zip(nominee.LinearSum, (a, b) => a + b).ToArray();
+            int count = Count + nominee.Count;
+            var centroid = linearSum.Select(v => (1.0 / count) * v).ToArray();
+            double squaredNorm = Dot(centroid, centroid);
+            if (squaredSum / count - squaredNorm > threshold * threshold) return false;
+
+            (Count, LinearSum, SquaredSum, Centroid, SquaredNorm) = (count, linearSum, squaredSum, centroid, squaredNorm);
+            return true;
+        }
+
+        public static double Dot(double[] a, double[] b)
+        {
+            double sum = 0;
+            for (int j = 0; j < a.Length; j++) sum += a[j] * b[j];
+            return sum;
         }
     }
 
-    /// <summary>Centroids of the entries as rows of a [count, d] matrix (shorter centroids are zero-padded).</summary>
-    private static Matrix<T> StackCentroids(List<CFEntry> entries, int d)
+    /// <summary>A CF-tree node; leaves are chained left to right.</summary>
+    private sealed class CfNode
     {
-        var result = new Matrix<T>(entries.Count, d);
-        for (int i = 0; i < entries.Count; i++)
+        public CfNode(bool isLeaf) => IsLeaf = isLeaf;
+
+        public bool IsLeaf { get; }
+
+        public List<Subcluster> Subclusters { get; } = new List<Subcluster>();
+
+        public CfNode? PreviousLeaf { get; set; }
+
+        public CfNode? NextLeaf { get; set; }
+    }
+
+    /// <summary>The CF tree of scikit-learn's Birch (insert_cf_subcluster and _split_node).</summary>
+    private sealed class CfTree
+    {
+        private readonly double _threshold;
+        private readonly int _branchingFactor;
+        private readonly int _d;
+        private readonly CfNode _dummyLeaf = new CfNode(true);
+        private CfNode _root = new CfNode(true);
+
+        public CfTree(double threshold, int branchingFactor, int d)
         {
-            var centroid = entries[i].Centroid;
-            if (centroid.Length > 0)
+            _threshold = threshold;
+            _branchingFactor = branchingFactor;
+            _d = d;
+            _dummyLeaf.NextLeaf = _root;
+            _root.PreviousLeaf = _dummyLeaf;
+        }
+
+        public void Insert(double[] point)
+        {
+            if (!InsertInto(_root, new Subcluster(point))) return;
+
+            var (first, second) = Split(_root);
+            _root = new CfNode(false);
+            _root.Subclusters.Add(first);
+            _root.Subclusters.Add(second);
+        }
+
+        public List<Subcluster> LeafSubclusters()
+        {
+            var result = new List<Subcluster>();
+            for (var leaf = _dummyLeaf.NextLeaf; leaf is not null; leaf = leaf.NextLeaf) result.AddRange(leaf.Subclusters);
+            return result;
+        }
+
+        /// <summary>Inserts the subcluster under <paramref name="node"/>; true when the node now needs splitting.</summary>
+        private bool InsertInto(CfNode node, Subcluster subcluster)
+        {
+            if (node.Subclusters.Count == 0)
             {
-                result.SetSubMatrix(i, 0, Tensor<T>.FromVector(Vector<T>.FromArray(centroid), new[] { 1, centroid.Length }).ToMatrix());
+                node.Subclusters.Add(subcluster);
+                return false;
             }
-        }
 
-        return result;
-    }
-
-    /// <summary>Index of the entry whose centroid is closest to the point (first on ties), or -1 when none is below MaxValue.</summary>
-    private int ClosestEntry(List<CFEntry> entries, CFEntry entry)
-    {
-        if (entries.Count == 0)
-        {
-            return -1;
-        }
-
-        var centroid = entry.Centroid;
-        int d = Math.Max(centroid.Length, entries.Max(e => e.Centroid.Length));
-        var distances = ClusteringTensorOps.DistancesToPoint(Pad(centroid, d), StackCentroids(entries, d));
-        int best = ClusteringTensorOps.ArgMin(distances);
-        return NumOps.LessThan(distances[best], NumOps.MaxValue) ? best : -1;
-    }
-
-    /// <summary>The values as a length-d vector (zero-padded).</summary>
-    private static Vector<T> Pad(T[] values, int d)
-        => values.Length == d
-            ? Vector<T>.FromArray(values)
-            : Vector<T>.Concatenate(new[] { Vector<T>.FromArray(values), new Vector<T>(d - values.Length) });
-
-    private void InsertEntry(CFNode node, CFEntry entry)
-    {
-        T threshold = NumOps.FromDouble(_options.Threshold);
-
-        if (node.IsLeaf)
-        {
-            // Try to find closest entry to merge with
-            int closestIdx = ClosestEntry(node.Entries, entry);
-
-            if (closestIdx >= 0)
+            // Closest subcluster by |c|^2 - 2 c.x (first on ties)
+            int closest = 0;
+            double best = double.PositiveInfinity;
+            for (int i = 0; i < node.Subclusters.Count; i++)
             {
-                // Try to merge
-                var merged = CFEntry.Merge(node.Entries[closestIdx], entry);
-                if (!NumOps.GreaterThan(merged.Radius, threshold))
+                var candidate = node.Subclusters[i];
+                double score = -2.0 * Subcluster.Dot(candidate.Centroid, subcluster.Centroid) + candidate.SquaredNorm;
+                if (score < best)
                 {
-                    node.Entries[closestIdx] = merged;
-                    return;
+                    best = score;
+                    closest = i;
                 }
             }
 
-            // Cannot merge, add as new entry
-            node.Entries.Add(entry);
-
-            // Split if necessary
-            if (node.Entries.Count > _options.BranchingFactor)
+            var target = node.Subclusters[closest];
+            if (target.Child is not null)
             {
-                SplitNode(node);
-            }
-        }
-        else
-        {
-            // Find closest child
-            int closestIdx = Math.Max(0, ClosestEntry(node.Children.Select(ComputeNodeCF).ToList(), entry));
-
-            // Recursively insert
-            InsertEntry(node.Children[closestIdx], entry);
-
-            // Update node's entry for this child
-            if (closestIdx < node.Entries.Count)
-            {
-                node.Entries[closestIdx] = ComputeNodeCF(node.Children[closestIdx]);
-            }
-        }
-    }
-
-    private void SplitNode(CFNode node)
-    {
-        T threshold = NumOps.FromDouble(_options.Threshold);
-
-        // Centroid distances between all entries
-        int count = node.Entries.Count;
-        int d = node.Entries.Max(e => e.Centroid.Length);
-        var centroids = StackCentroids(node.Entries, d);
-        var distances = Tensor<T>.FromMatrix(ClusteringTensorOps.Distances(centroids, centroids));
-
-        // Find two farthest entries as seeds (first strictly largest pair i < j; defaults to 0 and 1)
-        var upper = Engine.TensorTriu(Engine.TensorOnesLike(distances), 1);
-        var pairDistances = Engine.Reshape(Engine.TensorMultiply(distances, upper), new[] { count * count }).ToVector();
-        int farthest = ClusteringTensorOps.ArgMax(pairDistances);
-        bool separated = NumOps.GreaterThan(pairDistances[farthest], NumOps.Zero);
-        int seed1 = separated ? farthest / count : 0;
-        int seed2 = separated ? farthest % count : 1;
-
-        // Each entry goes to the nearer seed (the first seed on ties)
-        var distanceMatrix = distances.ToMatrix();
-        var toFirst = ClusteringTensorOps.LessOrEqualFlags(
-            Engine.Subtract(distanceMatrix.GetRow(seed1), distanceMatrix.GetRow(seed2)), NumOps.Zero);
-
-        // Create two new nodes
-        var newNode1 = new CFNode(_options.BranchingFactor, threshold, node.IsLeaf);
-        var newNode2 = new CFNode(_options.BranchingFactor, threshold, node.IsLeaf);
-
-        // Distribute entries
-        for (int i = 0; i < count; i++)
-        {
-            var target = toFirst[i] ? newNode1 : newNode2;
-            target.Entries.Add(node.Entries[i]);
-            if (!node.IsLeaf && i < node.Children.Count)
-            {
-                target.Children.Add(node.Children[i]);
-            }
-        }
-
-        // Replace current node content with newNode1
-        node.Entries.Clear();
-        node.Children.Clear();
-
-        foreach (var e in newNode1.Entries) node.Entries.Add(e);
-        foreach (var c in newNode1.Children) node.Children.Add(c);
-
-        // If this is root, create new root
-        if (node == _root)
-        {
-            var oldRoot = new CFNode(_options.BranchingFactor, threshold, node.IsLeaf);
-            foreach (var e in node.Entries) oldRoot.Entries.Add(e);
-            foreach (var c in node.Children) oldRoot.Children.Add(c);
-
-            node.Entries.Clear();
-            node.Children.Clear();
-            node.IsLeaf = false;
-
-            node.Entries.Add(ComputeNodeCF(oldRoot));
-            node.Entries.Add(ComputeNodeCF(newNode2));
-            node.Children.Add(oldRoot);
-            node.Children.Add(newNode2);
-        }
-    }
-
-    private CFEntry ComputeNodeCF(CFNode node)
-    {
-        if (node.Entries.Count == 0)
-        {
-            return new CFEntry(0, Array.Empty<T>(), NumOps.Zero);
-        }
-
-        // CF additivity: counts, linear sums and squared sums add up
-        int d = node.Entries.Max(e => e.LS.Length);
-        var sums = new Matrix<T>(node.Entries.Count, d);
-        for (int i = 0; i < node.Entries.Count; i++)
-        {
-            var ls = node.Entries[i].LS;
-            if (ls.Length > 0)
-            {
-                sums.SetSubMatrix(i, 0, Tensor<T>.FromVector(Vector<T>.FromArray(ls), new[] { 1, ls.Length }).ToMatrix());
-            }
-        }
-
-        var linearSum = Engine.ReduceSum(Tensor<T>.FromMatrix(sums), new[] { 0 }, false).ToArray();
-        var squaredSum = Engine.TensorSum(Vector<T>.FromArray(node.Entries.Select(e => e.SS).ToArray()).AsTensor());
-        return new CFEntry(node.Entries.Sum(e => e.N), linearSum, squaredSum);
-    }
-
-    private void CollectLeafEntries(CFNode node, List<CFEntry> entries)
-    {
-        if (node.IsLeaf)
-        {
-            entries.AddRange(node.Entries);
-        }
-        else
-        {
-            foreach (var child in node.Children)
-            {
-                CollectLeafEntries(child, entries);
-            }
-        }
-    }
-
-    private void ApplyGlobalClustering(List<CFEntry> entries, int numClusters, int d)
-    {
-        // Use agglomerative clustering on centroids
-        int n = entries.Count;
-        NumClusters = numClusters;
-
-        // Initialize: each entry is its own cluster
-        var clusterAssignments = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            clusterAssignments[i] = i;
-        }
-
-        // Compute distance matrix (zero diagonal)
-        var centroids = StackCentroids(entries, d);
-        var distances = ClusteringTensorOps.Distances(centroids, centroids);
-        distances = Engine.TensorWhere(
-            Engine.TensorEye<T>(n), Tensor<T>.CreateZeros(new[] { n, n }), Tensor<T>.FromMatrix(distances)).ToMatrix();
-
-        // Agglomerative merging until numClusters remain
-        var activeClusters = new HashSet<int>(Enumerable.Range(0, n));
-
-        // Track merge history: when cluster B merges into A, record mergedInto[B] = A
-        var mergedInto = new Dictionary<int, int>();
-
-        while (activeClusters.Count > numClusters)
-        {
-            // Find closest pair
-            var (merge1, merge2) = ClosestActivePair(distances, activeClusters);
-
-            if (merge1 < 0) break;
-
-            // Track the merge before updating assignments
-            mergedInto[merge2] = merge1;
-
-            // Merge cluster2 into cluster1
-            for (int i = 0; i < n; i++)
-            {
-                if (clusterAssignments[i] == merge2)
+                if (!InsertInto(target.Child, subcluster))
                 {
-                    clusterAssignments[i] = merge1;
+                    target.Update(subcluster);
+                    return false;
+                }
+
+                var (first, second) = Split(target.Child);
+                node.Subclusters[closest] = first;
+                node.Subclusters.Add(second);
+                return node.Subclusters.Count > _branchingFactor;
+            }
+
+            if (target.TryMerge(subcluster, _threshold)) return false;
+
+            node.Subclusters.Add(subcluster);
+            return node.Subclusters.Count > _branchingFactor;
+        }
+
+        /// <summary>
+        /// Splits a node around its two farthest subclusters: each subcluster goes to the seed it is strictly closer
+        /// to the first seed than to the second, otherwise to the second.
+        /// </summary>
+        private (Subcluster First, Subcluster Second) Split(CfNode node)
+        {
+            var first = new Subcluster(_d) { Child = new CfNode(node.IsLeaf) };
+            var second = new Subcluster(_d) { Child = new CfNode(node.IsLeaf) };
+            var firstNode = first.Child;
+            var secondNode = second.Child;
+            if (node.IsLeaf)
+            {
+                if (node.PreviousLeaf is not null) node.PreviousLeaf.NextLeaf = firstNode;
+                firstNode.PreviousLeaf = node.PreviousLeaf;
+                firstNode.NextLeaf = secondNode;
+                secondNode.PreviousLeaf = firstNode;
+                secondNode.NextLeaf = node.NextLeaf;
+                if (node.NextLeaf is not null) node.NextLeaf.PreviousLeaf = secondNode;
+            }
+
+            // Squared distances |a|^2 + |b|^2 - 2 a.b, clipped at zero with a zero diagonal (first maximum, row-major)
+            int count = node.Subclusters.Count;
+            var distance = new double[count, count];
+            int seedA = 0, seedB = 0;
+            double farthest = double.NegativeInfinity;
+            for (int i = 0; i < count; i++)
+            {
+                for (int j = 0; j < count; j++)
+                {
+                    var a = node.Subclusters[i];
+                    var b = node.Subclusters[j];
+                    double value = i == j ? 0.0 : Math.Max(0.0, a.SquaredNorm - 2.0 * Subcluster.Dot(a.Centroid, b.Centroid) + b.SquaredNorm);
+                    distance[i, j] = value;
+                    if (value > farthest)
+                    {
+                        farthest = value;
+                        seedA = i;
+                        seedB = j;
+                    }
                 }
             }
 
-            // Update distances (average linkage) to the other active clusters
-            AverageLinkage(distances, activeClusters, merge1, merge2);
-
-            activeClusters.Remove(merge2);
-        }
-
-        // Renumber clusters
-        var clusterMap = new Dictionary<int, int>();
-        int clusterNum = 0;
-        foreach (int c in activeClusters)
-        {
-            clusterMap[c] = clusterNum++;
-        }
-
-        for (int i = 0; i < n; i++)
-        {
-            // Find the active cluster this point belongs to
-            int cluster = clusterAssignments[i];
-
-            // Follow the merge chain to find the final active cluster
-            while (!activeClusters.Contains(cluster) && mergedInto.ContainsKey(cluster))
+            for (int i = 0; i < count; i++)
             {
-                cluster = mergedInto[cluster];
+                bool toFirst = i == seedA || distance[seedA, i] < distance[seedB, i];
+                (toFirst ? firstNode : secondNode).Subclusters.Add(node.Subclusters[i]);
+                (toFirst ? first : second).Update(node.Subclusters[i]);
             }
 
-            // Fallback if still not in active clusters (should not happen normally)
-            if (!activeClusters.Contains(cluster))
-            {
-                cluster = activeClusters.First();
-            }
-
-            clusterAssignments[i] = clusterMap.ContainsKey(cluster) ? clusterMap[cluster] : 0;
+            return (first, second);
         }
-
-        // Compute cluster centers from entries: sum_i N_i c_i / sum_i N_i over each cluster's entries
-        var sizes = ClusteringTensorOps.FromIntArray<T>(entries.Select(e => e.N).ToArray());
-        var weighted = Engine.TensorMultiply(
-            Tensor<T>.FromMatrix(centroids), Engine.TensorBroadcastTo(Tensor<T>.FromVector(sizes, new[] { n, 1 }), new[] { n, d }));
-        var members = Engine.TensorTranspose(ClusteringTensorOps.OneHotMask(ClusteringTensorOps.FromIntArray<T>(clusterAssignments), numClusters));
-        var sums = Engine.TensorMatMul(members, weighted).ToMatrix();
-        var counts = Engine.TensorMatMul(members, Tensor<T>.FromVector(sizes, new[] { n, 1 })).ToVector();
-        var means = ClusteringTensorOps.DivideRows(sums, counts);
-        ClusterCenters = ClusteringTensorOps.RowsWherePositive(counts, means, new Matrix<T>(numClusters, d));
     }
 
-    /// <summary>The closest pair of active clusters in active-set scan order (first strictly smallest), or (-1, -1).</summary>
-    private (int, int) ClosestActivePair(Matrix<T> distances, HashSet<int> activeClusters)
-    {
-        var activeList = activeClusters.ToArray();
-        int a = activeList.Length;
-        if (a < 2)
-        {
-            return (-1, -1);
-        }
-
-        var sub = ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(ClusteringTensorOps.SelectRows(distances, activeList)), activeList);
-        var upper = Engine.TensorTriu(Engine.TensorOnesLike(sub), 1);
-        var candidates = Engine.Reshape(Engine.TensorWhere(upper, sub, Engine.TensorFullLike(sub, NumOps.MaxValue)), new[] { a * a }).ToVector();
-        int best = ClusteringTensorOps.ArgMin(candidates);
-        return NumOps.LessThan(candidates[best], NumOps.MaxValue) ? (activeList[best / a], activeList[best % a]) : (-1, -1);
-    }
-
-    /// <summary>d(merge1, c) = (d(merge1, c) + d(merge2, c)) / 2 for every other active cluster c (kept symmetric).</summary>
-    private void AverageLinkage(Matrix<T> distances, HashSet<int> activeClusters, int merge1, int merge2)
-    {
-        var others = new int[distances.Rows];
-        foreach (int c in activeClusters)
-        {
-            if (c != merge1 && c != merge2)
-            {
-                others[c] = 1;
-            }
-        }
-
-        var averaged = Engine.Multiply(Engine.Add(distances.GetRow(merge1), distances.GetRow(merge2)), NumOps.FromDouble(0.5));
-        var mask = ClusteringTensorOps.FromIntArray<T>(others).AsTensor();
-        var row = Engine.TensorWhere(mask, averaged.AsTensor(), distances.GetRow(merge1).AsTensor()).ToVector();
-        Engine.SetRow(distances, merge1, row);
-        var column = Engine.TensorWhere(mask, averaged.AsTensor(), distances.GetColumn(merge1).AsTensor()).ToVector();
-        Engine.SetColumn(distances, merge1, column);
-    }
-
-    /// <inheritdoc />
+    /// <summary>Each row's cluster: the global cluster of its nearest leaf subcluster (scikit-learn's Birch.predict).</summary>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
 
-        if (ClusterCenters is null || NumClusters == 0)
+        var centers = _subclusterCenters;
+        var labels = _subclusterLabels;
+        if (centers is null || labels is null || centers.Rows == 0)
         {
             return new Vector<T>(x.Rows);
         }
 
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var centers = ClusterCenters.Rows == NumClusters
-            ? ClusterCenters
-            : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
+        var nearest = ClusteringTensorOps.NearestCenters(_options.DistanceMetric ?? new EuclideanDistance<T>(), x, centers);
+        return ClusteringTensorOps.FromIntArray<T>(nearest.Select(s => labels[s]).ToArray());
     }
 
     /// <inheritdoc />

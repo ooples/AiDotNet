@@ -68,7 +68,6 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
 {
     private const double MuFloor = 1e-10;
     private const double MuCeiling = 1.0 - 1e-10;
-    private const double MinFisherValue = 0.1;
     private const double PivotThreshold = 1e-10;
 
     /// <summary>
@@ -185,11 +184,11 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
             // Update mean model coefficients
             UpdateMeanModel(x, y, mus, phis);
 
-            // Update precision model if variable
-            if (_options.ModelVariablePrecision)
-            {
-                UpdatePrecisionModel(x, y, mus, phis);
-            }
+            // Update the precision model: a regression on the features when ModelVariablePrecision is set, otherwise
+            // the single constant precision. Either way it is a parameter of the likelihood and is estimated; holding
+            // it at its starting value of 10 left the mean fit maximizing the wrong likelihood.
+            (mus, phis) = ComputePredictions(x);
+            UpdatePrecisionModel(x, y, mus, phis);
 
             // Check convergence
             (mus, phis) = ComputePredictions(x);
@@ -280,9 +279,6 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     private (Vector<T> mus, Vector<T> phis) ComputePredictions(Matrix<T> x)
     {
-        int n = x.Rows;
-        T minPhi = NumOps.FromDouble(0.1);
-
         // Linear predictor for mean
         var etaMu = LinearPredictor(x, _meanCoefficients, _meanIntercept);
 
@@ -292,12 +288,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         // Linear predictor for precision
         var etaPhi = LinearPredictor(x, _options.ModelVariablePrecision ? _precisionCoefficients : null, _precisionIntercept);
 
-        // Precision uses log link, floored at 0.1 (NaN is left as is)
-        var phi = Tensor<T>.FromVector(Engine.Exp(etaPhi));
-        var phis = Engine.TensorWhere(
-            Engine.TensorLessThan(phi, minPhi), Tensor<T>.FromVector(Engine.Fill(n, minPhi)), phi).ToVector();
-
-        return (mus, phis);
+        // Precision uses the log link. (It was floored at 0.1, which is a valid precision to estimate, not a bound.)
+        return (mus, Engine.Exp(etaPhi));
     }
 
     /// <summary>
@@ -340,37 +332,30 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     {
         int n = x.Rows;
 
-        // Working weights and adjusted dependent variable.
+        // Fisher scoring on the Beta log-likelihood (Ferrari & Cribari-Neto 2004, section 2; Simas et al. 2010 for a
+        // varying precision). With y* = logit(y), mu* = digamma(mu phi) - digamma((1 - mu) phi),
+        // v = trigamma(mu phi) + trigamma((1 - mu) phi) and g' = d eta / d mu, the score for the mean coefficients is
+        // X' diag(phi / g') (y* - mu*) and their Fisher information X' diag(phi^2 v / g'^2) X, so the scoring step is
+        // weighted least squares with
         //
-        // LinkFunctionDerivative returns g'(mu) = d(eta)/d(mu) -- for the logit that is
-        // 1/(mu(1-mu)), NOT mu(1-mu). The local was named `dmu`, and both formulas below used it as
-        // though it were d(mu)/d(eta), which inverted the role of the link derivative in each.
+        //     w = phi^2 v / g'^2          z = eta + g' (y* - mu*) / (phi v).
         //
-        // Fisher scoring for a GLM with variance function V(mu) uses
-        //
-        //     w = 1 / (V(mu) * g'(mu)^2)          z = eta + (y - mu) * g'(mu)
-        //
-        // and for the Beta mean model V(mu) = mu(1-mu) (Ferrari & Cribari-Neto 2004). The precision
-        // phi scales every weight equally, so it does not change the weighted least-squares solution.
-        //
-        // What was here instead:
-        //
-        //     w = phi * V / g'^2   which for the logit is phi * V^3, not phi * V
-        //     z = eta + (y - mu) * g' / V          an extra factor of 1/V
-        //
-        // The working response was the fatal one. At mu = 0.1, V is 0.09, so every Fisher step
-        // overshot by more than tenfold; the coefficients ran away and the fitted mean saturated at
-        // 0 or 1 for every observation. That went unnoticed because a target outside [0,1] was
-        // silently diverted to ordinary least squares, and one inside it was first min-max rescaled,
-        // so no test ever asked this path for a prediction it could check.
+        // This used the quasi-binomial working response z = eta + (y - mu) g' with weights phi / (mu(1-mu) g'^2):
+        // the GLM iteration for a variance function mu(1-mu), whose fixed point is not the Beta maximum likelihood.
+        var ones = Engine.Fill(n, NumOps.One);
+        var oneMinusMu = Engine.Subtract(ones, mus);
+        var alphas = Engine.Multiply(mus, phis);
+        var betas = Engine.Multiply(oneMinusMu, phis);
         var gPrime = LinkFunctionDerivative(mus);
-        var v = Engine.Multiply(mus, Engine.Subtract(Engine.Fill(n, NumOps.One), mus));
-        var variance = Engine.Multiply(v, Engine.Multiply(gPrime, gPrime));
-        var weights = Engine.Divide(phis, variance);
+        var ystar = Engine.Log(Engine.Divide(y, Engine.Subtract(ones, y)));
+        var mustar = Engine.Subtract(Digamma(alphas), Digamma(betas));
+        var v = Engine.Add(Trigamma(alphas), Trigamma(betas));
+        var phiV = Engine.Multiply(phis, v);
+        var weights = Engine.Divide(Engine.Multiply(phis, phiV), Engine.Multiply(gPrime, gPrime));
 
         // Working response
         var eta = LinkFunction(mus);
-        var z = Engine.Add(eta, Engine.Multiply(Engine.Subtract(y, mus), gPrime));
+        var z = Engine.Add(eta, Engine.Divide(Engine.Multiply(gPrime, Engine.Subtract(ystar, mustar)), phiV));
 
         // Weighted least squares
         if (_meanCoefficients is null)
@@ -392,26 +377,49 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         var alphas = Engine.Multiply(mus, phis);
         var betas = Engine.Multiply(oneMinusMu, phis);
 
-        // Score for phi: d log L / d log(phi)
+        // Score for phi (Ferrari & Cribari-Neto 2004, eq. 2.6):
+        //     d log L / d phi = mu (y* - mu*) + log(1 - y) - digamma((1 - mu) phi) + digamma(phi)
+        // and its Fisher information mu^2 trigamma(mu phi) + (1 - mu)^2 trigamma((1 - mu) phi) - trigamma(phi). On the
+        // log link both pick up the chain-rule factor: phi times the score, phi^2 times the information.
         var ystar = Engine.Log(Engine.Divide(y, Engine.Subtract(ones, y)));
         var mustar = Engine.Subtract(Digamma(alphas), Digamma(betas));
-        var score = Engine.Multiply(mus, Engine.Subtract(ystar, mustar));
+        var score = Engine.Add(
+            Engine.Multiply(mus, Engine.Subtract(ystar, mustar)),
+            Engine.Add(Engine.Subtract(Engine.Log(Engine.Subtract(ones, y)), Digamma(betas)), Digamma(phis)));
+        var trigammaTerm = Engine.Subtract(
+            Engine.Add(
+                Engine.Multiply(Engine.Multiply(mus, mus), Trigamma(alphas)),
+                Engine.Multiply(Engine.Multiply(oneMinusMu, oneMinusMu), Trigamma(betas))),
+            Trigamma(phis));
 
-        // Fisher information for log(phi), floored at MinFisherValue (NaN is left as is)
-        var trigammaTerm = Engine.Add(
-            Engine.Multiply(Engine.Multiply(mus, mus), Trigamma(alphas)),
-            Engine.Multiply(Engine.Multiply(oneMinusMu, oneMinusMu), Trigamma(betas)));
-        var fisher = Tensor<T>.FromVector(Engine.Multiply(Engine.Multiply(phis, phis), trigammaTerm));
-        T minFisher = NumOps.FromDouble(MinFisherValue);
-        var fisherInfo = Engine.TensorWhere(
-            Engine.TensorLessThan(fisher, minFisher), Tensor<T>.FromVector(Engine.Fill(n, minFisher)), fisher).ToVector();
+        // The information is a difference of trigamma terms that are each O(1/phi); for a near-exact fit phi grows
+        // without bound and the difference can round to zero (or below). Such a row carries no usable curvature: it
+        // gets weight zero and leaves its working response at the current log(phi).
+        var information = Tensor<T>.FromVector(Engine.Multiply(phis, trigammaTerm));
+        var usable = Engine.TensorGreaterThan(information, NumOps.Zero);
+        var safeInformation = Engine.TensorWhere(usable, information, Engine.TensorOnesLike(information)).ToVector();
+        var weights = Engine.TensorWhere(usable, Tensor<T>.FromVector(Engine.Multiply(phis, safeInformation)),
+            Engine.TensorZerosLike(information)).ToVector();
+        var z = Engine.Add(Engine.Log(phis), Engine.TensorWhere(usable,
+            Tensor<T>.FromVector(Engine.Divide(score, safeInformation)), Engine.TensorZerosLike(information)).ToVector());
 
-        var weights = fisherInfo;
-        var z = Engine.Add(Engine.Log(phis), Engine.Divide(score, fisherInfo));
-
-        if (_precisionCoefficients != null)
+        if (_options.ModelVariablePrecision && _precisionCoefficients != null)
         {
             UpdateCoefficientsWLS(x, z, weights, ref _precisionCoefficients, ref _precisionIntercept);
+        }
+        else
+        {
+            // Constant precision: the intercept-only weighted least-squares step, sum(w z) / sum(w).
+            T totalWeight = Engine.Sum(weights);
+            if (!NumOps.GreaterThan(totalWeight, NumOps.Zero))
+            {
+                return; // no curvature left at this precision: the likelihood is flat in phi to rounding
+            }
+
+            T step = NumOps.Divide(Engine.DotProduct(weights, z), totalWeight);
+            T lr = NumOps.FromDouble(_options.LearningRate);
+            _precisionIntercept = NumOps.Add(
+                NumOps.Multiply(NumOps.Subtract(NumOps.One, lr), _precisionIntercept), NumOps.Multiply(lr, step));
         }
     }
 
@@ -422,6 +430,16 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     {
         int n = x.Rows;
         int p = _numFeatures;
+
+        // Weights normalized to mean one. A common factor does not move the weighted least-squares solution, but the
+        // Fisher weights carry phi^2, and for a (nearly) exact fit phi grows without bound: unnormalized, X'WX grew past
+        // the elimination's pivot threshold and the ridge, and collinear columns came back as noise. Normalized, the
+        // ridge penalty is measured against unit weight per observation, whatever the precision.
+        T meanWeight = n > 0 ? NumOps.Divide(Engine.Sum(weights), NumOps.FromDouble(n)) : NumOps.One;
+        if (NumOps.GreaterThan(meanWeight, NumOps.Zero) && !NumOps.IsInfinity(meanWeight))
+        {
+            weights = Engine.Divide(weights, meanWeight);
+        }
 
         // X'WX and X'Wz, with the intercept column first
         var design = (x.Columns == p ? x : x.GetSubMatrix(0, 0, n, p)).AddConstantColumn(NumOps.One);
@@ -634,16 +652,17 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
     private Vector<T> Digamma(Vector<T> x)
     {
-        // Recurrence up to x >= 6, then the asymptotic series; NaN for x <= 0
+        // Recurrence up to x >= 10, then the asymptotic series through 1/x^12 (truncation error below 1e-16 there;
+        // stopping at 1/x^4 from x >= 6 left errors near 1e-7, which moved the maximum-likelihood fit); NaN for x <= 0
         int n = x.Length;
-        var (shifted, correction) = ShiftToSix(x, square: false);
+        var (shifted, correction) = ShiftToTen(x, square: false);
         var result = Engine.Multiply(correction, NumOps.Negate(NumOps.One));
 
-        // log x - 1/(2x) - 1/(12 x x) + 1/(120 x x x x)
+        // log x - 1/(2x) - sum_k B_2k / (2k x^2k)
+        var inverseSquare = Engine.Reciprocal(Engine.Multiply(shifted, shifted));
         var series = Engine.Subtract(Engine.Log(shifted), Engine.Reciprocal(Engine.Multiply(shifted, NumOps.FromDouble(2))));
-        series = Engine.Subtract(series, Engine.Reciprocal(Engine.Multiply(Engine.Multiply(shifted, NumOps.FromDouble(12)), shifted)));
-        series = Engine.Add(series, Engine.Reciprocal(
-            Engine.Multiply(Engine.Multiply(Engine.Multiply(Engine.Multiply(shifted, NumOps.FromDouble(120)), shifted), shifted), shifted)));
+        series = Engine.Subtract(series, Engine.Multiply(inverseSquare,
+            Horner(inverseSquare, 1.0 / 12, -1.0 / 120, 1.0 / 252, -1.0 / 240, 1.0 / 132, -691.0 / 32760)));
         result = Engine.Add(result, series);
 
         return Engine.TensorWhere(
@@ -656,17 +675,30 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// Applies the recurrence x -> x + 1 while x &lt; 6 (at most six steps for x &gt; 0), returning
     /// the shifted argument and the accumulated sum of 1/x (or 1/x^2 when <paramref name="square"/>).
     /// </summary>
-    private (Vector<T> Shifted, Vector<T> Correction) ShiftToSix(Vector<T> x, bool square)
+    [AiDotNet.Attributes.ScalarKernel("Loops over the handful of series coefficients; every step is a whole-vector engine op.")]
+    private Vector<T> Horner(Vector<T> t, params double[] coefficients)
+    {
+        // c0 + c1 t + c2 t^2 + ...
+        var result = Engine.Fill(t.Length, NumOps.FromDouble(coefficients[coefficients.Length - 1]));
+        for (int k = coefficients.Length - 2; k >= 0; k--)
+        {
+            result = Engine.Add(Engine.Multiply(result, t), Engine.Fill(t.Length, NumOps.FromDouble(coefficients[k])));
+        }
+
+        return result;
+    }
+
+    private (Vector<T> Shifted, Vector<T> Correction) ShiftToTen(Vector<T> x, bool square)
     {
         int n = x.Length;
         var ones = Engine.Fill(n, NumOps.One);
         var zeros = Tensor<T>.FromVector(Engine.FillZero<T>(n));
         var correction = Engine.FillZero<T>(n);
         var current = x;
-        T six = NumOps.FromDouble(6);
-        for (int step = 0; step < 6; step++)
+        T ten = NumOps.FromDouble(10);
+        for (int step = 0; step < 10; step++)
         {
-            var active = Engine.TensorLessThan(Tensor<T>.FromVector(current), six);
+            var active = Engine.TensorLessThan(Tensor<T>.FromVector(current), ten);
             var term = Engine.Reciprocal(square ? Engine.Multiply(current, current) : current);
             correction = Engine.Add(correction, Engine.TensorWhere(active, Tensor<T>.FromVector(term), zeros).ToVector());
             current = Engine.TensorWhere(
@@ -678,16 +710,16 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
     private Vector<T> Trigamma(Vector<T> x)
     {
-        // Recurrence up to x >= 6, then the asymptotic series; NaN for x <= 0
+        // Recurrence up to x >= 10, then the asymptotic series through 1/x^13; NaN for x <= 0
         int n = x.Length;
-        var (shifted, result) = ShiftToSix(x, square: true);
+        var (shifted, result) = ShiftToTen(x, square: true);
 
-        // 1/x + 1/(2 x x) + 1/(6 x x x)
-        var series = Engine.Add(
-            Engine.Reciprocal(shifted),
-            Engine.Reciprocal(Engine.Multiply(Engine.Multiply(shifted, NumOps.FromDouble(2)), shifted)));
-        series = Engine.Add(series, Engine.Reciprocal(
-            Engine.Multiply(Engine.Multiply(Engine.Multiply(shifted, NumOps.FromDouble(6)), shifted), shifted)));
+        // 1/x + 1/(2 x^2) + sum_k B_2k / x^(2k+1)
+        var inverse = Engine.Reciprocal(shifted);
+        var inverseSquare = Engine.Multiply(inverse, inverse);
+        var series = Engine.Add(inverse, Engine.Multiply(inverseSquare, NumOps.FromDouble(0.5)));
+        series = Engine.Add(series, Engine.Multiply(Engine.Multiply(inverse, inverseSquare),
+            Horner(inverseSquare, 1.0 / 6, -1.0 / 30, 1.0 / 42, -1.0 / 30, 5.0 / 66, -691.0 / 2730)));
         result = Engine.Add(result, series);
 
         return Engine.TensorWhere(

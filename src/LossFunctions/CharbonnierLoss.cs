@@ -41,6 +41,7 @@ namespace AiDotNet.LossFunctions;
 [LossTask(LossTask.SuperResolution)]
 [LossTask(LossTask.Denoising)]
 [LossProperty(IsNonNegative = true, ZeroForIdentical = false, IsRobustToOutliers = true, ExpectedOutput = OutputType.Continuous)]
+[ElementwiseMeanLoss]
 public class CharbonnierLoss<T> : LossFunctionBase<T>
 {
     /// <summary>

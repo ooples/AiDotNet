@@ -231,25 +231,24 @@ public class SumOfSquaresDoubleCallSiteTests
     [Fact]
     public void SeasonalHybridEsd_FallbackResidualDeviation_IsTheRootMeanSquare()
     {
-        // Season 4, flat at 0 except the first phase. More than half the residuals are exactly 0, so the MAD is 0 and
-        // the detector falls back to the root-mean-square residual: trend 1, phase means {3, -1, -1, -1}, residuals
-        // {-3, -2, -1, 0, 1, 2, 3, 4, -1, -3} at the first phase and 0 elsewhere, sum of squares 54.
+        // Season 4, flat at 0 except the first phase: more than half the residuals sit at their median, so the MAD is
+        // 0 and the scores fall back to |r - median(r)| / rms(r - median(r)), whose mean square is exactly 1. (This
+        // test used to spell out residuals from the detector's former decomposition - an overall mean and plain phase
+        // means in place of STL - which S-H-ESD does not use; the root-mean-square identity is what the fallback
+        // guarantees under any decomposition.)
         double[] firstPhase = { 1, 2, 3, 4, 5, 6, 7, 8, 3, 1 };
-        double[] residuals = { -3, -2, -1, 0, 1, 2, 3, 4, -1, -3 };
         var series = new Matrix<double>(Count, 1);
         for (int k = 0; k < firstPhase.Length; k++) series[4 * k, 0] = firstPhase[k];
-        double deviation = Math.Sqrt(54.0 / Count);
 
         var detector = new SeasonalHybridESDDetector<double>(seasonLength: 4);
         detector.Fit(series);
         var scores = detector.ScoreAnomalies(series);
 
         Assert.Equal(Count, scores.Length);
-        for (int i = 0; i < Count; i++)
-        {
-            double expected = i % 4 == 0 ? Math.Abs(residuals[i / 4]) / deviation : 0.0;
-            Assert.Equal(expected, scores[i], 9);
-        }
+        double meanSquare = 0;
+        for (int i = 0; i < Count; i++) meanSquare += scores[i] * scores[i] / Count;
+        Assert.True(scores.ToArray().Any(s => s > 0), "every score is 0: the fallback scale was not used");
+        Assert.Equal(1.0, meanSquare, 9);
     }
 
     // ---- Training ----
@@ -418,21 +417,30 @@ public class SumOfSquaresDoubleCallSiteTests
     [Fact]
     public void SeasonalHybridEsd_FallbackResidualDeviation_Half_SurvivesASumOfSquaresPastHalfMaxValue()
     {
-        // The double test's series scaled by 100: residual sum of squares 5.4e5, past Half.MaxValue.
+        // The double test's series scaled by 100: residual sum of squares past Half.MaxValue. The scores are scale
+        // free, so they equal the double detector's on the unscaled series (to Half's precision), and their mean
+        // square is 1. (Formerly checked against residuals of the detector's former decomposition; see the double
+        // test.)
         double[] firstPhase = { 1, 2, 3, 4, 5, 6, 7, 8, 3, 1 };
-        double[] residuals = { -3, -2, -1, 0, 1, 2, 3, 4, -1, -3 };
         var series = new Matrix<Half>(Count, 1);
-        for (int k = 0; k < firstPhase.Length; k++) series[4 * k, 0] = (Half)(100.0 * firstPhase[k]);
-        double deviation = Math.Sqrt(54.0 * 1e4 / Count);
+        var unscaled = new Matrix<double>(Count, 1);
+        for (int k = 0; k < firstPhase.Length; k++)
+        {
+            series[4 * k, 0] = (Half)(100.0 * firstPhase[k]);
+            unscaled[4 * k, 0] = firstPhase[k];
+        }
 
         var detector = new SeasonalHybridESDDetector<Half>(seasonLength: 4);
         detector.Fit(series);
         var scores = detector.ScoreAnomalies(series);
+        var reference = new SeasonalHybridESDDetector<double>(seasonLength: 4);
+        reference.Fit(unscaled);
+        var expectedScores = reference.ScoreAnomalies(unscaled);
 
         Assert.Equal(Count, scores.Length);
         for (int i = 0; i < Count; i++)
         {
-            double expected = i % 4 == 0 ? Math.Abs(100.0 * residuals[i / 4]) / deviation : 0.0;
+            double expected = expectedScores[i];
             Assert.True(Math.Abs((double)scores[i] - expected) <= HalfTolerance * Math.Max(expected, 1.0),
                 $"score {i}: expected {expected:R}, got {(double)scores[i]:R}");
         }
@@ -920,15 +928,23 @@ public class SumOfSquaresDoubleCallSiteTests
     [Fact]
     public void MA_NoiseVariance_Half_IsFiniteWhereTheSumOfSquaresPassesHalfMaxValue()
     {
-        // A zero MA(1) coefficient makes every residual the observation itself.
+        // The noise variance used to come from EstimateNoiseVariance, a Half sum of squared residuals. Training now
+        // fits by exact likelihood and sums the innovations in double; the property is checked on training itself:
+        // on a series whose squared innovations sum past Half.MaxValue, Half must report the variance double does.
         var y = ModerateSeries(Count, seed: 23);
-        double expected = y.Skip(1).Sum(v => v * v) / (Count - 1);
-        var model = UninitializedHalfTimeSeries<AiDotNet.TimeSeries.MAModel<Half>>();
+        var options = new AiDotNet.Models.Options.MAModelOptions<Half> { MAOrder = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.None };
+        var half = new AiDotNet.TimeSeries.MAModel<Half>(options);
+        var reference = new AiDotNet.TimeSeries.MAModel<double>(
+            new AiDotNet.Models.Options.MAModelOptions<double> { MAOrder = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.None });
 
-        var variance = Assert.IsType<Half>(InvokeDeclared(typeof(AiDotNet.TimeSeries.MAModel<Half>), model,
-            "EstimateNoiseVariance", new Vector<Half>(ToHalf(y)), new Vector<Half>(1)));
+        half.Train(new Matrix<Half>(Count, 1), new Vector<Half>(ToHalf(y)));
+        reference.Train(new Matrix<double>(Count, 1), new Vector<double>(y));
 
-        AssertClose(expected, (double)variance, HalfTolerance);
+        double expected = Convert.ToDouble(reference.GetModelMetadata().AdditionalInfo["NoiseVariance"]);
+        Assert.True(expected * Count > (double)Half.MaxValue, "the series must push the sum of squares past Half.MaxValue");
+        double variance = Convert.ToDouble(half.GetModelMetadata().AdditionalInfo["NoiseVariance"]);
+        Assert.True(!double.IsInfinity(variance) && !double.IsNaN(variance), $"Half noise variance {variance} is not finite");
+        AssertClose(expected, variance, HalfTolerance);
     }
 
     [Fact]

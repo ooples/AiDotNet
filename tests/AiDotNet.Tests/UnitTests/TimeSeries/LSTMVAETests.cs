@@ -3,6 +3,8 @@ using Xunit;
 using System.Threading.Tasks;
 using System.Reflection;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
 
 namespace AiDotNet.Tests.UnitTests.TimeSeries;
 
@@ -114,7 +116,7 @@ public class LSTMVAETests
         var logVarBias = Assert.IsType<Tensor<double>>(logVarBiasField.GetValue(encoder));
         logVarBias[0] = 1000.0;
 
-        string[] parameterFields = ["_weights", "_bias", "_meanWeights", "_meanBias", "_logVarWeights", "_logVarBias"];
+        string[] parameterFields = ["_inputWeights", "_hiddenWeights", "_bias", "_meanWeights", "_meanBias", "_logVarWeights", "_logVarBias"];
         var parametersBefore = new Dictionary<string, double[]>();
         foreach (string fieldName in parameterFields)
         {
@@ -149,96 +151,55 @@ public class LSTMVAETests
             "The extreme-log-variance training step stayed finite but did not update any encoder parameter.");
     }
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(3)]
-    public void DecoderBackward_MirrorsForwardLatentPaddingAndTruncation(int latentLength)
+    [Fact(Timeout = 60000)]
+    public async Task Train_OneStep_UpdatesEveryEncoderAndDecoderTensor()
     {
-        using var decoder = new LSTMDecoderTensor<double>(latentDim: 2, outputSize: 2, hiddenSize: 2);
-        using var latent = new Tensor<double>([latentLength]);
-        for (int i = 0; i < latent.Length; i++) latent[i] = 0.25 * (i + 1);
-
-        var (output, hidden) = decoder.DecodeWithCache(latent);
-        using (output)
-        using (hidden)
-        using (var dOutput = new Tensor<double>([2]))
+        await Task.Yield();
+        // The ELBO's gradient must reach every tensor through both recurrences: the decoder LSTM and head through
+        // the reconstruction, the encoder LSTM through z = mu + exp(logVar / 2) * eps, and both heads (the mean also
+        // through the KL term). A tensor left untouched by one Adam step means a broken gradient path. (This replaces
+        // the checks of the former hand-written backward, which the gradient tape now computes.)
+        var model = new LSTMVAE<double>(new LSTMVAEOptions<double>
         {
-            dOutput[0] = 0.5;
-            dOutput[1] = -0.25;
-            using var dLatent = decoder.AccumulateGradients(latent, hidden, dOutput);
+            WindowSize = 3,
+            LatentDim = 2,
+            HiddenSize = 2,
+            LearningRate = 1e-3,
+            KLWeight = 0.5,
+            Epochs = 1,
+            BatchSize = 2,
+        });
+        var parts = new Dictionary<string, (object Owner, string[] Fields)>
+        {
+            ["encoder"] = (GetPrivate(model, "_encoder"), ["_inputWeights", "_hiddenWeights", "_bias", "_meanWeights", "_meanBias", "_logVarWeights", "_logVarBias"]),
+            ["decoder"] = (GetPrivate(model, "_decoder"), ["_inputWeights", "_hiddenWeights", "_bias", "_outputWeights", "_outputBias"]),
+        };
+        var before = new Dictionary<string, double[]>();
+        foreach (var part in parts)
+            foreach (string field in part.Value.Fields)
+                before[part.Key + field] = Assert.IsType<Tensor<double>>(GetPrivate(part.Value.Owner, field)).ToArray();
 
-            Assert.Equal(2, dLatent.Length);
-            Assert.All(dLatent.ToArray(), value =>
-                Assert.True(!double.IsNaN(value) && !double.IsInfinity(value),
-                    $"Decoder latent gradient was non-finite: {value}."));
-        }
+        var inputs = new Matrix<double>(new[,] { { 0.25, -0.5, 0.75 }, { -0.125, 0.75, 0.3 } });
+        model.Train(inputs, new Vector<double>(new[] { 0.0, 0.0 }));
+
+        foreach (var part in parts)
+            foreach (string field in part.Value.Fields)
+            {
+                string name = part.Key;
+                var after = Assert.IsType<Tensor<double>>(GetPrivate(part.Value.Owner, field)).ToArray();
+                Assert.All(after, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+                Assert.True(!System.Linq.Enumerable.SequenceEqual(after, before[name + field]),
+                    $"One training step left the {name} tensor {field} unchanged: no gradient reached it.");
+            }
     }
 
-    [Fact]
-    public void DecoderAccumulateGradients_PublishesTheAccumulatedGradients()
+    private static object GetPrivate(object owner, string name)
     {
-        // The decoder trains outside the autodiff tape, so nothing scatters into its gradient
-        // surface. Without publishing, GetParameterGradients reported an empty "never computed"
-        // vector after a step that had computed real gradients (PR #2295 review).
-        using var decoder = new LSTMDecoderTensor<double>(latentDim: 2, outputSize: 2, hiddenSize: 2);
-        using var latent = new Tensor<double>([2]);
-        latent[0] = 0.25;
-        latent[1] = -0.5;
-
-        var (output, hidden) = decoder.DecodeWithCache(latent);
-        using (output)
-        using (hidden)
-        using (var dOutput = new Tensor<double>([2]))
-        {
-            dOutput[0] = 0.5;
-            dOutput[1] = -0.25;
-            using (decoder.AccumulateGradients(latent, hidden, dOutput)) { }
-            using (decoder.AccumulateGradients(latent, hidden, dOutput)) { }
-
-            var gradients = decoder.GetParameterGradients();
-
-            // [W_d 2x2 | b_d 2 | W_o 2x2 | b_o 2]: db_o = dOutput per example, summed over two.
-            Assert.Equal(12, gradients.Length);
-            // The accumulators are scratch, not weights: counting them doubled the parameter vector.
-            Assert.Equal(decoder.ParameterCount, gradients.Length);
-            Assert.Equal(1.0, gradients[10], 12);
-            Assert.Equal(-0.5, gradients[11], 12);
-
-            decoder.ResetGradients();
-            Assert.Equal(0, decoder.GetParameterGradients().Length);
-        }
-    }
-
-    [Fact]
-    public void EncoderAccumulateGradients_PublishesTheAccumulatedGradients()
-    {
-        using var encoder = new LSTMEncoderTensor<double>(inputSize: 3, latentDim: 2, hiddenSize: 2);
-        var input = new Vector<double>(new[] { 0.1, -0.2, 0.3 });
-
-        var (mean, logVar, hidden) = encoder.EncodeWithCache(input);
-        using (mean)
-        using (logVar)
-        using (hidden)
-        using (var dMean = new Tensor<double>([2]))
-        using (var dLogVar = new Tensor<double>([2]))
-        {
-            dMean[0] = 0.75;
-            dMean[1] = -0.125;
-            dLogVar[0] = 0.0625;
-            dLogVar[1] = -1.5;
-            encoder.AccumulateGradients(input, hidden, dMean, dLogVar);
-
-            var gradients = encoder.GetParameterGradients();
-
-            // [W 2x3 | b 2 | W_mu 2x2 | b_mu 2 | W_logVar 2x2 | b_logVar 2]
-            Assert.Equal(20, gradients.Length);
-            // The accumulators are scratch, not weights: counting them doubled the parameter vector.
-            Assert.Equal(encoder.ParameterCount, gradients.Length);
-            Assert.Equal(0.75, gradients[12], 12);
-            Assert.Equal(-0.125, gradients[13], 12);
-            Assert.Equal(0.0625, gradients[18], 12);
-            Assert.Equal(-1.5, gradients[19], 12);
-        }
+        var field = owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        var value = field.GetValue(owner);
+        Assert.NotNull(value);
+        return value;
     }
     #endregion
 
@@ -438,6 +399,125 @@ public class LSTMVAETests
         var model = new LSTMVAE<float>(options);
 
         Assert.NotNull(model);
+    }
+
+    #endregion
+
+    #region Training Lifecycle Tests
+
+    private static LSTMVAEOptions<double> SmallOptions(int epochs = 2) => new()
+    {
+        WindowSize = 3,
+        LatentDim = 2,
+        HiddenSize = 2,
+        LearningRate = 1e-2,
+        KLWeight = 0.5,
+        Epochs = epochs,
+        BatchSize = 3,
+    };
+
+    // Seven rows of two values: shorter than WindowSize 3, so every window is zero-padded, and three batches (3, 3, 1).
+    private static Matrix<double> ShortRows() => new(new[,]
+    {
+        { 0.25, -0.5 }, { -0.125, 0.75 }, { 0.6, 0.1 }, { -0.9, 0.4 }, { 0.3, 0.3 }, { 1.1, -0.7 }, { -0.2, -0.6 },
+    });
+
+    private static double Threshold(LSTMVAE<double> model)
+        => (double)model.GetModelMetadata().AdditionalInfo["ReconstructionThreshold"];
+
+    // The threshold DetectAnomalies is meant to use: the 95th percentile of the training rows' own scores.
+    private static double ExpectedThreshold(LSTMVAE<double> model, Matrix<double> rows)
+    {
+        var scores = model.ComputeAnomalyScores(rows).ToArray().OrderBy(s => s).ToArray();
+        return scores[Math.Min((int)(0.95 * scores.Length), scores.Length - 1)];
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Train_PaddedWindowsOverSeveralBatches_CalibratesOnTheTrueWindows()
+    {
+        await Task.Yield();
+        // The padded window tensor was built inside the training arena, which the first step's tape resets: later
+        // batches and the threshold calibration could read recycled memory. Calibrated on the true windows, the
+        // threshold is exactly the percentile of the rows' own scores under the final weights.
+        var model = new LSTMVAE<double>(SmallOptions());
+        var rows = ShortRows();
+        model.Train(rows, new Vector<double>(rows.Rows));
+
+        double threshold = Threshold(model);
+        Assert.True(threshold > 0.0 && !double.IsInfinity(threshold));
+        Assert.Equal(ExpectedThreshold(model, rows), threshold, 1e-12);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Train_CallbackStop_StillCalibratesTheThreshold()
+    {
+        await Task.Yield();
+        // A callback (or patience) stop is not a cancellation: the weights reached are kept and calibrated.
+        var model = new LSTMVAE<double>(SmallOptions(epochs: 5));
+        model.TrainingEpochCallback = _ => false;
+        var rows = ShortRows();
+        model.Train(rows, new Vector<double>(rows.Rows));
+
+        Assert.Contains("callback", model.TrainingStopReason ?? string.Empty);
+        Assert.Equal(ExpectedThreshold(model, rows), Threshold(model), 1e-12);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Train_CancelledMidRun_RestoresThePreviousDetector()
+    {
+        await Task.Yield();
+        // Cancelled during the run, the model must not keep partially updated weights next to a threshold that was
+        // calibrated for other weights: it rolls back to the detector the run started from, weights and threshold.
+        var model = new LSTMVAE<double>(SmallOptions());
+        var rows = ShortRows();
+        model.Train(rows, new Vector<double>(rows.Rows));
+        var weightsBefore = model.GetParameters().ToArray();
+        double thresholdBefore = Threshold(model);
+
+        using var cts = new CancellationTokenSource();
+        model.TrainingEpochCallback = _ =>
+        {
+            cts.Cancel();
+            return true;
+        };
+        var shifted = new Matrix<double>(new[,] { { 2.0, -3.0 }, { 4.0, 1.0 }, { -2.5, 3.5 } });
+        model.Train(shifted, new Vector<double>(shifted.Rows), cts.Token);
+
+        Assert.Contains("cancellation", model.TrainingStopReason ?? string.Empty);
+        Assert.Equal(weightsBefore, model.GetParameters().ToArray());
+        Assert.Equal(thresholdBefore, Threshold(model));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Train_MatrixWithNoColumns_IsRejected_OneColumnIsValid()
+    {
+        await Task.Yield();
+        var model = new LSTMVAE<double>(SmallOptions(epochs: 1));
+        // No observed value per window: the reconstruction mean would be over zero values.
+        Assert.Throws<ArgumentException>(() => model.Train(new Matrix<double>(2, 0), new Vector<double>(2)));
+
+        var oneColumn = new Matrix<double>(new[,] { { 0.4 }, { -0.3 }, { 0.8 } });
+        model.Train(oneColumn, new Vector<double>(3));
+        Assert.Equal(ExpectedThreshold(model, oneColumn), Threshold(model), 1e-12);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Deserialize_TrainedCheckpointWithoutTheStateFormat_IsRefused()
+    {
+        await Task.Yield();
+        // A checkpoint saved before the stacked-gate encoder: its encoder slots no longer match and would be skipped,
+        // leaving freshly initialized gates in a model that reports itself trained.
+        var model = new LSTMVAE<double>(SmallOptions(epochs: 1));
+        var rows = ShortRows();
+        model.Train(rows, new Vector<double>(rows.Rows));
+        byte[] current = model.Serialize();
+        Assert.Null(Record.Exception(() => new LSTMVAE<double>(SmallOptions(epochs: 1)).Deserialize(current)));
+
+        byte[] legacy = NHiTSModelExactAnswerTests.WithoutStateFormat(
+            current, LSTMVAE<double>.StateFormatMarker, LSTMVAE<double>.CurrentStateFormat);
+        var ex = Assert.Throws<InvalidOperationException>(() => new LSTMVAE<double>(SmallOptions(epochs: 1)).Deserialize(legacy));
+        var inner = Assert.IsType<System.IO.InvalidDataException>(ex.InnerException);
+        Assert.Contains("Retrain", inner.Message);
     }
 
     #endregion

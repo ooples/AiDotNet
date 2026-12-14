@@ -347,6 +347,32 @@ public abstract class DetectionModelTestBase<T>
         }
     }
 
+    // =====================================================
+    // CONTRACT: Fitted State Lives Outside The Arena
+    // An engine op run under an active TensorArena returns arena scratch, which the arena reissues
+    // after Reset/Dispose. Fitted state built that way is silently overwritten by a later step, so
+    // after training (and a predict, which builds any lazy state) nothing persistent may still sit
+    // in arena memory. See ArenaResidency.
+    // =====================================================
+
+    [ScaledFact(300000)]
+    public async Task TrainedUnderArena_KeepsNoFittedStateInArenaMemory()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var model = CreateModel();
+
+        var image = CreateRandomImage(rng);
+        WarmUp(model, rng);
+        for (int step = 0; step < TrainingIterations; step++)
+            model.Train(image, CreateTargetLike(TrainingModePrediction(model, image), rng));
+        model.Predict(image);
+
+        var failure = ArenaResidency.Describe(model);
+        Assert.True(failure is null, failure);
+    }
+
     [ScaledFact(300000)]
     public async Task Train_ShouldChangeParameters()
     {

@@ -1,0 +1,580 @@
+using AiDotNet.Attributes;
+using AiDotNet.DecompositionMethods.MatrixDecomposition;
+
+namespace AiDotNet.Regression.MixedEffects;
+
+/// <summary>
+/// How the random-effect covariance matrix D is constrained in the M-step.
+/// </summary>
+internal enum MixedModelCovarianceForm
+{
+    /// <summary>Every variance and covariance is free.</summary>
+    Unstructured,
+
+    /// <summary>Independent effects: the off-diagonal covariances are zero.</summary>
+    Diagonal,
+
+    /// <summary>One common variance, no covariances.</summary>
+    Identity,
+
+    /// <summary>One common variance and one common covariance.</summary>
+    CompoundSymmetry
+}
+
+/// <summary>
+/// One group's block of a linear mixed model: y_g = X_g beta + Z_g u_g + e_g.
+/// </summary>
+/// <remarks>
+/// Only the cross-products enter the estimating equations, so they are formed once here.
+/// </remarks>
+internal sealed class MixedModelGroup<T>
+{
+    public MixedModelGroup(Matrix<T> x, Matrix<T> z, Vector<T> y, bool hasRandomEffects = true)
+    {
+        HasRandomEffects = hasRandomEffects;
+        var xt = x.Transpose();
+        var zt = z.Transpose();
+        Count = y.Length;
+        XtX = xt.Multiply(x);
+        XtY = xt.Multiply(y);
+        ZtZ = zt.Multiply(z);
+        ZtX = zt.Multiply(x);
+        ZtY = zt.Multiply(y);
+        YtY = y.DotProduct(y);
+    }
+
+    public int Count { get; }
+
+    /// <summary>
+    /// False for a group that enters the fixed-effects fit only (its Z is zero and it does not inform D).
+    /// </summary>
+    public bool HasRandomEffects { get; }
+    public Matrix<T> XtX { get; }
+    public Vector<T> XtY { get; }
+    public Matrix<T> ZtZ { get; }
+    public Matrix<T> ZtX { get; }
+    public Vector<T> ZtY { get; }
+    public T YtY { get; }
+}
+
+/// <summary>
+/// The fitted parameters of a linear mixed model.
+/// </summary>
+internal sealed class MixedModelFit<T>
+{
+    public MixedModelFit(Vector<T> beta, Matrix<T> betaCovariance, Matrix<T> d, T sigma2, Vector<T>[] blups, T logLikelihood,
+        int iterations, bool converged)
+    {
+        BetaCovariance = betaCovariance;
+        Beta = beta;
+        D = d;
+        Sigma2 = sigma2;
+        Blups = blups;
+        LogLikelihood = logLikelihood;
+        Iterations = iterations;
+        Converged = converged;
+    }
+
+    /// <summary>Generalized-least-squares fixed effects at the fitted variance components.</summary>
+    public Vector<T> Beta { get; }
+
+    /// <summary>Covariance of the fixed effects, (sum X_g' V_g^-1 X_g)^-1.</summary>
+    public Matrix<T> BetaCovariance { get; }
+
+    /// <summary>Random-effect covariance matrix.</summary>
+    public Matrix<T> D { get; }
+
+    /// <summary>Residual variance.</summary>
+    public T Sigma2 { get; }
+
+    /// <summary>Best linear unbiased predictor E[u_g | y] of every group, in group order.</summary>
+    public Vector<T>[] Blups { get; }
+
+    /// <summary>Log-likelihood (ML) or restricted log-likelihood (REML) at the fitted parameters.</summary>
+    public T LogLikelihood { get; }
+
+    public int Iterations { get; }
+
+    public bool Converged { get; }
+}
+
+/// <summary>
+/// Maximum-likelihood and restricted-maximum-likelihood estimation of a linear mixed model with one
+/// grouping factor, by the EM algorithm of Laird and Ware (1982) and Laird, Lange and Stram (1987).
+/// </summary>
+/// <remarks>
+/// <para>
+/// Model: y_g = X_g beta + Z_g u_g + e_g, u_g ~ N(0, D), e_g ~ N(0, sigma2 I), independent over groups,
+/// so V_g = Z_g D Z_g' + sigma2 I. With the random effects treated as missing data, one EM step at the
+/// current (D, sigma2) is:
+/// </para>
+/// <list type="bullet">
+/// <item>beta = (sum X_g' V_g^-1 X_g)^-1 sum X_g' V_g^-1 y_g (generalized least squares);</item>
+/// <item>u_g = D Z_g' V_g^-1 r_g with r_g = y_g - X_g beta (the BLUP), and its conditional covariance
+/// D - D Z_g' V_g^-1 Z_g D; under REML beta is integrated out as well, which adds
+/// D Z_g' V_g^-1 X_g A X_g' V_g^-1 Z_g D with A = (sum X_g' V_g^-1 X_g)^-1;</item>
+/// <item>D = mean over groups of (u_g u_g' + Cov(u_g | y));</item>
+/// <item>sigma2 = sum over groups of (|r_g - Z_g u_g|^2 + sigma2 n_g - sigma2^2 tr P_gg) / N, where P_gg is
+/// V_g^-1 for ML and V_g^-1 - V_g^-1 X_g A X_g' V_g^-1 for REML.</item>
+/// </list>
+/// <para>
+/// Each EM step cannot decrease the (restricted) likelihood, so the iteration stops when the likelihood
+/// changes by less than the tolerance. V_g^-1 is never formed: with K_g = D (sigma2 I + Z_g'Z_g D)^-1,
+/// V_g^-1 = (I - Z_g K_g Z_g') / sigma2, so every quantity above needs only the group's cross-products and a
+/// q x q solve.
+/// </para>
+/// </remarks>
+internal static class LinearMixedModelEm<T>
+{
+    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+
+    /// <summary>
+    /// Fits the model.
+    /// </summary>
+    /// <param name="groups">The groups' blocks; every group has the same p fixed and q random columns.</param>
+    /// <param name="p">Number of fixed-effect columns.</param>
+    /// <param name="q">Number of random-effect columns.</param>
+    /// <param name="reml">True for restricted maximum likelihood, false for maximum likelihood.</param>
+    /// <param name="form">Constraint on D.</param>
+    /// <param name="estimateSigma2">False holds the residual variance at <paramref name="sigma2"/> (a GLMM whose family
+    /// fixes the dispersion); true estimates it.</param>
+    /// <param name="sigma2">Starting (or, when held, the fixed) residual variance.</param>
+    /// <param name="d">Starting random-effect covariance.</param>
+    /// <param name="maxIterations">Maximum number of EM steps.</param>
+    /// <param name="tolerance">Stop when the (restricted) log-likelihood changes by less than this.</param>
+    /// <param name="blockMask">Optional 0/1 mask applied to D after each M-step: separate random-effect terms on the same
+    /// grouping factor are independent, so the covariances between their blocks stay zero.</param>
+    [AiDotNet.Attributes.ScalarKernel("Iterates over EM steps and, within a step, over groups; each group contributes one q x q solve and a few small matrix products on its own cross-products, with no element-wise array loop to vectorize.")]
+    public static MixedModelFit<T> Fit(
+        IReadOnlyList<MixedModelGroup<T>> groups, int p, int q, bool reml, MixedModelCovarianceForm form,
+        bool estimateSigma2, T sigma2, Matrix<T> d, int maxIterations, double tolerance,
+        Matrix<T>? blockMask = null)
+    {
+        int totalCount = groups.Sum(g => g.Count);
+        int effectGroups = Math.Max(1, groups.Count(g => g.HasRandomEffects));
+
+        if (q == 0)
+        {
+            // No random effects: V = sigma2 I, so beta is least squares whatever sigma2 is, and sigma2 has its closed
+            // form RSS / N (ML) or RSS / (N - rank X) (REML). No iteration is needed, and none is attempted, because an
+            // exact fit (RSS = 0) has sigma2 = 0 on the boundary where V is singular.
+            var ols = Evaluate(groups, p, q, reml, NumOps.One, d);
+            T rss = NumOps.Zero;
+            foreach (var group in groups)
+            {
+                rss = NumOps.Add(rss, NumOps.Add(NumOps.Subtract(group.YtY,
+                    NumOps.Multiply(NumOps.FromDouble(2.0), ols.Beta.DotProduct(group.XtY))), ols.Beta.DotProduct(group.XtX.Multiply(ols.Beta))));
+            }
+
+            int rank = new SvdDecomposition<T>(ols.BetaCovariance).Rank;
+            T residualVariance = estimateSigma2
+                ? NumOps.Divide(MathHelper.Max(rss, NumOps.Zero), NumOps.FromDouble(Math.Max(1, reml ? totalCount - rank : totalCount)))
+                : sigma2;
+            return new MixedModelFit<T>(ols.Beta, ols.BetaCovariance.Multiply(residualVariance), d, residualVariance, ols.Blups,
+                ols.LogLikelihood, 0, true);
+        }
+
+        double previous = double.NegativeInfinity;
+        Step step = Evaluate(groups, p, q, reml, sigma2, d);
+        int iteration = 0;
+        bool converged = false;
+        while (iteration < maxIterations)
+        {
+            double current = NumOps.ToDouble(step.LogLikelihood);
+            if (Math.Abs(current - previous) < tolerance)
+            {
+                converged = true;
+                break;
+            }
+
+            previous = current;
+            iteration++;
+
+            if (estimateSigma2)
+            {
+                sigma2 = NumOps.Divide(step.ResidualExpectation, NumOps.FromDouble(totalCount));
+            }
+
+            d = Constrain(step.EffectExpectation.Multiply(NumOps.FromDouble(1.0 / effectGroups)), form);
+            if (blockMask is not null && q > 0)
+            {
+                d = AiDotNetEngine.Current.TensorMultiply(Tensor<T>.FromMatrix(d), Tensor<T>.FromMatrix(blockMask)).ToMatrix();
+            }
+            step = Evaluate(groups, p, q, reml, sigma2, d);
+        }
+
+        return new MixedModelFit<T>(step.Beta, step.BetaCovariance, d, sigma2, step.Blups, step.LogLikelihood, iteration, converged);
+    }
+
+    /// <summary>
+    /// The E-step quantities and the (restricted) log-likelihood at one (sigma2, D).
+    /// </summary>
+    private sealed class Step
+    {
+        public Vector<T> Beta = new Vector<T>(0);
+        public Matrix<T> BetaCovariance = new Matrix<T>(0, 0);
+        public Vector<T>[] Blups = Array.Empty<Vector<T>>();
+        public Matrix<T> EffectExpectation = new Matrix<T>(0, 0);
+        public T ResidualExpectation = MathHelper.GetNumericOperations<T>().Zero;
+        public T LogLikelihood = MathHelper.GetNumericOperations<T>().Zero;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Loops over groups; each group contributes one q x q solve and a few small matrix products on its own cross-products, with no element-wise array loop to vectorize.")]
+    private static Step Evaluate(IReadOnlyList<MixedModelGroup<T>> groups, int p, int q, bool reml, T sigma2, Matrix<T> d)
+    {
+        T inverseSigma2 = NumOps.Divide(NumOps.One, sigma2);
+        var identityQ = Matrix<T>.CreateIdentity(q);
+        var ks = new Matrix<T>[groups.Count];
+        var xvx = new Matrix<T>(p, p);
+        var xvy = new Vector<T>(p);
+        double logDetV = 0.0;
+
+        // GLS for beta: X'V^-1X = (X'X - X'Z K Z'X) / sigma2, X'V^-1y = (X'y - X'Z K Z'y) / sigma2.
+        for (int g = 0; g < groups.Count; g++)
+        {
+            var group = groups[g];
+            var inner = identityQ.Multiply(sigma2).Add(group.ZtZ.Multiply(d));
+            var k = q == 0 ? new Matrix<T>(0, 0) : d.Multiply(inner.Inverse());
+            ks[g] = k;
+            var xtz = group.ZtX.Transpose();
+            xvx = xvx.Add(group.XtX.Subtract(xtz.Multiply(k).Multiply(group.ZtX)).Multiply(inverseSigma2));
+            xvy = xvy.Add(group.XtY.Subtract(xtz.Multiply(k.Multiply(group.ZtY))).Multiply(inverseSigma2));
+
+            // log det V_g = (n_g - q) log sigma2 + log det(sigma2 I + Z'Z D)
+            logDetV += (group.Count - q) * Math.Log(NumOps.ToDouble(sigma2)) + (q == 0 ? 0.0 : LogDeterminant(inner));
+        }
+
+        // Pseudo-inverse: with collinear fixed-effect columns X'V^-1X is singular, and the minimum-norm GLS solution is
+        // the one least squares gives (the predictions are unique even when the coefficients are not).
+        var xvxSvd = new SvdDecomposition<T>(xvx);
+        var a = xvxSvd.Invert();
+        var beta = a.Multiply(xvy);
+        T sigma4 = NumOps.Multiply(sigma2, sigma2);
+
+        var blups = new Vector<T>[groups.Count];
+        var effectExpectation = new Matrix<T>(q, q);
+        T residualExpectation = NumOps.Zero;
+        double quadratic = 0.0;
+        int totalCount = 0;
+        for (int g = 0; g < groups.Count; g++)
+        {
+            var group = groups[g];
+            var k = ks[g];
+            totalCount += group.Count;
+
+            // r = y - X beta through its cross-products
+            var ztr = group.ZtY.Subtract(group.ZtX.Multiply(beta));
+            T rtr = NumOps.Add(
+                NumOps.Subtract(group.YtY, NumOps.Multiply(NumOps.FromDouble(2.0), beta.DotProduct(group.XtY))),
+                beta.DotProduct(group.XtX.Multiply(beta)));
+
+            // r'V^-1 r = (r'r - Z'r' K Z'r) / sigma2
+            var kztr = k.Multiply(ztr);
+            quadratic += NumOps.ToDouble(NumOps.Multiply(NumOps.Subtract(rtr, ztr.DotProduct(kztr)), inverseSigma2));
+
+            // V^-1 r projected on Z, and the BLUP u = D Z'V^-1 r
+            var zvr = ztr.Subtract(group.ZtZ.Multiply(kztr)).Multiply(inverseSigma2);
+            var u = d.Multiply(zvr);
+            blups[g] = u;
+
+            // Cov(u | y) = D - D Z'V^-1 Z D (+ D Z'V^-1 X A X'V^-1 Z D under REML)
+            var zvz = group.ZtZ.Subtract(group.ZtZ.Multiply(k).Multiply(group.ZtZ)).Multiply(inverseSigma2);
+            var conditional = d.Subtract(d.Multiply(zvz).Multiply(d));
+            var zvx = group.ZtX.Subtract(group.ZtZ.Multiply(k).Multiply(group.ZtX)).Multiply(inverseSigma2);
+            if (reml)
+            {
+                var dzvx = d.Multiply(zvx);
+                conditional = conditional.Add(dzvx.Multiply(a).Multiply(dzvx.Transpose()));
+            }
+
+            if (group.HasRandomEffects)
+            {
+                effectExpectation = effectExpectation.Add(Outer(u)).Add(conditional);
+            }
+
+            // |r - Z u|^2 = r'r - 2 u'Z'r + u'Z'Z u
+            T conditionalResidual = NumOps.Add(
+                NumOps.Subtract(rtr, NumOps.Multiply(NumOps.FromDouble(2.0), u.DotProduct(ztr))),
+                u.DotProduct(group.ZtZ.Multiply(u)));
+
+            // tr V^-1 = (n_g - tr(K Z'Z)) / sigma2; under REML subtract tr(A X'V^-2 X)
+            T traceP = NumOps.Multiply(
+                NumOps.Subtract(NumOps.FromDouble(group.Count), q == 0 ? NumOps.Zero : Trace(k.Multiply(group.ZtZ))),
+                inverseSigma2);
+            if (reml)
+            {
+                // X'V^-2X = (V^-1 X)'(V^-1 X), V^-1 X = (X - Z K Z'X) / sigma2
+                var xtz = group.ZtX.Transpose();
+                var kztx = k.Multiply(group.ZtX);
+                var cross = xtz.Multiply(kztx);
+                var xv2x = group.XtX.Subtract(cross).Subtract(cross.Transpose())
+                    .Add(kztx.Transpose().Multiply(group.ZtZ).Multiply(kztx))
+                    .Multiply(NumOps.Divide(inverseSigma2, sigma2));
+                traceP = NumOps.Subtract(traceP, Trace(a.Multiply(xv2x)));
+            }
+
+            residualExpectation = NumOps.Add(residualExpectation, NumOps.Add(conditionalResidual,
+                NumOps.Subtract(NumOps.Multiply(sigma2, NumOps.FromDouble(group.Count)), NumOps.Multiply(sigma4, traceP))));
+        }
+
+        double logLikelihood = -0.5 * (totalCount * Math.Log(2.0 * Math.PI) + logDetV + quadratic);
+        if (reml)
+        {
+            // log of the pseudo-determinant: the product of the singular values above the rank cutoff
+            int rank = xvxSvd.Rank;
+            logLikelihood += 0.5 * rank * Math.Log(2.0 * Math.PI)
+                - 0.5 * (rank == 0 ? 0.0 : NumOps.ToDouble(AiDotNetEngine.Current.Sum(AiDotNetEngine.Current.Log(xvxSvd.S.GetSubVector(0, rank)))));
+        }
+
+        return new Step
+        {
+            Beta = beta,
+            BetaCovariance = a,
+            Blups = blups,
+            EffectExpectation = effectExpectation,
+            ResidualExpectation = residualExpectation,
+            LogLikelihood = NumOps.FromDouble(logLikelihood)
+        };
+    }
+
+    /// <summary>
+    /// Applies the covariance form to the M-step's unconstrained D.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Rewrites the entries of a q x q covariance matrix (q random effects, a handful).")]
+    private static Matrix<T> Constrain(Matrix<T> d, MixedModelCovarianceForm form)
+    {
+        int q = d.Rows;
+        if (form == MixedModelCovarianceForm.Unstructured || q <= 1)
+        {
+            return d;
+        }
+
+        double diagonalMean = 0.0, offDiagonalMean = 0.0;
+        for (int i = 0; i < q; i++)
+        {
+            diagonalMean += NumOps.ToDouble(d[i, i]) / q;
+            for (int j = 0; j < q; j++)
+            {
+                if (i != j)
+                {
+                    offDiagonalMean += NumOps.ToDouble(d[i, j]) / (q * (q - 1));
+                }
+            }
+        }
+
+        var result = new Matrix<T>(q, q);
+        for (int i = 0; i < q; i++)
+        {
+            for (int j = 0; j < q; j++)
+            {
+                result[i, j] = form switch
+                {
+                    MixedModelCovarianceForm.Diagonal => i == j ? d[i, i] : NumOps.Zero,
+                    MixedModelCovarianceForm.Identity => i == j ? NumOps.FromDouble(diagonalMean) : NumOps.Zero,
+                    _ => NumOps.FromDouble(i == j ? diagonalMean : offDiagonalMean)
+                };
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> Outer(Vector<T> u)
+    {
+        var column = new Tensor<T>(new[] { u.Length, 1 }, u).ToMatrix();
+        return column.Multiply(column.Transpose());
+    }
+
+    private static T Trace(Matrix<T> m)
+    {
+        return m.Rows == 0 ? NumOps.Zero : AiDotNetEngine.Current.Sum(m.Diagonal());
+    }
+
+    /// <summary>
+    /// log |det M| from an LU factorization (every matrix passed here has a positive determinant).
+    /// </summary>
+    private static double LogDeterminant(Matrix<T> m)
+    {
+        if (m.Rows == 0)
+        {
+            return 0.0;
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var lu = new LuDecomposition<T>(m);
+        return NumOps.ToDouble(engine.Sum(engine.Log(engine.Abs(lu.U.Diagonal()))));
+    }
+}
+
+/// <summary>
+/// Builds the per-group blocks of a linear mixed model from random-effect terms that name their grouping column and
+/// slope columns in the input matrix.
+/// </summary>
+internal static class MixedModelDesign<T>
+{
+    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+
+    /// <summary>
+    /// The single grouping column every term uses.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Terms group by different columns (crossed or nested factors).</exception>
+    public static int GroupColumn(IReadOnlyList<RandomEffect<T>> effects)
+    {
+        int column = effects[0].GroupColumnIndex;
+        if (effects.Any(e => e.GroupColumnIndex != column))
+        {
+            throw new NotSupportedException(
+                "All random effects must share one grouping column: the estimator factors V by group, which needs a " +
+                "single grouping factor. Crossed or nested factors are not supported.");
+        }
+
+        return column;
+    }
+
+    /// <summary>
+    /// Z: for each term in order, a column of ones for its random intercept, then its slope columns of the input.
+    /// </summary>
+    public static Matrix<T> RandomDesign(Matrix<T> x, IReadOnlyList<RandomEffect<T>> effects)
+    {
+        var engine = AiDotNetEngine.Current;
+        var columns = new List<Vector<T>>();
+        foreach (var effect in effects)
+        {
+            if (effect.IsRandomIntercept)
+            {
+                columns.Add(engine.Fill(x.Rows, NumOps.One));
+            }
+
+            foreach (int column in effect.RandomSlopeColumns ?? Array.Empty<int>())
+            {
+                if (column < 0 || column >= x.Columns)
+                {
+                    throw new ArgumentException(
+                        $"Random effect '{effect.Name}' has slope column {column}, outside the {x.Columns} input columns.");
+                }
+
+                columns.Add(engine.GetColumn(x, column));
+            }
+        }
+
+        if (columns.Count == 0 || x.Rows == 0)
+        {
+            return new Matrix<T>(x.Rows, columns.Count);
+        }
+
+        return engine.TensorConcatenate(
+            columns.Select(c => new Tensor<T>(new[] { x.Rows, 1 }, c)).ToArray(), 1).ToMatrix();
+    }
+
+    /// <summary>
+    /// Group ids in ascending order and the rows of each.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Reads one grouping value per row to bucket the rows; a hash lookup per row, no arithmetic to vectorize.")]
+    public static (double[] Ids, int[][] Rows) Groups(Matrix<T> x, int groupColumn)
+    {
+        var rows = new SortedDictionary<double, List<int>>();
+        for (int i = 0; i < x.Rows; i++)
+        {
+            double id = NumOps.ToDouble(x[i, groupColumn]);
+            if (!rows.TryGetValue(id, out var list))
+            {
+                list = new List<int>();
+                rows[id] = list;
+            }
+
+            list.Add(i);
+        }
+
+        return (rows.Keys.ToArray(), rows.Values.Select(l => l.ToArray()).ToArray());
+    }
+
+    /// <summary>
+    /// One block per group.
+    /// </summary>
+    public static List<MixedModelGroup<T>> Blocks(Matrix<T> fixedX, Matrix<T> z, Vector<T> y, int[][] rows)
+    {
+        return rows.Select(r => new MixedModelGroup<T>(
+            fixedX.GetRows(r), z.GetRows(r), RegressionEngineOps.Gather(y, r))).ToList();
+    }
+
+    /// <summary>
+    /// 1 inside each term's diagonal block of D, 0 between terms.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Fills a q x q indicator matrix (q random effects, a handful).")]
+    public static Matrix<T> BlockMask(IReadOnlyList<RandomEffect<T>> effects)
+    {
+        int q = effects.Sum(e => e.Dimension);
+        var mask = new Matrix<T>(q, q);
+        int offset = 0;
+        foreach (var effect in effects)
+        {
+            for (int i = 0; i < effect.Dimension; i++)
+            {
+                for (int j = 0; j < effect.Dimension; j++)
+                {
+                    mask[offset + i, offset + j] = NumOps.One;
+                }
+            }
+
+            offset += effect.Dimension;
+        }
+
+        return mask;
+    }
+
+    /// <summary>
+    /// Stores the fitted covariance block and every group's BLUP slice on each term.
+    /// </summary>
+    public static void Distribute(IReadOnlyList<RandomEffect<T>> effects, MixedModelFit<T> fit, double[] ids)
+    {
+        int offset = 0;
+        foreach (var effect in effects)
+        {
+            int dim = effect.Dimension;
+            effect.CovarianceMatrix = fit.D.GetSubMatrix(offset, offset, dim, dim);
+            effect.GroupCoefficients = new Dictionary<double, Vector<T>>();
+            for (int g = 0; g < ids.Length; g++)
+            {
+                effect.SetGroupEffect(ids[g], fit.Blups[g].GetSubVector(offset, dim));
+            }
+
+            offset += dim;
+        }
+    }
+
+    /// <summary>
+    /// sum over terms of Z_term(row) u_term(group of row); groups not seen in training contribute zero.
+    /// </summary>
+    public static Vector<T> Contributions(Matrix<T> x, IReadOnlyList<RandomEffect<T>> effects)
+    {
+        var engine = AiDotNetEngine.Current;
+        int groupColumn = GroupColumn(effects);
+        var z = RandomDesign(x, effects);
+        var (ids, rows) = Groups(x, groupColumn);
+        var result = engine.FillZero<T>(x.Rows);
+        var allRows = new List<int>(x.Rows);
+        var values = new List<Vector<T>>();
+        for (int g = 0; g < ids.Length; g++)
+        {
+            var u = Vector<T>.Concatenate(effects.Select(e => e.GetGroupEffect(ids[g])).ToList());
+            if (u.Length == 0)
+            {
+                continue;
+            }
+
+            allRows.AddRange(rows[g]);
+            values.Add(z.GetRows(rows[g]).Multiply(u));
+        }
+
+        if (allRows.Count == 0)
+        {
+            return result;
+        }
+
+        return engine.TensorScatterAdd(
+            Tensor<T>.FromVector(result),
+            new Tensor<int>(allRows.ToArray(), new[] { allRows.Count }),
+            Tensor<T>.FromVector(Vector<T>.Concatenate(values)),
+            0).ToVector();
+    }
+}

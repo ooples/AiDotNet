@@ -96,7 +96,7 @@ public class BlackScholes<T> : IOptionPricer<T>
             NumOps.Multiply(spot, NormalCdf(NumOps.Negate(d1))));
     }
 
-    /// <summary>Delta — ∂Price/∂Spot. Call: N(d1); Put: N(d1) − 1.</summary>
+    /// <summary>Delta — ∂Price/∂Spot. Call: N(d1); Put: N(d1) − 1 = −N(−d1).</summary>
     public static T Delta(T spot, T strike, T timeToExpiry, T riskFreeRate, T volatility, bool isCall)
     {
         if (!NumOps.GreaterThan(timeToExpiry, NumOps.Zero) || !NumOps.GreaterThan(volatility, NumOps.Zero))
@@ -106,8 +106,9 @@ public class BlackScholes<T> : IOptionPricer<T>
         }
 
         var (d1, _) = D1D2(spot, strike, timeToExpiry, riskFreeRate, volatility);
-        var nd1 = NormalCdf(d1);
-        return isCall ? nd1 : NumOps.Subtract(nd1, NumOps.One);
+        // Put: N(d1) − 1 = −N(−d1). The second form keeps full relative accuracy for a far out-of-the-money put,
+        // where N(d1) − 1 cancels to the last few bits of 1.
+        return isCall ? NormalCdf(d1) : NumOps.Negate(NormalCdf(NumOps.Negate(d1)));
     }
 
     /// <summary>Gamma — ∂²Price/∂Spot² (same for calls and puts): φ(d1) / (S·σ·√T).</summary>
@@ -171,16 +172,36 @@ public class BlackScholes<T> : IOptionPricer<T>
     }
 
     /// <summary>
-    /// Implied volatility from a market option price, via Newton-Raphson seeded with Brenner-Subrahmanyam,
-    /// falling back to bisection if a Newton step leaves the bracket. Returns the σ such that
-    /// <see cref="Price"/> matches <paramref name="marketPrice"/> within tolerance.
+    /// Implied volatility from a market option price: the σ in [1e-4, 5] whose <see cref="Price"/> equals
+    /// <paramref name="marketPrice"/>, found by safeguarded Newton-Raphson on a bracket that always contains it.
     /// </summary>
+    /// <param name="marketPrice">The observed option price.</param>
+    /// <param name="spot">The underlying price.</param>
+    /// <param name="strike">The strike price.</param>
+    /// <param name="timeToExpiry">Time to expiry in years (must be &gt; 0).</param>
+    /// <param name="riskFreeRate">The continuously compounded risk-free rate.</param>
+    /// <param name="isCall">True for a call, false for a put.</param>
+    /// <param name="maxIterations">The iteration limit.</param>
+    /// <param name="tolerance">The convergence tolerance on σ itself (not on the price).</param>
+    /// <remarks>
+    /// <para>Convergence is judged on σ: the solver stops when a step changes σ by less than
+    /// <paramref name="tolerance"/>, or when the bracket around the root is narrower than that. A tolerance on the
+    /// price was meaningless for cheap options: below a price of about 1e-8 every σ priced within 1e-8 of the target,
+    /// so the first guess (often the lower clamp) was returned as converged (issue #2885).</para>
+    /// <para>Price is strictly increasing in σ, so the bracket [1e-4, 5] holds a root exactly when the price at 1e-4
+    /// is below the target and the price at 5 above it. Otherwise no σ in range reproduces the price, and the method
+    /// throws instead of returning a bound.</para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">No σ in [1e-4, 5] reproduces the price, or the solver did not
+    /// converge within <paramref name="maxIterations"/>.</exception>
     public static T ImpliedVolatility(
         T marketPrice, T spot, T strike, T timeToExpiry, T riskFreeRate, bool isCall,
         int maxIterations = 100, double tolerance = 1e-8)
     {
         if (!NumOps.GreaterThan(timeToExpiry, NumOps.Zero))
             throw new ArgumentOutOfRangeException(nameof(timeToExpiry), "timeToExpiry must be > 0 for implied volatility.");
+        if (!(tolerance > 0.0))
+            throw new ArgumentOutOfRangeException(nameof(tolerance), "tolerance must be > 0.");
 
         double price = NumOps.ToDouble(marketPrice);
         double s = NumOps.ToDouble(spot), k = NumOps.ToDouble(strike), t = NumOps.ToDouble(timeToExpiry);
@@ -196,39 +217,47 @@ public class BlackScholes<T> : IOptionPricer<T>
             throw new ArgumentOutOfRangeException(nameof(marketPrice),
                 "marketPrice violates the European no-arbitrage bounds; no implied volatility exists.");
 
-        // Brenner-Subrahmanyam closed-form seed for at-the-money, bracketed to a sane vol range.
+        double PriceAt(double sigma) => NumOps.ToDouble(Price(spot, strike, timeToExpiry, riskFreeRate,
+            NumOps.FromDouble(sigma), isCall));
+
+        const double minSigma = 1e-4, maxSigma = 5.0;
+        double low = minSigma, high = maxSigma;
+
+        // The root is inside [low, high] only if the price there brackets the target.
+        if (!(PriceAt(low) < price) || !(PriceAt(high) > price))
+            throw new InvalidOperationException(
+                "Implied-volatility solver did not converge: no volatility in [1e-4, 5] reproduces marketPrice " +
+                "(the price is at or beyond what those volatilities produce, or below their numerical resolution).");
+
+        // Brenner-Subrahmanyam closed-form seed for at-the-money, kept inside the bracket.
         // (Math.Max/Min instead of Math.Clamp, explicit finite check instead of double.IsFinite: net471.)
-        double sigma = Math.Sqrt(2.0 * Math.PI / Math.Max(t, 1e-12)) * (price / Math.Max(s, 1e-12));
-        var seed = !double.IsNaN(sigma) && !double.IsInfinity(sigma) ? sigma : 0.2;
-        sigma = Math.Max(1e-4, Math.Min(5.0, seed));
-        double low = 1e-4, high = 5.0;
-        var converged = false;
+        double seed = Math.Sqrt(2.0 * Math.PI / Math.Max(t, 1e-12)) * (price / Math.Max(s, 1e-12));
+        double sigma = !double.IsNaN(seed) && !double.IsInfinity(seed) ? Math.Max(low, Math.Min(high, seed)) : 0.2;
 
         for (var i = 0; i < maxIterations; i++)
         {
-            double modelPrice = NumOps.ToDouble(Price(spot, strike, timeToExpiry,
-                riskFreeRate, NumOps.FromDouble(sigma), isCall));
-            double diff = modelPrice - price;
-            if (Math.Abs(diff) < tolerance)
-            {
-                converged = true;
-                break;
-            }
+            double diff = PriceAt(sigma) - price;
+            if (diff == 0.0)
+                return NumOps.FromDouble(sigma);
 
-            // Bracket update (price is monotone increasing in σ).
+            // Shrink the bracket (price is increasing in σ): the root stays inside it.
             if (diff > 0) high = sigma; else low = sigma;
 
             double vega = NumOps.ToDouble(Vega(spot, strike, timeToExpiry, riskFreeRate, NumOps.FromDouble(sigma)));
-            double next = vega > 1e-12 ? sigma - diff / vega : (low + high) / 2.0;
-            sigma = (next > low && next < high) ? next : (low + high) / 2.0;
+            double newton = vega > 0.0 ? sigma - diff / vega : double.NaN;
+
+            // A Newton step that leaves the bracket (or a vanishing vega, deep out of the money) is replaced by
+            // bisection, which halves the bracket every iteration.
+            double next = newton > low && newton < high ? newton : 0.5 * (low + high);
+            double step = Math.Abs(next - sigma);
+            sigma = next;
+            if (step < tolerance || high - low < tolerance)
+                return NumOps.FromDouble(sigma);
         }
 
         // Fail loudly rather than silently returning an unconverged σ in production.
-        if (!converged)
-            throw new InvalidOperationException(
-                "Implied-volatility solver did not converge within maxIterations; the price may be too close to a bound.");
-
-        return NumOps.FromDouble(sigma);
+        throw new InvalidOperationException(
+            "Implied-volatility solver did not converge within maxIterations; the price may be too close to a bound.");
     }
 
     private static (T d1, T d2) D1D2(T spot, T strike, T timeToExpiry, T riskFreeRate, T volatility)
@@ -266,32 +295,15 @@ public class BlackScholes<T> : IOptionPricer<T>
         return NumOps.Multiply(invSqrt2Pi, NumOps.Exp(exponent));
     }
 
-    /// <summary>Standard normal CDF N(x) = ½·(1 + erf(x/√2)).</summary>
-    private static T NormalCdf(T x)
-    {
-        var arg = NumOps.Divide(x, NumOps.FromDouble(1.4142135623730951)); // √2
-        return NumOps.Multiply(NumOps.FromDouble(0.5), NumOps.Add(NumOps.One, Erf(arg)));
-    }
-
-    /// <summary>Abramowitz &amp; Stegun 7.1.26 erf approximation (|error| &lt; 1.5e-7).</summary>
-    private static T Erf(T x)
-    {
-        var sign = NumOps.GreaterThanOrEquals(x, NumOps.Zero) ? NumOps.One : NumOps.Negate(NumOps.One);
-        var ax = NumOps.Abs(x);
-
-        var t = NumOps.Divide(NumOps.One,
-            NumOps.Add(NumOps.One, NumOps.Multiply(NumOps.FromDouble(0.3275911), ax)));
-
-        // Horner over (a1..a5)
-        var poly = NumOps.FromDouble(1.061405429);
-        poly = NumOps.Add(NumOps.FromDouble(-1.453152027), NumOps.Multiply(poly, t));
-        poly = NumOps.Add(NumOps.FromDouble(1.421413741), NumOps.Multiply(poly, t));
-        poly = NumOps.Add(NumOps.FromDouble(-0.284496736), NumOps.Multiply(poly, t));
-        poly = NumOps.Add(NumOps.FromDouble(0.254829592), NumOps.Multiply(poly, t));
-        poly = NumOps.Multiply(poly, t);
-
-        var expTerm = NumOps.Exp(NumOps.Negate(NumOps.Multiply(ax, ax)));
-        var erf = NumOps.Subtract(NumOps.One, NumOps.Multiply(poly, expTerm));
-        return NumOps.Multiply(sign, erf);
-    }
+    /// <summary>
+    /// Standard normal CDF N(x) = ½·erfc(−x/√2), as scipy's <c>norm.cdf</c> computes it.
+    /// </summary>
+    /// <remarks>
+    /// The complement is evaluated directly with W. J. Cody's double-precision rational approximations
+    /// (Math. Comp. 23, 1969; maximum relative error near 1e-16), so N keeps full relative accuracy in both tails.
+    /// ½·(1 + erf(x/√2)) cancels there: with an erf accurate to 1.5e-7 absolute, N(d) for |d| &gt; 4 lost percent-level
+    /// accuracy, and out-of-the-money prices, deltas and rhos with it (issue #2885).
+    /// </remarks>
+    private static T NormalCdf(T x) =>
+        NumOps.FromDouble(0.5 * AiDotNet.Tensors.Helpers.ErrorFunction.Erfc(-NumOps.ToDouble(x) / 1.4142135623730951));
 }

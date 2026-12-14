@@ -84,8 +84,6 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
     private Vector<T> _dualCoefficients;
     [Buffer]
     private T _yMean;
-    private Vector<T>? _linearCoefficients;
-    private T _linearIntercept;
 
     /// <summary>KRR doesn't benefit from optimizer parameter injection.</summary>
         /// <remarks>
@@ -146,7 +144,6 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
         _gramMatrix = Matrix<T>.Empty();
         _dualCoefficients = Vector<T>.Empty();
         _yMean = NumOps.Zero;
-        _linearIntercept = NumOps.Zero;
     }
 
     /// <summary>
@@ -226,15 +223,6 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
         // Store X as support vectors for prediction
         SupportVectors = X;
         Alphas = _dualCoefficients;
-
-        // Compute OLS coefficients on original (uncentered) data for extrapolation
-        var xWithBias = X.AddConstantColumn(NumOps.One); // bias first
-        var xbTxb = xWithBias.Transpose().Multiply(xWithBias);
-        var xbTy = xWithBias.Transpose().Multiply(y); // use original y, not centered
-        xbTxb = engine.MatrixAdd(xbTxb, Matrix<T>.CreateDiagonal(engine.Fill(xbTxb.Rows, NumOps.FromDouble(1e-10))));
-        var olsSolution = MatrixSolutionHelper.SolveLinearSystem(xbTxb, xbTy, Options.DecompositionType);
-        _linearIntercept = olsSolution[0];
-        _linearCoefficients = olsSolution.Slice(1, X.Columns);
     }
 
     /// <summary>
@@ -269,45 +257,19 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     protected override T PredictSingle(Vector<T> input)
     {
-        // Kernel prediction (centered), with every kernel value computed at once
-        var engine = Engine;
+        // f(x) = mean(y) + sum_i a_i k(x, x_i), with every kernel value computed at once. (This used to blend
+        // in an ordinary-least-squares line, weighted by one minus the largest kernel value, so the model was
+        // kernel ridge only near the training points and a linear regression elsewhere.)
         T kernelPred = NumOps.Zero;
-        T maxK = NumOps.Zero;
         if (SupportVectors.Rows > 0)
         {
             var queryRow = new Tensor<T>(new[] { 1, input.Length }, input).ToMatrix();
             var kernelValues = KernelMatrix(queryRow, SupportVectors).GetRow(0);
             var alphas = Alphas.Length == kernelValues.Length ? Alphas : Alphas.GetSubVector(0, kernelValues.Length);
-            kernelPred = engine.DotProduct(alphas, kernelValues);
-
-            // Largest kernel value, floored at 0 (NaN values never raise it)
-            var kernelTensor = Tensor<T>.FromVector(kernelValues);
-            var floored = engine.TensorWhere(
-                engine.TensorIsNan(kernelTensor), Tensor<T>.FromVector(engine.FillZero<T>(kernelValues.Length)), kernelTensor);
-            T largest = engine.TensorMaxValue(floored);
-            maxK = NumOps.GreaterThan(largest, NumOps.Zero) ? largest : NumOps.Zero;
+            kernelPred = Engine.DotProduct(alphas, kernelValues);
         }
 
-        // OLS linear prediction using Engine.DotProduct
-        T linearPred = _linearIntercept;
-        if (_linearCoefficients is not null)
-        {
-            int len = Math.Min(input.Length, _linearCoefficients.Length);
-            if (len > 0)
-            {
-                linearPred = NumOps.Add(linearPred,
-                    engine.DotProduct(input.GetSubVector(0, len), _linearCoefficients.GetSubVector(0, len)));
-            }
-        }
-
-        // Blend: maxK near 1.0 means interpolation (use kernel+yMean), near 0 means extrapolation (use OLS)
-        T kernelWeight = NumOps.LessThan(maxK, NumOps.One) ? maxK : NumOps.One;
-        T kernelResult = NumOps.Add(_yMean, kernelPred);
-        T blended = NumOps.Add(
-            NumOps.Multiply(kernelWeight, kernelResult),
-            NumOps.Multiply(NumOps.Subtract(NumOps.One, kernelWeight), linearPred));
-
-        return blended;
+        return NumOps.Add(_yMean, kernelPred);
     }
 
     /// <summary>

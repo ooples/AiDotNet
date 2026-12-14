@@ -34,6 +34,7 @@ namespace AiDotNet.ActivationFunctions;
 // tracked by AiDotNet.Tensors #499 (add ELU to the FusedLinear tables); once a
 // Tensors release ships the kernel, re-add IFusedActivation here (guarding
 // alpha==1 since the kernel hardcodes that).
+[BatchElementwiseActivation]
 public class ELUActivation<T> : ActivationFunctionBase<T>
 {
     /// <summary>

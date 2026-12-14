@@ -75,7 +75,7 @@ public class GLMMOptions<T> : RegressionOptions<T>
     /// <list type="bullet">
     /// <item><description>PQL: Faster, works well for most problems</description></item>
     /// <item><description>Laplace: More accurate for sparse data or small clusters</description></item>
-    /// <item><description>AdaptiveGaussHermite: Most accurate but slowest</description></item>
+    /// <item><description>AdaptiveGaussHermite: not implemented; Train throws NotSupportedException</description></item>
     /// </list>
     /// </remarks>
     public GLMMEstimationMethod EstimationMethod { get; set; } = GLMMEstimationMethod.PQL;
@@ -261,12 +261,14 @@ public enum GLMMEstimationMethod
     PQL,
 
     /// <summary>
-    /// Laplace approximation - more accurate than PQL.
+    /// Laplace approximation - more accurate than PQL: maximizes the Laplace-approximated marginal likelihood over the
+    /// fixed effects, the random-effect covariance and (where the family has one) the dispersion.
     /// </summary>
     Laplace,
 
     /// <summary>
-    /// Adaptive Gauss-Hermite quadrature - most accurate but slowest.
+    /// Adaptive Gauss-Hermite quadrature - most accurate but slowest. Not implemented: Train throws NotSupportedException
+    /// rather than silently fitting by another method.
     /// </summary>
     AdaptiveGaussHermite
 }

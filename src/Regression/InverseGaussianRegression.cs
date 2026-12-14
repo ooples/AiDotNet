@@ -210,12 +210,12 @@ public partial class InverseGaussianRegression<T> : RegressionBase<T>
                 newCoefficients = Regularization.Regularize(newCoefficients);
             }
 
-            if (HasConverged(currentCoefficients, newCoefficients))
+            bool converged = HasConverged(currentCoefficients, newCoefficients);
+            UnpackCoefficients(newCoefficients, numFeatures);
+            if (converged)
             {
                 break;
             }
-
-            UnpackCoefficients(newCoefficients, numFeatures);
         }
 
         // Estimate dispersion parameter using Pearson residuals
@@ -474,8 +474,10 @@ public partial class InverseGaussianRegression<T> : RegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> x)
     {
-        // Use base linear prediction: X * Coefficients + Intercept
-        var predictions = x.Multiply(Coefficients);
-        return Engine.Add(predictions, Engine.Fill(predictions.Length, Intercept));
+        // The model's prediction is the MEAN, mu = g^-1(X b + intercept). This used to return the linear
+        // predictor X b + intercept itself -- under the default log link, log(mu) (about 5.3 where the mean
+        // is about 207).
+        var eta = Engine.Add(x.Multiply(Coefficients), Engine.Fill(x.Rows, Intercept));
+        return ApplyInverseLink(eta);
     }
 }
