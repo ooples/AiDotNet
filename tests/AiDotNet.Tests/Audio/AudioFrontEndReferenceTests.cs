@@ -86,4 +86,17 @@ public class AudioFrontEndReferenceTests
 
         Assert.Equal(9, Array.IndexOf(chroma, chroma.Max())); // A
     }
+
+    [Fact]
+    public void Mfcc_EnergyCoefficient_IsLnOfSummedMelPower()
+    {
+        var x = Tone(440, 16000, 16000);
+        var mfcc = new MfccExtractor<double>(new MfccOptions
+        { SampleRate = 16000, FftSize = 512, HopLength = 160, NumMels = 40, IncludeEnergy = true }).Extract(x).ToArray();
+        var power = new MelSpectrogram<double>(16000, 40, 512, 160, 0, null, logMel: false).Forward(x).ToArray();
+
+        double expected = Math.Log(power.Skip(10 * 40).Take(40).Sum()); // ln(sum_m power_m) of frame 10
+        Assert.Equal(8.007, expected, 3);
+        Assert.Equal(expected, mfcc[13 * 10], 6);
+    }
 }
