@@ -50,6 +50,7 @@ public class ClassifierOptions<T> : ModelOptions
     /// from your training data. But you can set it explicitly if needed.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Binary and MultiClass are mathematically the same model here: DANN, Deep CORAL and DAN define only a softmax label predictor for any class count (Ganin et al. 2016, Sec. 4; Sun and Saenko 2016, Sec. 3; Long et al. 2015, Sec. 3), and a two-way softmax is the binary logistic model, so both settings train the identical network. MultiLabel and Ordinal are rejected at construction.", ModelType = typeof(AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<>))]
     public ClassificationTaskType TaskType { get; set; } = ClassificationTaskType.Binary;
 
     /// <summary>
