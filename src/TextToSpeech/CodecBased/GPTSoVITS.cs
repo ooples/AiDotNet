@@ -490,6 +490,9 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
 
     private PromptInfo PromptOf(double[] samples, int sampleRate, string? promptText)
     {
+        // Cached per voice across calls: computed outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and kept in storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var _ = new NoGradScope<T>();
         if (string.IsNullOrEmpty(promptText) && IsCfm) throw new ArgumentException($"{VersionName} needs the reference's text.", nameof(promptText));
         var info = new PromptInfo { Generation = _weightsGeneration, Samples = samples, SampleRate = sampleRate, PromptText = promptText };
@@ -515,6 +518,11 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
             info.Features = cfm.DecodeFeatures(info.Codes!, info.Phones, info.Style);
             info.Mel = cfm.ReferenceMel(ResampleTorchaudio(samples, sampleRate, cfm.MelSampleRate));
         }
+        info.Spectrogram = ArenaOwnership.Owned(info.Spectrogram);
+        info.SpeakerEmbedding = ArenaOwnership.OwnedOrNull(info.SpeakerEmbedding);
+        info.Style = ArenaOwnership.OwnedOrNull(info.Style);
+        info.Features = ArenaOwnership.OwnedOrNull(info.Features);
+        info.Mel = ArenaOwnership.OwnedOrNull(info.Mel);
         return info;
     }
 

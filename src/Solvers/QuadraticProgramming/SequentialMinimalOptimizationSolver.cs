@@ -37,11 +37,18 @@ namespace AiDotNet.Solvers.QuadraticProgramming;
 /// <list type="bullet">
 /// <item>the <b>gradient</b> <c>G_i = Σ_j Q_ij·α_j + p_i</c> is maintained incrementally, which
 /// generalizes the classification-only "prediction error" to every formulation above;</item>
-/// <item><b>maximal-violating-pair selection</b> chooses the two multipliers whose KKT violation is
-/// largest, which is provably convergent and is the step that makes the most progress;</item>
-/// <item>the stopping test is the <b>duality gap</b> <c>m(α) − M(α) ≤ tolerance</c>, a real measure
-/// of distance from optimality rather than a count of unchanged sweeps.</item>
+/// <item><b>second-order working-set selection</b> (LIBSVM's WSS 2, Fan, Chen and Lin 2005): the first
+/// multiplier is the one with the largest KKT violation that can still increase, the second the one whose
+/// pairing with it decreases the objective the most, <c>argmin −b²/a</c> over the multipliers that can
+/// decrease, where <c>b</c> is the pair's violation and <c>a</c> its curvature. Ties go to the later index,
+/// as in LIBSVM;</item>
+/// <item>the stopping test is LIBSVM's: stop once the maximal violation <c>m(α) − M(α)</c> falls below the
+/// tolerance, a real measure of distance from optimality rather than a count of unchanged sweeps.</item>
 /// </list>
+/// With the same tolerance, this follows LIBSVM's own iterates (up to its single-precision kernel cache), so
+/// a model built on it stops where scikit-learn's <c>SVC</c>, <c>SVR</c>, <c>NuSVC</c> and <c>OneClassSVM</c> stop.
+/// Maximal-violating-pair selection (WSS 1) also converges, but takes far more iterations, and stopped at
+/// the same violation it lands measurably further from the optimum (issue #2819).
 /// The simplified variant taught in course notes picks the partner multiplier at random and stops
 /// after a fixed number of quiet passes; it converges far more slowly and can stall.
 /// </para>
@@ -175,55 +182,31 @@ public sealed class SequentialMinimalOptimizationSolver<T>
             gradientTensor.AsSpan().CopyTo(gradient);
         }
 
-        var tolerance = NumOps.FromDouble(_options.Tolerance);
         var epsilon = NumOps.FromDouble(_options.StepEpsilon);
         int iterations = 0;
-        T negativeLabel = NumOps.Negate(NumOps.One);
+
+        // Labels, bounds and the kernel diagonal Q_tt are fixed for the whole solve.
+        double[] labelDoubles = ToDoubles(labels.ToArray());
+        double[] upperValues = ToDoubles(upperBounds.ToArray());
+        var diagonalEntries = new T[n];
+        for (int t = 0; t < n; t++) diagonalEntries[t] = Q(t, t);
+        double[] diagonal = ToDoubles(diagonalEntries);
 
         while (iterations < _options.MaxIterations)
         {
-            int i, j;
-            T gap;
+            var pair = SelectWorkingSet(
+                ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, diagonal, Q, n,
+                _options.RestrictPairsToSameLabel);
 
-            if (_options.RestrictPairsToSameLabel)
-            {
-                // nu-parameterized problems carry a second equality (Σ αᵢ = ν·n) that only a
-                // same-class step preserves, so the violating pair is sought within each class
-                // separately and the worse of the two is taken — LIBSVM's Solver_NU.
-                var positive = SelectViolatingPair(
-                    alphas, labels, gradient, upperBounds, n, restrictToLabel: true, NumOps.One);
-                var negative = SelectViolatingPair(
-                    alphas, labels, gradient, upperBounds, n, restrictToLabel: true,
-                    negativeLabel);
-
-                if (!positive.Found && !negative.Found) break;
-
-                bool takePositive = !negative.Found
-                    || (positive.Found && NumOps.GreaterThan(positive.Gap, negative.Gap));
-
-                var chosen = takePositive ? positive : negative;
-
-                i = chosen.Up;
-                j = chosen.Down;
-                gap = chosen.Gap;
-            }
-            else
-            {
-                var pair = SelectViolatingPair(
-                    alphas, labels, gradient, upperBounds, n, restrictToLabel: false, NumOps.Zero);
-                if (!pair.Found) break;
-
-                i = pair.Up;
-                j = pair.Down;
-                gap = pair.Gap;
-            }
-
-            // Duality gap: when the best possible increase no longer exceeds the worst required
-            // decrease, no pair can improve the objective and the KKT conditions hold.
-            if (!NumOps.GreaterThan(gap, tolerance))
+            // LIBSVM's stopping rule: stop once the maximal violation is below the tolerance, or when no
+            // pair can decrease the objective at all.
+            if (!pair.Found || pair.Gap < _options.Tolerance)
             {
                 break;
             }
+
+            int i = pair.Up;
+            int j = pair.Down;
 
             if (!TakeStep(i, j, Q, alphas, labels, gradient, upperBounds, epsilon, n))
             {
@@ -247,44 +230,107 @@ public sealed class SequentialMinimalOptimizationSolver<T>
     }
 
     /// <summary>
-    /// Finds the maximal violating pair, optionally restricted to multipliers carrying one label.
+    /// LIBSVM's second-order working-set selection (Fan, Chen and Lin 2005, WSS 2), with its stopping quantity.
     /// </summary>
-    /// <param name="restrictToLabel">
-    /// When true, only multipliers carrying <paramref name="label"/> are considered, which keeps a
-    /// step from disturbing the second equality constraint of the nu-parameterized formulations.
+    /// <param name="sameLabel">
+    /// When true, the pair is taken within one label (LIBSVM's <c>Solver_NU</c>): nu-parameterized problems carry
+    /// a second equality (Σ αᵢ = ν·n) that only a same-label step preserves. Each label then has its own first
+    /// multiplier, and the stopping quantity is the larger of the two labels' violations.
     /// </param>
-    /// <param name="label">The label to restrict to; ignored unless <paramref name="restrictToLabel"/>.</param>
     /// <returns>
-    /// The indices to move up and down, the size of their KKT violation, and whether an eligible
-    /// pair was found at all.
+    /// The index to move up (<c>i</c>), the index to move down (<c>j</c>), the maximal KKT violation
+    /// <c>m(α) − M(α)</c>, and whether any pair can decrease the objective.
     /// </returns>
-    private static (int Up, int Down, T Gap, bool Found) SelectViolatingPair(
-        T[] alphas, Vector<T> labels, T[] gradient, Vector<T> upperBounds, int n,
-        bool restrictToLabel, T label)
+    /// <remarks>
+    /// <c>i</c> maximizes <c>−y_t·G_t</c> over the multipliers that can increase; <c>j</c> minimizes
+    /// <c>−b²/a</c> over the multipliers that can decrease with <c>b = −y_i·G_i + y_t·G_t &gt; 0</c> and
+    /// <c>a = Q_ii + Q_tt − 2·y_i·y_t·Q_it</c> (a non-positive <c>a</c> is replaced by 1e-12, LIBSVM's TAU).
+    /// Ties go to the later index, as LIBSVM's <c>&gt;=</c> and <c>&lt;=</c> comparisons do.
+    /// </remarks>
+    private static (int Up, int Down, double Gap, bool Found) SelectWorkingSet(
+        double[] alpha, double[] y, double[] g, double[] upper, double[] diagonal,
+        Func<int, int, T> q, int n, bool sameLabel)
     {
-        if (n == 0) return (-1, -1, NumOps.Zero, false);
+        if (n == 0) return (-1, -1, 0.0, false);
 
-        var y = SolverTensorOps<T>.AsTensor(labels);
-        var alpha = new Tensor<T>(new[] { n }, new Vector<T>(alphas));
-        var upper = SolverTensorOps<T>.AsTensor(upperBounds);
-        var violation = Violations(y, gradient, n);
-        var considered = restrictToLabel ? Engine.TensorEquals(y, label) : null;
-        var increasable = CanIncreaseAlongConstraint(y, alpha, upper);
-        var decreasable = CanDecreaseAlongConstraint(y, alpha, upper);
-        if (considered is not null)
+        // First multiplier: the largest -y_t G_t among those that can increase (per label when sameLabel).
+        int upPositive = -1, upNegative = -1;
+        double maxPositive = double.NegativeInfinity, maxNegative = double.NegativeInfinity;
+        for (int t = 0; t < n; t++)
         {
-            increasable = Engine.TensorMultiply(considered, increasable);
-            decreasable = Engine.TensorMultiply(considered, decreasable);
+            bool positive = y[t] > 0.0;
+            bool canIncrease = positive ? alpha[t] < upper[t] : alpha[t] > 0.0;
+            if (!canIncrease) continue;
+            double violation = -y[t] * g[t];
+            if (sameLabel && !positive)
+            {
+                if (violation >= maxNegative) { maxNegative = violation; upNegative = t; }
+            }
+            else if (violation >= maxPositive)
+            {
+                maxPositive = violation; upPositive = t;
+            }
         }
 
-        // The scan took the first eligible index, then moved on a strictly larger (smaller) violation.
-        int up = SolverTensorOps<T>.ScanArgMin(Engine.TensorNegate(violation), increasable);
-        int down = SolverTensorOps<T>.ScanArgMin(violation, decreasable);
+        double[]? rowPositive = upPositive >= 0 ? KernelRow(q, upPositive, n) : null;
+        double[]? rowNegative = sameLabel && upNegative >= 0 ? KernelRow(q, upNegative, n) : null;
 
-        if (up < 0 || down < 0) return (up, down, NumOps.Zero, false);
+        // Second multiplier: the largest objective decrease -b^2/a among those that can decrease.
+        int down = -1;
+        double bestDecrease = double.PositiveInfinity;
+        double minPositive = double.NegativeInfinity, minNegative = double.NegativeInfinity;
+        for (int t = 0; t < n; t++)
+        {
+            bool positive = y[t] > 0.0;
+            bool canDecrease = positive ? alpha[t] > 0.0 : alpha[t] < upper[t];
+            if (!canDecrease) continue;
 
-        return (up, down, NumOps.Subtract(violation.GetFlat(up), violation.GetFlat(down)), true);
+            bool negativeSide = sameLabel && !positive;
+            int i = negativeSide ? upNegative : upPositive;
+            double[]? row = negativeSide ? rowNegative : rowPositive;
+            double opposite = y[t] * g[t];
+            if (negativeSide)
+            {
+                if (opposite >= minNegative) minNegative = opposite;
+            }
+            else if (opposite >= minPositive)
+            {
+                minPositive = opposite;
+            }
+
+            if (i < 0 || row is null) continue;
+            double b = (-y[i] * g[i]) + opposite;
+            if (!(b > 0.0)) continue;
+
+            double a = diagonal[i] + diagonal[t] - (2.0 * y[i] * y[t] * row[t]);
+            if (!(a > 0.0)) a = 1e-12;
+            double decrease = -(b * b) / a;
+            if (decrease <= bestDecrease)
+            {
+                bestDecrease = decrease;
+                down = t;
+            }
+        }
+
+        double gap = sameLabel
+            ? Math.Max(maxPositive + minPositive, maxNegative + minNegative)
+            : maxPositive + minPositive;
+        if (down < 0) return (-1, -1, gap, false);
+
+        int up = sameLabel && y[down] < 0.0 ? upNegative : upPositive;
+        return (up, down, gap, true);
     }
+
+    // Q_it for every t, as doubles.
+    private static double[] KernelRow(Func<int, int, T> q, int i, int n)
+    {
+        var row = new T[n];
+        for (int t = 0; t < n; t++) row[t] = q(i, t);
+        return ToDoubles(row);
+    }
+
+    private static double[] ToDoubles(T[] values)
+        => new Tensor<T>(new[] { values.Length }, new Vector<T>(values)).Cast<double>().ToArray();
 
     // -y_k * G_k for every k.
     private static Tensor<T> Violations(Tensor<T> y, T[] gradient, int n)
@@ -331,26 +377,72 @@ public sealed class SequentialMinimalOptimizationSolver<T>
             curvature = NumOps.FromDouble(1e-12);
         }
 
-        // Unconstrained step along the line, then clipped to the box.
+        // Unconstrained step along the line, then clipped to the box exactly as LIBSVM's Solver::Solve does: a
+        // multiplier that hits a bound is set to the bound itself and its partner to the value the equality then
+        // fixes. Clipping by reconstructing each multiplier from the other (old + y * delta) left a multiplier one
+        // rounding error inside its bound; it was then still eligible to move, the next step on it was ~1e-14,
+        // and the tiny-step guard below ended the whole solve far from the optimum -- after 131 steps with a KKT
+        // violation of 67 on issue #2819's data, 24% off libsvm.
         T delta = NumOps.Divide(
             NumOps.Subtract(
                 NumOps.Negate(NumOps.Multiply(yi, gradient[i])),
                 NumOps.Negate(NumOps.Multiply(yj, gradient[j]))),
             curvature);
 
-        // Moving i by yi·delta and j by −yj·delta keeps yᵀα unchanged.
-        T newAlphaI = NumOps.Add(oldAlphaI, NumOps.Multiply(yi, delta));
-        T newAlphaJ = NumOps.Subtract(oldAlphaJ, NumOps.Multiply(yj, delta));
+        T ci = upperBounds[i];
+        T cj = upperBounds[j];
+        T newAlphaI;
+        T newAlphaJ;
+        if (!NumOps.Equals(yi, yj))
+        {
+            // Opposite labels: both move by y_i * delta; their difference is conserved.
+            T step = NumOps.Multiply(yi, delta);
+            T diff = NumOps.Subtract(oldAlphaI, oldAlphaJ);
+            newAlphaI = NumOps.Add(oldAlphaI, step);
+            newAlphaJ = NumOps.Add(oldAlphaJ, step);
+            if (NumOps.GreaterThan(diff, NumOps.Zero))
+            {
+                if (NumOps.LessThan(newAlphaJ, NumOps.Zero)) { newAlphaJ = NumOps.Zero; newAlphaI = diff; }
+            }
+            else if (NumOps.LessThan(newAlphaI, NumOps.Zero))
+            {
+                newAlphaI = NumOps.Zero; newAlphaJ = NumOps.Negate(diff);
+            }
 
-        // Clip both to their boxes while preserving the equality, by shrinking the step to whatever
-        // both can accommodate.
-        newAlphaI = Clamp(newAlphaI, NumOps.Zero, upperBounds[i]);
-        T reconstructedDelta = NumOps.Divide(NumOps.Subtract(newAlphaI, oldAlphaI), yi);
-        newAlphaJ = NumOps.Subtract(oldAlphaJ, NumOps.Multiply(yj, reconstructedDelta));
+            if (NumOps.GreaterThan(diff, NumOps.Subtract(ci, cj)))
+            {
+                if (NumOps.GreaterThan(newAlphaI, ci)) { newAlphaI = ci; newAlphaJ = NumOps.Subtract(ci, diff); }
+            }
+            else if (NumOps.GreaterThan(newAlphaJ, cj))
+            {
+                newAlphaJ = cj; newAlphaI = NumOps.Add(cj, diff);
+            }
+        }
+        else
+        {
+            // Equal labels: alpha_i rises by y_i * delta and alpha_j falls by it; their sum is conserved.
+            T step = NumOps.Multiply(yi, delta);
+            T sum = NumOps.Add(oldAlphaI, oldAlphaJ);
+            newAlphaI = NumOps.Add(oldAlphaI, step);
+            newAlphaJ = NumOps.Subtract(oldAlphaJ, step);
+            if (NumOps.GreaterThan(sum, ci))
+            {
+                if (NumOps.GreaterThan(newAlphaI, ci)) { newAlphaI = ci; newAlphaJ = NumOps.Subtract(sum, ci); }
+            }
+            else if (NumOps.LessThan(newAlphaJ, NumOps.Zero))
+            {
+                newAlphaJ = NumOps.Zero; newAlphaI = sum;
+            }
 
-        newAlphaJ = Clamp(newAlphaJ, NumOps.Zero, upperBounds[j]);
-        reconstructedDelta = NumOps.Divide(NumOps.Subtract(oldAlphaJ, newAlphaJ), yj);
-        newAlphaI = NumOps.Add(oldAlphaI, NumOps.Multiply(yi, reconstructedDelta));
+            if (NumOps.GreaterThan(sum, cj))
+            {
+                if (NumOps.GreaterThan(newAlphaJ, cj)) { newAlphaJ = cj; newAlphaI = NumOps.Subtract(sum, cj); }
+            }
+            else if (NumOps.LessThan(newAlphaI, NumOps.Zero))
+            {
+                newAlphaI = NumOps.Zero; newAlphaJ = sum;
+            }
+        }
 
         T changeI = NumOps.Subtract(newAlphaI, oldAlphaI);
         T changeJ = NumOps.Subtract(newAlphaJ, oldAlphaJ);

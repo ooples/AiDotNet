@@ -80,13 +80,13 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     /// <summary>Standard deviation of the training targets; one when they are constant.</summary>
     private T _targetScale;
 
-    /// <summary>Seed for the mini-batch shuffler, so training is reproducible by default.</summary>
+    /// <summary>Seed for the mini-batch shuffler when Options.Seed is not set (Seed + 1 otherwise), so training is reproducible by default.</summary>
     private const int ShuffleSeed = 42;
 
     /// <summary>Reused shuffler; created lazily so the sequence continues across epochs.</summary>
     private Random? _shuffleRandom;
 
-    /// <summary>Seed for weight initialization, so two runs build the same starting network.</summary>
+    /// <summary>Seed for weight initialization when Options.Seed is not set, so two runs build the same starting network.</summary>
     private const int InitializationSeed = 1337;
 
     /// <summary>Reused initializer, so re-initializing layers continues the same sequence.</summary>
@@ -155,7 +155,8 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         _options = options ?? new NeuralNetworkRegressionOptions<T, Matrix<T>, Vector<T>>();
         _optimizer = _options.OptimizerFactory?.Invoke(this) ?? new AdamOptimizer<T, Matrix<T>, Vector<T>>(this, new AdamOptimizerOptions<T, Matrix<T>, Vector<T>>
         {
-            InitialLearningRate = 0.001,
+            // The documented LearningRate is the step size of the default Adam optimizer.
+            InitialLearningRate = _options.LearningRate,
             Beta1 = 0.9,
             Beta2 = 0.999,
             Epsilon = 1e-8
@@ -195,9 +196,10 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
             // data produce identical networks. Matrix.CreateRandom and Vector.CreateRandom draw
             // from an unseeded generator, which made training irreproducible and showed up as an
             // intermittently failing training-versus-test error comparison.
-            _initializationRandom ??= RandomHelper.CreateSeededRandom(InitializationSeed);
+            _initializationRandom ??= RandomHelper.CreateSeededRandom(_options.Seed ?? InitializationSeed);
 
-            double scaleValue = Math.Sqrt(2.0 / (inputSize + outputSize));
+            // Glorot and Bengio (2010) uniform: U(-a, a) with a = sqrt(6 / (fan_in + fan_out)), variance 2 / (fan_in + fan_out).
+            double scaleValue = Math.Sqrt(6.0 / (inputSize + outputSize));
 
             var weight = new Matrix<T>(outputSize, inputSize);
             for (int row = 0; row < outputSize; row++)
@@ -389,7 +391,7 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         // produce different networks, which showed up as an intermittently failing
         // training-versus-test error comparison. A fresh instance per call would also discard the
         // sequence between epochs, so the shuffler is created once and reused.
-        _shuffleRandom ??= RandomHelper.CreateSeededRandom(ShuffleSeed);
+        _shuffleRandom ??= RandomHelper.CreateSeededRandom(_options.Seed is int seed ? unchecked(seed + 1) : ShuffleSeed);
         var random = _shuffleRandom;
         int n = array.Length;
         for (int i = n - 1; i > 0; i--)

@@ -277,6 +277,8 @@ public partial class MeshEdgeConvLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private void InitializeWeights()
     {
+        // Weights outlive any caller's TensorArena, which would reissue an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         int fanIn = InputChannels * (1 + NumNeighbors);
         // === Vectorized: He initialization using TensorRandomUniformRange (Phase C: New IEngine methods) ===
         T scale = NumOps.Sqrt(NumericalStabilityHelper.SafeDiv(
@@ -284,7 +286,7 @@ public partial class MeshEdgeConvLayer<T> : LayerBase<T>, IShapeContract
             NumOps.FromDouble(fanIn)));
 
         // Initialize weights in [-scale, scale] range
-        _weights = Engine.TensorRandomUniformRange<T>(_weights._shape, NumOps.Negate(scale), scale, Random.Next());
+        _weights = ArenaOwnership.Owned(Engine.TensorRandomUniformRange<T>(_weights._shape, NumOps.Negate(scale), scale, Random.Next()));
 
         // Initialize biases to zero
         _biases = new Tensor<T>(_biases._shape);
