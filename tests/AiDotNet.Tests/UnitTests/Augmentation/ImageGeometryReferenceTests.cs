@@ -87,4 +87,67 @@ public class ImageGeometryReferenceTests
                             $"{h}x{w} [{c},{y},{x}]: expected {expected[c, y, x]}, got {actual.GetPixel(y, x, c)}");
         }
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task Rotation_MultiplesOf90_MatchNumpyRot90AndBoxes()
+    {
+        await Task.Yield();
+
+        const int n = 5;
+        var sq = Image(1, n, n, (c, y, x) => 1 + y * n + x);
+
+        foreach (var border in new[] { BorderMode.Constant, BorderMode.Reflect })
+        {
+            // 180 degrees: np.rot90(sq, 2)[y, x] = sq[n-1-y, n-1-x] (a flip on both axes)
+            var r180 = new Rotation<double>(180, 180, probability: 1.0, border).Apply(sq, Ctx());
+            // 90 degrees (clockwise on screen, y down): np.rot90(sq, -1)[y, x] = sq[n-1-x, y]
+            var r90 = new Rotation<double>(90, 90, probability: 1.0, border).Apply(sq, Ctx());
+            for (int y = 0; y < n; y++)
+            {
+                for (int x = 0; x < n; x++)
+                {
+                    Assert.Equal(sq.GetPixel(n - 1 - y, n - 1 - x, 0), r180.GetPixel(y, x, 0), 9);
+                    Assert.Equal(sq.GetPixel(n - 1 - x, y, 0), r90.GetPixel(y, x, 0), 9);
+                }
+            }
+        }
+
+        // The box around pixel (x=1, y=0) must land on the pixel that pixel's value moved to:
+        // np.rot90(k=-1) sends sq[0, 1] to out[1, 4], i.e. the box [4, 1, 5, 2].
+        var sample = new AugmentedSample<double, ImageTensor<double>>(sq)
+        {
+            BoundingBoxes = new List<BoundingBox<double>> { new BoundingBox<double>(1, 0, 2, 1) },
+            Masks = new List<SegmentationMask<double>> { new SegmentationMask<double>(OnePixelMask(n, n, 0, 1)) }
+        };
+        var rotated = new Rotation<double>(90, 90, probability: 1.0, BorderMode.Constant).ApplyWithTargets(sample, Ctx());
+        Assert.Equal(sq.GetPixel(0, 1, 0), rotated.Data.GetPixel(1, 4, 0), 9);
+        AssertBox(rotated.BoundingBoxes![0], 4, 1, 5, 2);
+        var mask = rotated.Masks![0].ToDense();
+        Assert.Equal(1.0, mask[1, 4]);
+        Assert.Equal(1.0, SumMask(mask));
+    }
+
+    private static double[,] OnePixelMask(int height, int width, int y, int x)
+    {
+        var mask = new double[height, width];
+        mask[y, x] = 1.0;
+        return mask;
+    }
+
+    private static double SumMask(double[,] mask)
+    {
+        double sum = 0;
+        foreach (var v in mask)
+            sum += v;
+        return sum;
+    }
+
+    private static void AssertBox(BoundingBox<double> box, double x1, double y1, double x2, double y2)
+    {
+        var (bx1, by1, bx2, by2) = box.ToXYXY();
+        Assert.True(
+            System.Math.Abs(bx1 - x1) < 1e-9 && System.Math.Abs(by1 - y1) < 1e-9 &&
+            System.Math.Abs(bx2 - x2) < 1e-9 && System.Math.Abs(by2 - y2) < 1e-9,
+            $"expected [{x1},{y1},{x2},{y2}], got [{bx1},{by1},{bx2},{by2}]");
+    }
 }
