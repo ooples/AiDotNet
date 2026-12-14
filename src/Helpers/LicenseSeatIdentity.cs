@@ -78,27 +78,12 @@ internal static class LicenseSeatIdentity
 
     private static bool IsCi(Func<string, string?> readEnv)
     {
-        foreach (string name in CiFlagVariables)
-        {
-            string? value = readEnv(name);
-            if (value is null) continue;
-            string v = value.Trim();
-            if (v == "1" || string.Equals(v, "true", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        foreach (string name in CiPresenceVariables)
-        {
-            string? value = readEnv(name);
-            if (value is not null && value.Trim().Length > 0)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        bool flagged = CiFlagVariables
+            .Select(name => readEnv(name)?.Trim())
+            .Any(v => v == "1" || string.Equals(v, "true", StringComparison.OrdinalIgnoreCase));
+        return flagged || CiPresenceVariables
+            .Select(name => readEnv(name))
+            .Any(value => value is not null && value.Trim().Length > 0);
     }
 
     private static bool IsContainerWithoutMachineId(Func<string, bool> fileExists, Func<string?> readLinuxMachineId)
