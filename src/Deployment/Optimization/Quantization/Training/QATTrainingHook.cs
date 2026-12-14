@@ -67,6 +67,7 @@ public class QATTrainingHook<T>
     private int _currentEpoch;
     private bool _quantizationEnabled;
     private int _currentStage = 1;
+    private double _annealingAlpha = 1.0;
 
     /// <summary>
     /// Gets whether quantization is currently enabled.
@@ -77,6 +78,39 @@ public class QATTrainingHook<T>
     /// Gets the current epoch number.
     /// </summary>
     public int CurrentEpoch => _currentEpoch;
+
+    /// <summary>
+    /// Gets the current soft-to-hard QAT annealing hardness factor in <c>[0, 1]</c>, where <c>0</c> is full
+    /// precision and <c>1</c> is hard fake quantization.
+    /// </summary>
+    internal double AnnealingAlpha => _annealingAlpha;
+
+    /// <summary>
+    /// Sets the soft-to-hard QAT annealing hardness factor <c>alpha in [0, 1]</c>.
+    /// </summary>
+    /// <param name="alpha">Hardness factor: <c>0</c> for full precision, <c>1</c> for hard fake quantization.</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="alpha"/> is outside <c>[0, 1]</c> or non-finite.</exception>
+    internal void SetAnnealingAlpha(double alpha)
+    {
+        if (double.IsNaN(alpha) || double.IsInfinity(alpha) || alpha < 0.0 || alpha > 1.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(alpha), alpha, "Annealing alpha must be finite and within [0, 1].");
+        }
+        _annealingAlpha = alpha;
+    }
+
+    /// <summary>
+    /// Advances the soft-to-hard QAT annealing hardness <c>alpha: 0 -&gt; 1</c> according to step progress.
+    /// </summary>
+    /// <param name="currentStep">Current optimization step (0-indexed).</param>
+    /// <param name="totalSteps">Total annealing steps.</param>
+    /// <param name="useCosineSchedule">Use cosine schedule when <c>true</c>, or linear schedule when <c>false</c>.</param>
+    /// <returns>The updated annealing hardness <c>alpha</c>.</returns>
+    internal double UpdateAnnealingProgress(int currentStep, int totalSteps, bool useCosineSchedule = true)
+    {
+        _annealingAlpha = QatCodeEntropyRegularizer.ComputeAnnealingAlpha(currentStep, totalSteps, useCosineSchedule);
+        return _annealingAlpha;
+    }
 
     /// <summary>
     /// Gets the active stage when <see cref="QuantizationConfiguration.EnableTwoStageScaleInvariantSte"/> is enabled:
@@ -264,9 +298,49 @@ public class QATTrainingHook<T>
             return QuestTrustGradient(gradOutput, originalWeights, ResolveLayerBitWidth(layerName));
         }
 
-        // STE: Pass gradient through unchanged
-        // This is the key insight - the rounding operation is non-differentiable,
-        // but we pretend it's the identity function for gradients
+        // Clamp-aware LSQ+ STE: pass gradients unchanged inside the representable quantization interval
+        // [wMin, wMax] and attenuate clamped out-of-range elements by (1 - alpha) (zero when alpha == 1).
+        if (_quantizationEnabled && _annealingAlpha > 0.0
+            && gradOutput.Length == originalWeights.Length
+            && layerName is not null
+            && _layerStates.TryGetValue(layerName, out var state)
+            && state.Scale > 0.0)
+        {
+            double wMin = (state.QuantMin - state.ZeroPoint) * state.Scale;
+            double wMax = (state.QuantMax - state.ZeroPoint) * state.Scale;
+            double tol = 1e-12 * Math.Max(state.Scale, 1.0);
+            int n = gradOutput.Length;
+            var orig = TransformQuantizationHelper.ToDoubles(originalWeights);
+            bool anyClamped = false;
+
+            for (int i = 0; i < n; i++)
+            {
+                if (orig[i] < wMin - tol || orig[i] > wMax + tol)
+                {
+                    anyClamped = true;
+                    break;
+                }
+            }
+
+            if (!anyClamped)
+            {
+                return gradOutput;
+            }
+
+            var grad = TransformQuantizationHelper.ToDoubles(gradOutput);
+            double clampedFactor = 1.0 - _annealingAlpha;
+            var masked = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                masked[i] = (orig[i] < wMin - tol || orig[i] > wMax + tol)
+                    ? grad[i] * clampedFactor
+                    : grad[i];
+            }
+
+            return TransformQuantizationHelper.FromPadded<T>(masked, n);
+        }
+
+        // STE fallback when quantization is disabled, alpha == 0, or no layer state is tracked yet.
         return gradOutput;
     }
 
@@ -397,6 +471,235 @@ public class QATTrainingHook<T>
     }
 
     /// <summary>
+    /// Updates quantization scale (and asymmetric offset) using the exact clamp-aware LSQ+ analytical gradient
+    /// with Esser et al. gradient scaling <c>1 / sqrt(N * qMax)</c> and soft-to-hard annealing factor <c>alpha</c>.
+    /// </summary>
+    /// <param name="gradOutput">Gradient of the loss with respect to the fake-quantized weights.</param>
+    /// <param name="originalWeights">Full-precision shadow weights before quantization.</param>
+    /// <param name="layerName">Layer name.</param>
+    /// <param name="learningRate">Learning rate for scale (and offset) updates.</param>
+    internal void UpdateScalesLsqPlus(
+        Vector<T> gradOutput,
+        Vector<T> originalWeights,
+        string layerName,
+        double learningRate = 0.01)
+    {
+        Guard.NotNull(gradOutput);
+        Guard.NotNull(originalWeights);
+
+        if (!_layerStates.TryGetValue(layerName, out var state))
+        {
+            return;
+        }
+
+        int n = Math.Min(gradOutput.Length, originalWeights.Length);
+        if (n == 0 || state.Scale <= 0.0 || _annealingAlpha <= 0.0)
+        {
+            return;
+        }
+
+        double scale = state.Scale;
+        int zp = state.ZeroPoint;
+        double qMin = state.QuantMin;
+        double qMax = state.QuantMax;
+        double qScaleDenom = Math.Max(1.0, Math.Max(Math.Abs(qMin), Math.Abs(qMax)));
+        double gradScale = 1.0 / Math.Sqrt(n * qScaleDenom);
+
+        var orig = TransformQuantizationHelper.ToDoubles(originalWeights);
+        var grad = TransformQuantizationHelper.ToDoubles(gradOutput);
+        double gradS = 0.0;
+        double gradOffset = 0.0;
+
+        for (int i = 0; i < n; i++)
+        {
+            double w = orig[i];
+            double g = grad[i];
+            double u = w / scale + zp;
+
+            double dwHatDs;
+            if (u < qMin)
+            {
+                dwHatDs = qMin - zp;
+                if (!state.IsSymmetric)
+                {
+                    gradOffset += g;
+                }
+            }
+            else if (u > qMax)
+            {
+                dwHatDs = qMax - zp;
+                if (!state.IsSymmetric)
+                {
+                    gradOffset += g;
+                }
+            }
+            else
+            {
+                dwHatDs = Math.Round(u) - u;
+            }
+
+            gradS += g * dwHatDs;
+        }
+
+        double stepScale = _annealingAlpha * gradScale;
+        double newScale = MathHelper.Clamp(
+            scale - learningRate * stepScale * gradS,
+            _config.MinScaleFactor,
+            _config.MaxScaleFactor);
+        state.Scale = newScale;
+
+        if (!state.IsSymmetric)
+        {
+            double newOffset = state.Offset - learningRate * stepScale * gradOffset;
+            double maxOffset = (qMax - qMin) * newScale;
+            state.Offset = MathHelper.Clamp(newOffset, -maxOffset, maxOffset);
+            int newZp = (int)MathHelper.Clamp(Math.Round(-state.Offset / newScale), qMin, qMax);
+            state.ZeroPoint = newZp;
+        }
+
+        state.MinValue = (qMin - state.ZeroPoint) * state.Scale;
+        state.MaxValue = (qMax - state.ZeroPoint) * state.Scale;
+    }
+
+    /// <summary>
+    /// Projects full-precision shadow weights onto the layer's representable quantization box
+    /// <c>[(qMin - zeroPoint) * scale - margin, (qMax - zeroPoint) * scale + margin]</c> to eliminate
+    /// unbounded shadow-weight drift.
+    /// </summary>
+    /// <param name="shadowWeights">Shadow weights to project.</param>
+    /// <param name="layerName">Layer name.</param>
+    /// <param name="marginSteps">Optional non-negative margin in quantization steps (default: 0.0).</param>
+    /// <returns>Projected shadow weights guaranteed to lie within the representable quantization range.</returns>
+    internal Vector<T> ProjectShadowWeights(Vector<T> shadowWeights, string layerName, double marginSteps = 0.0)
+    {
+        Guard.NotNull(shadowWeights);
+        if (double.IsNaN(marginSteps) || double.IsInfinity(marginSteps) || marginSteps < 0.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(marginSteps), marginSteps, "Margin steps must be non-negative and finite.");
+        }
+
+        if (!_layerStates.TryGetValue(layerName, out var state) || state.Scale <= 0.0)
+        {
+            return shadowWeights;
+        }
+
+        double margin = marginSteps * state.Scale;
+        double wMin = (state.QuantMin - state.ZeroPoint) * state.Scale - margin;
+        double wMax = (state.QuantMax - state.ZeroPoint) * state.Scale + margin;
+        int n = shadowWeights.Length;
+        var wArr = TransformQuantizationHelper.ToDoubles(shadowWeights);
+        var projected = new double[n];
+
+        for (int i = 0; i < n; i++)
+        {
+            projected[i] = MathHelper.Clamp(wArr[i], wMin, wMax);
+        }
+
+        return TransformQuantizationHelper.FromPadded<T>(projected, n);
+    }
+
+    /// <summary>
+    /// Computes the differentiable discrete code-entropy regularization loss and weight gradient for a layer.
+    /// </summary>
+    internal (double Loss, double EntropyBits, double MaxEntropyBits, Vector<T> Gradient) ComputeCodeEntropyRegularization(
+        Vector<T> weights,
+        string layerName,
+        double temperature = 0.5)
+    {
+        Guard.NotNull(weights);
+
+        if (!_layerStates.TryGetValue(layerName, out var state))
+        {
+            state = InitializeLayerState(weights, layerName);
+            _layerStates[layerName] = state;
+        }
+
+        var w = TransformQuantizationHelper.ToDoubles(weights);
+        var res = QatCodeEntropyRegularizer.ComputeLossAndGradient(
+            w, state.Scale, state.ZeroPoint, state.QuantMin, state.QuantMax, temperature);
+        return (res.Loss, res.EntropyBits, res.MaxEntropyBits, TransformQuantizationHelper.FromPadded<T>(res.Gradient, weights.Length));
+    }
+
+    /// <summary>
+    /// Computes the hard discrete Shannon entropy (in bits) of the quantized integer codes for a layer.
+    /// </summary>
+    internal double ComputeDiscreteCodeEntropyBits(Vector<T> weights, string layerName)
+    {
+        Guard.NotNull(weights);
+        if (!_layerStates.TryGetValue(layerName, out var state))
+        {
+            state = InitializeLayerState(weights, layerName);
+            _layerStates[layerName] = state;
+        }
+
+        var w = TransformQuantizationHelper.ToDoubles(weights);
+        return QatCodeEntropyRegularizer.ComputeDiscreteEntropyBits(
+            w, state.Scale, state.ZeroPoint, state.QuantMin, state.QuantMax);
+    }
+
+    /// <summary>
+    /// Executes one complete clamp-aware LSQ+ STE optimization step with optional differentiable discrete
+    /// code-entropy regularization and per-step shadow weight projection.
+    /// </summary>
+    internal Vector<T> ApplyClampAwareLsqSteStep(
+        Vector<T> shadowWeights,
+        Vector<T> gradOutput,
+        string layerName,
+        double weightLearningRate = 0.01,
+        double scaleLearningRate = 0.001,
+        double entropyWeight = 0.0,
+        double entropyTemperature = 0.5,
+        bool projectShadowWeights = true)
+    {
+        Guard.NotNull(shadowWeights);
+        Guard.NotNull(gradOutput);
+
+        if (shadowWeights.Length == 0)
+        {
+            return shadowWeights;
+        }
+
+        if (!_layerStates.TryGetValue(layerName, out var state))
+        {
+            state = InitializeLayerState(shadowWeights, layerName);
+            _layerStates[layerName] = state;
+        }
+
+        var quantized = FakeQuantize(shadowWeights, state);
+        var weightGrad = StraightThroughEstimator(gradOutput, quantized, shadowWeights, layerName);
+
+        Vector<T>? entropyGrad = null;
+        if (entropyWeight > 0.0)
+        {
+            var (_, _, _, eGrad) = ComputeCodeEntropyRegularization(shadowWeights, layerName, entropyTemperature);
+            entropyGrad = eGrad;
+        }
+
+        if (scaleLearningRate > 0.0)
+        {
+            UpdateScalesLsqPlus(gradOutput, shadowWeights, layerName, scaleLearningRate);
+        }
+
+        int n = shadowWeights.Length;
+        var wArr = TransformQuantizationHelper.ToDoubles(shadowWeights);
+        var gArr = TransformQuantizationHelper.ToDoubles(weightGrad);
+        double[]? eArr = entropyGrad is not null ? TransformQuantizationHelper.ToDoubles(entropyGrad) : null;
+        var updated = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double g = i < gArr.Length ? gArr[i] : 0.0;
+            if (eArr is not null && i < eArr.Length)
+            {
+                g += entropyWeight * eArr[i];
+            }
+            updated[i] = wArr[i] - weightLearningRate * g;
+        }
+
+        var updatedVector = TransformQuantizationHelper.FromPadded<T>(updated, n);
+        return projectShadowWeights ? ProjectShadowWeights(updatedVector, layerName) : updatedVector;
+    }
+
+    /// <summary>
     /// Resets the quantization state for all layers.
     /// </summary>
     public void Reset()
@@ -407,6 +710,7 @@ public class QATTrainingHook<T>
         _lastWeightLayer = null;
         _currentEpoch = 0;
         _currentStage = 1;
+        _annealingAlpha = 1.0;
         _quantizationEnabled = _config.QATWarmupEpochs == 0;
     }
 
@@ -917,10 +1221,17 @@ public class QATTrainingHook<T>
     }
 
     /// <summary>
-    /// Applies fake quantization to a vector.
+    /// Applies fake quantization to a vector, blending with full precision when soft-to-hard annealing
+    /// (<c>AnnealingAlpha &lt; 1</c>) is active.
     /// </summary>
     private Vector<T> FakeQuantize(Vector<T> input, QuantizationState state)
     {
+        double alpha = _annealingAlpha;
+        if (alpha <= 0.0)
+        {
+            return input;
+        }
+
         int n = input.Length;
         var result = new T[n];
 
@@ -928,6 +1239,7 @@ public class QATTrainingHook<T>
         int zeroPoint = state.ZeroPoint;
         double qMin = state.QuantMin;
         double qMax = state.QuantMax;
+        double oneMinusAlpha = 1.0 - alpha;
 
         for (int i = 0; i < n; i++)
         {
@@ -940,7 +1252,8 @@ public class QATTrainingHook<T>
             // Dequantize: x' = (q - zero_point) * scale
             double dequantized = (quantized - zeroPoint) * scale;
 
-            result[i] = NumOps.FromDouble(dequantized);
+            double output = alpha < 1.0 ? oneMinusAlpha * val + alpha * dequantized : dequantized;
+            result[i] = NumOps.FromDouble(output);
         }
 
         return new Vector<T>(result);
@@ -976,6 +1289,11 @@ public class QuantizationState
     /// Zero point for asymmetric quantization.
     /// </summary>
     public int ZeroPoint { get; set; }
+
+    /// <summary>
+    /// Continuous LSQ+ asymmetric offset parameter (updated alongside <see cref="ZeroPoint"/>).
+    /// </summary>
+    internal double Offset { get; set; }
 
     /// <summary>
     /// Bit width for quantization.
