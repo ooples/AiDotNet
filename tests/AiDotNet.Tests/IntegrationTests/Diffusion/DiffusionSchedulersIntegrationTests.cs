@@ -208,7 +208,9 @@ public class DiffusionSchedulersIntegrationTests
         var config = SchedulerConfig<double>.CreateDefault();
         var scheduler = new PNDMScheduler<double>(config);
         scheduler.SetTimesteps(50);
-        Assert.Equal(50, scheduler.Timesteps.Length);
+        // diffusers PNDM (skip_prk_steps=True) repeats the second timestep for its warm-up step.
+        Assert.Equal(51, scheduler.Timesteps.Length);
+        Assert.Equal(50, scheduler.Timesteps.Distinct().Count());
     }
 
     [Fact(Timeout = 120000)]
@@ -650,7 +652,7 @@ public class DiffusionSchedulersIntegrationTests
         euler.SetTimesteps(50);
 
         Assert.Equal(50, ddim.Timesteps.Length);
-        Assert.Equal(50, pndm.Timesteps.Length);
+        Assert.Equal(50, pndm.Timesteps.Distinct().Count()); // plus the repeated warm-up timestep
         Assert.Equal(50, ddpm.Timesteps.Length);
         Assert.Equal(50, euler.Timesteps.Length);
     }

@@ -90,20 +90,18 @@ public sealed class DDPMScheduler<T> : NoiseSchedulerBase<T>
 
         int t = timestep;
 
-        // Get alpha and beta values for current timestep
+        // The step lands on the next inference timestep (or the clean end, alpha_cumprod = 1, after the last
+        // one), so with a strided schedule the transition spans several training steps: its alpha is the ratio
+        // of the cumulative products, not the single-step Alphas[t] (diffusers DDPMScheduler.step).
         T alphaCumprod = AlphasCumulativeProduct[t];
-        T beta = Betas[t];
-        T alpha = Alphas[t];
-
-        // Get alpha_cumprod for previous timestep
-        int stepSize = Timesteps.Length > 0 ? Config.TrainTimesteps / Timesteps.Length : 1;
-        int prevT = Math.Max(t - stepSize, 0);
-        T alphaCumprodPrev = t > 0 ? AlphasCumulativeProduct[prevT] : NumOps.One;
+        int prevT = GetPreviousTimestep(t);
+        T alphaCumprodPrev = prevT >= 0 ? AlphasCumulativeProduct[prevT] : NumOps.One;
+        T alpha = NumOps.Divide(alphaCumprod, alphaCumprodPrev);
+        T beta = NumOps.Subtract(NumOps.One, alpha);
 
         // Compute useful quantities
         T sqrtAlphaCumprod = NumOps.Sqrt(alphaCumprod);
         T sqrtOneMinusAlphaCumprod = NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod));
-        T sqrtRecipAlpha = NumOps.Sqrt(NumOps.Divide(NumOps.One, alpha));
 
         // Step 1: Predict x_0 based on prediction type
         Vector<T> predictedOriginal;
@@ -161,8 +159,8 @@ public sealed class DDPMScheduler<T> : NoiseSchedulerBase<T>
         var meanTerm2 = Engine.Multiply(sample, coeff2);
         var prevMean = Engine.Add(meanTerm1, meanTerm2);
 
-        // Step 3: Compute variance and add noise (except at t=0)
-        if (t > 0 && noise != null)
+        // Step 3: Compute variance and add noise (except on the final step to the clean sample)
+        if (prevT >= 0 && noise != null)
         {
             // Posterior variance: beta_tilde = beta_t * (1 - alpha_cumprod_prev) / (1 - alpha_cumprod_t)
             T variance = NumOps.Divide(
