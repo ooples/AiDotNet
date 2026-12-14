@@ -55,9 +55,11 @@ public partial class ContextMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBas
 {
 
     private readonly ContextMetaRLOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _contextDim;
-    private readonly int _compressedDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _compressedDim;
 
     /// <summary>Context encoder: compressedDim → contextDim.</summary>
     [AiDotNet.Attributes.TrainableParameter]
@@ -91,10 +93,18 @@ public partial class ContextMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBas
             throw new ArgumentOutOfRangeException(nameof(options), "AttentionTemperature must be positive.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
+        _contextDim = options.ContextDim;
+        SizeForMetaModel();
+    }
+
+    /// <summary>Sizes the context encoder, query and modulation projection from the meta-model's parameter count.</summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_encoderParams), nameof(_queryVector), nameof(_modulationParams))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
         if (_paramDim == 0)
             throw new ArgumentException("MetaModel has zero parameters. ContextMetaRL requires a model with at least one parameter.");
-        _contextDim = options.ContextDim;
         _compressedDim = Math.Min(_paramDim, MaxCompressedDim);
 
         _encoderParams = new Vector<T>(_compressedDim * _contextDim);
@@ -108,6 +118,14 @@ public partial class ContextMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBas
             _queryVector[i] = NumOps.FromDouble(scale * (RandomGenerator.NextDouble() - 0.5));
         for (int i = 0; i < _modulationParams.Length; i++)
             _modulationParams[i] = NumOps.FromDouble(scale * (RandomGenerator.NextDouble() - 0.5));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>

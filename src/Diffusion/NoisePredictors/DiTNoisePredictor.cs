@@ -209,6 +209,10 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
     // Lazy initialization state
     private int _numClasses;
     private List<DiTBlock>? _customBlocks;
+    // A latch for the graph EnsureLayersInitialized builds, not model state. Restoring a saved `true` into a
+    // fresh predictor told it the graph existed when it did not, so loading a saved DiT into a new instance
+    // found zero parameter slots and failed. The weights travel in the payload; the graph is rebuilt here.
+    [Scratch]
     private volatile bool _layersInitialized;
     private readonly object _initLock = new();
 

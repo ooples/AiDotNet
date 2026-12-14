@@ -126,7 +126,6 @@ public partial class DreamFusionModel<T> : LatentDiffusionModelBase<T>
     #region Fields
 
     private NeRFNetwork<T> _nerf;
-    private readonly IDiffusionModel<T> _diffusionPrior;
     private readonly DreamFusionConfig _config;
     private UNetNoisePredictor<T> _unet;
     private StandardVAE<T> _vae;
@@ -163,13 +162,11 @@ public partial class DreamFusionModel<T> : LatentDiffusionModelBase<T>
     /// Initializes a new instance of the DreamFusionModel.
     /// </summary>
     /// <param name="architecture">Optional neural network architecture for custom layer configuration.</param>
-    /// <param name="diffusionPrior">The 2D diffusion model to use as the prior.</param>
     /// <param name="config">Optional configuration settings.</param>
     /// <param name="conditioner">Optional conditioning module.</param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     public DreamFusionModel(
         NeuralNetworkArchitecture<T>? architecture = null,
-        IDiffusionModel<T>? diffusionPrior = null,
         DreamFusionConfig? config = null,
         IConditioningModule<T>? conditioner = null,
         UNetNoisePredictor<T>? unet = null,
@@ -187,7 +184,6 @@ public partial class DreamFusionModel<T> : LatentDiffusionModelBase<T>
     {
         _config = config ?? new DreamFusionConfig();
         _conditioner = conditioner;
-        _diffusionPrior = diffusionPrior ?? this;
 
         InitializeLayers(unet, seed);
     }

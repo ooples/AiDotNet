@@ -44,8 +44,11 @@ public partial class LinearVectorModel : ModelBase<double, Matrix<double>, Vecto
 {
     [FittedParameter]
     private Vector<double> _parameters;
-    private readonly int _inputDim;
-    private readonly double _learningRate;
+    // Not readonly: the width and step size are configuration a saved model carries. Generated declared state
+    // restores them, so a model loads into an instance constructed with a different width and takes the saved one;
+    // as readonly fields the constructed width survived the load beside the saved weights.
+    private int _inputDim;
+    private double _learningRate;
 
     /// <summary>
     /// Creates a new linear model with the given input dimension.
@@ -261,13 +264,14 @@ public partial class LinearVectorModel : ModelBase<double, Matrix<double>, Vecto
         }
 
         var parts = content.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
-        int expectedCount = _inputDim + 1;
-        if (parts.Length != expectedCount)
+        if (parts.Length < 2)
         {
             throw new InvalidDataException(
-                $"Parameter count mismatch: expected {expectedCount}, got {parts.Length}");
+                $"A saved linear model needs at least one weight and a bias, got {parts.Length} values.");
         }
 
+        // The saved values are one weight per input feature followed by the bias, so they define the width.
         _parameters = new Vector<double>(parts.Select(part => double.Parse(part, CultureInfo.InvariantCulture)));
+        _inputDim = parts.Length - 1;
     }
 }

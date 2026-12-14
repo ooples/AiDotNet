@@ -1030,17 +1030,39 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
     /// </summary>
     private void PrepareSources(ParameterSurfaceIntent intent)
     {
+        // Every surface operation holds _surfaceGate (re-entrant, so only the owning thread can get
+        // back in here), so a component that is still being prepared when this registry is entered
+        // again means the component graph leads back to its own owner. Recursing would never end: a
+        // model that registered itself as its own child overflowed the stack and killed the process,
+        // which no caller can catch. Report the cycle while it is still an ordinary exception.
+        if (_preparingStableId is { } inProgress)
+            throw new InvalidOperationException(
+                $"The parameter component graph contains a cycle: component '{inProgress}' leads back to " +
+                "a model whose parameter surface is already being prepared. A model must not be registered, " +
+                "directly or through one of its children, as a parameter component of itself.");
+
         var ordered = OrderedEntries();
-        for (int i = 0; i < ordered.Count; i++)
+        try
         {
-            var source = ordered[i].Source;
-            if (source is IParameterSurfaceLifecycle lifecycle)
-                lifecycle.PrepareParameterSurface(intent);
-            else if (intent != ParameterSurfaceIntent.Describe
-                && source is IParameterMaterializationSource materializer)
-                materializer.MaterializeParameters();
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                var source = ordered[i].Source;
+                _preparingStableId = ordered[i].StableId;
+                if (source is IParameterSurfaceLifecycle lifecycle)
+                    lifecycle.PrepareParameterSurface(intent);
+                else if (intent != ParameterSurfaceIntent.Describe
+                    && source is IParameterMaterializationSource materializer)
+                    materializer.MaterializeParameters();
+            }
+        }
+        finally
+        {
+            _preparingStableId = null;
         }
     }
+
+    /// <summary>Stable ID of the component <see cref="PrepareSources"/> is preparing, or null when idle.</summary>
+    private string? _preparingStableId;
 
     private List<Entry> OrderedEntries()
     {

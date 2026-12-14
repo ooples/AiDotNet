@@ -39,7 +39,8 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Exploratory Data Analysis", "https://doi.org/10.1002/bimj.4710230408")]
 public partial class IQRDetector<T> : AnomalyDetectorBase<T>
 {
-    private readonly double _multiplier;
+    // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
+    private double _multiplier;
     [Buffer]
     private Vector<T>? _q1;
     [Buffer]
