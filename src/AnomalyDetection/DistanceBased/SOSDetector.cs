@@ -51,6 +51,13 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
     private Matrix<T>? _trainingData;
     [Buffer]
     private Vector<T>? _trainingBindingProbs;
+    [Buffer]
+    private Vector<T>? _sigmas;
+    [Buffer]
+    private Vector<T>? _affinitySums;
+
+    // Bisection steps of the bandwidth search
+    private const int MaxSearchSteps = 200;
 
     /// <summary>
     /// Gets the perplexity parameter.
@@ -83,31 +90,44 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
+        int n = X.Rows;
+        if (_perplexity > n - 1)
+        {
+            throw new ArgumentException(
+                $"Perplexity ({_perplexity}) cannot exceed the number of other points ({n - 1}): no bandwidth reaches it, " +
+                "and every point would bind every other uniformly. Use a smaller perplexity or more samples.",
+                nameof(X));
+        }
+
         _trainingData = X;
+        var engine = Engine;
+        var training = AnomalyTensorOps.ToTensor(X);
 
-        // Compute binding probabilities for training data
-        _trainingBindingProbs = ComputeBindingProbabilities(X);
+        // Per-row bandwidths for the target perplexity, the training affinities (zero diagonal) and their row sums
+        var sqDistances = AnomalyTensorOps.PairwiseSquaredDistances(training, training);
+        var offDiagonal = engine.ScalarMinusTensor(NumOps.One, engine.TensorEye<T>(n));
+        var sigma = SearchSigmas(sqDistances, offDiagonal);
+        var affinities = Affinities(sqDistances, offDiagonal, sigma);
+        _sigmas = sigma.ToVector();
+        _affinitySums = engine.ReduceSum(affinities, new[] { 1 }, false).ToVector();
 
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
+        // Fit-time scores: SOS on the training set (Janssens et al. 2012)
+        var trainingScores = BindingProbabilities(affinities, _affinitySums.AsTensor(), offDiagonal);
+        _trainingBindingProbs = trainingScores.ToVector();
+        SetThresholdFromContamination(_trainingBindingProbs);
 
         _isFitted = true;
     }
 
-    private Vector<T> ComputeBindingProbabilities(Matrix<T> data)
+    // Binary search, for every row at once, for the sigma whose affinity distribution has entropy log(perplexity)
+    // (to 1e-12, or until the bracket can no longer shrink).
+    private Tensor<T> SearchSigmas(Tensor<T> sqDistances, Tensor<T> offDiagonal)
     {
-        int n = data.Rows;
+        int n = sqDistances.Shape[0];
         var engine = Engine;
-
-        // Squared distances; the diagonal never takes part (affinities a_ii stay 0)
-        var sqDistances = AnomalyTensorOps.PairwiseSquaredDistances(AnomalyTensorOps.ToTensor(data), AnomalyTensorOps.ToTensor(data));
-        var offDiagonal = engine.ScalarMinusTensor(NumOps.One, engine.TensorEye<T>(n));
-
-        // Binary search, for every point at once, for the sigma that gives the target perplexity
         T targetEntropy = NumOps.Log(NumOps.FromDouble(_perplexity));
         T eps10 = NumOps.FromDouble(1e-10);
-        T eps5 = NumOps.FromDouble(1e-5);
+        T tolerance = NumOps.FromDouble(1e-12);
         T two = NumOps.FromDouble(2);
         T sigmaMaxInit = NumOps.FromDouble(1e20);
         var zeros = Tensor<T>.CreateZeros(new[] { n });
@@ -118,7 +138,7 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
         var evaluatedSigma = ones;
         var active = ones;
 
-        for (int iter = 0; iter < 50; iter++)
+        for (int iter = 0; iter < MaxSearchSteps; iter++)
         {
             // Affinities and entropy with the current sigma (rows that converged keep their last sigma)
             evaluatedSigma = engine.TensorWhere(active, sigma, evaluatedSigma);
@@ -133,7 +153,7 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
                 engine.TensorNegate(engine.ReduceSum(pLogP, new[] { 1 }, false)), zeros);
 
             // Converged rows stop; the others move their bracket
-            var converged = engine.TensorLessThan(engine.TensorAbs(engine.TensorSubtractScalar(entropy, targetEntropy)), eps5);
+            var converged = engine.TensorLessThan(engine.TensorAbs(engine.TensorSubtractScalar(entropy, targetEntropy)), tolerance);
             active = engine.TensorMultiply(active, engine.ScalarMinusTensor(NumOps.One, converged));
             var raise = engine.TensorMultiply(active, engine.TensorLessThan(entropy, targetEntropy));
             var lower = engine.TensorSubtract(active, raise);
@@ -147,60 +167,86 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
             sigma = engine.TensorWhere(raise, raised, engine.TensorWhere(lower, lowered, sigma));
         }
 
-        // Affinities of the last evaluated sigma, normalized per row when their sum exceeds 1e-10
-        var finalAffinities = Affinities(sqDistances, offDiagonal, evaluatedSigma);
-        var sum = engine.ReduceSum(finalAffinities, new[] { 1 }, false);
-        var normalize = engine.TensorGreaterThan(sum, eps10);
-        finalAffinities = AnomalyTensorOps.DivideColumn(finalAffinities, engine.TensorWhere(normalize, sum, ones));
+        return evaluatedSigma;
+    }
 
-        // Binding probability p_j = product over i != j of (1 - a_ij): the probability that j is NOT
-        // selected by ANY point (outlier score), computed in log space
+    // Binding probabilities b_ij = a_ij / sum_j a_ij (rows whose sum is at most 1e-10 left unnormalized) and the
+    // SOS outlier probability of every column j: prod over i != j of (1 - b_ij), in log space.
+    private Tensor<T> BindingProbabilities(Tensor<T> affinities, Tensor<T> sums, Tensor<T> offDiagonal)
+    {
+        var engine = Engine;
+        T eps10 = NumOps.FromDouble(1e-10);
+        var ones = Tensor<T>.CreateOnes(new[] { sums.Length });
+        var binding = AnomalyTensorOps.DivideColumn(affinities, engine.TensorWhere(engine.TensorGreaterThan(sums, eps10), sums, ones));
         var logTerms = engine.TensorMultiply(offDiagonal,
-            engine.TensorLog(engine.TensorAddScalar(engine.ScalarMinusTensor(NumOps.One, finalAffinities), eps10)));
-        return engine.TensorExp(engine.ReduceSum(logTerms, new[] { 0 }, false)).ToVector();
+            engine.TensorLog(engine.TensorAddScalar(engine.ScalarMinusTensor(NumOps.One, binding), eps10)));
+        return engine.TensorExp(engine.ReduceSum(logTerms, new[] { 0 }, false));
     }
 
     // a_ij = exp(-d_ij^2 / (2 sigma_i^2)) off the diagonal, 0 on it.
     private Tensor<T> Affinities(Tensor<T> sqDistances, Tensor<T> offDiagonal, Tensor<T> sigma)
+        => Engine.TensorMultiply(QueryAffinities(sqDistances, sigma), offDiagonal);
+
+    // a_iq = exp(-d_iq^2 / (2 sigma_i^2)) for training rows i and columns q.
+    private Tensor<T> QueryAffinities(Tensor<T> sqDistances, Tensor<T> sigma)
     {
         var engine = Engine;
         var twoSigmaSq = engine.TensorMultiplyScalar(engine.TensorMultiply(sigma, sigma), NumOps.FromDouble(2));
-        var affinities = engine.TensorExp(engine.TensorNegate(AnomalyTensorOps.DivideColumn(sqDistances, twoSigmaSq)));
-        return engine.TensorMultiply(affinities, offDiagonal);
+        return engine.TensorExp(engine.TensorNegate(AnomalyTensorOps.DivideColumn(sqDistances, twoSigmaSq)));
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Each row is scored on its own against the fitted training set: it joins the training points as one more
+    /// point, each training point keeping its fitted bandwidth, and its score is the probability that no
+    /// training point binds to it. A row equal to a training row takes that row's place (leave-one-out), so the
+    /// training rows get back exactly the scores Fit thresholded. The score of a row does not depend on the
+    /// other rows of X.
+    /// </remarks>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X);
-    }
-
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
-    {
         ValidateInput(X);
 
         var trainingData = _trainingData;
-        if (trainingData == null)
+        var sigmas = _sigmas;
+        var affinitySums = _affinitySums;
+        if (trainingData == null || sigmas == null || affinitySums == null)
         {
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        // For scoring, we need to include the new points in the affinity computation
-        int nTrain = trainingData.Rows;
-        int nTest = X.Rows;
-        int d = X.Columns;
-
-        if (trainingData.Columns != d)
+        if (trainingData.Columns != X.Columns)
         {
-            throw new ArgumentException($"Training data has {trainingData.Columns} features but test data has {d}.", nameof(X));
+            throw new ArgumentException($"Training data has {trainingData.Columns} features but test data has {X.Columns}.", nameof(X));
         }
 
-        // Combine training and test data, compute binding probabilities for all of it and keep the test points
         var engine = Engine;
-        var allData = engine.TensorConcatenate(
-            new[] { AnomalyTensorOps.ToTensor(trainingData), AnomalyTensorOps.ToTensor(X) }, 0);
-        var allBindingProbs = ComputeBindingProbabilities(allData.ToMatrix());
-        return engine.TensorSlice(allBindingProbs.AsTensor(), new[] { nTrain }, new[] { nTest }).ToVector();
+        int n = trainingData.Rows;
+        int m = X.Rows;
+        var training = AnomalyTensorOps.ToTensor(trainingData);
+        var sigma = sigmas.AsTensor();
+
+        // a_iq for every training row i and query q
+        var sqDistances = AnomalyTensorOps.PairwiseSquaredDistances(training, AnomalyTensorOps.ToTensor(X));
+        var queryAffinities = QueryAffinities(sqDistances, sigma);
+
+        // The first training row equal to each query (if any) is left out: replaced[k, q] = 1
+        var equal = engine.TensorEquals(sqDistances, Tensor<T>.CreateZeros(new[] { n, m }));
+        var replaced = engine.TensorMultiply(equal,
+            engine.TensorEquals(engine.TensorCumSum(equal, 0), Tensor<T>.CreateOnes(new[] { n, m })));
+
+        // b_iq = a_iq / (sum_j a_ij - a_ik + a_iq), with k the left-out row, over the training rows i other than k
+        var training2 = AnomalyTensorOps.PairwiseSquaredDistances(training, training);
+        var offDiagonal = engine.ScalarMinusTensor(NumOps.One, engine.TensorEye<T>(n));
+        var leftOut = engine.TensorMatMul(Affinities(training2, offDiagonal, sigma), replaced);
+        var sums = engine.TensorAdd(engine.TensorSubtract(
+            engine.TensorBroadcastTo(engine.Reshape(affinitySums.AsTensor(), new[] { n, 1 }), new[] { n, m }), leftOut), queryAffinities);
+        T eps10 = NumOps.FromDouble(1e-10);
+        var binding = engine.TensorDivide(queryAffinities,
+            engine.TensorWhere(engine.TensorGreaterThan(sums, eps10), sums, Tensor<T>.CreateOnes(new[] { n, m })));
+        var logTerms = engine.TensorMultiply(engine.ScalarMinusTensor(NumOps.One, replaced),
+            engine.TensorLog(engine.TensorAddScalar(engine.ScalarMinusTensor(NumOps.One, binding), eps10)));
+        return engine.TensorExp(engine.ReduceSum(logTerms, new[] { 0 }, false)).ToVector();
     }
 }
