@@ -233,13 +233,14 @@ public partial class SDTurboModel<T> : LatentDiffusionModelBase<T>
             _unet = unet ?? new UNetNoisePredictor<T>(
                 inputChannels: TURBO_LATENT_CHANNELS,
                 outputChannels: TURBO_LATENT_CHANNELS,
-                baseChannels: 320,
+                baseChannels: PredictorSize.BaseChannels ?? 320,
                 channelMultipliers: [1, 2, 4],
-                numResBlocks: 2,
+                numResBlocks: PredictorSize.NumResBlocks ?? 2,
                 attentionResolutions: [4, 2],
                 contextDim: 2048,
                 architecture: Architecture,
-                seed: seed);
+                seed: seed,
+                numHeads: PredictorSize.NumHeads ?? 8);
         }
         else
         {
@@ -247,22 +248,23 @@ public partial class SDTurboModel<T> : LatentDiffusionModelBase<T>
             _unet = unet ?? new UNetNoisePredictor<T>(
                 inputChannels: TURBO_LATENT_CHANNELS,
                 outputChannels: TURBO_LATENT_CHANNELS,
-                baseChannels: 320,
+                baseChannels: PredictorSize.BaseChannels ?? 320,
                 channelMultipliers: [1, 2, 4, 4],
-                numResBlocks: 2,
+                numResBlocks: PredictorSize.NumResBlocks ?? 2,
                 attentionResolutions: [4, 2, 1],
                 contextDim: TURBO_CROSS_ATTENTION_DIM,
                 architecture: Architecture,
-                seed: seed);
+                seed: seed,
+                numHeads: PredictorSize.NumHeads ?? 8);
         }
 
         // Standard SD VAE (same for both variants)
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: TURBO_LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215,
             seed: seed);
     }

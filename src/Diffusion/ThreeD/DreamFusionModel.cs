@@ -201,16 +201,17 @@ public partial class DreamFusionModel<T> : LatentDiffusionModelBase<T>
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: DREAM_LATENT_CHANNELS,
             outputChannels: DREAM_LATENT_CHANNELS,
-            baseChannels: 64,
-            numResBlocks: 2,
+            baseChannels: PredictorSize.BaseChannels ?? 64,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             architecture: Architecture,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: DREAM_LATENT_CHANNELS,
-            baseChannels: 64,
-            numResBlocksPerLevel: 2,
+            baseChannels: VaeSize.BaseChannels ?? 64,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
 
         _nerf = new NeRFNetwork<T>(_config.NeRFHiddenDim, _config.NeRFNumLayers, seed);

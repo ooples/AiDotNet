@@ -247,19 +247,20 @@ public partial class LGMModel<T> : ThreeDDiffusionModelBase<T>
             architecture: Architecture,
             inputChannels: INPUT_CHANNELS,
             outputChannels: OUTPUT_CHANNELS,
-            baseChannels: BASE_CHANNELS,
+            baseChannels: PredictorSize.BaseChannels ?? BASE_CHANNELS,
             channelMultipliers: new[] { 1, 2, 4, 8 },
-            numResBlocks: 2,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 8, 4 },
             contextDim: CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed,
+            numHeads: PredictorSize.NumHeads ?? 8);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: 128,
+            baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
-            numResBlocksPerLevel: 2,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215);
     }
 

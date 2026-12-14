@@ -93,6 +93,7 @@ function Get-ShardCoveragePolicy {
       'Unit - 03d7 Diffusion FastGen Distillation',
       'Unit - 03d8 Diffusion New Conditioners',
       'Unit - 03e Diffusion Size Options',
+      'Unit - 03f Diffusion Paper Fidelity',
       # Integration shards that instantiate paper-scale models (Document AI,
       # Finance, ComputerVision, NeuralNetworks, Diffusion, Video, MetaLearning,
       # etc.) — serialize like the ModelFamily shards to stay under the runner
