@@ -30,6 +30,13 @@ namespace AiDotNet.Diffusion.Control;
 /// The residuals follow the U-Net's own skip layout: one per encoder residual block (the decoder's skip inputs) and one
 /// for the middle block.
 /// </para>
+/// <para>
+/// Section 3.2 also fixes the copy's starting point: it is a copy of the locked U-Net's encoder and middle block, not a
+/// fresh draw. The copy is taken when the branch's weights are first needed (its first residual computation or its
+/// first <see cref="GetParameters"/>), not at construction, so building a ControlNet does not materialize the base
+/// U-Net's weights. Weights given to <see cref="SetParameters"/> before then (a checkpoint) win and the copy is skipped;
+/// a clone carries the source's state with <see cref="IsInitialized"/>.
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
 internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameterLayoutSource
@@ -48,6 +55,12 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
     private readonly List<ConvolutionalLayer<T>> _hintBlock;
     private readonly List<ConvolutionalLayer<T>> _zeroConvs;
     private readonly ConvolutionalLayer<T> _middleZeroConv;
+
+    /// <summary>The locked U-Net whose encoder and middle block the copy starts from.</summary>
+    private readonly UNetNoisePredictor<T> _unet;
+
+    /// <summary>Whether the copy holds its starting weights: copied from the U-Net, or set from outside.</summary>
+    private bool _initialized;
 
     /// <summary>The number of control-image channels the branch reads.</summary>
     internal int HintChannels { get; }
@@ -69,6 +82,7 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
         if (hintChannels <= 0) throw new ArgumentOutOfRangeException(nameof(hintChannels));
 
         HintChannels = hintChannels;
+        _unet = unet;
         var copy = unet.CreateEncoderCopy();
         _inputConv = copy.InputConv;
         _timeMlp1 = copy.TimeMlp1;
@@ -97,6 +111,40 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
 
         int middleChannels = _middleBlocks.Count > 0 ? _middleBlocks[0].AttentionChannels : unet.BaseChannels;
         _middleZeroConv = ZeroConvolution(middleChannels, middleChannels, kernelSize: 1);
+    }
+
+    /// <summary>Whether the copy holds its starting weights yet: copied from the U-Net, or set from outside.</summary>
+    /// <remarks>
+    /// Set by the model's clone from the source branch: a copy-on-write clone binds the source's tensors directly, so
+    /// without the flag the clone's first use would replace trained weights with the U-Net's.
+    /// </remarks>
+    internal bool IsInitialized
+    {
+        get => _initialized;
+        set => _initialized = value;
+    }
+
+    /// <summary>Each layer of the U-Net the copy starts from, with the copy's layer.</summary>
+    internal IReadOnlyList<(ILayer<T> Source, ILayer<T> Copy)> CopiedLayers() =>
+        _unet.PairEncoderCopyLayers(_inputConv, _timeMlp1, _timeMlp2, _encoderBlocks, _middleBlocks);
+
+    /// <summary>
+    /// Copies the locked U-Net's input convolution, time-embedding projection, encoder and middle block into the
+    /// trainable copy (Zhang et al. 2023, section 3.2), once, unless weights were already given to the branch.
+    /// </summary>
+    internal void EnsureInitializedFromBase()
+    {
+        // Shape inference allocates nothing, so it must not trigger the copy either.
+        if (_initialized || LayerBase<T>.IsInferringShapes) return;
+
+        foreach (var (source, copy) in CopiedLayers())
+        {
+            if (copy is LayerBase<T> target) target.MaterializeParameters();
+            if (source is LayerBase<T> from) from.MaterializeParameters();
+            AiDotNet.Models.Parameters.ParameterTransfer.CopyLayer(source, copy);
+        }
+
+        _initialized = true;
     }
 
     private static ConvolutionalLayer<T> ZeroConvolution(int inputChannels, int outputChannels, int kernelSize) =>
@@ -128,6 +176,9 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
         UNetNoisePredictor<T> unet, Tensor<T> noisyLatent, int timestep, Tensor<T>? conditioning, Tensor<T> encodedHint)
     {
         if (unet is null) throw new ArgumentNullException(nameof(unet));
+        if (!ReferenceEquals(unet, _unet))
+            throw new ArgumentException("The ControlNet was built for a different U-Net.", nameof(unet));
+        EnsureInitializedFromBase();
         var (skips, middle) = unet.ForwardEncoderCopy(
             _inputConv, _timeMlp1, _timeMlp2, _encoderBlocks, _middleBlocks,
             noisyLatent, timestep, conditioning, encodedHint);
@@ -173,6 +224,7 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
     /// <inheritdoc />
     public Vector<T> GetParameters()
     {
+        EnsureInitializedFromBase();
         var parts = new List<Vector<T>>();
         foreach (var layer in Layers())
         {
@@ -199,6 +251,9 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
             layer.SetParameters(parameters.GetSubVector(offset, count));
             offset += count;
         }
+
+        // Given weights replace the copy for good; a later first use must not overwrite them with the U-Net's.
+        _initialized = true;
     }
 
     /// <summary>

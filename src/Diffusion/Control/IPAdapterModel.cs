@@ -526,6 +526,13 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
 /// <summary>
 /// Image encoder for extracting features from reference images.
 /// </summary>
+/// <remarks>
+/// <para>
+/// A pre-norm ViT in the layout of the CLIP image encoder (Radford et al. 2021): patch projection, a learned class token
+/// prepended to the patch tokens, transformer blocks, and a final layer norm. <see cref="Encode"/> returns the patch
+/// tokens; <see cref="EncodePooled"/> returns the class token, the single pooled image embedding CLIP reads out.
+/// </para>
+/// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
 public class ImageEncoder<T> : IParameterSource<T>
 {
@@ -537,6 +544,9 @@ public class ImageEncoder<T> : IParameterSource<T>
     private readonly int _numPatches;
     private readonly int _numHeads;
     private readonly DenseLayer<T> _patchEmbed;
+
+    // CLIP's class_embedding: a learned token in front of the patch tokens whose final state is the pooled embedding.
+    private readonly PrependCLSTokenLayer<T> _classToken;
 
     // One pre-norm ViT block per layer, LayersPerBlock entries each:
     // [norm1, self-attention, norm2, ffn-in, ffn-out], then one final norm.
@@ -585,7 +595,11 @@ public class ImageEncoder<T> : IParameterSource<T>
         // Patch projection consumes [numPatches, patchDim] tokens, not the whole flattened image.
         _patchEmbed.ResolveFromShape(new[] { _numPatches, patchDim });
 
-        var tokenShape = new[] { _numPatches, embedDim };
+        // CLIP initializes its class embedding with standard deviation width^-0.5.
+        _classToken = new PrependCLSTokenLayer<T>(embedDim, initScale: 1.0 / Math.Sqrt(embedDim), seed: seed);
+
+        // The blocks see the class token and the patch tokens.
+        var tokenShape = new[] { _numPatches + 1, embedDim };
         _transformerLayers = new List<LayerBase<T>>();
         for (int i = 0; i < numLayers; i++)
         {
@@ -607,7 +621,7 @@ public class ImageEncoder<T> : IParameterSource<T>
             _transformerLayers.Add(ffnIn);
 
             var ffnOut = new DenseLayer<T>(embedDim, (IActivationFunction<T>?)null);
-            ffnOut.ResolveFromShape(new[] { _numPatches, embedDim * 4 });
+            ffnOut.ResolveFromShape(new[] { _numPatches + 1, embedDim * 4 });
             _transformerLayers.Add(ffnOut);
         }
 
@@ -616,7 +630,7 @@ public class ImageEncoder<T> : IParameterSource<T>
     }
 
     /// <summary>
-    /// Number of trainable parameters across patch projection + transformer layers.
+    /// Number of trainable parameters across patch projection, class token and transformer layers.
     /// Computed live from each sublayer so it reflects current state regardless of
     /// when the layers were resolved.
     /// </summary>
@@ -624,7 +638,7 @@ public class ImageEncoder<T> : IParameterSource<T>
     {
         get
         {
-            int total = checked((int)_patchEmbed.ParameterCount);
+            int total = checked((int)(_patchEmbed.ParameterCount + _classToken.ParameterCount));
             foreach (var layer in _transformerLayers)
             {
                 total = checked(total + (int)layer.ParameterCount);
@@ -634,17 +648,36 @@ public class ImageEncoder<T> : IParameterSource<T>
     }
 
     /// <summary>
-    /// Encodes an image into feature embeddings.
+    /// Encodes an image into feature embeddings: one per patch, [numPatches, embedDim].
     /// </summary>
     public Tensor<T> Encode(Tensor<T> image)
+    {
+        var tokens = EncodeTokens(image);
+        return AiDotNetEngine.Current.TensorSlice(tokens, new[] { 1, 0 }, new[] { _numPatches, _embedDim });
+    }
+
+    /// <summary>
+    /// Encodes an image into its single pooled embedding, [1, embedDim]: the class token's final state, as CLIP pools.
+    /// </summary>
+    public Tensor<T> EncodePooled(Tensor<T> image)
+    {
+        var tokens = EncodeTokens(image);
+        return AiDotNetEngine.Current.TensorSlice(tokens, new[] { 0, 0 }, new[] { 1, _embedDim });
+    }
+
+    /// <summary>The class token followed by the patch tokens after the final norm, [numPatches + 1, embedDim].</summary>
+    private Tensor<T> EncodeTokens(Tensor<T> image)
     {
         // Extract [numPatches, patchDim] tokens from a [B, 3, H, W] image so the
         // patch projection matches its resolved input shape.
         var flatImage = FlattenPatches(image);
         var embeddings = _patchEmbed.Forward(flatImage);
 
+        var engine = AiDotNetEngine.Current;
+        var withClass = _classToken.Forward(engine.Reshape(embeddings, new[] { 1, _numPatches, _embedDim }));
+
         // Apply the transformer blocks.
-        var x = embeddings;
+        var x = engine.Reshape(withClass, new[] { _numPatches + 1, _embedDim });
         for (int i = 0; i < _transformerLayers.Count; i += LayersPerBlock)
         {
             var attended = _transformerLayers[i + 1].Forward(_transformerLayers[i].Forward(x));
@@ -751,7 +784,7 @@ public class ImageEncoder<T> : IParameterSource<T>
     /// </summary>
     public Vector<T> GetParameters()
     {
-        var parts = new List<Vector<T>> { _patchEmbed.GetParameters() };
+        var parts = new List<Vector<T>> { _patchEmbed.GetParameters(), _classToken.GetParameters() };
         foreach (var layer in _transformerLayers)
             parts.Add(layer.GetParameters());
         parts.Add(_finalNorm.GetParameters());
@@ -766,6 +799,9 @@ public class ImageEncoder<T> : IParameterSource<T>
         var offset = 0;
         int count = checked((int)_patchEmbed.ParameterCount);
         _patchEmbed.SetParameters(parameters.GetSubVector(offset, count));
+        offset += count;
+        count = checked((int)_classToken.ParameterCount);
+        _classToken.SetParameters(parameters.GetSubVector(offset, count));
         offset += count;
         foreach (var layer in _transformerLayers)
         {

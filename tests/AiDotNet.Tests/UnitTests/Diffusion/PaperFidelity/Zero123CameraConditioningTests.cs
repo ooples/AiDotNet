@@ -108,6 +108,84 @@ public class Zero123CameraConditioningTests
         Assert.True(gap > 1e-3, "The conditioning was a plain sum of the image embedding and a pose term.");
     }
 
+    private static AiDotNet.Tensors.LinearAlgebra.Tensor<float> InputView(int seed)
+    {
+        var image = new AiDotNet.Tensors.LinearAlgebra.Tensor<float>(new[] { 1, 3, 224, 224 });
+        var random = new System.Random(seed);
+        for (int i = 0; i < image.Length; i++) image[i] = (float)random.NextDouble();
+        return image;
+    }
+
+    [Fact]
+    public void Conditioning_IsTheProjectionOfOnePooledImageEmbedding()
+    {
+        // Section 3.2 and the reference: the CLIP image embedding is the single pooled vector, [1, 768] per image; the
+        // pose is appended to it once and projected once. Projecting every patch token gave [196, width].
+        var model = SmallModel(out _, out _);
+        ControlNetResidualInjectionTests.SetTrainedLikeWeights(model);
+        var image = InputView(5);
+
+        var conditioning = model.BuildConditioning(image, polarAngle: 15, azimuthAngle: 60, radiusChange: 0.1);
+        Assert.Equal(new[] { 1, Width }, conditioning.Shape.ToArray());
+
+        var pooled = model.ConditioningImageEncoder.EncodePooled(image);
+        Assert.Equal(new[] { 1, Width }, pooled.Shape.ToArray());
+
+        // One row of y = [pooled, pose] W + b.
+        var weights = model.CameraProjection.GetParameters().ToArray();
+        int inputs = Width + Zero123CameraProjection<float>.PoseSize;
+        double polar = 15 * System.Math.PI / 180, azimuth = 60 * System.Math.PI / 180;
+        var pose = new[] { polar, System.Math.Sin(azimuth), System.Math.Cos(azimuth), 0.1 };
+        var c = conditioning.ToArray();
+        for (int o = 0; o < Width; o++)
+        {
+            double y = weights[inputs * Width + o];
+            for (int i = 0; i < Width; i++) y += pooled[0, i] * weights[i * Width + o];
+            for (int k = 0; k < 4; k++) y += pose[k] * weights[(Width + k) * Width + o];
+            Assert.True(System.Math.Abs(y - c[o]) < 1e-4, $"Output {o}: expected {y}, got {c[o]}.");
+        }
+    }
+
+    [Fact]
+    public void PooledEmbedding_IsTheLearnedClassTokensFinalState()
+    {
+        // CLIP pools by reading out a learned class token after the transformer: the pooled embedding depends on that
+        // token's weights and, through attention, on the image.
+        var encoder = new ImageEncoder<float>(imageSize: 32, patchSize: 16, embedDim: Width, numLayers: 1, numHeads: 2, seed: 1);
+        var withoutClassToken = new ImageEncoder<float>(imageSize: 32, patchSize: 16, embedDim: Width, numLayers: 0, numHeads: 2, seed: 1);
+        var image = new AiDotNet.Tensors.LinearAlgebra.Tensor<float>(new[] { 1, 3, 32, 32 });
+        var random = new System.Random(6);
+        for (int i = 0; i < image.Length; i++) image[i] = (float)random.NextDouble();
+
+        // Patch projection, then the class token: Width values right after the projection's weights and bias.
+        long patchProjection = 3L * 16 * 16 * Width + Width;
+        long layerNorm = 2L * Width;
+        Assert.Equal(patchProjection + Width + layerNorm, withoutClassToken.ParameterCount);
+
+        var before = encoder.EncodePooled(image).ToArray();
+        var patches = encoder.Encode(image);
+        Assert.Equal(new[] { 4, Width }, patches.Shape.ToArray());
+
+        var weights = encoder.GetParameters();
+        // Not a constant shift: the layer norms would remove that.
+        for (int i = 0; i < Width; i++) weights[(int)patchProjection + i] += 0.5f * (float)System.Math.Sin(i * 0.9 + 0.2);
+        encoder.SetParameters(weights);
+        var shiftedToken = encoder.EncodePooled(image).ToArray();
+        Assert.True(MaxGap(before, shiftedToken) > 1e-4, "The pooled embedding did not read the class token.");
+
+        var otherImage = new AiDotNet.Tensors.LinearAlgebra.Tensor<float>(image.Shape.ToArray());
+        for (int i = 0; i < otherImage.Length; i++) otherImage[i] = (float)random.NextDouble();
+        Assert.True(MaxGap(shiftedToken, encoder.EncodePooled(otherImage).ToArray()) > 1e-4,
+            "The pooled embedding did not depend on the image.");
+    }
+
+    private static double MaxGap(float[] a, float[] b)
+    {
+        double gap = 0;
+        for (int i = 0; i < a.Length; i++) gap = System.Math.Max(gap, System.Math.Abs(a[i] - b[i]));
+        return gap;
+    }
+
     [Fact]
     public void Clone_CarriesTheCameraProjection()
     {

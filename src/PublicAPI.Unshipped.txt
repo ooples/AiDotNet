@@ -27940,3 +27940,4 @@ AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.RidgeClassifierOptions(
 AiDotNet.Classification.OrdinalRegression<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Classification.SemiSupervised.LabelPropagation<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Classification.SemiSupervised.LabelSpreading<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Diffusion.Control.ImageEncoder<T>.EncodePooled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
