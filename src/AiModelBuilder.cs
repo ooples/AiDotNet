@@ -255,6 +255,9 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
     // KnowledgeDistillationOptions.PrivilegedFeatureCount); null when the build has none.
     private Tensor<T>? _privilegedTrainFeatures;
     private MixedPrecisionConfig? _mixedPrecisionConfig;
+    // True when ConfigureMixedPrecision was called without a configuration: the build then takes the safe default for
+    // the engine it trains on (MixedPrecisionAutocast.DefaultConfig).
+    private bool _mixedPrecisionConfigIsDefault;
     // #1632 — inference optimizations ON BY DEFAULT (opt-out). The stack (layer fusion +
     // flash/cached attention) is only ENGAGED if this is non-null, and previously it was null
     // unless the user called ConfigureInferenceOptimizations() — so the whole built-and-verified

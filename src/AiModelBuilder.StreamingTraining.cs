@@ -243,6 +243,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return _distributedBackend ?? _distributedConfiguration?.CommunicationBackend;
     }
 
+    /// <summary>
+    /// The configuration the build enables: the one passed to ConfigureMixedPrecision, or, when it was called without
+    /// one, the safe default for the engine the build trains on (MixedPrecisionAutocast.DefaultConfig).
+    /// </summary>
+    private AiDotNet.MixedPrecision.MixedPrecisionConfig ResolveMixedPrecisionConfig(AiDotNet.MixedPrecision.MixedPrecisionConfig configured)
+        => _mixedPrecisionConfigIsDefault ? AiDotNet.MixedPrecision.MixedPrecisionAutocast.DefaultConfig() : configured;
+
     private (bool Engaged, string Status) ConfigureStreamingMixedPrecision()
     {
         if (_mixedPrecisionConfig is null)
@@ -264,8 +271,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 mpNeuralNet.DisableMixedPrecision();
             }
 
-            mpNeuralNet.EnableMixedPrecision(_mixedPrecisionConfig);
-            return (true, $"engaged: {_mixedPrecisionConfig.PrecisionType} on streaming path");
+            var mixedPrecisionConfig = ResolveMixedPrecisionConfig(_mixedPrecisionConfig);
+            mpNeuralNet.EnableMixedPrecision(mixedPrecisionConfig);
+            return (true, $"engaged: {mixedPrecisionConfig.PrecisionType} on streaming path");
         }
 
         return (false, $"ignored: {_model?.GetType().Name ?? "null"} does not support mixed precision on the streaming path");
