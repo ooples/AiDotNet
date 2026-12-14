@@ -125,6 +125,72 @@ public class EfficientQATOptimizer<T>
     }
 
     /// <summary>
+    /// Writes the optimizer's training state (epoch, progressive width, stage, per-layer widths, block scales,
+    /// log-scale multipliers, zero points and frozen codes) followed by its hook's state.
+    /// </summary>
+    internal void WriteCheckpointState(BinaryWriter writer)
+    {
+        writer.Write(_currentEpoch);
+        writer.Write(_currentBitWidth);
+        writer.Write(_currentQatStage);
+        writer.Write(_progressiveProgress);
+        QATTrainingHook<T>.WriteIntMap(writer, _layerBitWidths);
+
+        writer.Write(_blockStates.Count);
+        foreach (var entry in _blockStates)
+        {
+            writer.Write(entry.Key);
+            var s = entry.Value;
+            writer.Write(s.LayerName);
+            QATTrainingHook<T>.WriteDoubles(writer, s.InitialBlockScales);
+            QATTrainingHook<T>.WriteDoubles(writer, s.BlockScales);
+            QATTrainingHook<T>.WriteDoubles(writer, s.LogScaleMultipliers);
+            QATTrainingHook<T>.WriteInts(writer, s.BlockZeroPoints);
+            QATTrainingHook<T>.WriteInts(writer, s.FrozenCodes);
+            writer.Write(s.BlockSize);
+            writer.Write(s.BitWidth);
+            writer.Write(s.StepCount);
+            writer.Write(s.RequantizeCount);
+        }
+
+        _qatHook.WriteCheckpointState(writer);
+    }
+
+    /// <summary>Replaces the optimizer's training state with the state <see cref="WriteCheckpointState"/> wrote.</summary>
+    internal void ReadCheckpointState(BinaryReader reader)
+    {
+        _currentEpoch = reader.ReadInt32();
+        _currentBitWidth = reader.ReadDouble();
+        int stage = reader.ReadInt32();
+        _progressiveProgress = reader.ReadDouble();
+        QATTrainingHook<T>.ReadIntMap(reader, _layerBitWidths);
+
+        _blockStates.Clear();
+        int count = QATTrainingHook<T>.ReadCount(reader);
+        for (int i = 0; i < count; i++)
+        {
+            string key = reader.ReadString();
+            _blockStates[key] = new BlockQuantizationState
+            {
+                LayerName = reader.ReadString(),
+                InitialBlockScales = QATTrainingHook<T>.ReadDoubles(reader),
+                BlockScales = QATTrainingHook<T>.ReadDoubles(reader),
+                LogScaleMultipliers = QATTrainingHook<T>.ReadDoubles(reader),
+                BlockZeroPoints = QATTrainingHook<T>.ReadInts(reader),
+                FrozenCodes = QATTrainingHook<T>.ReadInts(reader),
+                BlockSize = reader.ReadInt32(),
+                BitWidth = reader.ReadInt32(),
+                StepCount = reader.ReadInt32(),
+                RequantizeCount = reader.ReadInt32(),
+            };
+        }
+
+        _qatHook.ReadCheckpointState(reader);
+        // After the hook: SetQatStage keeps the hook's stage in step with the optimizer's.
+        SetQatStage(stage);
+    }
+
+    /// <summary>
     /// Computes quantization parameters (scale and zero-point) for a given value range.
     /// </summary>
     /// <param name="maxAbs">Maximum absolute value in the range.</param>

@@ -31,6 +31,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     internal const string StreamingRngBaseSeedKey = "rng.base_seed";
     internal const string StreamingRngDrawCountersKey = "rng.draw_counters";
     internal const string StreamingMpScaleKey = "mp.scale";
+    internal const string StreamingQatStateKey = "qat.state";
+
+    /// <summary>The streaming QAT session of the run in progress, whose state each checkpoint records.</summary>
+    private StreamingQatSession? _activeStreamingQat;
+
+    /// <summary>The QAT state the resumed checkpoint recorded, applied to the run's session once it exists.</summary>
+    private string? _resumedStreamingQatState;
 
     /// <summary>The seed drawn for this run's unseeded stochastic layers, or null when every one has its own seed.</summary>
     private int? _stochasticBaseSeed;
@@ -148,6 +155,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         metadata[StreamingRngDrawCountersKey] = text.ToString();
         if (_stochasticBaseSeed is int baseSeed) metadata[StreamingRngBaseSeedKey] = baseSeed;
     }
+
+    /// <summary>The QAT state a checkpoint recorded (<see cref="StreamingQatStateKey"/>), or null when it has none.</summary>
+    private static string? ReadStreamingQatState(Dictionary<string, object> metadata)
+        => metadata.TryGetValue(StreamingQatStateKey, out var state) && state is not null
+            ? Convert.ToString(state, CultureInfo.InvariantCulture) is { Length: > 0 } text ? text : null
+            : null;
 
     /// <summary>The random state of a checkpoint as one string ("seed|counters"), for broadcasting from rank 0.</summary>
     private static string ReadStochasticCheckpointState(Dictionary<string, object> metadata)
@@ -475,6 +488,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             metadata[StreamingMpSkippedUpdatesKey] = mpSkippedUpdates;
         }
 
+        if (_activeStreamingQat is { } streamingQat)
+        {
+            metadata[StreamingQatStateKey] = streamingQat.CaptureCheckpointState();
+        }
+
         return metadata;
     }
 
@@ -749,6 +767,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         DistributedTraining.ICommunicationBackend<T>? distBackend,
         DistributedTraining.DistributedTapeCoordinator<T>? distCoordinator)
     {
+        _resumedStreamingQatState = null;
         if (_checkpointManager is not { } checkpointManager)
         {
             throw new InvalidOperationException(
@@ -826,6 +845,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // After the model state: restoring it can rebuild the layers, which would drop draw counters restored earlier.
         RestoreStochasticCheckpointState(ReadStochasticCheckpointState(metadata), rank: 0, latest.CheckpointId);
+        _resumedStreamingQatState = ReadStreamingQatState(metadata);
 
         if (model is NeuralNetworks.NeuralNetworkBase<T> restoredNn)
         {
@@ -896,6 +916,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         byte[]? rank0StateBytes = null;
         byte[]? rank0OptimizerBytes = null;
         byte[]? rank0RngState = null;
+        byte[]? rank0QatState = null;
         string rngCheckpointId = string.Empty;
         Exception? rank0Error = null;
 
@@ -945,6 +966,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     RejectOutOfBandFusedStateForDistributedResume(latest);
                     rank0OptimizerBytes = latest.OptimizerData;
                     rank0RngState = System.Text.Encoding.UTF8.GetBytes(ReadStochasticCheckpointState(metadata));
+                    rank0QatState = System.Text.Encoding.UTF8.GetBytes(ReadStreamingQatState(metadata) ?? string.Empty);
                     rngCheckpointId = latest.CheckpointId;
                     hasMpScale = TryReadMpMetadata(metadata, out mpScale, out mpGrowthTracker, out mpTotalUpdates, out mpSkippedUpdates);
                     status = 1;
@@ -1027,6 +1049,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         byte[] sharedRngState = BroadcastByteArray(distBackend, distBackend.Rank == 0 ? rank0RngState : null, root: 0);
+        byte[] sharedQatState = BroadcastByteArray(distBackend, distBackend.Rank == 0 ? rank0QatState : null, root: 0);
+        _resumedStreamingQatState = sharedQatState.Length > 0 ? System.Text.Encoding.UTF8.GetString(sharedQatState) : null;
 
         byte[] sharedStateBytes = BroadcastByteArray(distBackend, distBackend.Rank == 0 ? rank0StateBytes : null, root: 0);
         if (sharedStateBytes.Length > 0 && model is ICheckpointableModel checkpointableModel)
@@ -2142,6 +2166,94 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         public int AppliedStepCount { get; private set; }
 
+        /// <summary>The version of the QAT checkpoint state; a checkpoint with any other version is refused.</summary>
+        internal const int CheckpointStateVersion = 1;
+
+        /// <summary>
+        /// The session's quantization state between two updates (cached ranges, learned scales and LSQ+ offsets,
+        /// observer statistics, block scales and frozen codes, the stage, the annealing factor and the step count), as a
+        /// base64 string for checkpoint metadata.
+        /// </summary>
+        public string CaptureCheckpointState()
+        {
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write(CheckpointStateVersion);
+                writer.Write(_efficientQat is not null);
+                writer.Write(AppliedStepCount);
+                if (_efficientQat is not null)
+                {
+                    _efficientQat.WriteCheckpointState(writer);
+                }
+                else
+                {
+                    _qatHook!.WriteCheckpointState(writer);
+                }
+            }
+
+            return Convert.ToBase64String(stream.ToArray());
+        }
+
+        /// <summary>
+        /// Replaces the session's quantization state with the state <see cref="CaptureCheckpointState"/> captured, so the
+        /// resumed updates are the updates the uninterrupted run would have taken.
+        /// </summary>
+        public void RestoreCheckpointState(string state, string checkpointId)
+        {
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(state);
+            }
+            catch (FormatException ex)
+            {
+                throw new InvalidOperationException($"Checkpoint '{checkpointId}' holds QAT state that is not valid base64.", ex);
+            }
+
+            using var stream = new MemoryStream(bytes, writable: false);
+            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8);
+            try
+            {
+                int version = reader.ReadInt32();
+                if (version != CheckpointStateVersion)
+                {
+                    throw new InvalidOperationException(
+                        $"Checkpoint '{checkpointId}' holds QAT state version {version}; this build reads version {CheckpointStateVersion} only.");
+                }
+
+                bool savedEfficient = reader.ReadBoolean();
+                if (savedEfficient != (_efficientQat is not null))
+                {
+                    throw new InvalidOperationException(
+                        $"Checkpoint '{checkpointId}' was trained with {(savedEfficient ? "EfficientQAT or the two-stage STE" : "the standard QAT hook")}, " +
+                        "but the configured quantizer uses the other method; resume with the configuration the run was started with.");
+                }
+
+                int appliedSteps = reader.ReadInt32();
+                if (_efficientQat is not null)
+                {
+                    _efficientQat.ReadCheckpointState(reader);
+                }
+                else
+                {
+                    _qatHook!.ReadCheckpointState(reader);
+                }
+
+                if (stream.Position != stream.Length)
+                {
+                    throw new InvalidOperationException(
+                        $"Checkpoint '{checkpointId}' holds QAT state with {stream.Length - stream.Position} unread trailing bytes.");
+                }
+
+                AppliedStepCount = appliedSteps;
+            }
+            catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException)
+            {
+                throw new InvalidOperationException($"Checkpoint '{checkpointId}' holds truncated or corrupt QAT state.", ex);
+            }
+        }
+
         private bool IsQuantizationEnabled =>
             _efficientQat is not null ? _efficientQat.QATHook.IsQuantizationEnabled :
             _qatHook is not null && _qatHook.IsQuantizationEnabled;
@@ -2166,10 +2278,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         /// <summary>
         /// Whether a run resumed at <paramref name="startEpoch"/>, after <paramref name="batchInEpoch"/> batches and
-        /// <paramref name="samplesInEpoch"/> samples of it, had already taken quantized steps: its quantization state
-        /// (cached ranges, learned scales, frozen codes and counters) existed then, and the checkpoint holds the shadow
-        /// weights and the optimizer but not that state. A resume inside the warmup, or at the start of the first
-        /// quantized epoch, has no such state to lose.
+        /// <paramref name="samplesInEpoch"/> samples of it, had already taken quantized steps, so its quantization state
+        /// (cached ranges, learned scales, frozen codes and counters) must come from the checkpoint. A resume inside the
+        /// warmup, or at the start of the first quantized epoch, has no such state yet.
         /// </summary>
         public bool ResumesPastQuantizedSteps(int startEpoch, int batchInEpoch, long samplesInEpoch)
         {

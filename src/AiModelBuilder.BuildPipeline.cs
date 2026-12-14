@@ -3434,15 +3434,25 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // Real per-step STE QAT wraps each optimizer update, so it exists before the distillation step that
                 // takes those updates.
                 streamingQat = CreateStreamingQatSession(epochs);
-                if (streamingQat is not null && globalStep > 0
-                    && streamingQat.ResumesPastQuantizedSteps(startEpoch, cursorBatchInEpoch, cursorSamplesInEpoch))
+                if (streamingQat is not null && globalStep > 0)
                 {
-                    throw new NotSupportedException(
-                        "Resuming streaming quantization-aware training from a checkpoint taken after quantized steps is not " +
-                        "supported: the checkpoint holds the shadow weights and the optimizer but not the quantization state " +
-                        "(cached ranges, learned scales, frozen codes), so the resumed steps would not match the run they " +
-                        "continue. Resume from a checkpoint taken within the QAT warmup, or restart the run.");
+                    // The checkpoint's quantization state (ranges, scales, codes, stage, annealing factor) continues
+                    // the quantized steps exactly; a checkpoint past quantized steps without it cannot be continued.
+                    if (_resumedStreamingQatState is { Length: > 0 } qatState)
+                    {
+                        streamingQat.RestoreCheckpointState(qatState, $"step {globalStep}");
+                    }
+                    else if (streamingQat.ResumesPastQuantizedSteps(startEpoch, cursorBatchInEpoch, cursorSamplesInEpoch))
+                    {
+                        throw new InvalidOperationException(
+                            $"Cannot resume streaming quantization-aware training at step {globalStep}: the checkpoint was " +
+                            "taken after quantized steps but records no QAT state, so the resumed steps would not match the " +
+                            "run they continue. It was written without QAT configured; restart the run.");
+                    }
                 }
+
+                _resumedStreamingQatState = null;
+                _activeStreamingQat = streamingQat;
 
                 distillationStep = CreateStreamingDistillationStep(
                     streamingDistillationMetrics,
@@ -4183,6 +4193,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         finally
         {
+            _activeStreamingQat = null;
+            _resumedStreamingQatState = null;
             if (_model is NeuralNetworks.NeuralNetworkBase<T> cleanupNet
                 && ReferenceEquals(cleanupNet.DistributedCoordinator, distCoordinator))
             {

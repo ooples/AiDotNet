@@ -720,6 +720,207 @@ public class QATTrainingHook<T>
     }
 
     /// <summary>
+    /// Writes every piece of training state the hook carries between steps (epoch, enabled flag, stage, annealing
+    /// factor, per-layer widths, cached ranges and learned scales, PV-tuning and two-stage codes), so a resumed run
+    /// continues the same quantized steps. Dictionaries are written in enumeration order and read back in that order.
+    /// </summary>
+    internal void WriteCheckpointState(BinaryWriter writer)
+    {
+        writer.Write(_currentEpoch);
+        writer.Write(_quantizationEnabled);
+        writer.Write(_currentStage);
+        writer.Write(_annealingAlpha);
+        WriteOptionalString(writer, _lastWeightLayer);
+        WriteIntMap(writer, _layerBitWidths);
+
+        writer.Write(_layerStates.Count);
+        foreach (var entry in _layerStates)
+        {
+            writer.Write(entry.Key);
+            var s = entry.Value;
+            writer.Write(s.LayerName);
+            writer.Write(s.InitialScale);
+            writer.Write(s.LogScaleMultiplier);
+            writer.Write(s.Scale);
+            writer.Write(s.ZeroPoint);
+            writer.Write(s.Offset);
+            writer.Write(s.BitWidth);
+            writer.Write(s.MinValue);
+            writer.Write(s.MaxValue);
+            writer.Write(s.QuantMin);
+            writer.Write(s.QuantMax);
+            writer.Write(s.IsSymmetric);
+            writer.Write(s.SamplesObserved);
+            writer.Write(s.StepCount);
+            writer.Write(s.RequantizeCount);
+        }
+
+        writer.Write(_pvTuningStates.Count);
+        foreach (var entry in _pvTuningStates)
+        {
+            writer.Write(entry.Key);
+            WriteInts(writer, entry.Value.Codes);
+            writer.Write(entry.Value.Scale);
+            writer.Write(entry.Value.Step);
+            writer.Write(entry.Value.Updates);
+        }
+
+        writer.Write(_twoStageStates.Count);
+        foreach (var entry in _twoStageStates)
+        {
+            writer.Write(entry.Key);
+            var s = entry.Value;
+            WriteInts(writer, s.Codes);
+            writer.Write(s.InitialScale);
+            writer.Write(s.ZeroPoint);
+            writer.Write(s.LogScaleMultiplier);
+            writer.Write(s.Scale);
+            writer.Write(s.Step);
+            writer.Write(s.RequantizeCount);
+        }
+    }
+
+    /// <summary>Replaces the hook's training state with the state <see cref="WriteCheckpointState"/> wrote.</summary>
+    internal void ReadCheckpointState(BinaryReader reader)
+    {
+        _currentEpoch = reader.ReadInt32();
+        _quantizationEnabled = reader.ReadBoolean();
+        int stage = reader.ReadInt32();
+        double alpha = reader.ReadDouble();
+        SetStage(stage);
+        SetAnnealingAlpha(alpha);
+        _lastWeightLayer = ReadOptionalString(reader);
+        ReadIntMap(reader, _layerBitWidths);
+
+        _layerStates.Clear();
+        int layerCount = ReadCount(reader);
+        for (int i = 0; i < layerCount; i++)
+        {
+            string key = reader.ReadString();
+            _layerStates[key] = new QuantizationState
+            {
+                LayerName = reader.ReadString(),
+                InitialScale = reader.ReadDouble(),
+                LogScaleMultiplier = reader.ReadDouble(),
+                Scale = reader.ReadDouble(),
+                ZeroPoint = reader.ReadInt32(),
+                Offset = reader.ReadDouble(),
+                BitWidth = reader.ReadInt32(),
+                MinValue = reader.ReadDouble(),
+                MaxValue = reader.ReadDouble(),
+                QuantMin = reader.ReadDouble(),
+                QuantMax = reader.ReadDouble(),
+                IsSymmetric = reader.ReadBoolean(),
+                SamplesObserved = reader.ReadInt64(),
+                StepCount = reader.ReadInt64(),
+                RequantizeCount = reader.ReadInt64(),
+            };
+        }
+
+        _pvTuningStates.Clear();
+        int pvCount = ReadCount(reader);
+        for (int i = 0; i < pvCount; i++)
+        {
+            string key = reader.ReadString();
+            int[] codes = ReadInts(reader);
+            var state = new PvTuningLayerState(codes.Length, reader.ReadDouble())
+            {
+                Step = reader.ReadInt64(),
+                Updates = reader.ReadInt64(),
+            };
+            Array.Copy(codes, state.Codes, codes.Length);
+            _pvTuningStates[key] = state;
+        }
+
+        _twoStageStates.Clear();
+        int twoStageCount = ReadCount(reader);
+        for (int i = 0; i < twoStageCount; i++)
+        {
+            string key = reader.ReadString();
+            int[] codes = ReadInts(reader);
+            double initialScale = reader.ReadDouble();
+            int zeroPoint = reader.ReadInt32();
+            var state = new TwoStageSteLayerState(codes.Length, initialScale, zeroPoint)
+            {
+                LogScaleMultiplier = reader.ReadDouble(),
+                Scale = reader.ReadDouble(),
+                Step = reader.ReadInt64(),
+                RequantizeCount = reader.ReadInt64(),
+            };
+            Array.Copy(codes, state.Codes, codes.Length);
+            _twoStageStates[key] = state;
+        }
+    }
+
+    internal static void WriteOptionalString(BinaryWriter writer, string? value)
+    {
+        writer.Write(value is not null);
+        if (value is not null) writer.Write(value);
+    }
+
+    internal static string? ReadOptionalString(BinaryReader reader)
+        => reader.ReadBoolean() ? reader.ReadString() : null;
+
+    internal static void WriteIntMap(BinaryWriter writer, Dictionary<string, int> map)
+    {
+        writer.Write(map.Count);
+        foreach (var entry in map)
+        {
+            writer.Write(entry.Key);
+            writer.Write(entry.Value);
+        }
+    }
+
+    internal static void ReadIntMap(BinaryReader reader, Dictionary<string, int> map)
+    {
+        map.Clear();
+        int count = ReadCount(reader);
+        for (int i = 0; i < count; i++)
+        {
+            string key = reader.ReadString();
+            map[key] = reader.ReadInt32();
+        }
+    }
+
+    internal static void WriteInts(BinaryWriter writer, int[] values)
+    {
+        writer.Write(values.Length);
+        foreach (int v in values) writer.Write(v);
+    }
+
+    internal static int[] ReadInts(BinaryReader reader)
+    {
+        var values = new int[ReadCount(reader)];
+        for (int i = 0; i < values.Length; i++) values[i] = reader.ReadInt32();
+        return values;
+    }
+
+    internal static void WriteDoubles(BinaryWriter writer, double[] values)
+    {
+        writer.Write(values.Length);
+        foreach (double v in values) writer.Write(v);
+    }
+
+    internal static double[] ReadDoubles(BinaryReader reader)
+    {
+        var values = new double[ReadCount(reader)];
+        for (int i = 0; i < values.Length; i++) values[i] = reader.ReadDouble();
+        return values;
+    }
+
+    internal static int ReadCount(BinaryReader reader)
+    {
+        int count = reader.ReadInt32();
+        long remaining = reader.BaseStream.Length - reader.BaseStream.Position;
+        if (count < 0 || count > remaining)
+        {
+            throw new InvalidDataException($"The QAT checkpoint state is corrupt: a count of {count} with {remaining} bytes left.");
+        }
+
+        return count;
+    }
+
+    /// <summary>
     /// The weight quantization state of <paramref name="layerName"/>, created from <paramref name="weights"/> when the
     /// layer has none, and refit when its state was built for a width other than the one the layer resolves to now.
     /// </summary>

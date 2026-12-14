@@ -224,6 +224,31 @@ public class SoundEventDetectorReviewTests
     }
 
     [Fact]
+    public void Crnn_FailedShapeWarmUp_RunsAgainOnTheNextCall()
+    {
+        using var model = new CRNNEventDetector<double>(Architecture(), CrnnOptions());
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var warmed = typeof(CRNNEventDetector<double>).GetField("_shapesWarmed", flags)!;
+        var pool = typeof(CRNNEventDetector<double>).GetField("_graphPoolSize", flags)!;
+        warmed.SetValue(model, false); // a model whose lazy shapes have not been sized yet
+        model.SetTrainingMode(true);
+        warmed.SetValue(model, false);
+
+        // Pooling the 16 bins by 1000 leaves none, so this warm-up pass throws inside Logits.
+        int installedPool = (int)pool.GetValue(model)!;
+        pool.SetValue(model, 1000);
+        var failure = Record.Exception(() => model.ResolveLazyLayerShapesFromOwnArchitecture());
+        Assert.IsType<InvalidOperationException>(failure);
+        Assert.False((bool)warmed.GetValue(model)!, "a failed warm-up was recorded as done, so it never runs again");
+        Assert.True(model.IsTrainingMode);
+
+        pool.SetValue(model, installedPool);
+        model.ResolveLazyLayerShapesFromOwnArchitecture();
+        Assert.True((bool)warmed.GetValue(model)!);
+        Assert.True(model.IsTrainingMode);
+    }
+
+    [Fact]
     public void Crnn_RejectsANonFiniteLearningRate()
     {
         var options = CrnnOptions();

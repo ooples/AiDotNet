@@ -1,15 +1,23 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.CheckpointManagement;
+using AiDotNet.Data.Loaders;
 using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.Deployment.Optimization.Quantization.Calibration;
 using AiDotNet.Deployment.Optimization.Quantization.Strategies;
 using AiDotNet.Deployment.Optimization.Quantization.Training;
 using AiDotNet.Enums;
+using AiDotNet.FitnessCalculators;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -409,5 +417,329 @@ public class QatStateAndGptqHessianCorrectnessTests
         }
 
         Assert.Equal(network.GetParameters().Length, offset);
+    }
+
+    // ---------------------------------------------------------------- streaming QAT checkpoint state
+
+    [Fact]
+    public void StreamingQat_CheckpointState_RoundTrips_AndTheNextStepIsBitIdentical()
+    {
+        foreach (var method in new[] { "standard", "efficient", "two-stage" })
+        {
+            var config = ResumeQatConfig(method);
+            var original = Session(config, 4);
+            var model = CreateNetwork((3, 4), (4, 1));
+            original.OnEpochStart(0);
+            for (int i = 0; i < 3; i++) Step(original, model, 1.0 + 0.01 * i);
+
+            var restored = Session(ResumeQatConfig(method), 4);
+            restored.RestoreCheckpointState(original.CaptureCheckpointState(), "test");
+            Assert.Equal(original.CaptureCheckpointState(), restored.CaptureCheckpointState());
+            Assert.Equal(original.AppliedStepCount, restored.AppliedStepCount);
+
+            var twin = CreateNetwork((3, 4), (4, 1));
+            twin.SetParameters(model.GetParameters());
+            Step(original, model, 1.05);
+            Step(restored, twin, 1.05);
+            Assert.Equal(model.GetParameters().ToArray(), twin.GetParameters().ToArray());
+            Assert.Equal(original.CaptureCheckpointState(), restored.CaptureCheckpointState());
+        }
+
+        static void Step(
+            AiModelBuilder<double, Tensor<double>, Tensor<double>>.StreamingQatSession session,
+            FeedForwardNeuralNetwork<double> net,
+            double factor)
+        {
+            var step = session.BeginStep(net);
+            var p = net.GetParameters().ToArray();
+            for (int i = 0; i < p.Length; i++) p[i] = p[i] * factor + 0.001 * (i % 3);
+            net.SetParameters(new Vector<double>(p));
+            session.CommitStep(net, step);
+        }
+    }
+
+    [Fact]
+    public void QatHook_CheckpointState_KeepsLsqPlusScalesAndOffsets()
+    {
+        var config = QatConfig(4, symmetric: false);
+        var weights = Linspace(-0.3, 0.9, 16);
+        var grad = Linspace(0.2, -0.1, 16);
+        var hook = new QATTrainingHook<double>(config);
+        hook.ApplyFakeQuantization(weights, "l");
+        hook.SetAnnealingAlpha(0.7);
+        for (int i = 0; i < 3; i++) hook.UpdateScalesLsqPlus(grad, weights, "l", learningRate: 0.05);
+
+        var copy = new QATTrainingHook<double>(config);
+        using (var stream = new MemoryStream())
+        {
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true)) hook.WriteCheckpointState(writer);
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream);
+            copy.ReadCheckpointState(reader);
+        }
+
+        Assert.Equal(hook.AnnealingAlpha, copy.AnnealingAlpha);
+        var original = hook.GetLayerState("l")!;
+        var restored = copy.GetLayerState("l")!;
+        Assert.NotEqual(0.0, original.Offset);
+        Assert.Equal(original.Offset, restored.Offset);
+        Assert.Equal(original.Scale, restored.Scale);
+        Assert.Equal(original.StepCount, restored.StepCount);
+
+        // The next LSQ+ step and forward pass match the uninterrupted hook's exactly.
+        hook.UpdateScalesLsqPlus(grad, weights, "l", learningRate: 0.05);
+        copy.UpdateScalesLsqPlus(grad, weights, "l", learningRate: 0.05);
+        Assert.Equal(hook.ApplyFakeQuantization(weights, "l").ToArray(), copy.ApplyFakeQuantization(weights, "l").ToArray());
+    }
+
+    [Fact]
+    public void StreamingQat_CheckpointState_OfAnotherVersionOrMethod_IsRefused()
+    {
+        var session = Session(ResumeQatConfig("standard"), 4);
+        session.OnEpochStart(0);
+        string state = session.CaptureCheckpointState();
+
+        var bytes = Convert.FromBase64String(state);
+        bytes[0] = 2; // version 2
+        var versionError = Assert.Throws<InvalidOperationException>(() =>
+            Session(ResumeQatConfig("standard"), 4).RestoreCheckpointState(Convert.ToBase64String(bytes), "c"));
+        Assert.Contains("version 2", versionError.Message);
+
+        Assert.Throws<InvalidOperationException>(() => Session(ResumeQatConfig("efficient"), 4).RestoreCheckpointState(state, "c"));
+        Assert.Throws<InvalidOperationException>(() =>
+            Session(ResumeQatConfig("standard"), 4).RestoreCheckpointState(state.Substring(0, state.Length - 8), "c"));
+    }
+
+    [Theory(Timeout = 240000)]
+    [InlineData("standard")]
+    [InlineData("efficient")]
+    [InlineData("two-stage")]
+    public async Task StreamingQat_ResumedAfterQuantizedSteps_TrainsBitIdenticallyToTheUninterruptedRun(string method)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "aidotnet-qat-resume-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var init = ResumeInitialWeights();
+            // 10 steps per epoch: the stop at step 13 is inside the second epoch, after quantized steps (and, for the
+            // two-stage method, before the switch to Stage 2 at epoch 2 that the resumed run must still make).
+            foreach (long end in new[] { 14L, 25L })
+            {
+                var straight = await TrainStreamingQat(method, Path.Combine(root, $"straight{end}"), end, init);
+
+                string resumedDir = Path.Combine(root, $"resumed{end}");
+                var first = await TrainStreamingQat(method, resumedDir, 13, init);
+                Assert.True(first.Quantizer.Calls > 0);
+                var scrambled = new Vector<float>(Enumerable.Repeat(0.123f, init.Length).ToArray());
+                var resumed = await TrainStreamingQat(method, resumedDir, end, scrambled);
+
+                Assert.Equal(straight.Model.GetParameters().ToArray(), resumed.Model.GetParameters().ToArray());
+                string straightState = LatestQatState(Path.Combine(root, $"straight{end}"));
+                Assert.Equal(straightState, LatestQatState(resumedDir));
+
+                // The QAT state really changed the training: the stopped run's state is not the final one.
+                Assert.NotEqual(straightState, first.State);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [Theory(Timeout = 180000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StreamingQat_PostTrainingStage_TurnsTheQatSimulationBackOnForItsModel(bool withStage)
+    {
+        var optimizer = ResumeOptimizer();
+        var model = ResumeModel(optimizer);
+        model.SetParameters(ResumeInitialWeights());
+        var quantizer = new PassThroughQuantizer(ResumeQatConfig("efficient"));
+        Vector<float>? stageOutput = null;
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .ConfigureQuantization(quantizer)
+            .ConfigureDataLoader(ResumeLoader(), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            {
+                Seed = 1234,
+                MaxSteps = 6,
+            });
+        if (withStage)
+        {
+            var (inputs, outputs) = (new[] { new Tensor<float>(new[] { 4 }) }, new[] { new Tensor<float>(new[] { 1 }) });
+            builder.ConfigureTrainingPipeline(new TrainingPipelineConfiguration<float, Tensor<float>, Tensor<float>>
+            {
+                Stages = new List<TrainingStage<float, Tensor<float>, Tensor<float>>>
+                {
+                    new()
+                    {
+                        Name = "full-precision fine-tune",
+                        Enabled = true,
+                        TrainingData = new FineTuningData<float, Tensor<float>, Tensor<float>> { Inputs = inputs, Outputs = outputs },
+                        CustomTrainingFunction = (stageModel, _, _) =>
+                        {
+                            // A full-precision change the per-step QAT never saw: weights off the quantization grid.
+                            stageModel.SetParameters(stageModel.GetParameters().Multiply(0.537f));
+                            stageOutput = stageModel.GetParameters().Clone();
+                            return Task.FromResult(stageModel);
+                        },
+                    },
+                },
+            });
+        }
+
+        await builder.BuildAsync();
+
+        Vector<float> quantizerInput = quantizer.LastQuantizedParameters
+            ?? throw new InvalidOperationException("The quantizer was not called.");
+        if (withStage)
+        {
+            // The stage's model gets the one-pass QAT simulation: the quantizer sees conditioned weights, not the stage's.
+            Vector<float> trained = stageOutput ?? throw new InvalidOperationException("The stage did not run.");
+            Assert.NotEqual(trained.ToArray(), quantizerInput.ToArray());
+        }
+        else
+        {
+            // The stream-trained model already trained under per-step QAT: the simulation is skipped.
+            Assert.Equal(model.GetParameters().ToArray(), quantizerInput.ToArray());
+        }
+    }
+
+    private static QuantizationConfiguration ResumeQatConfig(string method)
+    {
+        var config = new QuantizationConfiguration
+        {
+            TargetBitWidth = 4,
+            UseSymmetricQuantization = method != "standard",
+            UseQuantizationAwareTraining = true,
+            QATMethod = method == "efficient" ? QATMethod.EfficientQAT : QATMethod.Standard,
+            QATWarmupEpochs = method == "standard" ? 1 : 0,
+            GroupSize = 4,
+            EnableTwoStageScaleInvariantSte = method == "two-stage",
+        };
+        return config;
+    }
+
+    private static Vector<float> ResumeInitialWeights()
+    {
+        int length = ResumeModel(ResumeOptimizer()).GetParameters().Length;
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(7);
+        var w = new float[length];
+        for (int i = 0; i < w.Length; i++) w[i] = (float)(rng.NextDouble() * 0.6 - 0.3);
+        return new Vector<float>(w);
+    }
+
+    private static AdamOptimizer<float, Tensor<float>, Tensor<float>> ResumeOptimizer()
+        => new(null, new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
+        {
+            InitialLearningRate = 0.02,
+            MaxIterations = 4,
+            UseAdaptiveLearningRate = false,
+            UseEarlyStopping = false,
+            Tolerance = 0.0,
+            FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>()
+        });
+
+    private static FeedForwardNeuralNetwork<float> ResumeModel(AdamOptimizer<float, Tensor<float>, Tensor<float>> optimizer)
+    {
+        var layers = new List<ILayer<float>>
+        {
+            new InputLayer<float>(4),
+            new DenseLayer<float>(8, activationFunction: new ReLUActivation<float>()),
+            new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>()),
+        };
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            inputSize: 4, outputSize: 1, layers: layers);
+        return new FeedForwardNeuralNetwork<float>(arch, optimizer: optimizer, lossFunction: new MeanSquaredErrorLoss<float>());
+    }
+
+    private static StreamingDataLoader<float, Tensor<float>, Tensor<float>> ResumeLoader()
+    {
+        const int n = 40;
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(1);
+        var x = new Tensor<float>[n];
+        var y = new Tensor<float>[n];
+        for (int i = 0; i < n; i++)
+        {
+            var xi = new Tensor<float>(new[] { 4 });
+            float target = 0.05f;
+            for (int d = 0; d < 4; d++)
+            {
+                float v = (float)(rng.NextDouble() * 2 - 1);
+                xi[d] = v;
+                target += (d % 2 == 0 ? 0.5f : -0.3f) * v;
+            }
+            x[i] = xi;
+            y[i] = new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { target }));
+        }
+
+        return new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(n, (i, _) => Task.FromResult((x[i], y[i])), 4);
+    }
+
+    private static async Task<(FeedForwardNeuralNetwork<float> Model, PassThroughQuantizer Quantizer, string State)> TrainStreamingQat(
+        string method, string directory, long maxSteps, Vector<float> init)
+    {
+        var optimizer = ResumeOptimizer();
+        var model = ResumeModel(optimizer);
+        model.SetParameters(init.Clone());
+        var checkpoints = new CheckpointManager<float, Tensor<float>, Tensor<float>>(directory);
+        checkpoints.ConfigureAutoCheckpointing(saveFrequency: 1000, keepLast: 3, saveOnImprovement: false);
+        var quantizer = new PassThroughQuantizer(ResumeQatConfig(method));
+        await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .ConfigureQuantization(quantizer)
+            .ConfigureCheckpointManager(checkpoints)
+            .ConfigureDataLoader(ResumeLoader(), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
+            {
+                Seed = 1234,
+                MaxSteps = maxSteps,
+                ResumeFromLatestCheckpoint = true,
+            })
+            .BuildAsync();
+        return (model, quantizer, LatestQatState(directory));
+    }
+
+    private static string LatestQatState(string directory)
+    {
+        var latest = new CheckpointManager<float, Tensor<float>, Tensor<float>>(directory).LoadLatestCheckpoint()
+            ?? throw new InvalidOperationException("The run left no checkpoint.");
+        Assert.True(latest.Metadata.TryGetValue(
+            AiModelBuilder<float, Tensor<float>, Tensor<float>>.StreamingQatStateKey, out var state));
+        return Assert.IsAssignableFrom<object>(state).ToString() ?? string.Empty;
+    }
+
+    /// <summary>A quantizer that leaves the model as trained, so a run's result is its training alone.</summary>
+    private sealed class PassThroughQuantizer : IQuantizer<float, Tensor<float>, Tensor<float>>
+    {
+        public PassThroughQuantizer(QuantizationConfiguration config) => Configuration = config;
+
+        public int Calls { get; private set; }
+
+        public Vector<float>? LastQuantizedParameters { get; private set; }
+
+        public QuantizationMode Mode => QuantizationMode.Int8;
+
+        public int BitWidth => Configuration.EffectiveBitWidth;
+
+        public QuantizationConfiguration Configuration { get; }
+
+        public IFullModel<float, Tensor<float>, Tensor<float>> Quantize(
+            IFullModel<float, Tensor<float>, Tensor<float>> model, QuantizationConfiguration config)
+        {
+            Calls++;
+            LastQuantizedParameters = model.GetParameters().Clone();
+            return model;
+        }
+
+        public void Calibrate(IFullModel<float, Tensor<float>, Tensor<float>> model, IEnumerable<Tensor<float>> calibrationData)
+        {
+        }
+
+        public double GetScaleFactor(string layerName) => 1.0;
+
+        public int GetZeroPoint(string layerName) => 0;
     }
 }
