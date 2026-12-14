@@ -36,7 +36,8 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Exploratory Data Analysis", "https://doi.org/10.1002/bimj.4710230408")]
 public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
 {
-    private readonly double _zThreshold;
+    // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
+    private double _zThreshold;
     // These fitted statistics are absent on a fresh detector. They join the persistent state once
     // Fit materializes them, but their absence must not make the independently constructed
     // threshold slot unreadable.
