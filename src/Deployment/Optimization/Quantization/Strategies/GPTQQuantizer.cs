@@ -138,6 +138,10 @@ public class GPTQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             }
         }
 
+        // The raw Gram accumulators served only to build the normalized Hessians above; quantization reads
+        // _fullHessiansByLayerIndex, so release them rather than hold a second inF x inF array per layer.
+        _activationStats.LayerStatsByIndex.Clear();
+
         // Compute Hessian from activation statistics
         if (_activationStats.GlobalMaxAbsActivations != null &&
             _activationStats.GlobalMaxAbsActivations.Length > 0)
@@ -326,9 +330,13 @@ public class GPTQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
         inF = 0;
         transposeToOutIn = false;
 
-        if (layer is null) return false;
+        // Only layers whose weight layout and contraction input are known take the full Hessian: Dense stores
+        // [in, out] and FullyConnected [out, in], and both multiply the raw layer input the observer records. Matrix
+        // dimensions alone do not identify the contraction axis, and other layers may transform their input before
+        // the product, so they keep the diagonal fallback.
+        if (!SupportsFullHessian(layer)) return false;
 
-        var weightTensor = layer.GetWeights();
+        var weightTensor = layer!.GetWeights();
         if (weightTensor is null || weightTensor.Rank != 2) return false;
 
         int d0 = weightTensor.Shape[0];
@@ -350,32 +358,19 @@ public class GPTQQuantizer<T, TInput, TOutput> : IQuantizer<T, TInput, TOutput>
             return (long)inF * inF == hessianLength;
         }
 
-        if (layer is FullyConnectedLayer<T>)
-        {
-            outF = d0;
-            inF = d1;
-            transposeToOutIn = false;
-            return (long)inF * inF == hessianLength;
-        }
-
-        if ((long)d1 * d1 == hessianLength)
-        {
-            outF = d0;
-            inF = d1;
-            transposeToOutIn = false;
-            return true;
-        }
-
-        if ((long)d0 * d0 == hessianLength)
-        {
-            inF = d0;
-            outF = d1;
-            transposeToOutIn = true;
-            return true;
-        }
-
-        return false;
+        outF = d0;
+        inF = d1;
+        transposeToOutIn = false;
+        return (long)inF * inF == hessianLength;
     }
+
+    /// <summary>
+    /// Whether the full-Hessian GPTQ path knows <paramref name="layer"/>'s weight layout and contraction input:
+    /// <see cref="DenseLayer{T}"/> and <see cref="FullyConnectedLayer{T}"/>. Calibration collects input Gram
+    /// matrices only for these layers.
+    /// </summary>
+    internal static bool SupportsFullHessian(ILayer<T>? layer)
+        => layer is DenseLayer<T> || layer is FullyConnectedLayer<T>;
 
     private static int ResolveWeightOffsetInLayer(
         ILayer<T> layer,

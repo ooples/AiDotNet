@@ -621,6 +621,12 @@ public class CalibrationHelper<T, TInput, TOutput>
                 continue;
             }
 
+            // Only layers the full-Hessian path can use: collecting a Gram matrix for any other layer is wasted work.
+            if (!Strategies.GPTQQuantizer<T, TInput, TOutput>.SupportsFullHessian(layer))
+            {
+                continue;
+            }
+
             var weights = layer.GetWeights();
             if (weights is null || weights.Rank != 2)
             {

@@ -44,15 +44,19 @@ public class QatClampLsqAnnealMaxEntTests
         var grad = new Vector<double>(new[] { 1.0, -2.0, 3.0, -4.0, 5.0 });
 
         // Fast path: all weights in-range returns the exact same vector instance.
-        var inRangeGrad = hook.StraightThroughEstimator(grad, qInit, initWeights);
+        var inRangeGrad = hook.StraightThroughEstimator(grad, qInit, initWeights, "fc1", clampAware: true);
         Assert.Same(grad, inRangeGrad);
 
         // Drifted weights: index 0 (-1.5 < -0.8) and index 4 (1.2 > 0.7) are clamped.
         var driftedWeights = new Vector<double>(new[] { -1.5, -0.3, 0.0, 0.3, 1.2 });
         var qDrifted = hook.ApplyFakeQuantization(driftedWeights, "fc1");
 
+        // The ordinary Standard STE adapts neither the range nor the shadow weights, so it passes every gradient
+        // through: a masked weight past the range could never be moved back by an inward update.
+        Assert.Same(grad, hook.StraightThroughEstimator(grad, qDrifted, driftedWeights));
+
         // At alpha = 1.0 (hard QAT), out-of-range gradients must be strictly 0.
-        var hardGrad = hook.StraightThroughEstimator(grad, qDrifted, driftedWeights);
+        var hardGrad = hook.StraightThroughEstimator(grad, qDrifted, driftedWeights, "fc1", clampAware: true);
         Assert.Equal(0.0, hardGrad[0], precision: 12);
         Assert.Equal(-2.0, hardGrad[1], precision: 12);
         Assert.Equal(3.0, hardGrad[2], precision: 12);
@@ -61,7 +65,7 @@ public class QatClampLsqAnnealMaxEntTests
 
         // At alpha = 0.4 (soft-to-hard annealing), out-of-range gradients are attenuated by (1 - alpha) = 0.6.
         hook.SetAnnealingAlpha(0.4);
-        var softGrad = hook.StraightThroughEstimator(grad, qDrifted, driftedWeights);
+        var softGrad = hook.StraightThroughEstimator(grad, qDrifted, driftedWeights, "fc1", clampAware: true);
         Assert.Equal(1.0 * 0.6, softGrad[0], precision: 12);
         Assert.Equal(-2.0, softGrad[1], precision: 12);
         Assert.Equal(3.0, softGrad[2], precision: 12);
@@ -70,7 +74,7 @@ public class QatClampLsqAnnealMaxEntTests
 
         // At alpha = 0.0 (full precision), gradients pass unchanged.
         hook.SetAnnealingAlpha(0.0);
-        Assert.Same(grad, hook.StraightThroughEstimator(grad, qDrifted, driftedWeights));
+        Assert.Same(grad, hook.StraightThroughEstimator(grad, qDrifted, driftedWeights, "fc1", clampAware: true));
     }
 
     [Fact]
@@ -117,6 +121,36 @@ public class QatClampLsqAnnealMaxEntTests
         _output.WriteLine($"LSQ+ scale adaptation: scale {scaleBefore:F5} -> {state.Scale:F5}, MSE {mseBefore:F6} -> {mseAfter:F6}");
         Assert.NotEqual(scaleBefore, state.Scale);
         Assert.True(mseAfter < mseBefore, $"Expected LSQ+ scale optimization to reduce MSE: before={mseBefore:F6}, after={mseAfter:F6}");
+    }
+
+    [Fact]
+    public void LsqPlusScaleUpdate_OneStep_MatchesTheNormalizedAnalyticalGradient()
+    {
+        var config = new QuantizationConfiguration
+        {
+            TargetBitWidth = 4,
+            UseSymmetricQuantization = true,
+            UseQuantizationAwareTraining = true,
+            QATMethod = QATMethod.Standard,
+            QATWarmupEpochs = 0
+        };
+        var hook = new QATTrainingHook<double>(config);
+
+        // absMax 0.7 at 4 bits: scale 0.1, codes [-8, 7].
+        hook.ApplyFakeQuantization(new Vector<double>(new[] { -0.7, -0.26, 0.04, 0.33, 0.7 }), "l");
+        Assert.Equal(0.1, hook.GetLayerState("l")!.Scale, 12);
+
+        // u = w / s: -7, -2.6, 0.4, 3.3 and 10 (clamped at qMax). dQ/ds = round(u) - u inside the range and qMax - zp
+        // (= 7) past it: 0, -0.4, -0.4, -0.3, 7.
+        var weights = new Vector<double>(new[] { -0.7, -0.26, 0.04, 0.33, 1.0 });
+        var grad = new Vector<double>(new[] { 1.0, 2.0, -1.0, 0.5, 0.1 });
+        double gradS = 1.0 * 0.0 + 2.0 * -0.4 + -1.0 * -0.4 + 0.5 * -0.3 + 0.1 * 7.0;
+        // Esser et al. normalization 1 / sqrt(N * qMax), with qMax the largest code magnitude (8) and N = 5.
+        double expected = 0.1 - 0.01 * gradS / Math.Sqrt(5 * 8.0);
+
+        hook.UpdateScalesLsqPlus(grad, weights, "l", learningRate: 0.01);
+
+        Assert.Equal(expected, hook.GetLayerState("l")!.Scale, 12);
     }
 
     [Fact]

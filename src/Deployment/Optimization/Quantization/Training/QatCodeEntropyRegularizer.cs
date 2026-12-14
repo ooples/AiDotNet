@@ -116,9 +116,11 @@ internal static class QatCodeEntropyRegularizer
         double qMax,
         double temperature = 0.5)
     {
-        if (double.IsNaN(temperature) || double.IsInfinity(temperature) || temperature <= 0.0)
+        if (double.IsNaN(temperature) || double.IsInfinity(temperature) || temperature < MinTemperature)
         {
-            throw new ArgumentOutOfRangeException(nameof(temperature), temperature, "Entropy temperature must be positive and finite.");
+            throw new ArgumentOutOfRangeException(nameof(temperature), temperature,
+                $"Entropy temperature must be finite and at least {MinTemperature} code units: below that the Gaussian " +
+                "soft assignment is numerically a hard rounding, whose gradient is zero or non-finite.");
         }
 
         if (double.IsNaN(scale) || double.IsInfinity(scale) || scale <= 0.0)
@@ -135,49 +137,20 @@ internal static class QatCodeEntropyRegularizer
 
         double[] centers = BuildCodeCenters(qMin, qMax);
         int k = centers.Length;
-        double invTwoTauSq = 1.0 / (2.0 * temperature * temperature);
         double invTauSq = 1.0 / (temperature * temperature);
 
-        // Pass 1: compute soft assignments r[i, c] and marginal probabilities p_bar[c].
-        var assignments = new double[n * k];
+        // Scratch is one row of soft assignments (k code centers), whatever the layer size: pass 1 accumulates the
+        // marginals row by row, and pass 2 recomputes each row to form its weight gradient.
+        var row = new double[k];
         var marginal = new double[k];
-        var uValues = new double[n];
-        var inRange = new bool[n];
 
+        // Pass 1: marginal probabilities p_bar[c] = mean_i r[i, c].
         for (int i = 0; i < n; i++)
         {
-            double rawU = weights[i] / scale + zeroPoint;
-            inRange[i] = rawU > qMin && rawU < qMax;
-            double u = MathHelper.Clamp(rawU, qMin, qMax);
-            uValues[i] = u;
-
-            int rowOffset = i * k;
-            double maxLogit = double.NegativeInfinity;
+            ComputeSoftAssignmentRow(weights[i], scale, zeroPoint, qMin, qMax, centers, temperature, row, out _, out _);
             for (int c = 0; c < k; c++)
             {
-                double diff = u - centers[c];
-                double logit = -(diff * diff) * invTwoTauSq;
-                assignments[rowOffset + c] = logit;
-                if (logit > maxLogit)
-                {
-                    maxLogit = logit;
-                }
-            }
-
-            double sumExp = 0.0;
-            for (int c = 0; c < k; c++)
-            {
-                double e = Math.Exp(assignments[rowOffset + c] - maxLogit);
-                assignments[rowOffset + c] = e;
-                sumExp += e;
-            }
-
-            double invSumExp = sumExp > 0.0 ? 1.0 / sumExp : 1.0 / k;
-            for (int c = 0; c < k; c++)
-            {
-                double prob = assignments[rowOffset + c] * invSumExp;
-                assignments[rowOffset + c] = prob;
-                marginal[c] += prob;
+                marginal[c] += row[c];
             }
         }
 
@@ -204,30 +177,85 @@ internal static class QatCodeEntropyRegularizer
         double gradFactor = invN * invTauSq / scale;
         for (int i = 0; i < n; i++)
         {
-            if (!inRange[i])
+            ComputeSoftAssignmentRow(weights[i], scale, zeroPoint, qMin, qMax, centers, temperature, row, out double u, out bool inRange);
+            if (!inRange)
             {
                 gradient[i] = 0.0;
                 continue;
             }
 
-            int rowOffset = i * k;
             double meanA = 0.0;
             for (int c = 0; c < k; c++)
             {
-                meanA += assignments[rowOffset + c] * dLossDp[c];
+                meanA += row[c] * dLossDp[c];
             }
 
-            double u = uValues[i];
             double cov = 0.0;
             for (int c = 0; c < k; c++)
             {
-                cov += assignments[rowOffset + c] * (dLossDp[c] - meanA) * (centers[c] - u);
+                cov += row[c] * (dLossDp[c] - meanA) * (centers[c] - u);
             }
 
             gradient[i] = cov * gradFactor;
         }
 
         return new CodeEntropyResult(loss, entropyBits, maxEntropyBits, marginal, gradient);
+    }
+
+    /// <summary>
+    /// Smallest supported Gaussian kernel temperature, in code units. At this temperature the kernel already assigns
+    /// a weight half a code away from its nearest center a probability below <c>exp(-1.25e5)</c>, which is zero in
+    /// double precision, so smaller temperatures only push <c>1 / tau^2</c> toward overflow.
+    /// </summary>
+    internal const double MinTemperature = 1e-3;
+
+    /// <summary>
+    /// Writes the soft assignment <c>r[c] = softmax_c(-(u - center_c)^2 / (2 tau^2))</c> of one weight into
+    /// <paramref name="row"/>, with <c>u</c> the weight's code coordinate clamped to <c>[qMin, qMax]</c>.
+    /// </summary>
+    private static void ComputeSoftAssignmentRow(
+        double weight,
+        double scale,
+        int zeroPoint,
+        double qMin,
+        double qMax,
+        double[] centers,
+        double temperature,
+        double[] row,
+        out double u,
+        out bool inRange)
+    {
+        int k = centers.Length;
+        double rawU = weight / scale + zeroPoint;
+        inRange = rawU > qMin && rawU < qMax;
+        u = MathHelper.Clamp(rawU, qMin, qMax);
+
+        // Logits are formed from the distance in temperature units, so no 0 * infinity term can arise.
+        double maxLogit = double.NegativeInfinity;
+        for (int c = 0; c < k; c++)
+        {
+            double z = (u - centers[c]) / temperature;
+            double logit = -0.5 * z * z;
+            row[c] = logit;
+            if (logit > maxLogit)
+            {
+                maxLogit = logit;
+            }
+        }
+
+        double sumExp = 0.0;
+        for (int c = 0; c < k; c++)
+        {
+            double e = Math.Exp(row[c] - maxLogit);
+            row[c] = e;
+            sumExp += e;
+        }
+
+        double invSumExp = sumExp > 0.0 ? 1.0 / sumExp : 1.0 / k;
+        for (int c = 0; c < k; c++)
+        {
+            row[c] *= invSumExp;
+        }
     }
 
     /// <summary>

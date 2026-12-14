@@ -1521,7 +1521,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     // The row count of the training set the latest batcher was built over; null before any.
     private int? _fitTrainingSetExamples;
-    private object? _fitInputData;
+    // Identity of the training set the current fit runs over. Held weakly: the optimizer outlives its fits, and a
+    // strong reference would keep the last training set (XTrain, YTrain and the rest) alive with it.
+    private WeakReference<object>? _fitInputData;
     private object? _fitToken;
 
     /// <summary>
@@ -1564,9 +1566,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             epoch: epoch);
         // The training set the batches come from, for a model whose objective spreads a per-dataset term over it. A new
         // training set starts a new fit, so a data-parallel total derived from it is computed again once.
-        if (!ReferenceEquals(inputData, _fitInputData) || _fitTrainingSetExamples != batcher.DataSize)
+        object? previousInputData = null;
+        _fitInputData?.TryGetTarget(out previousInputData);
+        if (!ReferenceEquals(inputData, previousInputData) || _fitTrainingSetExamples != batcher.DataSize)
         {
-            _fitInputData = inputData;
+            _fitInputData = new WeakReference<object>(inputData);
             _fitToken = new object();
         }
 

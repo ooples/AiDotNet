@@ -27425,6 +27425,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     private IReadOnlyList<LayerInfo<T>>? _cachedLayerInfo;
     private int _cachedLayerCount = -1;
+    private int _cachedLayerInfoParameterEpoch = -1;
 
     /// <summary>
     /// Gets metadata for all layers, including parameter offsets, types,
@@ -27433,8 +27434,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <returns>An ordered list of layer metadata.</returns>
     public IReadOnlyList<LayerInfo<T>> GetAllLayerInfo()
     {
-        // Return cached result if layer count hasn't changed
-        if (_cachedLayerInfo is not null && _cachedLayerCount == _layers.Count)
+        // Return the cached result while neither the layer count nor any layer's parameter surface has changed: a
+        // lazily sized layer that materializes, or a layer resized to a new input width, changes its parameter count
+        // and so every later layer's offset, and bumps the parameter-surface epoch when it does.
+        int parameterEpoch = LayerBase<T>.ParameterSurfaceEpoch;
+        if (_cachedLayerInfo is not null && _cachedLayerCount == _layers.Count
+            && _cachedLayerInfoParameterEpoch == parameterEpoch)
         {
             return _cachedLayerInfo;
         }
@@ -27467,6 +27472,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         _cachedLayerInfo = result.AsReadOnly();
         _cachedLayerCount = _layers.Count;
+        _cachedLayerInfoParameterEpoch = parameterEpoch;
         return _cachedLayerInfo;
     }
 
