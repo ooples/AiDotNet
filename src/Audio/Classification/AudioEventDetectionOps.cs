@@ -53,13 +53,39 @@ internal static class AudioEventDetectionOps
     }
 
     /// <summary>
+    /// The input a frame-wise layer stack is given for one window: the flattened window when
+    /// <paramref name="flatWindow"/> or when the first layer has already been sized for the flattened window (a
+    /// <c>Predict</c> on a flattened mel window resolved its lazy input width to frames x bins, and its weights are
+    /// not resized), the window's [frames, bins] otherwise.
+    /// </summary>
+    internal static Tensor<T> WindowInput<T>(IEngine engine, IReadOnlyList<ILayer<T>> layers, Tensor<T> melSpec, bool flatWindow)
+    {
+        var frames = Frames(engine, melSpec);
+        if (flatWindow) return Flatten(engine, melSpec);
+        if (frames.Shape[0] > 1 && layers.Count > 0
+            && layers[0] is AiDotNet.NeuralNetworks.Layers.LayerBase<T> { IsShapeResolved: true } first
+            && first.GetInputShape() is { Length: > 0 } inputShape
+            && inputShape[inputShape.Length - 1] == frames.Length)
+            return Flatten(engine, melSpec);
+        return frames;
+    }
+
+    /// <summary>
     /// A window's <paramref name="count"/> scores from frame-level presence probabilities [..., frames, classes]:
     /// the largest probability of each class over the window's frames, zero for classes past the output.
     /// </summary>
+    /// <remarks>
+    /// Only an output whose last axis holds exactly <paramref name="count"/> classes is read as class-last frames. Any
+    /// other layout (a window-level vector such as an ONNX graph's [1, classes, 1], or a custom stack's own output)
+    /// keeps the row-major reading of its first <paramref name="count"/> elements: taking a trailing singleton axis
+    /// as the class axis would max-pool every class into the first score.
+    /// </remarks>
     internal static T[] WindowScores<T>(IEngine engine, Tensor<T> frameProbabilities, int count)
     {
         using var noGrad = new NoGradScope<T>();
-        int classes = frameProbabilities.Shape[frameProbabilities.Shape.Length - 1];
+        int classes = frameProbabilities.Shape.Length == 0 ? 0 : frameProbabilities.Shape[frameProbabilities.Shape.Length - 1];
+        if (classes != count || frameProbabilities.Length == count)
+            return HeadScores(engine, frameProbabilities, count);
         var perFrame = engine.Reshape(frameProbabilities, new[] { frameProbabilities.Length / classes, classes });
         return HeadScores(engine, engine.ReduceMax(perFrame, new[] { 0 }, keepDims: false), count);
     }

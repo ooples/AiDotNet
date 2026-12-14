@@ -300,7 +300,10 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
         }
 
         // The layers run directly: a compiled replay of one pass would repeat its dropout masks. The result is copied,
-        // since a layer can return a buffer it reuses on the next pass, which would overwrite earlier samples.
+        // since a layer can return a buffer it reuses on the next pass, which would overwrite earlier samples. Each pass
+        // gets its own arena, as each Predict call did, so its scratch is released after the copy instead of piling up
+        // in the enclosing Predict's arena for every sample.
+        using var passArena = AiDotNet.Tensors.Helpers.TensorArena.Create(poolWhenNested: ReleasesPredictResults);
         var current = input;
         foreach (var layer in Layers)
             current = layer.Forward(current);

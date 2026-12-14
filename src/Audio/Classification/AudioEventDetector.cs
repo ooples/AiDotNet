@@ -957,9 +957,11 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
         if (options.FMin < 0 || options.FMin >= options.FMax || options.FMax > options.SampleRate / 2)
             throw new ArgumentOutOfRangeException(nameof(options.FMax), options.FMax,
                 $"The mel band must satisfy 0 <= FMin ({options.FMin}) < FMax ({options.FMax}) <= SampleRate / 2 ({options.SampleRate / 2}).");
-        if (double.IsNaN(options.WindowSize) || options.WindowSize * options.SampleRate < 1.0)
+        // Batch and streaming detection both convert the window to an int sample count, so it must fit in one.
+        double windowSpan = options.WindowSize * options.SampleRate;
+        if (double.IsNaN(windowSpan) || windowSpan < 1.0 || windowSpan > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(options.WindowSize), options.WindowSize,
-                "WindowSize must span at least one sample.");
+                "WindowSize must span between 1 and Int32.MaxValue samples.");
         if (double.IsNaN(options.WindowOverlap) || options.WindowOverlap < 0.0 || options.WindowOverlap >= 1.0)
             throw new ArgumentOutOfRangeException(nameof(options.WindowOverlap), options.WindowOverlap,
                 "WindowOverlap must lie in [0, 1).");

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.ActivationFunctions;
@@ -270,5 +270,100 @@ public class UncertaintyNetworkReviewTests
                 try { if (backend.IsInitialized) backend.Shutdown(); } catch (InvalidOperationException) { }
             }
         }
+    }
+
+    [Fact]
+    public void Bayesian_CompiledComplexityCost_DividesByTheCurrentLogicalBatch()
+    {
+        // A cached plan replays for every logical batch whose micro-batches share its shapes (micro-batches [2, 2] and
+        // later [2, 2, 2, 2]), so the KL divisor must be re-read on each replay, not frozen at the traced batch's.
+        var layer = new BayesianDenseLayer<double>(4, 2, randomSeed: 1);
+        layer.SetTrainingMode(true);
+        var x = Input();
+        layer.Forward(x);
+        layer.ClearComplexityCost();
+        var parameters = layer.GetTrainableParameters().ToArray();
+        double kl = layer.ComplexityCost().ToArray()[0];
+        Assert.True(kl > 0.0);
+
+        int? logicalExamples = 4;
+        AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<double> plan;
+        using (var recording = AiDotNet.Training.CompiledStepRandom<double>.BeginRecording())
+        {
+            using (var scope = AiDotNet.Tensors.Engines.Compilation.GraphMode.EnableTraining(parameters))
+            {
+                layer.Forward(x);
+                plan = scope.CompileTraining(parameters, layer.TakeComplexityCost(() => logicalExamples)!);
+            }
+            AiDotNet.Training.CompiledStepRandom<double>.Attach(plan, recording);
+        }
+
+        using (plan)
+        {
+            plan.ConfigureOptimizer(AiDotNet.Tensors.Engines.Compilation.OptimizerType.SGD, learningRate: 0.0);
+            double Replay(int? examples)
+            {
+                logicalExamples = examples;
+                AiDotNet.Training.CompiledStepRandom<double>.RedrawFor(plan);
+                return plan.Step().ToArray()[0];
+            }
+
+            Assert.Equal(kl / 8.0, Replay(8), 9);
+            Assert.Equal(kl / 4.0, Replay(4), 9);
+            // No logical batch: the traced forward's own 3 rows.
+            Assert.Equal(kl / 3.0, Replay(null), 9);
+        }
+    }
+
+    [Fact]
+    public void MonteCarloSamples_ReleaseTheirScratchAfterEachPass()
+    {
+        // Every pass runs in its own arena: none of a pass's intermediates stay in the caller's arena, so the caller's
+        // peak does not grow with the number of samples.
+        var input = new Tensor<double>(new[] { 64, 4 });
+        for (int i = 0; i < input.Length; i++) input[i] = 0.01 * (i % 13) - 0.06;
+
+        long McPeak(int samples)
+        {
+            var layers = new List<ILayer<double>>
+            {
+                new DenseLayer<double>(256, (IActivationFunction<double>?)null),
+                new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()),
+                new MCDropoutLayer<double>(0.5, randomSeed: 3),
+                new DenseLayer<double>(256, (IActivationFunction<double>?)null),
+                new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()),
+                new MCDropoutLayer<double>(0.5, randomSeed: 4),
+                new DenseLayer<double>(2, (IActivationFunction<double>?)null),
+            };
+            var model = new MCDropoutNeuralNetwork<double>(Architecture(layers),
+                new MCDropoutNeuralNetworkOptions { NumSamples = samples, Seed = 1 });
+            model.Predict(input);
+            using var outer = AiDotNet.Tensors.Helpers.TensorArena.Create();
+            model.PredictWithUncertainty(input);
+            return outer.PeakBackingBytes;
+        }
+
+        long BayesianPeak(int samples)
+        {
+            var layers = new List<ILayer<double>>
+            {
+                new BayesianDenseLayer<double>(4, 256, randomSeed: 1),
+                new BayesianDenseLayer<double>(256, 256, randomSeed: 2),
+                new BayesianDenseLayer<double>(256, 2, randomSeed: 3),
+            };
+            var model = new BayesianNeuralNetwork<double>(Architecture(layers),
+                new BayesianNeuralNetworkOptions { NumSamples = samples, Seed = 1 });
+            model.Predict(input);
+            using var outer = AiDotNet.Tensors.Helpers.TensorArena.Create();
+            model.PredictWithUncertainty(input);
+            return outer.PeakBackingBytes;
+        }
+
+        // One pass's [64, 256] activations alone are 128 KB each; the statistics over the samples are a few KB.
+        const long Slack = 96 * 1024;
+        long mcFew = McPeak(2), mcMany = McPeak(16);
+        Assert.True(mcMany <= mcFew + Slack, $"MC dropout: {mcMany} bytes for 16 samples against {mcFew} for 2.");
+        long bayesFew = BayesianPeak(2), bayesMany = BayesianPeak(16);
+        Assert.True(bayesMany <= bayesFew + Slack, $"Bayesian: {bayesMany} bytes for 16 samples against {bayesFew} for 2.");
     }
 }
