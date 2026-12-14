@@ -147,6 +147,8 @@ internal sealed class LicenseValidator
     private LicenseValidationResult? TryReuseOnlineSuccess(TimeSpan window)
     {
         if (_lastOnline?.Status != LicenseKeyStatus.Active) return null;
+        // A background seat renewal was denied: the cached Active is stale, so it is never reused.
+        if (EphemeralSeatRenewal.TryGetDenial(_licenseKey, out _)) return null;
         var now = _utcNow();
         var age = now - _onlineCheckedAt;
         if (age < TimeSpan.Zero || age >= window) return null;
@@ -186,6 +188,8 @@ internal sealed class LicenseValidator
             // A revocation recorded after the clear above (for example by a concurrent validation) wins.
             if (!OnlineValidationAttestation.RecordUnlessRevoked(_licenseKey.Key))
                 return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
+            // The server accepts the key again: a denial an earlier background renewal recorded no longer applies.
+            EphemeralSeatRenewal.ClearDenial(_licenseKey);
             OnlineLicenseServices.RefreshInBackground(ResolveValidateUrls(), _licenseKey.Key, GetMachineIdHash());
             // A short ephemeral lease must be renewed while the process works, not only when it next saves or loads.
             EphemeralSeatRenewal.TrackIfEphemeral(_licenseKey);
@@ -211,6 +215,11 @@ internal sealed class LicenseValidator
     {
         var signedDenial = GetSignedDenial(_utcNow());
         if (signedDenial is not null) return _cached = signedDenial;
+        // The server denied this key's seat renewal and cannot be reached to say otherwise: that denial is the latest
+        // verdict, so neither the cached Active, its grace window nor an offline token may outlive it.
+        if (EphemeralSeatRenewal.TryGetDenial(_licenseKey, out var renewalDenial))
+            return _cached = new LicenseValidationResult(renewalDenial, tier: _cached?.Tier,
+                message: "The license server denied this machine's seat renewal (" + renewalDenial + ").");
         if (_lastOnline is not null && _lastOnline.Status != LicenseKeyStatus.Active)
             return _cached = _lastOnline;
 

@@ -162,6 +162,7 @@ public class LicenseSeatIdentityTests
         finally
         {
             EphemeralSeatRenewal.Stop(id);
+            EphemeralSeatRenewal.ClearDenial(id);
         }
     }
 
@@ -178,10 +179,12 @@ public class LicenseSeatIdentityTests
             EphemeralSeatRenewal.Track(id, () => denial, System.TimeSpan.FromHours(1));
             EphemeralSeatRenewal.RenewNow(id);
             Assert.False(EphemeralSeatRenewal.IsTracked(id));
+            Assert.True(EphemeralSeatRenewal.IsDenied(id)); // recorded for every validator of the key
         }
         finally
         {
             EphemeralSeatRenewal.Stop(id);
+            EphemeralSeatRenewal.ClearDenial(id);
         }
     }
 
