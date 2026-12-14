@@ -28052,6 +28052,25 @@ AiDotNet.Models.Options.DiffusionModelOptions<T>.ImageEncoder.set -> void
 *REMOVED*AiDotNet.Diffusion.Control.IPAdapterModel<T>.IPAdapterModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? baseUNet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int embedDim = 768, int? seed = null) -> void
 *REMOVED*AiDotNet.Diffusion.TextToImage.PixArtModel<T>.PixArtModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Enums.PixArtVariant modelSize = AiDotNet.Enums.PixArtVariant.Alpha, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.DiTNoisePredictor<T>? dit = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null) -> void
 *REMOVED*AiDotNet.Diffusion.VAE.Causal3DVAE<T>.Causal3DVAE(int inputChannels = 3, int latentChannels = 16, int[]? blockOutChannels = null, int layersPerBlock = 3, int normGroups = 32, int temporalCompression = 4, double latentScaleFactor = 1.15258426, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.Control.ControlNetModel<T>.ControlNetModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? baseUNet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Diffusion.Control.ControlType controlType = AiDotNet.Diffusion.Control.ControlType.Canny, AiDotNet.Diffusion.Control.ControlType[]? additionalControlTypes = null, int? seed = null) -> void
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.Combine(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageEmbedding, double polarAngle, double azimuthAngle, double radiusChange) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.EmbedDim.get -> int
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.ParameterCount.get -> long
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.Zero123CameraProjection(int embedDim = 768) -> void
+const AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.PoseSize = 4 -> int
+static AiDotNet.Diffusion.ThreeD.Zero123CameraProjection<T>.PoseVector(double polarAngle, double azimuthAngle, double radiusChange) -> T[]!
+virtual AiDotNet.Diffusion.ThreeD.Zero123Model<T>.GenerateNovelView(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, double polarAngle, double azimuthAngle, double radiusChange = 0, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Diffusion.Control.ControlNetModel<T>.ControlNetModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? baseUNet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Diffusion.Control.ControlType controlType = AiDotNet.Diffusion.Control.ControlType.Canny, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>.CameraPoseEncoder(int embedDim = 768, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>.Encode(double polarAngle, double azimuthAngle, double radius) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>.ParameterCount.get -> long
+*REMOVED*AiDotNet.Diffusion.ThreeD.CameraPoseEncoder<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+*REMOVED*virtual AiDotNet.Diffusion.ThreeD.Zero123Model<T>.GenerateNovelView(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, double polarAngle, double azimuthAngle, double radius = 1, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Diffusion.NoisePredictors.DiTNoisePredictor<T>.NumHeads.get -> int
 AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.NumHeads.get -> int
 AiDotNet.Diffusion.Control.ImageEncoder<T>.EmbedDim.get -> int
@@ -28135,3 +28154,4 @@ override AiDotNet.TimeSeries.NLinearModel<T>.DeserializeCore(System.IO.BinaryRea
 override AiDotNet.TimeSeries.NLinearModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.OptimizeWeights(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 static AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.Allocate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Diffusion.Control.ImageEncoder<T>.EncodePooled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

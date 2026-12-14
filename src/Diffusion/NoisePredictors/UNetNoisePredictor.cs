@@ -346,14 +346,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         // All four fan-ins are fixed by the U-Net architecture. These factories record their
         // exact shapes without allocating values, so metadata stays cheap while the shared layer
         // lifecycle can materialize reads/restores without a dummy forward.
-        _inputConv = LazyConv2D(
-            _inputChannels, _inputHeight, _inputHeight, _baseChannels,
-            kernelSize: 3, stride: 1, padding: 1,
-            activation: new IdentityActivation<T>());
-        _timeEmbedMlp1 = LazyDense(
-            _timeEmbeddingDim, _timeEmbeddingDim, new ReLUActivation<T>());
-        _timeEmbedMlp2 = LazyDense(
-            _timeEmbeddingDim, _timeEmbeddingDim, new ReLUActivation<T>());
+        _inputConv = CreateInputConv();
+        _timeEmbedMlp1 = CreateTimeEmbeddingProjection();
+        _timeEmbedMlp2 = CreateTimeEmbeddingProjection();
         // The output conv starts at zero, as in Ho et al. (init_scale=0.) and LDM (zero_module): an untrained
         // predictor predicts zero noise instead of a random field, which is the MSE-optimal start.
         _outputConv = ConvolutionalLayer<T>.WithInputDepth(
@@ -381,23 +376,32 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             {
                 _encoderBlocks.Add(new UNetBlock { ResBlock = layer });
             }
-            CreateDefaultMiddleBlocks(_baseChannels * _channelMultipliers[^1]);
+            CreateDefaultMiddleBlocks(_middleBlocks, _baseChannels * _channelMultipliers[^1]);
             CreateDefaultDecoderBlocks();
             _layersInitialized = true;
             return;
         }
 
         // Priority 3: Create industry-standard layers from the Stable Diffusion paper
-        CreateDefaultEncoderBlocks();
-        CreateDefaultMiddleBlocks(_baseChannels * _channelMultipliers[^1]);
+        CreateDefaultEncoderBlocks(_encoderBlocks);
+        CreateDefaultMiddleBlocks(_middleBlocks, _baseChannels * _channelMultipliers[^1]);
         CreateDefaultDecoderBlocks();
         _layersInitialized = true;
     }
 
+    private ConvolutionalLayer<T> CreateInputConv() =>
+        LazyConv2D(
+            _inputChannels, _inputHeight, _inputHeight, _baseChannels,
+            kernelSize: 3, stride: 1, padding: 1,
+            activation: new IdentityActivation<T>());
+
+    private DenseLayer<T> CreateTimeEmbeddingProjection() =>
+        LazyDense(_timeEmbeddingDim, _timeEmbeddingDim, new ReLUActivation<T>());
+
     /// <summary>
     /// Creates industry-standard encoder blocks based on the Stable Diffusion U-Net.
     /// </summary>
-    private void CreateDefaultEncoderBlocks()
+    private void CreateDefaultEncoderBlocks(List<UNetBlock> target)
     {
         var inChannels = _baseChannels;
         int spatialSize = _inputHeight;
@@ -408,7 +412,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
             for (int block = 0; block < _numResBlocks; block++)
             {
-                _encoderBlocks.Add(new UNetBlock
+                target.Add(new UNetBlock
                 {
                     ResBlock = CreateResBlock(inChannels, outChannels, spatialSize),
                     AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize) : null,
@@ -421,7 +425,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             // Add downsampling except for last level
             if (level < _channelMultipliers.Length - 1)
             {
-                _encoderBlocks.Add(new UNetBlock
+                target.Add(new UNetBlock
                 {
                     Downsample = CreateDownsample(outChannels, spatialSize)
                 });
@@ -433,20 +437,20 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <summary>
     /// Creates industry-standard middle (bottleneck) blocks.
     /// </summary>
-    private void CreateDefaultMiddleBlocks(int channels)
+    private void CreateDefaultMiddleBlocks(List<UNetBlock> target, int channels)
     {
         // Spatial size at the bottleneck = _inputHeight / (2^(numDownsamples))
         int numDownsamples = _channelMultipliers.Length - 1;
         int bottleneckSpatial = Math.Max(1, _inputHeight >> numDownsamples);
 
-        _middleBlocks.Add(new UNetBlock
+        target.Add(new UNetBlock
         {
             ResBlock = CreateResBlock(channels, channels, bottleneckSpatial),
             AttentionBlock = CreateAttentionBlock(channels, bottleneckSpatial),
             CrossAttentionBlock = _contextDim > 0 ? CreateCrossAttentionBlock(channels, bottleneckSpatial) : null,
             AttentionChannels = channels
         });
-        _middleBlocks.Add(new UNetBlock
+        target.Add(new UNetBlock
         {
             ResBlock = CreateResBlock(channels, channels, bottleneckSpatial)
         });
@@ -535,6 +539,198 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         int batch = noisySample.Shape.Length >= 4 ? noisySample.Shape[0] : 1;
         ValidateAddedTimeEmbedding(addedTimeEmbedding, TimeEmbeddingDim, batch);
         return PredictNoiseCore(noisySample, timestep, conditioning, addedTimeEmbedding);
+    }
+
+    /// <summary>
+    /// Predicts noise with ControlNet residuals added to the skip connections and the middle block (Zhang et al. 2023,
+    /// section 3.3; diffusers' <c>down_block_additional_residuals</c> and <c>mid_block_additional_residual</c>).
+    /// </summary>
+    /// <param name="noisySample">The noisy latent.</param>
+    /// <param name="timestep">The timestep.</param>
+    /// <param name="conditioning">Optional cross-attention conditioning.</param>
+    /// <param name="skipResiduals">
+    /// One residual per skip connection, in encoder order, each the shape of the encoder output it is added to. The
+    /// encoder itself runs on the unmodified features; only what the decoder receives through the skip changes.
+    /// </param>
+    /// <param name="middleResidual">The residual added to the middle block's output.</param>
+    /// <returns>The predicted noise.</returns>
+    internal Tensor<T> PredictNoiseWithControlResiduals(
+        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning,
+        IReadOnlyList<Tensor<T>> skipResiduals, Tensor<T> middleResidual)
+    {
+        if (noisySample is null) throw new ArgumentNullException(nameof(noisySample));
+        if (skipResiduals is null) throw new ArgumentNullException(nameof(skipResiduals));
+        if (middleResidual is null) throw new ArgumentNullException(nameof(middleResidual));
+
+        EnsureLayersInitialized();
+        int skipCount = _encoderBlocks.Count(block => block.Downsample is null);
+        if (skipResiduals.Count != skipCount)
+            throw new ArgumentException(
+                $"The U-Net has {skipCount} skip connections; got {skipResiduals.Count} residuals.", nameof(skipResiduals));
+
+        using var streaming = LayerBase<T>.IsInferringShapes ? null : BeginWeightStreamingForward();
+        if (!LayerBase<T>.IsInferringShapes)
+            _preserveMaterializedParameters = true;
+        _lastInput = noisySample;
+
+        var timeEmbed = ProjectTimeEmbedding(GetTimestepEmbedding(timestep));
+        var (output, skips) = ForwardUNetWithSkips(noisySample, timeEmbed, conditioning, skipResiduals, middleResidual);
+        SaveForwardState(skips, timeEmbed);
+
+        _lastOutput = output;
+        return streaming is null ? output : streaming.Complete(output);
+    }
+
+    /// <summary>
+    /// Builds the layers of a ControlNet's trainable copy of this U-Net (Zhang et al. 2023, section 3.2): a new input
+    /// convolution, time-embedding projection, encoder blocks and middle blocks with exactly this U-Net's topology.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The U-Net's encoder or middle blocks do not have the layout its sizes describe (custom blocks or architecture
+    /// layers), so there is no topology to copy.
+    /// </exception>
+    internal (ConvolutionalLayer<T> InputConv, DenseLayer<T> TimeMlp1, DenseLayer<T> TimeMlp2,
+        List<UNetBlock> Encoder, List<UNetBlock> Middle) CreateEncoderCopy()
+    {
+        EnsureLayersInitialized();
+
+        var encoder = new List<UNetBlock>();
+        var middle = new List<UNetBlock>();
+        CreateDefaultEncoderBlocks(encoder);
+        CreateDefaultMiddleBlocks(middle, _baseChannels * _channelMultipliers[^1]);
+
+        // The blocks are rebuilt from the sizes, so they must match the blocks this U-Net holds. A U-Net restored or
+        // cloned from its standard blocks matches; one built from custom blocks or architecture layers does not.
+        if (!SameLayout(encoder, _encoderBlocks) || !SameLayout(middle, _middleBlocks))
+            throw new InvalidOperationException(
+                "A ControlNet copies the U-Net's encoder, so it needs a U-Net whose encoder and middle blocks have the " +
+                "standard layout of its sizes; this one was built from custom blocks or architecture layers.");
+        return (CreateInputConv(), CreateTimeEmbeddingProjection(), CreateTimeEmbeddingProjection(), encoder, middle);
+    }
+
+    /// <summary>
+    /// Pairs each layer of an encoder copy built by <see cref="CreateEncoderCopy"/> with the layer of this U-Net it
+    /// copies: the input convolution, the time-embedding projection, then every encoder and middle block layer in order.
+    /// A ControlNet initializes its trainable copy from these pairs (Zhang et al. 2023, section 3.2).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The copy does not have this U-Net's encoder layout.</exception>
+    internal List<(ILayer<T> Source, ILayer<T> Copy)> PairEncoderCopyLayers(
+        ConvolutionalLayer<T> inputConv, DenseLayer<T> timeMlp1, DenseLayer<T> timeMlp2,
+        IReadOnlyList<UNetBlock> encoder, IReadOnlyList<UNetBlock> middle)
+    {
+        if (inputConv is null) throw new ArgumentNullException(nameof(inputConv));
+        if (timeMlp1 is null) throw new ArgumentNullException(nameof(timeMlp1));
+        if (timeMlp2 is null) throw new ArgumentNullException(nameof(timeMlp2));
+        if (encoder is null) throw new ArgumentNullException(nameof(encoder));
+        if (middle is null) throw new ArgumentNullException(nameof(middle));
+
+        EnsureLayersInitialized();
+        if (!SameLayout(encoder, _encoderBlocks) || !SameLayout(middle, _middleBlocks))
+            throw new InvalidOperationException("The encoder copy does not have this U-Net's encoder layout.");
+
+        var pairs = new List<(ILayer<T> Source, ILayer<T> Copy)>
+        {
+            (_inputConv, inputConv),
+            (_timeEmbedMlp1, timeMlp1),
+            (_timeEmbedMlp2, timeMlp2),
+        };
+        AddBlockPairs(pairs, _encoderBlocks, encoder);
+        AddBlockPairs(pairs, _middleBlocks, middle);
+        return pairs;
+    }
+
+    private static void AddBlockPairs(
+        List<(ILayer<T> Source, ILayer<T> Copy)> pairs, IReadOnlyList<UNetBlock> held, IReadOnlyList<UNetBlock> copy)
+    {
+        for (int i = 0; i < held.Count; i++)
+        {
+            using var source = EnumerateBlockLayers(held[i]).GetEnumerator();
+            using var target = EnumerateBlockLayers(copy[i]).GetEnumerator();
+            while (source.MoveNext() && target.MoveNext())
+            {
+                if (source.Current is null || target.Current is null) continue;
+                pairs.Add((source.Current, target.Current));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Runs a ControlNet's encoder copy (built by <see cref="CreateEncoderCopy"/>) with this U-Net's block semantics,
+    /// adding <paramref name="inputAddition"/> (the encoded control image) after the input convolution.
+    /// </summary>
+    /// <returns>The skip features in encoder order, and the middle block's output.</returns>
+    internal (List<Tensor<T>> Skips, Tensor<T> Middle) ForwardEncoderCopy(
+        ConvolutionalLayer<T> inputConv, DenseLayer<T> timeMlp1, DenseLayer<T> timeMlp2,
+        IReadOnlyList<UNetBlock> encoder, IReadOnlyList<UNetBlock> middle,
+        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, Tensor<T> inputAddition)
+    {
+        if (inputConv is null) throw new ArgumentNullException(nameof(inputConv));
+        if (timeMlp1 is null) throw new ArgumentNullException(nameof(timeMlp1));
+        if (timeMlp2 is null) throw new ArgumentNullException(nameof(timeMlp2));
+        if (encoder is null) throw new ArgumentNullException(nameof(encoder));
+        if (middle is null) throw new ArgumentNullException(nameof(middle));
+        if (noisySample is null) throw new ArgumentNullException(nameof(noisySample));
+        if (inputAddition is null) throw new ArgumentNullException(nameof(inputAddition));
+
+        var timeEmbed = timeMlp2.Forward(timeMlp1.Forward(GetTimestepEmbedding(timestep)));
+        var x = AddResidual(inputConv.Forward(noisySample), inputAddition, "encoded control image");
+
+        var skips = new List<Tensor<T>>();
+        foreach (var block in encoder)
+        {
+            if (block.Downsample != null)
+            {
+                x = block.Downsample.Forward(x);
+                continue;
+            }
+
+            x = ApplyResBlock(block.ResBlock, x, timeEmbed);
+            if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
+            if (block.CrossAttentionBlock != null && conditioning != null)
+                x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
+            skips.Add(x);
+        }
+
+        foreach (var block in middle)
+        {
+            x = ApplyResBlock(block.ResBlock, x, timeEmbed);
+            if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
+            if (block.CrossAttentionBlock != null && conditioning != null)
+                x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
+        }
+
+        return (skips, x);
+    }
+
+    /// <summary>
+    /// Whether two block lists have the same layout: the same kinds of layer in the same places, the same widths and
+    /// residual blocks of the same size.
+    /// </summary>
+    private static bool SameLayout(IReadOnlyList<UNetBlock> built, IReadOnlyList<UNetBlock> held)
+    {
+        if (built.Count != held.Count) return false;
+        for (int i = 0; i < built.Count; i++)
+        {
+            var a = built[i];
+            var b = held[i];
+            if ((a.Downsample is null) != (b.Downsample is null)
+                || (a.ResBlock is null) != (b.ResBlock is null)
+                || (a.AttentionBlock is null) != (b.AttentionBlock is null)
+                || (a.CrossAttentionBlock is null) != (b.CrossAttentionBlock is null)
+                || a.AttentionChannels != b.AttentionChannels
+                || a.ResBlock?.ParameterCount != b.ResBlock?.ParameterCount)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>Adds a residual of exactly the feature's shape; anything else is a wiring error, not a broadcast.</summary>
+    private Tensor<T> AddResidual(Tensor<T> features, Tensor<T> residual, string what)
+    {
+        if (!features.Shape.ToArray().SequenceEqual(residual.Shape.ToArray()))
+            throw new ArgumentException(
+                $"The {what} must be [{string.Join(", ", features.Shape)}]; got [{string.Join(", ", residual.Shape)}].");
+        return Engine.TensorAdd(features, residual);
     }
 
     /// <summary>
@@ -844,7 +1040,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <summary>
     /// Forward pass returning skip connections for backward pass gradient routing.
     /// </summary>
-    private (Tensor<T> output, List<Tensor<T>> skips) ForwardUNetWithSkips(Tensor<T> x, Tensor<T> timeEmbed, Tensor<T>? conditioning)
+    private (Tensor<T> output, List<Tensor<T>> skips) ForwardUNetWithSkips(
+        Tensor<T> x, Tensor<T> timeEmbed, Tensor<T>? conditioning,
+        IReadOnlyList<Tensor<T>>? skipResiduals = null, Tensor<T>? middleResidual = null)
     {
         if (_inputConv == null || _outputConv == null)
             throw new InvalidOperationException("Convolutional layers not initialized.");
@@ -865,7 +1063,10 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 if (block.AttentionBlock != null) x = block.AttentionBlock.Forward(x);
                 if (block.CrossAttentionBlock != null && conditioning != null)
                     x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
-                skips.Add(x);
+                // A ControlNet residual reaches the decoder through the skip; the encoder continues unchanged.
+                skips.Add(skipResiduals is null
+                    ? x
+                    : AddResidual(x, skipResiduals[skips.Count], $"residual for skip connection {skips.Count}"));
             }
         }
 
@@ -877,6 +1078,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             if (block.CrossAttentionBlock != null && conditioning != null)
                 x = ApplyCrossAttention(block.CrossAttentionBlock, x, conditioning);
         }
+
+        if (middleResidual is not null)
+            x = AddResidual(x, middleResidual, "middle-block residual");
 
         var skipIdx = skips.Count - 1;
         for (int i = 0; i < _decoderBlocks.Count; i++)
