@@ -61,7 +61,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
         public DiscretePolicy(DiscretePolicyOptions<T> options)
             : this(
                 PolicyNetworks.Build((options ?? throw new ArgumentNullException(nameof(options))).StateSize,
-                    options.HiddenLayers, options.ActionSize, options.LossFunction, nameof(DiscretePolicyOptions<T>)),
+                    options.HiddenLayers, options.ActionSize, options.LossFunction, nameof(DiscretePolicyOptions<T>), options.Seed),
                 options.ActionSize, options.ExplorationStrategy, PolicyNetworks.RandomFor(options.Seed))
         {
         }

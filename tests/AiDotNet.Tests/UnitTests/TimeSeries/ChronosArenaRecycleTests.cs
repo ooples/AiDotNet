@@ -57,4 +57,38 @@ public sealed class ChronosArenaRecycleTests
         for (int i = 0; i < 3; i++) Assert.Equal(fa[i], fb[i]);
         for (int i = 0; i < 3; i++) Assert.False(double.IsNaN(fa[i]) || double.IsInfinity(fa[i]));
     }
+
+    private static long SamplingArenaPeak(int samples)
+    {
+        var configuration = new ChronosConfiguration(ContextLength: 12, PredictionLength: 8, NumTokens: 64, LowLimit: -15,
+            HighLimit: 15, ModelDim: 16, FeedForwardDim: 32, KeyValueDim: 8, Heads: 2, Layers: 2, Dropout: 0,
+            RelativeBuckets: 8, RelativeMaxDistance: 16, NumSamples: samples, Temperature: 1, TopK: 50, TopP: 1);
+        var core = new ChronosT5<double>(AiDotNet.Tensors.Engines.AiDotNetEngine.Current,
+            new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>(), configuration);
+        core.InitializeLikeReference(new Random(5));
+        var context = new double[12];
+        for (int i = 0; i < context.Length; i++) context[i] = Math.Sin(i * 0.4);
+
+        // Inside an arena, as NeuralNetworkBase.Predict runs every forecast.
+        using (TensorArena.Create())
+        {
+            var paths = core.SamplePaths(context, 8, new Random(3));
+            Assert.Equal(samples, paths.Length);
+        }
+        return TensorArena.LastDisposedPeakBackingBytes;
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void SamplingInsideAPredictArena_DoesNotGrowWithTheNumberOfSamples()
+    {
+        // Predict wraps the forecast in one arena that keeps every buffer until it returns, and sampling runs
+        // NumSamples x PredictionLength decoder passes. Their tensors all stayed live: 3.4 GB for one forecast of the
+        // default-sized model, which got the forecasting sweep's test host killed on shared CI runners. Four times
+        // the samples must not grow the arena.
+        long few = SamplingArenaPeak(2);
+        long many = SamplingArenaPeak(8);
+        Assert.True(many <= few * 1.25 + 1_000_000,
+            $"the sampling arena grew with the samples: {few:N0} bytes for 2 vs {many:N0} for 8");
+    }
 }

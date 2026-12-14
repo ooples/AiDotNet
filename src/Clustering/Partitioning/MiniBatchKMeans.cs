@@ -119,10 +119,9 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
         ClusterCenters = centers;
         Labels = AssignLabels(x, centers);
         Inertia = ComputeInertia(x, Labels, centers);
-        MergeDegenerateClusters(x);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
 
-        // After merge, _centerCounts must match the post-merge cluster count.
-        // NumClusters and ClusterCenters.Rows may now be smaller than _options.NumClusters.
+        // Members per center over all the data.
         _centerCounts = Labels is not null && NumClusters > 0
             ? ClusteringTensorOps.ToIntArray(ClusteringTensorOps.ClusterCounts(Labels, NumClusters))
             : new int[NumClusters];

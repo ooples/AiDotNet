@@ -29,6 +29,10 @@ public sealed class CosyVoiceToken2TextReward<T> : ICosyVoiceTokenReward<T>
         SpeechVocabularySize = speechVocabulary;
         TextVocabularySize = textVocabulary;
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(initializationSeed);
+        // Arm the per-layer initialization seed scope before any layer is built: this reward model is not a NeuralNetworkBase,
+        // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
+        // armed, and equal seeds gave run-order-dependent weights.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(initializationSeed);
         _speechEmbedding = new TiedEmbeddingLayer<T>(speechVocabulary, modelDim);
         _layers.Add(_speechEmbedding);
         _speechEmbedding.Reinitialize(() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble()));

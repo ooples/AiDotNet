@@ -232,7 +232,8 @@ internal static class OnlineLicenseServices
                     {
                         license_key = licenseKey,
                         machine_id_hash = machineIdHash,
-                        package = "AiDotNet"
+                        package = "AiDotNet",
+                        seat_mode = LicenseSeatIdentity.ToWireValue(LicenseSeatIdentity.GetSeatMode())
                     });
                     string resp = LicensingHttp.SendWithFallback(issueUrls, url => Send(url, body)).Body;
                     string? token = ExtractOfflineToken(resp);

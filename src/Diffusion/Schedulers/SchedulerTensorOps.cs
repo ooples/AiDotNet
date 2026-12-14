@@ -221,4 +221,36 @@ internal static class SchedulerTensorOps
         double next = index + 1 < timesteps.Length ? FlowTime(timesteps[index + 1], trainTimesteps) : 0.0;
         return FlowTime(timestep, trainTimesteps) - next;
     }
+
+    /// <summary>
+    /// The initial-noise scale of a k-diffusion sigma-space schedule: sigma_max, the first entry of the
+    /// (decreasing) sigma table, as diffusers' <c>init_noise_sigma</c> with trailing or linspace spacing.
+    /// </summary>
+    internal static T SigmaSpaceInitialNoiseSigma<T>(Vector<T>? sigmas)
+        => sigmas is { Length: > 1 }
+            ? sigmas[0]
+            : throw new InvalidOperationException("Call SetTimesteps() before requesting the initial noise scale.");
+
+    /// <summary>
+    /// The denoiser input of a sigma-space sample, sample / sqrt(sigma^2 + 1) = sqrt(alpha_cumprod) x_sigma,
+    /// as diffusers' <c>scale_model_input</c> for the Euler, LMS and Heun schedulers.
+    /// </summary>
+    /// <param name="sample">The evolving sigma-space sample; it is not mutated.</param>
+    /// <param name="sigmas">The scheduler's sigma table, or null before <c>SetTimesteps</c>.</param>
+    /// <param name="timestep">The timestep the denoiser is evaluated at.</param>
+    /// <param name="trainTimesteps">The number of training timesteps (the valid timestep range).</param>
+    /// <param name="sigmaIndex">Maps the timestep to its index in <paramref name="sigmas"/>.</param>
+    internal static Tensor<T> ScaleSigmaSpaceModelInput<T>(Tensor<T> sample, Vector<T>? sigmas, int timestep,
+        int trainTimesteps, Func<int, int> sigmaIndex)
+    {
+        if (sample is null) throw new ArgumentNullException(nameof(sample));
+        if (sigmas is null)
+            throw new InvalidOperationException("Call SetTimesteps() before scaling the model input.");
+        if (timestep < 0 || timestep >= trainTimesteps)
+            throw new ArgumentOutOfRangeException(nameof(timestep));
+        var ops = MathHelper.GetNumericOperations<T>();
+        T sigma = sigmas[sigmaIndex(timestep)];
+        T denominator = ops.Sqrt(ops.Add(ops.Multiply(sigma, sigma), ops.One));
+        return AiDotNetEngine.Current.TensorMultiplyScalar(sample, ops.Divide(ops.One, denominator));
+    }
 }

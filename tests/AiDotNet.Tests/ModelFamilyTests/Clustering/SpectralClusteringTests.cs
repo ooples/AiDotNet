@@ -23,6 +23,16 @@ public class SpectralClusteringTests : ClusteringModelTestBase
             Seed = 42
         });
 
+    // gamma is in inverse squared data units (default 1.0, as in scikit-learn): on data scaled by s the same
+    // affinity graph needs gamma / s^2, since exp(-(gamma / s^2) (s d)^2) = exp(-gamma d^2).
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModelForScaledData(double scale)
+        => new SpectralClustering<double>(new AiDotNet.Clustering.Options.SpectralOptions<double>
+        {
+            NumClusters = NumClusters,
+            Gamma = 1.0 / (scale * scale),
+            Seed = 42
+        });
+
     [Fact]
     public void DeterministicSignFlip_GivesTheSameColumnForEitherSolverSign_WhenMagnitudesTie()
     {

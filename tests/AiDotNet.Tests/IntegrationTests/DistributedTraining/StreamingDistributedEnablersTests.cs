@@ -525,7 +525,17 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                     .ConfigureGpuAcceleration(CpuOnlyConfig())
                     .ConfigureDistributedTraining(backends[rank], DistributedStrategy.DDP)
                     .BuildAsync();
-                return model.GetParameters().ToArray();
+                var trained = model.GetParameters().ToArray();
+                // Dropping the lifecycle on a thread whose last step engaged the in-plan update must not throw, then or
+                // after: Invalidate used to dispose the plan before detaching its gradient exchange, so the detach threw
+                // ObjectDisposedException and left the engagement behind, failing every later Invalidate on the thread
+                // (every model-family test's setup calls it). Keyed by the model: after the await this need not be the
+                // thread that ran the last step, and the parameterless overload acts on the calling thread's state only.
+                Assert.NotEmpty(AiDotNet.Training.CompiledTapeTrainingStep<float>.ConfiguredPlansOf(model));
+                AiDotNet.Training.CompiledTapeTrainingStep<float>.Invalidate(model);
+                Assert.Empty(AiDotNet.Training.CompiledTapeTrainingStep<float>.ConfiguredPlansOf(model));
+                AiDotNet.Training.CompiledTapeTrainingStep<float>.Invalidate(model);
+                return trained;
             })).ToArray();
             long inPlanStepsBefore = AiDotNet.Training.CompiledTapeTrainingStep<float>.DistributedCompiledUpdateDiagnostics.Steps;
             var all = Task.WhenAll(tasks);
@@ -655,6 +665,64 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
                 $"Uneven SampleCount={sampleCount}: Rank 0 and Rank 1 diverged by {MaxAbsDiff(r0, r1)}.");
             Assert.True(MaxAbsDiff(expected, r0) < 1e-5,
                 $"Uneven SampleCount={sampleCount}: 2-rank (6+2) diverged from 1-rank (8) by {MaxAbsDiff(expected, r0)}.");
+        }
+        finally
+        {
+            ShutdownBackends(backends);
+        }
+    }
+
+    /// <summary>
+    /// With batchSize 4, a rank holding eight rows takes TrainWithGradientAccumulation's accumulated path while a peer
+    /// holding two falls back to Train. Both paths issue the same step collectives in the same order (training-set
+    /// count, logical-batch count, initial parameter broadcast); the accumulated path used to broadcast first, so on
+    /// the first step it waited in the broadcast while its peer summed a count.
+    /// </summary>
+    [Fact(Timeout = 90000)]
+    public async Task GradientAccumulation_OneRankAccumulatesWhileAPeerFallsBackToTrain_SynchronizesOneStep()
+    {
+        var (inputs, targets) = CreateRegressionDataset(10, seed: 4242);
+        var rankInits = new[] { CreateInitialWeights(seed: 11), CreateInitialWeights(seed: 12) };
+
+        // Shared memory: its collectives run in one sequence across kinds, as Gloo's do. The in-memory backend keys
+        // each kind (all-reduce, broadcast) by its own counter, so it would pair the two ranks' calls in any order.
+        var backends = CreateBackends(worldSize: 2, useSharedMemory: true);
+        try
+        {
+            var rankParams = new Vector<float>[2];
+            var tasks = Enumerable.Range(0, 2).Select(rank => Task.Run(() =>
+            {
+                using var coord = new DistributedTapeCoordinator<float>(backends[rank], DistributedStrategy.DDP);
+                var opt = CreateAdamOptimizer(lr: 0.05, enableClipping: false);
+                var model = CreateMlp(opt);
+                // Different starting weights per rank: only the broadcast makes them agree.
+                model.SetParameters(rankInits[rank].Clone());
+                model.SetBaseTrainOptimizer(opt);
+                model.FusedSession.IsDisabled = true;
+                model.DistributedCoordinator = coord;
+                try
+                {
+                    if (rank == 0)
+                        model.TrainWithGradientAccumulation(StackRows(inputs, 0, 8), StackRows(targets, 0, 8), batchSize: 4);
+                    else
+                        model.TrainWithGradientAccumulation(StackRows(inputs, 8, 2), StackRows(targets, 8, 2), batchSize: 4);
+                    rankParams[rank] = model.GetParameters();
+                }
+                finally
+                {
+                    model.DistributedCoordinator = null;
+                }
+            })).ToArray();
+
+            var all = Task.WhenAll(tasks);
+            var finished = await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(60)));
+            Assert.True(ReferenceEquals(finished, all),
+                "An accumulating rank and a Train-fallback rank did not complete one synchronized step within 60 s.");
+            await all;
+
+            Assert.True(MaxAbsDiff(rankParams[0], rankParams[1]) < 1e-6,
+                $"The ranks diverged by {MaxAbsDiff(rankParams[0], rankParams[1])} after one step.");
+            Assert.True(MaxAbsDiff(rankInits[0], rankParams[0]) > 1e-6, "The step must move rank 0's weights.");
         }
         finally
         {

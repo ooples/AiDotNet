@@ -672,6 +672,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _tensorsOperationProfile = AiDotNet.Diagnostics.TensorsOperationProfile.Capture();
             result.TensorsOperationProfile = _tensorsOperationProfile;
         }
+        AttachLossAttribution(result);
         return result;
     }
 
@@ -1745,15 +1746,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// sensitivity allocation by index, or the category default), leaving skipped and full-precision layers as they
     /// are. A model without layers is conditioned as one block at the configured width.
     /// </summary>
+    /// <param name="model">The model whose layers are conditioned.</param>
+    /// <param name="parameters">The model's full-precision parameters.</param>
+    /// <param name="config">The quantization configuration that resolves each layer's width.</param>
+    /// <param name="setLayerBitWidth">Records a layer's width with the quantizer before it is conditioned.</param>
+    /// <param name="quantize">Fake-quantizes one layer's slice under its state key.</param>
+    /// <param name="conditionedSlices">
+    /// When given, receives each conditioned slice (layer index, or -1 for a model without layers; offset; length; and
+    /// the key its quantization state is kept under), so a training step can map its update back slice by slice.
+    /// </param>
     private static Vector<T> ConditionPerLayer(
         IFullModel<T, TInput, TOutput> model,
         Vector<T> parameters,
         Deployment.Optimization.Quantization.QuantizationConfiguration config,
         Action<string, int> setLayerBitWidth,
-        Func<Vector<T>, string, Vector<T>> quantize)
+        Func<Vector<T>, string, Vector<T>> quantize,
+        List<(int LayerIndex, int Offset, int Count, string Key)>? conditionedSlices = null)
     {
         if (model is not ILayeredModel<T> layered)
         {
+            conditionedSlices?.Add((-1, 0, parameters.Length, "model_weights"));
             return quantize(parameters, "model_weights");
         }
 
@@ -1777,6 +1789,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             setLayerBitWidth(key, bits);
             var conditioned = quantize(parameters.GetSubVector(offset, count), key);
             Array.Copy(conditioned.ToArray(), 0, values, offset, count);
+            conditionedSlices?.Add((info.Index, offset, count, key));
         }
 
         return new Vector<T>(values);
@@ -1807,11 +1820,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="model">The model to quantize.</param>
     /// <param name="quantizer">The configured quantizer (carries its own configuration).</param>
     /// <param name="calibrationData">Optional calibration data for advanced quantization strategies.</param>
+    /// <param name="skipPostTrainingQatSimulation">When true, skips the single-pass post-training QAT simulation because real per-step QAT already ran during training.</param>
     /// <returns>A tuple containing the quantized model and QuantizationInfo, or (null, null) if quantization was not configured.</returns>
     private (IFullModel<T, TInput, TOutput>? QuantizedModel, QuantizationInfo? Info) ApplyQuantizationIfConfigured(
         IFullModel<T, TInput, TOutput> model,
         Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>? quantizer,
-        IEnumerable<TInput>? calibrationData = null)
+        IEnumerable<TInput>? calibrationData = null,
+        bool skipPostTrainingQatSimulation = false)
     {
         if (quantizer == null)
         {
@@ -1878,7 +1893,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // allowing the model to learn under quantization constraints. This simulation provides
         // some benefit by conditioning parameters but won't achieve the full accuracy of true QAT.
         // For full QAT, use the training API with quantization hooks enabled during training.
-        if (internalConfig.UseQuantizationAwareTraining)
+        if (internalConfig.UseQuantizationAwareTraining && !skipPostTrainingQatSimulation)
         {
             try
             {

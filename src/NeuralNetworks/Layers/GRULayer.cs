@@ -278,6 +278,9 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private readonly bool _returnSequences;
 
+    /// <summary>Whether the layer returns every time step's hidden state rather than only the last one.</summary>
+    internal bool ReturnsSequences => _returnSequences;
+
     /// <summary>
     /// When true, the hidden state carries over between successive Forward calls
     /// (Keras-style <c>stateful=True</c>) instead of resetting to zeros each call.
@@ -286,6 +289,12 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// Call <see cref="ResetState"/> to clear the carried hidden state.
     /// </summary>
     private readonly bool _stateful;
+
+    /// <summary>
+    /// True when this layer carries its hidden state from one forward call to the next (<c>stateful</c>), so a
+    /// forward replayed for gradient checkpointing would read the state its first forward wrote and advance it again.
+    /// </summary>
+    internal bool CarriesStateAcrossCalls => _stateful;
 
     /// <summary>
     /// The computation engine (CPU or GPU) for vectorized operations.

@@ -48,9 +48,12 @@ public class PNDMSchedulerTests
         var timesteps = scheduler.Timesteps;
 
         // Assert
-        Assert.True(timesteps.Length <= 20 && timesteps.Length > 0);
+        // diffusers PNDM (skip_prk_steps=True) lists the second timestep twice: the repeat is the warm-up step.
+        Assert.Equal(21, timesteps.Length);
+        Assert.Equal(timesteps[1], timesteps[2]);
         for (int i = 1; i < timesteps.Length; i++)
         {
+            if (i == 2) continue;
             Assert.True(timesteps[i] < timesteps[i - 1],
                 $"Timestep at index {i} ({timesteps[i]}) should be less than previous ({timesteps[i - 1]})");
         }
@@ -70,7 +73,8 @@ public class PNDMSchedulerTests
         scheduler.SetTimesteps(inferenceSteps);
 
         // Assert
-        Assert.True(scheduler.Timesteps.Length <= inferenceSteps);
+        // diffusers PNDM (skip_prk_steps=True) repeats the second timestep for its warm-up step.
+        Assert.True(scheduler.Timesteps.Distinct().Count() <= inferenceSteps);
         Assert.True(scheduler.Timesteps.Length > 0);
     }
 
@@ -471,14 +475,24 @@ public class PNDMSchedulerTests
             ddimSample[i] = sample[i];
         }
 
+        // A constant model output makes every multistep combination equal that output, and PNDM then
+        // coincides with DDIM exactly; a sample-dependent output exercises the PLMS history.
+        Vector<double> Model(Vector<double> x)
+        {
+            var output = new Vector<double>(x.Length);
+            for (int i = 0; i < x.Length; i++)
+                output[i] = eps[i] + 0.5 * x[i];
+            return output;
+        }
+
         foreach (var t in pndm.Timesteps)
         {
-            pndmSample = pndm.Step(eps, t, pndmSample, eta: 0.0);
+            pndmSample = pndm.Step(Model(pndmSample), t, pndmSample, eta: 0.0);
         }
 
         foreach (var t in ddim.Timesteps)
         {
-            ddimSample = ddim.Step(eps, t, ddimSample, eta: 0.0);
+            ddimSample = ddim.Step(Model(ddimSample), t, ddimSample, eta: 0.0);
         }
 
         // Assert - Results should differ (different algorithms)

@@ -148,7 +148,8 @@ public partial class KMedoids<T> : ClusteringBase<T>
 
         // Set cluster centers as medoid points
         ClusterCenters = ClusteringTensorOps.SelectRows(x, medoids);
-        MergeDegenerateClusters(x);
+
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
     }
 
