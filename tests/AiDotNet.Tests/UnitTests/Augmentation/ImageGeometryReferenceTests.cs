@@ -150,4 +150,54 @@ public class ImageGeometryReferenceTests
             System.Math.Abs(bx2 - x2) < 1e-9 && System.Math.Abs(by2 - y2) < 1e-9,
             $"expected [{x1},{y1},{x2},{y2}], got [{bx1},{by1},{bx2},{by2}]");
     }
+
+    [Fact(Timeout = 60000)]
+    public async Task ResizeAndPadTransforms_MoveBoxesKeypointsAndMasksWithTheImage()
+    {
+        await Task.Yield();
+
+        // 3x10x20 image (H=10, W=20) with the box [2, 1, 6, 5]
+        var img = Image(3, 10, 20, (c, y, x) => (c + y + x) % 7);
+        AugmentedSample<double, ImageTensor<double>> Run(params IAugmentation<double, ImageTensor<double>>[] ops)
+        {
+            var sample = new AugmentedSample<double, ImageTensor<double>>(img)
+            {
+                BoundingBoxes = new List<BoundingBox<double>> { new BoundingBox<double>(2, 1, 6, 5) },
+                Keypoints = new List<Keypoint<double>> { new Keypoint<double>(3, 2) },
+                Masks = new List<SegmentationMask<double>> { new SegmentationMask<double>(OnePixelMask(10, 20, 1, 2)) }
+            };
+            return new Compose<double, ImageTensor<double>>(ops).ApplyWithTargets(sample, Ctx());
+        }
+
+        var resized = Run(new Resize<double>(20, 40));
+        AssertBox(resized.BoundingBoxes![0], 4, 2, 12, 10);
+        Assert.Equal(6.0, resized.Keypoints![0].X, 9);
+        Assert.Equal(4.0, resized.Keypoints![0].Y, 9);
+        var resizedMask = resized.Masks![0].ToDense();
+        Assert.Equal(20, resizedMask.GetLength(0));
+        Assert.Equal(40, resizedMask.GetLength(1));
+        Assert.Equal(4.0, SumMask(resizedMask));
+        Assert.Equal(1.0, resizedMask[2, 4]);
+        Assert.Equal(1.0, resizedMask[3, 5]);
+
+        AssertBox(Run(new Resize<double>(20, 40), new HorizontalFlip<double>(1.0)).BoundingBoxes![0], 28, 2, 36, 10);
+        AssertBox(Run(new LongestMaxSize<double>(40)).BoundingBoxes![0], 4, 2, 12, 10);
+        AssertBox(Run(new SmallestMaxSize<double>(20)).BoundingBoxes![0], 4, 2, 12, 10);
+
+        // 10x20 to 40x40: scale 2 to 20x40, then 10 rows of padding on top
+        var letterboxed = Run(new ResizeWithAspectRatio<double>(40));
+        Assert.Equal(40, letterboxed.Data.Height);
+        AssertBox(letterboxed.BoundingBoxes![0], 4, 12, 12, 20);
+
+        // 10x20 to 20x20: 5 rows of padding on top
+        var squared = Run(new PadToSquare<double>());
+        Assert.Equal(20, squared.Data.Height);
+        AssertBox(squared.BoundingBoxes![0], 2, 6, 6, 10);
+        Assert.Equal(3.0, squared.Keypoints![0].X, 9);
+        Assert.Equal(7.0, squared.Keypoints![0].Y, 9);
+        var squaredMask = squared.Masks![0].ToDense();
+        Assert.Equal(20, squaredMask.GetLength(0));
+        Assert.Equal(1.0, squaredMask[6, 2]);
+        Assert.Equal(1.0, SumMask(squaredMask));
+    }
 }
