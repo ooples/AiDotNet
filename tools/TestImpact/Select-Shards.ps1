@@ -222,7 +222,6 @@ $script:NonRuntimeWorkflowPaths = @(
     '.github/workflows/codeql.yml',
     '.github/workflows/commitlint-fix.yml',
     '.github/workflows/commitlint.yml',
-    '.github/workflows/control-runner-watchdog.yml',
     '.github/workflows/converter-tests.yml',
     '.github/workflows/copilot-review-gate.yml',
     '.github/workflows/cross-isa-agreement-nightly.yml',
