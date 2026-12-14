@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -106,6 +107,81 @@ public class DynamicRegressionDifferencingTests
         return sxy / sxx;
     }
 
+    /// <summary>
+    /// The generalised-least-squares slope of the d-times-differenced y on the d-times-differenced x (with a mean when
+    /// d = 0) under the ARMA(1, 1) error covariance at (phi, theta): what the exact likelihood's slope is at the fitted
+    /// error model. It is computed here from the errors' autocovariances, not by the Kalman filter the model uses.
+    /// </summary>
+    private static double DifferencedGlsSlope(Matrix<double> x, Vector<double> y, int d, double phi, double theta)
+    {
+        int n = y.Length;
+        var dx = new double[n];
+        var dy = new double[n];
+        for (int t = 0; t < n; t++)
+        {
+            dx[t] = x[t, 0];
+            dy[t] = y[t];
+        }
+
+        int length = n;
+        for (int k = 0; k < d; k++)
+        {
+            for (int t = 0; t < length - 1; t++)
+            {
+                dx[t] = dx[t + 1] - dx[t];
+                dy[t] = dy[t + 1] - dy[t];
+            }
+
+            length--;
+        }
+
+        // ARMA(1, 1) autocovariances (unit innovation variance): gamma0, gamma1, then gamma_k = phi gamma_{k-1}.
+        var gamma = new double[length];
+        gamma[0] = (1.0 + 2.0 * phi * theta + theta * theta) / (1.0 - phi * phi);
+        if (length > 1) gamma[1] = (1.0 + phi * theta) * (phi + theta) / (1.0 - phi * phi);
+        for (int k = 2; k < length; k++) gamma[k] = phi * gamma[k - 1];
+
+        // Cholesky of the Toeplitz covariance, then whiten the columns and the target.
+        var l = new double[length, length];
+        for (int i = 0; i < length; i++)
+        {
+            for (int j = 0; j <= i; j++)
+            {
+                double sum = gamma[i - j];
+                for (int k = 0; k < j; k++) sum -= l[i, k] * l[j, k];
+                l[i, j] = i == j ? Math.Sqrt(sum) : sum / l[j, j];
+            }
+        }
+
+        double[] Whiten(double[] v)
+        {
+            var z = new double[length];
+            for (int i = 0; i < length; i++)
+            {
+                double sum = v[i];
+                for (int k = 0; k < i; k++) sum -= l[i, k] * z[k];
+                z[i] = sum / l[i, i];
+            }
+
+            return z;
+        }
+
+        var ones = new double[length];
+        for (int t = 0; t < length; t++) ones[t] = 1.0;
+        double[] wx = Whiten(dx.Take(length).ToArray());
+        double[] wy = Whiten(dy.Take(length).ToArray());
+        if (d > 0)
+        {
+            return wx.Zip(wy, (a, b) => a * b).Sum() / wx.Sum(a => a * a);
+        }
+
+        // With a mean: the slope of the two-column GLS regression on [1, x].
+        double[] w1 = Whiten(ones);
+        double s11 = w1.Sum(a => a * a), s1x = w1.Zip(wx, (a, b) => a * b).Sum(), sxx = wx.Sum(a => a * a);
+        double s1y = w1.Zip(wy, (a, b) => a * b).Sum(), sxy = wx.Zip(wy, (a, b) => a * b).Sum();
+        return (s11 * sxy - s1x * s1y) / (s11 * sxx - s1x * s1x);
+    }
+
     private static DynamicRegressionWithARIMAErrors<double> Model(int d) => new(
         new DynamicRegressionWithARIMAErrorsOptions<double> { AROrder = 1, DifferenceOrder = d, MAOrder = 1 });
 
@@ -124,7 +200,11 @@ public class DynamicRegressionDifferencingTests
         var beta = Assert.IsType<Vector<double>>(info["RegressionCoefficients"]);
         double intercept = Assert.IsType<double>(info["Intercept"]);
         Assert.Equal(1, beta.Length);
-        Assert.Equal(DifferencedSlope(x, y, d), beta[0], 6);
+        // The slope is fitted with the errors by exact maximum likelihood, so it is the GLS slope at the fitted error
+        // model (least squares, which this was compared with before, ignores the errors' correlation).
+        double phi = Assert.IsType<Vector<double>>(info["ARCoefficients"])[0];
+        double theta = Assert.IsType<Vector<double>>(info["MACoefficients"])[0];
+        Assert.Equal(DifferencedGlsSlope(x, y, d, phi, theta), beta[0], 6);
         Assert.InRange(beta[0], TrueBeta - 0.05, TrueBeta + 0.05);
         if (d > 0)
         {

@@ -67,10 +67,9 @@ public class TimeSeriesExtendedDeepMathIntegrationTests
 
         double mean = data.Average();
 
-        // Predict far enough into the future
+        // Forecast far enough into the future (Predict on rows 0..h-1 would ask for the in-sample times)
         int horizon = 20;
-        var xFuture = MakeFeatureMatrix(horizon);
-        var predictions = model.Predict(xFuture);
+        var predictions = model.Forecast(y, horizon);
 
         // After q steps, all predictions should be approximately the mean
         for (int t = options.MAOrder + 1; t < horizon; t++)
@@ -98,8 +97,7 @@ public class TimeSeriesExtendedDeepMathIntegrationTests
         double mean = data.Average();
 
         // Predictions at step q+1 and beyond should all be identical (= mean)
-        var xFuture = MakeFeatureMatrix(q + 5);
-        var predictions = model.Predict(xFuture);
+        var predictions = model.Forecast(y, q + 5);
 
         double predAtQ1 = predictions[q]; // First prediction where all errors are zero
         for (int t = q; t < q + 5; t++)
@@ -204,17 +202,17 @@ public class TimeSeriesExtendedDeepMathIntegrationTests
         var y = MakeVector(data);
         var x = MakeFeatureMatrix(data.Length);
 
-        var options1 = new MAModelOptions<double> { MAOrder = 1 };
+        // A constant baseline: the premise is a forecast that settles on a constant mean (Auto may pick a trend).
+        var options1 = new MAModelOptions<double> { MAOrder = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.Constant };
         var model1 = new MAModel<double>(options1);
         model1.Train(x, y);
 
-        var options3 = new MAModelOptions<double> { MAOrder = 3 };
+        var options3 = new MAModelOptions<double> { MAOrder = 3, Trend = AiDotNet.Enums.AutoRegressiveTrend.Constant };
         var model3 = new MAModel<double>(options3);
         model3.Train(x, y);
 
-        var xFuture = MakeFeatureMatrix(10);
-        var pred1 = model1.Predict(xFuture);
-        var pred3 = model3.Predict(xFuture);
+        var pred1 = model1.Forecast(y, 10);
+        var pred3 = model3.Forecast(y, 10);
 
         // MA(1) converges to mean after 1 step, MA(3) after 3 steps
         // First prediction of MA(3) should have more deviation from mean than first of MA(1)
@@ -227,15 +225,25 @@ public class TimeSeriesExtendedDeepMathIntegrationTests
         Assert.True((!double.IsNaN(pred1[0]) && !double.IsInfinity(pred1[0])), "MA(1) predictions should be finite");
         Assert.True((!double.IsNaN(pred3[0]) && !double.IsInfinity(pred3[0])), "MA(3) predictions should be finite");
 
-        // MA(1) should converge to mean by step 2
-        Assert.True(Math.Abs(pred1[2] - mean) < 0.01,
-            $"MA(1) should converge by step 2, diff = {Math.Abs(pred1[2] - mean)}");
+        // Each converges to its fitted mean, the long-run forecast. The mean is estimated by maximum likelihood with
+        // the MA coefficients, so it is not the sample mean: it is read from the fitted model, independently of the
+        // forecasts it is checked against (a forecast that dropped the mean would otherwise be its own expectation).
+        double mean1 = (double)model1.GetModelMetadata().AdditionalInfo["Mean"];
+        double mean3 = (double)model3.GetModelMetadata().AdditionalInfo["Mean"];
+        Assert.True(Math.Abs(mean1 - mean) < 0.5, $"MA(1) fitted mean {mean1} should be near the sample mean {mean}");
+        Assert.True(Math.Abs(mean3 - mean) < 0.5, $"MA(3) fitted mean {mean3} should be near the sample mean {mean}");
+        Assert.True(Math.Abs(pred1[9] - mean1) < 1e-9, $"MA(1) long-run forecast {pred1[9]} vs fitted mean {mean1}");
+        Assert.True(Math.Abs(pred3[9] - mean3) < 1e-9, $"MA(3) long-run forecast {pred3[9]} vs fitted mean {mean3}");
+
+        // MA(1) should converge to its mean by step 2
+        Assert.True(Math.Abs(pred1[2] - mean1) < 0.01,
+            $"MA(1) should converge by step 2, diff = {Math.Abs(pred1[2] - mean1)}");
 
         // MA(3) should NOT have converged by step 2
         // (it still has 1 non-zero error affecting the prediction)
         // But should converge by step 4
-        Assert.True(Math.Abs(pred3[4] - mean) < 0.01,
-            $"MA(3) should converge by step 4, diff = {Math.Abs(pred3[4] - mean)}");
+        Assert.True(Math.Abs(pred3[4] - mean3) < 0.01,
+            $"MA(3) should converge by step 4, diff = {Math.Abs(pred3[4] - mean3)}");
     }
 
     [Fact(Timeout = 120000)]

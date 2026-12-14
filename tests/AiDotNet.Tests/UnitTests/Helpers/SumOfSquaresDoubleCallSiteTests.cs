@@ -920,15 +920,23 @@ public class SumOfSquaresDoubleCallSiteTests
     [Fact]
     public void MA_NoiseVariance_Half_IsFiniteWhereTheSumOfSquaresPassesHalfMaxValue()
     {
-        // A zero MA(1) coefficient makes every residual the observation itself.
+        // The noise variance used to come from EstimateNoiseVariance, a Half sum of squared residuals. Training now
+        // fits by exact likelihood and sums the innovations in double; the property is checked on training itself:
+        // on a series whose squared innovations sum past Half.MaxValue, Half must report the variance double does.
         var y = ModerateSeries(Count, seed: 23);
-        double expected = y.Skip(1).Sum(v => v * v) / (Count - 1);
-        var model = UninitializedHalfTimeSeries<AiDotNet.TimeSeries.MAModel<Half>>();
+        var options = new AiDotNet.Models.Options.MAModelOptions<Half> { MAOrder = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.None };
+        var half = new AiDotNet.TimeSeries.MAModel<Half>(options);
+        var reference = new AiDotNet.TimeSeries.MAModel<double>(
+            new AiDotNet.Models.Options.MAModelOptions<double> { MAOrder = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.None });
 
-        var variance = Assert.IsType<Half>(InvokeDeclared(typeof(AiDotNet.TimeSeries.MAModel<Half>), model,
-            "EstimateNoiseVariance", new Vector<Half>(ToHalf(y)), new Vector<Half>(1)));
+        half.Train(new Matrix<Half>(Count, 1), new Vector<Half>(ToHalf(y)));
+        reference.Train(new Matrix<double>(Count, 1), new Vector<double>(y));
 
-        AssertClose(expected, (double)variance, HalfTolerance);
+        double expected = Convert.ToDouble(reference.GetModelMetadata().AdditionalInfo["NoiseVariance"]);
+        Assert.True(expected * Count > (double)Half.MaxValue, "the series must push the sum of squares past Half.MaxValue");
+        double variance = Convert.ToDouble(half.GetModelMetadata().AdditionalInfo["NoiseVariance"]);
+        Assert.True(!double.IsInfinity(variance) && !double.IsNaN(variance), $"Half noise variance {variance} is not finite");
+        AssertClose(expected, variance, HalfTolerance);
     }
 
     [Fact]

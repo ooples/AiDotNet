@@ -548,6 +548,46 @@ internal static class AnomalyTensorOps
         => Engine.TensorMultiplyScalar(Engine.TensorEye<T>(p), scale);
 
     /// <summary>
+    /// The exact inverse (precision matrix) of a covariance matrix, with no ridge added: scikit-learn's
+    /// EmpiricalCovariance, MinCovDet and EllipticEnvelope add none either.
+    /// </summary>
+    /// <param name="covariance">A symmetric p x p covariance matrix.</param>
+    /// <param name="estimator">The detector, for the error message.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The covariance is singular to working precision (its Cholesky factorization fails, or a squared pivot is at
+    /// most p * machine epsilon times its largest diagonal entry), which happens when a feature is constant or a
+    /// linear combination of others. A fixed ridge would hide that and shift every distance by an amount that
+    /// depends on the units of the data, so the caller is told instead.
+    /// </exception>
+    internal static Tensor<T> InvertCovariance<T>(Tensor<T> covariance, string estimator)
+    {
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int p = covariance.Shape[0];
+        double epsilon = typeof(T) == typeof(float) ? 1.1920928955078125e-7 : 2.220446049250313e-16;
+
+        var (factor, info) = LinalgDispatch<T>.CholeskyEx(covariance);
+        bool singular = info.ToArray()[0] != 0;
+        if (!singular)
+        {
+            var squaredPivots = engine.TensorSquare(LinalgDispatch<T>.Diagonal(factor));
+            T tolerance = numOps.Multiply(engine.TensorMaxValue(LinalgDispatch<T>.Diagonal(covariance)),
+                numOps.FromDouble(p * epsilon));
+            singular = !numOps.GreaterThan(engine.TensorMinValue(squaredPivots), tolerance);
+        }
+
+        if (singular)
+        {
+            throw new InvalidOperationException(
+                $"{estimator}: the {p} x {p} covariance matrix is singular (not positive definite to working precision), " +
+                "so the Mahalanobis distance is undefined. A feature is constant or a linear combination of other " +
+                "features; remove or combine those features (or reduce them with PCA) before fitting.");
+        }
+
+        return LinalgDispatch<T>.CholeskyInverse(factor);
+    }
+
+    /// <summary>
     /// The smallest and largest value of a vector, NaN entries ignored; (MaxValue, MinValue) when there is
     /// no non-NaN entry, as a running min/max started from those bounds gives.
     /// </summary>

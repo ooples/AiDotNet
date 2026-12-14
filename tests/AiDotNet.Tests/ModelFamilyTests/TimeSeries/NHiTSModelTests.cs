@@ -22,4 +22,8 @@ public class NHiTSModelTests : TimeSeriesModelTestBase
             InterpolationModes = new[] { NHiTSInterpolationMode.Linear, NHiTSInterpolationMode.Linear },
             MaxTrainingTimeSeconds = 5
         });
+
+    public override ReferenceExemption? ReferenceExemption => new(
+        "N-HiTS is implemented only in torch-based libraries (neuralforecast, darts); none of them is in the reference venv (statsmodels/scipy/sklearn/numpy only), so there is no fixture. The exact-answer tests set every parameter and check ForecastHorizon/PredictSingle/Predict against hand-computed two-stack, two-block forwards: ceil-mode max and average pooling (a short oldest window), the doubly residual backcast subtraction between blocks, and linear and cubic interpolation of 2 forecast knots onto a 4-step horizon (torch F.interpolate, align_corners=False).",
+        typeof(AiDotNet.Tests.UnitTests.TimeSeries.NHiTSModelExactAnswerTests));
 }

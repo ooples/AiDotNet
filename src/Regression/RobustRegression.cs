@@ -166,26 +166,66 @@ public partial class RobustRegression<T> : RegressionBase<T>
             Intercept = NumOps.Zero;
         }
 
+        // Iteratively reweighted least squares (Huber 1981; statsmodels' RLM). The weight functions are defined
+        // on STANDARDIZED residuals -- the default Huber constant 1.345 means 1.345 robust standard deviations --
+        // so each pass divides the residuals by the normalized median absolute deviation about zero. The weighted
+        // fit is ordinary least squares on rows scaled by sqrt(w), intercept column included. (This loop used to
+        // weight raw residuals, multiply the rows by w rather than sqrt(w) and leave the intercept unweighted, so
+        // on Diabetes it predicted -214 where the M-estimate is 54.)
+        var design = Options.UseIntercept ? x.AddConstantColumn(NumOps.One) : x;
         for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
             Vector<T> residuals = y.Subtract(Predict(x));
-            Vector<T> weights = WeightFunctionHelper<T>.CalculateWeights(residuals, _options.WeightFunction, _options.TuningConstant);
-            // Weighted least squares
-            Matrix<T> weightedX = x.PointwiseMultiply(weights);
-            Vector<T> weightedY = y.PointwiseMultiply(weights);
-            var wls = new MultipleRegression<T>();
-            wls.Train(weightedX, weightedY);
-            Vector<T> newCoefficients = wls.Coefficients;
-            T newIntercept = wls.Intercept;
-            // Check for convergence
-            if (IsConverged(Coefficients, newCoefficients, Intercept, newIntercept))
+            T scale = NormalizedMedianAbsoluteDeviation(residuals);
+            if (IsZero(scale))
+            {
+                break; // an exact fit: every residual is zero, so there is nothing to reweight
+            }
+
+            Vector<T> weights = WeightFunctionHelper<T>.CalculateWeights(
+                Engine.Divide(residuals, scale), _options.WeightFunction, _options.TuningConstant);
+            var sqrtWeights = Engine.Sqrt(weights);
+            var solution = RegressionEngineOps2.SolveLeastSquares(
+                sqrtWeights.CreateDiagonal().Multiply(design), y.PointwiseMultiply(sqrtWeights));
+            var (newCoefficients, newIntercept) = SplitSolution(solution, p);
+
+            bool converged = IsConverged(Coefficients, newCoefficients, Intercept, newIntercept);
+            Coefficients = newCoefficients;
+            Intercept = newIntercept;
+            if (converged)
             {
                 break;
             }
-            Coefficients = newCoefficients;
-            Intercept = newIntercept;
         }
     }
+
+    /// <summary>
+    /// The residual scale used to standardize residuals: median(|r|) / 0.6745, the median absolute deviation
+    /// about zero normalized to be consistent for the standard deviation of normal errors.
+    /// </summary>
+    private T NormalizedMedianAbsoluteDeviation(Vector<T> residuals)
+    {
+        if (residuals.Length == 0)
+        {
+            return NumOps.Zero;
+        }
+
+        var (sorted, _) = Engine.TensorSort(Engine.TensorAbs(Tensor<T>.FromVector(residuals)));
+        int mid = residuals.Length / 2;
+        T median = residuals.Length % 2 == 1
+            ? sorted[mid]
+            : NumOps.Multiply(NumOps.FromDouble(0.5), NumOps.Add(sorted[mid - 1], sorted[mid]));
+
+        // Phi^-1(0.75): the MAD of a standard normal variable.
+        return NumOps.Divide(median, NumOps.FromDouble(0.6744897501960817));
+    }
+
+    private bool IsZero(T value) => !NumOps.GreaterThan(value, NumOps.Zero);
+
+    private (Vector<T> Coefficients, T Intercept) SplitSolution(Vector<T> solution, int featureCount)
+        => Options.UseIntercept
+            ? (solution.GetSubVector(1, featureCount), solution[0])
+            : (solution, NumOps.Zero);
 
     /// <summary>
     /// Determines whether the model has converged based on changes in coefficients and intercept.

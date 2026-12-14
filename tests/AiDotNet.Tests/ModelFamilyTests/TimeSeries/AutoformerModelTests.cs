@@ -7,6 +7,11 @@ namespace AiDotNet.Tests.ModelFamilyTests.TimeSeries;
 
 public class AutoformerModelTests : TimeSeriesModelTestBase
 {
+    // A neural forecaster checked against its reference implementation's stored outputs (no statsmodels equivalent).
+    public override ExternalReference? ExternalReferenceCheck => new(
+        "the official thuml/Autoformer model (tools/reference-data/autoformer_reference.py)",
+        typeof(AiDotNet.Tests.UnitTests.TimeSeries.AutoformerReferenceTests));
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new AutoformerModel<double>(new AiDotNet.Models.Options.AutoformerOptions<double>
         {

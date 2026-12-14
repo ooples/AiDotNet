@@ -7,6 +7,11 @@ namespace AiDotNet.Tests.ModelFamilyTests.TimeSeries;
 
 public class ChronosFoundationModelTests : TimeSeriesModelTestBase
 {
+    // A neural forecaster checked against its reference implementation's stored outputs (no statsmodels equivalent).
+    public override ExternalReference? ExternalReferenceCheck => new(
+        "the official chronos code and Hugging Face T5 (tools/reference-data/chronos_reference.py)",
+        typeof(AiDotNet.Tests.UnitTests.TimeSeries.ChronosReferenceTests));
+
     // A small Chronos-T5 trained from scratch on the 100-point series; the forecasts are seeded sample medians. The
     // paper's rate of 1e-3 is for 200K steps: over 200 steps here it moved the loss from 5.54 to 5.34. Each training
     // takes about 10 s per 100 steps of 16 windows, and several of these tests train two models inside their 60 s
