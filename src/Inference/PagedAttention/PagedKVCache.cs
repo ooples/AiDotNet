@@ -244,7 +244,9 @@ public class PagedKVCache<T> : IDisposable
             // Check for copy-on-write
             if (_blockManager.GetReferenceCount(blockId) > 1)
             {
-                _blockTableManager.CopyOnWrite(sequenceId, tokenPosition / _config.BlockSize, CopyBlockData);
+                if (!_blockTableManager.CopyOnWrite(sequenceId, tokenPosition / _config.BlockSize, CopyBlockData))
+                    throw new InvalidOperationException(
+                        $"PagedKVCache copy-on-write failed for sequence {sequenceId}: no free block for a private copy of a shared block.");
                 table = _blockTableManager.GetBlockTable(sequenceId)
                     ?? throw new InvalidOperationException($"Block table missing after copy-on-write for sequence {sequenceId}");
                 (blockId, offset) = table.GetBlockAndOffset(tokenPosition);
@@ -279,7 +281,9 @@ public class PagedKVCache<T> : IDisposable
             // Check for copy-on-write
             if (_blockManager.GetReferenceCount(blockId) > 1)
             {
-                _blockTableManager.CopyOnWrite(sequenceId, tokenPosition / _config.BlockSize, CopyBlockData);
+                if (!_blockTableManager.CopyOnWrite(sequenceId, tokenPosition / _config.BlockSize, CopyBlockData))
+                    throw new InvalidOperationException(
+                        $"PagedKVCache copy-on-write failed for sequence {sequenceId}: no free block for a private copy of a shared block.");
                 table = _blockTableManager.GetBlockTable(sequenceId)
                     ?? throw new InvalidOperationException($"Block table missing after copy-on-write for sequence {sequenceId}");
                 (blockId, offset) = table.GetBlockAndOffset(tokenPosition);

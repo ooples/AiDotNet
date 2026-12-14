@@ -162,6 +162,34 @@ public class BlockManagerTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task BlockManager_CopyOnWrite_CopyFailure_LeavesRefCountsAndPoolUnchanged()
+    {
+        await Task.Yield();
+        var manager = new BlockManager<float>(new BlockManagerConfig { NumBlocks = 4 });
+        int blockId = manager.AllocateBlock();
+        manager.AddReference(blockId); // shared: ref count = 2
+        int freeBefore = manager.FreeBlockCount;
+
+        // The copy callback (e.g. lazily allocating the destination's storage) fails.
+        Assert.Throws<InvalidOperationException>(() =>
+            manager.CopyOnWrite(blockId, (_, _) => throw new InvalidOperationException("copy failed")));
+
+        // Nothing committed: the source is still shared and the reserved destination went back to the pool.
+        Assert.Equal(2, manager.GetReferenceCount(blockId));
+        Assert.Equal(freeBefore, manager.FreeBlockCount);
+        Assert.Equal(0, manager.GetStats().CopyOnWriteCount);
+
+        // A retry performs a real copy-on-write.
+        int copied = -1;
+        int newBlockId = manager.CopyOnWrite(blockId, (_, dst) => copied = dst);
+        Assert.NotEqual(blockId, newBlockId);
+        Assert.Equal(newBlockId, copied);
+        Assert.Equal(1, manager.GetReferenceCount(blockId));
+        Assert.Equal(1, manager.GetReferenceCount(newBlockId));
+        Assert.Equal(freeBefore - 1, manager.FreeBlockCount);
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task BlockManager_CanAllocate_ChecksAvailability()
     {
         // Arrange
@@ -638,6 +666,25 @@ public class PagedKVCacheTests
         Assert.True(success);
         Assert.Equal(2, cache.ActiveSequenceCount);
         Assert.Equal(32, cache.GetSequenceLength(2));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task PagedKVCache_Write_SharedBlockWithNoFreeBlockForCopy_ThrowsAndKeepsSharedData()
+    {
+        await Task.Yield();
+        var config = new PagedKVCacheConfig { BlockSize = 4, NumBlocks = 1, NumLayers = 1, NumHeads = 1, HeadDimension = 2 };
+        var cache = new PagedKVCache<float>(config);
+        Assert.True(cache.AllocateSequence(1, 4));
+        cache.WriteKey(1, 0, 0, new float[] { 1f, 2f });
+        Assert.True(cache.ForkSequence(1, 2)); // block shared by both sequences; the pool is now empty
+
+        // Copy-on-write cannot get a private block: the write must fail rather than land in the shared block.
+        Assert.Throws<InvalidOperationException>(() => cache.WriteKey(2, 0, 0, new float[] { 9f, 9f }));
+        Assert.Throws<InvalidOperationException>(() => cache.WriteValue(2, 0, 0, new float[] { 9f, 9f }));
+
+        var read = new float[2];
+        cache.ReadKey(1, 0, 0, read);
+        Assert.Equal(new[] { 1f, 2f }, read);
     }
 
     [Fact(Timeout = 60000)]

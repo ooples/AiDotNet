@@ -110,6 +110,15 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
                     RestoreGeometry(restored[0], restored[1]);
                 }
             });
+
+        // Checkpoints written before the scaler was split into input and target scalers persisted ONE shared
+        // scaler under the generated keys of its old fields. Keep reading those keys (never writing them) and
+        // restore the shared statistics into both pairs, as the old model applied them; otherwise such a
+        // checkpoint reloads with the identity scaler and forecasts in the wrong units.
+        state.DeclareDouble("DLinearModel._scaleMean", () => _yMean, value => { _xMean = value; _yMean = value; });
+        state.ReadOnlyFromLegacyPayloads("DLinearModel._scaleMean");
+        state.DeclareDouble("DLinearModel._scaleStd", () => _yStd, value => { _xStd = value; _yStd = value; });
+        state.ReadOnlyFromLegacyPayloads("DLinearModel._scaleStd");
     }
 
     private void RestoreGeometry(int lookbackWindow, int movingAverageKernel)
