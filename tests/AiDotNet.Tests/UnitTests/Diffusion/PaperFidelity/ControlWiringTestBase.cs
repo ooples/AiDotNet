@@ -108,41 +108,52 @@ public abstract class ControlWiringTestBase
         Assert.True(LargestGap(vertical, horizontal) > 1e-6, "Two different control images generated the same image.");
     }
 
+    /// <summary>
+    /// Moves only the noise predictor off its initialization, as a pretrained base would be, leaving the control path
+    /// fresh. A fresh predictor's output layer starts at zero, which would make every comparison trivially equal.
+    /// </summary>
+    internal static void SetPretrainedBase(DiffusionModelBase<float> model)
+    {
+        var predictor = ((ILatentDiffusionModel<float>)model).NoisePredictor;
+        var weights = predictor.GetParameters();
+        var moved = new float[weights.Length];
+        for (int i = 0; i < moved.Length; i++) moved[i] = weights[i] + 0.05f * (float)System.Math.Sin(i * 0.37 + 1.0);
+        predictor.SetParameters(new Vector<float>(moved));
+    }
+
     [Fact]
     public void FreshControlPath_LeavesTheBasePredictionUnchanged_WhereThePaperZeroInitializesIt()
     {
         var model = CreateModel();
+        SetPretrainedBase(model);
         var latent = Latent(2);
         var plain = BasePrediction(model, latent).ToArray();
+        Assert.Contains(plain, v => v != 0f);
         var controlled = PredictWithControl(model, latent, Control(vertical: true), 1.0).ToArray();
 
         if (ZeroInitialized)
         {
+            // The controlled path runs the base exactly as its own prediction does (same inference mode), and the
+            // zero-initialized control adds exactly zero.
             Assert.Equal(plain, controlled);
         }
         else
         {
-            // Without zero initialization the control acts from the start, and a strength of zero turns it off. The
-            // fresh U-Net's output convolution starts at zero, so move the U-Net (only) off its initialization first.
-            var predictor = ((ILatentDiffusionModel<float>)model).NoisePredictor;
-            var weights = predictor.GetParameters();
-            var moved = new float[weights.Length];
-            for (int i = 0; i < moved.Length; i++) moved[i] = weights[i] + 0.05f * (float)System.Math.Sin(i * 0.37 + 1.0);
-            predictor.SetParameters(new Vector<float>(moved));
-            plain = BasePrediction(model, latent).ToArray();
-            controlled = PredictWithControl(model, latent, Control(vertical: true), 1.0).ToArray();
-            var off = PredictWithControl(model, latent, Control(vertical: true), 0.0).ToArray();
-            // The base predictor's inference path and the controlled one sum in a different order (eval-mode fast
-            // convolutions), so "unchanged" holds to float rounding; the control's own effect is far larger.
-            double offGap = 0, onGap = 0;
-            for (int i = 0; i < plain.Length; i++)
-            {
-                offGap = System.Math.Max(offGap, System.Math.Abs(plain[i] - off[i]));
-                onGap = System.Math.Max(onGap, System.Math.Abs(plain[i] - controlled[i]));
-            }
-            Assert.True(offGap < 1e-5, $"A strength of zero changed the prediction by {offGap}.");
-            Assert.True(onGap > 1e-3, $"The fresh control changed the prediction by only {onGap}.");
+            // Without zero initialization the control acts from the start, and a strength of zero turns it off exactly.
+            Assert.NotEqual(plain, controlled);
+            Assert.Equal(plain, PredictWithControl(model, latent, Control(vertical: true), 0.0).ToArray());
         }
+    }
+
+    [Fact]
+    public void ZeroStrength_LeavesTheBasePredictionExactlyUnchanged()
+    {
+        var model = CreateModel();
+        SetTrainedLikeWeights(model);
+        var latent = Latent(8);
+        Assert.Equal(
+            BasePrediction(model, latent).ToArray(),
+            PredictWithControl(model, latent, Control(vertical: true), 0.0).ToArray());
     }
 
     [Fact]

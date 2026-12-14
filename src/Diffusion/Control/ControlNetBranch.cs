@@ -163,9 +163,12 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
                 $"The control image must be [batch, {HintChannels}, height, width]; got [{string.Join(", ", controlImage.Shape)}].",
                 nameof(controlImage));
 
-        var x = controlImage;
-        foreach (var conv in _hintBlock) x = conv.Forward(x);
-        return x;
+        return ControlResiduals.InInferenceMode(_hintBlock, () =>
+        {
+            var x = controlImage;
+            foreach (var conv in _hintBlock) x = conv.Forward(x);
+            return x;
+        });
     }
 
     /// <summary>
@@ -188,6 +191,14 @@ internal sealed class ControlNetBranch<T> : IParameterSource<T>, AiDotNet.Models
         if (!ReferenceEquals(unet, _unet))
             throw new ArgumentException("The ControlNet was built for a different U-Net.", nameof(unet));
         EnsureInitializedFromBase();
+        return ControlResiduals.InInferenceMode(Layers(), () => ForwardResiduals(
+            unet, noisyLatent, timestep, conditioning, encodedHint, addedTimeEmbedding));
+    }
+
+    private (List<Tensor<T>> Skips, Tensor<T> Middle) ForwardResiduals(
+        UNetNoisePredictor<T> unet, Tensor<T> noisyLatent, int timestep, Tensor<T>? conditioning, Tensor<T> encodedHint,
+        Tensor<T>? addedTimeEmbedding)
+    {
         var (skips, middle) = unet.ForwardEncoderCopy(
             _inputConv, _timeMlp1, _timeMlp2, _encoderBlocks, _middleBlocks,
             noisyLatent, timestep, conditioning, encodedHint, addedTimeEmbedding);

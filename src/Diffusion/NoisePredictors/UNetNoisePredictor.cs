@@ -624,13 +624,25 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             _preserveMaterializedParameters = true;
         _lastInput = noisySample;
 
-        var timeEmbed = ProjectTimeEmbedding(GetTimestepEmbedding(timestep));
-        var (output, skips) = ForwardUNetWithSkips(
-            noisySample, timeEmbed, conditioning, skipResiduals, middleResidual, inputFeatureTransform);
-        SaveForwardState(skips, timeEmbed);
+        // The same inference handling as PredictNoise: eval mode unless a tape is recording, so a controlled
+        // prediction runs every layer exactly as the uncontrolled one does.
+        bool evalForInference = !LayerBase<T>.IsInferringShapes
+            && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>();
+        if (evalForInference) SetAllLayersTrainingMode(false);
+        try
+        {
+            var timeEmbed = ProjectTimeEmbedding(GetTimestepEmbedding(timestep));
+            var (output, skips) = ForwardUNetWithSkips(
+                noisySample, timeEmbed, conditioning, skipResiduals, middleResidual, inputFeatureTransform);
+            SaveForwardState(skips, timeEmbed);
 
-        _lastOutput = output;
-        return streaming is null ? output : streaming.Complete(output);
+            _lastOutput = output;
+            return streaming is null ? output : streaming.Complete(output);
+        }
+        finally
+        {
+            if (evalForInference) SetAllLayersTrainingMode(true);
+        }
     }
 
     /// <summary>
@@ -726,6 +738,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         if (noisySample is null) throw new ArgumentNullException(nameof(noisySample));
         if (inputAddition is null) throw new ArgumentNullException(nameof(inputAddition));
 
+        // The copy's layers are put in eval mode by the ControlNet that owns them; the U-Net's own time embedding is
+        // not used here.
         var timeEmbed = timeMlp2.Forward(timeMlp1.Forward(GetTimestepEmbedding(timestep)));
         if (addedTimeEmbedding is not null)
         {

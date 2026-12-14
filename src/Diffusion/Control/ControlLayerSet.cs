@@ -175,6 +175,29 @@ internal static class ControlResiduals
         return residuals;
     }
 
+    /// <summary>
+    /// Runs <paramref name="forward"/> with <paramref name="layers"/> in eval mode, as the U-Net's own
+    /// <c>PredictNoise</c> runs its layers for inference, and restores training mode after. Under a gradient tape
+    /// (training) or shape inference the layers keep their mode.
+    /// </summary>
+    internal static TResult InInferenceMode<T, TResult>(IEnumerable<ILayer<T>> layers, Func<TResult> forward)
+    {
+        bool eval = !LayerBase<T>.IsInferringShapes
+            && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>();
+        if (!eval) return forward();
+
+        var held = layers.ToList();
+        foreach (var layer in held) layer.SetTrainingMode(false);
+        try
+        {
+            return forward();
+        }
+        finally
+        {
+            foreach (var layer in held) layer.SetTrainingMode(true);
+        }
+    }
+
     /// <summary>Copies the source layers' weights into the copies, materializing both.</summary>
     internal static void CopyLayers<T>(IEnumerable<(ILayer<T> Source, ILayer<T> Copy)> pairs)
     {

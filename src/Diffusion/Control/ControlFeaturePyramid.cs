@@ -108,15 +108,21 @@ internal sealed class ControlFeaturePyramid<T> : ControlLayerSet<T>
             throw new ArgumentException(
                 $"The control image must be [batch, {HintChannels}, height, width]; got [{string.Join(", ", controlImage.Shape)}].",
                 nameof(controlImage));
-        var x = controlImage;
-        foreach (var conv in _hintEncoder) x = conv.Forward(x);
-        return x;
+        return ControlResiduals.InInferenceMode(_hintEncoder, () =>
+        {
+            var x = controlImage;
+            foreach (var conv in _hintEncoder) x = conv.Forward(x);
+            return x;
+        });
     }
 
     /// <summary>Computes the residuals for the U-Net's skip connections and middle block.</summary>
     /// <param name="noisyLatent">The noisy latent; read only when <see cref="ReadsLatent"/>.</param>
     /// <param name="encodedHint">The control image encoded by <see cref="EncodeHint"/>.</param>
-    internal (List<Tensor<T>> Skips, Tensor<T> Middle) ComputeResiduals(Tensor<T> noisyLatent, Tensor<T> encodedHint)
+    internal (List<Tensor<T>> Skips, Tensor<T> Middle) ComputeResiduals(Tensor<T> noisyLatent, Tensor<T> encodedHint) =>
+        ControlResiduals.InInferenceMode(Layers(), () => ForwardResiduals(noisyLatent, encodedHint));
+
+    private (List<Tensor<T>> Skips, Tensor<T> Middle) ForwardResiduals(Tensor<T> noisyLatent, Tensor<T> encodedHint)
     {
         var x = encodedHint;
         if (_latentInput is not null)

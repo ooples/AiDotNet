@@ -62,9 +62,12 @@ internal sealed class ControlNeXtModule<T> : ControlLayerSet<T>
             throw new ArgumentException(
                 $"The control image must be [batch, {HintChannels}, height, width]; got [{string.Join(", ", controlImage.Shape)}].",
                 nameof(controlImage));
-        var x = controlImage;
-        foreach (var conv in _layers) x = conv.Forward(x);
-        return x;
+        return ControlResiduals.InInferenceMode(_layers, () =>
+        {
+            var x = controlImage;
+            foreach (var conv in _layers) x = conv.Forward(x);
+            return x;
+        });
     }
 
     /// <summary>Predicts noise with the encoded control added, cross-normalized and scaled, after the input convolution.</summary>

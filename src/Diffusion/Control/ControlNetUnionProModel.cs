@@ -273,7 +273,9 @@ public partial class ControlNetUnionProModel<T> : LatentDiffusionModelBase<T>, A
         }
 
         var typeVector = new Tensor<T>(new[] { 1, _supportedTypes.Length }, new Vector<T>(active));
-        return (hint!, _controlTypeEmbedding.Forward(typeVector));
+        var embedding = ControlResiduals.InInferenceMode(
+            new ILayer<T>[] { _controlTypeEmbedding }, () => _controlTypeEmbedding.Forward(typeVector));
+        return (hint!, embedding);
     }
 
     /// <summary>
