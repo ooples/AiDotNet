@@ -75,6 +75,12 @@ public partial class OPTICS<T> : ClusteringBase<T>
     private int[] _ordering = Array.Empty<int>();
     private int[] _predecessor = Array.Empty<int>();
 
+    // The clustered training points (standardized), their core distances and clusters: a new point joins the cluster
+    // of the nearest of them whose core distance reaches it (issue #2825)
+    private Matrix<T>? _clusteredRows;
+    private Vector<T>? _clusteredCoreDistances;
+    private int[]? _clusteredLabels;
+
     /// <summary>
     /// Noise label for points not in any cluster.
     /// </summary>
@@ -126,6 +132,8 @@ public partial class OPTICS<T> : ClusteringBase<T>
         {
             throw new ArgumentException($"Need at least {_options.MinSamples} samples.");
         }
+
+        RetainLabelledTrainingRows(x);
 
         // Normalize features for scale-invariant density ordering
         x = ClusteringTensorOps.StandardizeColumns(x, out var featureMeans, out var featureStds);
@@ -199,6 +207,11 @@ public partial class OPTICS<T> : ClusteringBase<T>
 
         // Extract clusters
         ExtractClusters(n);
+        var fitted = ClusteringTensorOps.ToIntArray(Labels ?? new Vector<T>(n));
+        var clustered = Enumerable.Range(0, n).Where(i => fitted[i] >= 0 && isCore[i]).ToArray();
+        _clusteredRows = ClusteringTensorOps.SelectRows(x, clustered);
+        _clusteredCoreDistances = ClusteringTensorOps.SelectElements(_coreDistances, clustered);
+        _clusteredLabels = clustered.Select(i => fitted[i]).ToArray();
 
         // Compute cluster centers
         ComputeClusterCenters(x);
@@ -350,6 +363,12 @@ public partial class OPTICS<T> : ClusteringBase<T>
         return Engine.TensorWhere(defined, reach, Engine.TensorFullLike(reach, NumOps.FromDouble(_options.MaxEpsilon)));
     }
 
+    /// <summary>
+    /// The ξ-steep cluster extraction of Ankerst et al. (1999, section 4.3), as scikit-learn's <c>cluster_optics_xi</c>
+    /// implements it: steep down areas are kept with their maximum-in-between, each steep up area closes a cluster
+    /// with every steep down area it can match (with the end-point adjustments and, when PredecessorCorrection is
+    /// set, the predecessor correction), and clusters are labelled innermost first, a point keeping its first label.
+    /// </summary>
     private int[] XiLabels(int n, out int numClusters)
     {
         var labels = new int[n];
@@ -358,95 +377,179 @@ public partial class OPTICS<T> : ClusteringBase<T>
             labels[i] = NoiseLabel;
         }
 
+        numClusters = 0;
+        if (n == 0)
+        {
+            return labels;
+        }
+
+        int minSamples = _options.MinSamples;
         int minClusterSize = Math.Max(2, (int)(n * _options.MinClusterSizeFraction));
+        double xiComplement = 1 - _options.Xi;
 
-        // Steepness of every consecutive pair (p, p + 1) of the ordering
-        var steepUpPairs = new bool[Math.Max(0, n - 1)];
-        var steepDownPairs = new bool[Math.Max(0, n - 1)];
-        if (n > 1)
+        // Reachability plot with undefined reachability as infinity, and a closing infinity
+        double undefined = NumOps.ToDouble(NumOps.MaxValue);
+        var ordered = ClusteringTensorOps.SelectElements(_reachabilityDistances, _ordering).AsTensor().Contiguous().Cast<double>().ToArray();
+        var plot = new double[n + 1];
+        var predecessor = new int[n];
+        for (int i = 0; i < n; i++)
         {
-            T xi = NumOps.FromDouble(_options.Xi);
-            var ordered = OrderedReachability();
-            var prev = Engine.TensorSlice(ordered, new[] { 0 }, new[] { n - 1 });
-            var curr = Engine.TensorSlice(ordered, new[] { 1 }, new[] { n - 1 });
-
-            // steep up: curr >= prev (1 + xi); steep down: curr <= prev (1 - xi)
-            var upThreshold = Engine.TensorMultiplyScalar(prev, NumOps.Add(NumOps.One, xi));
-            var downThreshold = Engine.TensorMultiplyScalar(prev, NumOps.Subtract(NumOps.One, xi));
-            steepUpPairs = ClusteringTensorOps.ToBoolArray(Engine.TensorLessThan(curr, upThreshold).ToVector(), invert: true);
-            steepDownPairs = ClusteringTensorOps.ToBoolArray(Engine.TensorGreaterThan(curr, downThreshold).ToVector(), invert: true);
+            plot[i] = ordered[i] >= undefined ? double.PositiveInfinity : ordered[i];
+            predecessor[i] = _predecessor[_ordering[i]];
         }
 
-        var steepAreas = new List<(int Start, int End, bool IsUp)>();
+        plot[n] = double.PositiveInfinity;
 
-        // Find steep up and down areas
-        for (int i = 1; i < n; i++)
+        var steepUp = new bool[n];
+        var steepDown = new bool[n];
+        var downward = new bool[n];
+        var upward = new bool[n];
+        for (int i = 0; i < n; i++)
         {
-            bool steepUp = steepUpPairs[i - 1];
-            bool steepDown = steepDownPairs[i - 1];
-
-            if (steepUp || steepDown)
-            {
-                int start = i - 1;
-                int end = i;
-
-                // Extend the steep area
-                while (end < n - 1)
-                {
-                    bool stillSteep = steepUp ? steepUpPairs[end] : steepDownPairs[end];
-                    if (!stillSteep) break;
-                    end++;
-                }
-
-                if (end - start >= 1)
-                {
-                    steepAreas.Add((start, end, steepUp));
-                }
-
-                i = end;
-            }
+            double ratio = plot[i] / plot[i + 1];
+            if (double.IsNaN(ratio)) continue;
+            steepUp[i] = ratio <= xiComplement;
+            steepDown[i] = ratio >= 1 / xiComplement;
+            downward[i] = ratio > 1;
+            upward[i] = ratio < 1;
         }
 
-        // Match steep down areas with steep up areas to form clusters
+        var downAreas = new List<SteepDownArea>();
         var clusters = new List<(int Start, int End)>();
-        var downAreas = steepAreas.Where(a => !a.IsUp).ToList();
-        var upAreas = steepAreas.Where(a => a.IsUp).ToList();
-
-        foreach (var down in downAreas)
+        int index = 0;
+        double mib = 0.0;
+        for (int steep = 0; steep < n; steep++)
         {
-            foreach (var up in upAreas)
-            {
-                if (up.Start > down.End)
-                {
-                    int clusterStart = down.Start;
-                    int clusterEnd = up.End;
+            if (!(steepUp[steep] || steepDown[steep]) || steep < index) continue;
 
-                    if (clusterEnd - clusterStart >= minClusterSize)
-                    {
-                        clusters.Add((clusterStart, clusterEnd));
-                    }
-                    break;
-                }
+            for (int i = index; i <= steep; i++) mib = Math.Max(mib, plot[i]);
+            downAreas = FilterDownAreas(downAreas, mib, xiComplement, plot);
+            if (steepDown[steep])
+            {
+                int end = ExtendRegion(steepDown, upward, steep, minSamples);
+                downAreas.Add(new SteepDownArea(steep, end));
+                index = end + 1;
+                mib = plot[index];
+                continue;
             }
+
+            int upStart = steep;
+            int upEnd = ExtendRegion(steepUp, downward, upStart, minSamples);
+            index = upEnd + 1;
+            mib = plot[index];
+
+            var closed = new List<(int Start, int End)>();
+            foreach (var down in downAreas)
+            {
+                int start = down.Start, end = upEnd;
+                if (plot[end + 1] * xiComplement < down.Mib) continue;
+
+                double downMax = plot[down.Start];
+                if (downMax * xiComplement >= plot[end + 1])
+                {
+                    while (plot[start + 1] > plot[end + 1] && start < down.End) start++;
+                }
+                else if (plot[end + 1] * xiComplement >= downMax)
+                {
+                    while (plot[end - 1] > downMax && end > upStart) end--;
+                }
+
+                if (_options.PredecessorCorrection && !CorrectPredecessor(plot, predecessor, ref start, ref end)) continue;
+                if (end - start + 1 < minClusterSize || start > down.End || end < upStart) continue;
+                closed.Add((start, end));
+            }
+
+            closed.Reverse();
+            clusters.AddRange(closed);
         }
 
-        // Assign labels based on clusters (earlier clusters keep their points)
-        int currentCluster = 0;
+        // Label clusters in order; a cluster overlapping an already labelled one is skipped
+        var byPosition = new int[n];
+        for (int i = 0; i < n; i++) byPosition[i] = NoiseLabel;
         foreach (var (start, end) in clusters)
         {
-            for (int i = start; i <= end && i < n; i++)
-            {
-                int pointIdx = _ordering[i];
-                if (labels[pointIdx] < 0)
-                {
-                    labels[pointIdx] = currentCluster;
-                }
-            }
-            currentCluster++;
+            bool free = true;
+            for (int i = start; i <= end && free; i++) free = byPosition[i] == NoiseLabel;
+            if (!free) continue;
+            for (int i = start; i <= end; i++) byPosition[i] = numClusters;
+            numClusters++;
         }
 
-        numClusters = currentCluster;
+        for (int i = 0; i < n; i++) labels[_ordering[i]] = byPosition[i];
         return labels;
+    }
+
+    /// <summary>A steep down area of the reachability plot and the largest reachability seen since it.</summary>
+    private sealed class SteepDownArea
+    {
+        public SteepDownArea(int start, int end)
+        {
+            Start = start;
+            End = end;
+        }
+
+        public int Start { get; }
+
+        public int End { get; }
+
+        public double Mib { get; set; }
+    }
+
+    /// <summary>
+    /// Extends a steep area from <paramref name="start"/>: steep points extend it, up to minSamples consecutive
+    /// non-steep points in the same direction are tolerated, a point in the other direction ends it.
+    /// </summary>
+    private static int ExtendRegion(bool[] steep, bool[] otherWay, int start, int minSamples)
+    {
+        int nonSteep = 0, end = start;
+        for (int index = start; index < steep.Length; index++)
+        {
+            if (steep[index])
+            {
+                nonSteep = 0;
+                end = index;
+            }
+            else if (!otherWay[index])
+            {
+                if (++nonSteep > minSamples) break;
+            }
+            else
+            {
+                return end;
+            }
+        }
+
+        return end;
+    }
+
+    /// <summary>Drops the steep down areas the maximum-in-between rose above and raises the others' maximum.</summary>
+    private static List<SteepDownArea> FilterDownAreas(List<SteepDownArea> areas, double mib, double xiComplement, double[] plot)
+    {
+        if (double.IsInfinity(mib)) return new List<SteepDownArea>();
+        var kept = areas.Where(area => mib <= plot[area.Start] * xiComplement).ToList();
+        foreach (var area in kept) area.Mib = Math.Max(area.Mib, mib);
+        return kept;
+    }
+
+    /// <summary>
+    /// Shrinks a cluster's end until its last point's predecessor lies inside the cluster (or the end's reachability
+    /// drops below the start's); false when nothing is left.
+    /// </summary>
+    private bool CorrectPredecessor(double[] plot, int[] predecessor, ref int start, ref int end)
+    {
+        while (start < end)
+        {
+            if (plot[start] > plot[end]) return true;
+            int p = predecessor[end];
+            for (int i = start; i < end; i++)
+            {
+                if (_ordering[i] == p) return true;
+            }
+
+            end--;
+        }
+
+        return false;
     }
 
     private object CreateNeighborFinder(Matrix<T> x)
@@ -538,27 +641,44 @@ public partial class OPTICS<T> : ClusteringBase<T>
     {
         ValidateIsTrained();
 
-        // Normalize input using saved parameters from training
-        if (_featureMeans is not null && _featureStds is not null)
+        // A training row keeps its fitted label; any other row joins the cluster of the nearest clustered point whose
+        // core distance reaches it, or is noise
+        return PredictKeepingTrainingLabels(x, AssignByCoreReach);
+    }
+
+    /// <summary>
+    /// OPTICS's rule for a new point: it is directly density-reachable from a clustered point p when it lies within
+    /// p's core distance (p's MinSamples-neighbourhood), and joins the cluster of the nearest such p; with none it is
+    /// noise. Distances are measured in the standardized space the ordering was computed in.
+    /// </summary>
+    private int[] AssignByCoreReach(Matrix<T> x)
+    {
+        var assigned = Enumerable.Repeat(NoiseLabel, x.Rows).ToArray();
+        if (_clusteredRows is null || _clusteredCoreDistances is null || _clusteredLabels is null
+            || _clusteredRows.Rows == 0 || x.Rows == 0)
         {
-            x = ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds);
+            return assigned;
         }
 
-        // Use normalized centers when input was normalized
-        var centersForPrediction = _normalizedClusterCenters ?? ClusterCenters;
-        if (centersForPrediction is null || NumClusters <= 0 || x.Rows == 0)
-        {
-            var noise = new Vector<T>(x.Rows);
-            return x.Rows == 0
-                ? noise
-                : Engine.TensorFullLike(noise.AsTensor(), NumOps.FromDouble(NoiseLabel)).ToVector();
-        }
-
+        var rows = _featureMeans is not null && _featureStds is not null
+            ? ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds)
+            : x;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var centers = centersForPrediction.Rows == NumClusters
-            ? centersForPrediction
-            : centersForPrediction.GetSubMatrix(0, 0, NumClusters, centersForPrediction.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
+        var distances = Tensor<T>.FromMatrix(metric.ComputePairwise(rows, _clusteredRows));
+
+        // Distances beyond a point's core distance are pushed out of reach before taking the nearest
+        var core = Engine.TensorBroadcastTo(
+            Tensor<T>.FromVector(_clusteredCoreDistances, new[] { 1, _clusteredRows.Rows }), new[] { x.Rows, _clusteredRows.Rows });
+        var outOfReach = Engine.TensorGreaterThan(distances, core);
+        var reachable = Engine.TensorWhere(outOfReach, Engine.TensorFullLike(distances, NumOps.MaxValue), distances).ToMatrix();
+        var nearest = ClusteringTensorOps.ArgMinRows(reachable);
+        var reached = ClusteringTensorOps.LessThanFlags(ClusteringTensorOps.MinRows(reachable), NumOps.MaxValue);
+        for (int i = 0; i < assigned.Length; i++)
+        {
+            if (reached[i]) assigned[i] = _clusteredLabels[nearest[i]];
+        }
+
+        return assigned;
     }
 
     /// <inheritdoc />
