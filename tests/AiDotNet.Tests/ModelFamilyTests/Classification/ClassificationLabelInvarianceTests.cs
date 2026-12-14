@@ -118,7 +118,7 @@ public class ClassificationLabelInvarianceTests
         [Name(typeof(OnlineNaiveBayesClassifier<>))] = new(() => new OnlineNaiveBayesClassifier<double>(new OnlineNaiveBayesOptions<double> { Seed = 7 })),
         [Name(typeof(OnlinePassiveAggressiveClassifier<>))] = new(() => new OnlinePassiveAggressiveClassifier<double>(), shiftExclusion: StochasticGradient),
         [Name(typeof(OnlineSGDClassifier<>))] = new(() => new OnlineSGDClassifier<double>(), shiftExclusion: StochasticGradient),
-        [Name(typeof(OrdinalLogisticRegression<>))] = new(() => new OrdinalLogisticRegression<double>(seed: 7)),
+        [Name(typeof(OrdinalLogisticRegression<>))] = new(() => new OrdinalLogisticRegression<double>()),
         [Name(typeof(OrdinalRegression<>))] = new(() => new OrdinalRegression<double>()),
         [Name(typeof(OrdinalRidgeRegression<>))] = new(() => new OrdinalRidgeRegression<double>()),
         [Name(typeof(PassiveAggressiveClassifier<>))] = new(() => new PassiveAggressiveClassifier<double>(new PassiveAggressiveOptions<double> { Seed = 7 }), shiftExclusion: StochasticGradient),

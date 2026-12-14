@@ -1053,16 +1053,14 @@ public class ClassifierSerializationRoundTripTests
     {
         // Create ordinal data (3 ordered classes: 0, 1, 2)
         var (trainX, trainY) = CreateMultiClassData(40, 3, numClasses: 3, separation: 5.0, seed: 42);
-        var classifier = new OrdinalLogisticRegression<double>(
-            learningRate: 0.05, maxIterations: 500, seed: 42);
+        var classifier = new OrdinalLogisticRegression<double>(maxIterations: 500);
         classifier.Train(trainX, trainY);
 
         var testX = CreateRandomMatrix(10, 3, seed: 2500);
         var original = classifier.Predict(testX);
 
         var bytes = classifier.Serialize();
-        var restored = new OrdinalLogisticRegression<double>(
-            learningRate: 0.05, maxIterations: 500, seed: 42);
+        var restored = new OrdinalLogisticRegression<double>(maxIterations: 500);
         restored.Deserialize(bytes);
         var restoredPreds = restored.Predict(testX);
 
@@ -1073,8 +1071,7 @@ public class ClassifierSerializationRoundTripTests
     public async Task OrdinalLogisticRegression_DeepCopy_PreservesTrainedState()
     {
         var (trainX, trainY) = CreateMultiClassData(40, 3, numClasses: 3, separation: 5.0, seed: 42);
-        var classifier = new OrdinalLogisticRegression<double>(
-            learningRate: 0.05, maxIterations: 500, seed: 42);
+        var classifier = new OrdinalLogisticRegression<double>(maxIterations: 500);
         classifier.Train(trainX, trainY);
 
         var testX = CreateRandomMatrix(10, 3, seed: 2500);

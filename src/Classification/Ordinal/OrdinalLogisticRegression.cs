@@ -107,28 +107,21 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     private readonly double _regularizationStrength;
 
     /// <summary>
-    /// The learning rate the model was constructed with, kept so that <see cref="WithParameters"/> rebuilds the same
-    /// configuration. The Newton fit does not use it.
-    /// </summary>
-    private readonly double _learningRate;
-
-    /// <summary>
     /// Initializes a new instance of OrdinalLogisticRegression.
     /// </summary>
-    /// <param name="optimizer">Not used: the model is fitted by Newton's method on the exact likelihood (see
-    /// <see cref="Train"/>), which needs no step size or optimizer. Kept so existing calls compile.</param>
     /// <param name="maxIterations">Maximum Newton iterations. Default is 1000; a fit normally converges in under 20.</param>
     /// <param name="tolerance">Convergence tolerance on half the Newton decrement of the mean negative
     /// log-likelihood. Default is 1e-6.</param>
     /// <param name="regularization">L2 penalty 0.5 * regularization * ||β||² on the summed negative log-likelihood
     /// (the thresholds are not penalized). Default is 0.0, the plain maximum-likelihood fit.</param>
-    /// <param name="seed">Not used: the fit is deterministic. Kept so existing calls compile.</param>
+    /// <remarks>
+    /// The model is fitted by Newton's method on the exact likelihood (see <see cref="Train"/>), which is
+    /// deterministic and needs no optimizer, learning rate or seed.
+    /// </remarks>
     public OrdinalLogisticRegression(
-        IGradientBasedOptimizer<T, Matrix<T>, Vector<T>>? optimizer = null,
         int maxIterations = 1000,
         double tolerance = 1e-6,
-        double regularization = 0.0,
-        int? seed = null)
+        double regularization = 0.0)
         : base()
     {
         if (maxIterations < 1)
@@ -138,38 +131,6 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
         if (double.IsNaN(regularization) || double.IsInfinity(regularization) || regularization < 0)
             throw new ArgumentOutOfRangeException(nameof(regularization), "Must be a non-negative finite number.");
 
-        _maxIterations = maxIterations;
-        _tolerance = tolerance;
-        _regularizationStrength = regularization;
-        _learningRate = 0.01;
-    }
-
-    /// <summary>
-    /// Legacy constructor for backward compatibility with existing code and serialization.
-    /// </summary>
-    /// <param name="learningRate">Not used by the Newton fit (validated and kept for <see cref="WithParameters"/>).</param>
-    /// <param name="maxIterations">Maximum Newton iterations.</param>
-    /// <param name="tolerance">Convergence tolerance on half the Newton decrement of the mean negative log-likelihood.</param>
-    /// <param name="regularization">L2 penalty strength on the coefficients.</param>
-    /// <param name="seed">Not used: the fit is deterministic.</param>
-    public OrdinalLogisticRegression(
-        double learningRate,
-        int maxIterations = 1000,
-        double tolerance = 1e-6,
-        double regularization = 0.0,
-        int? seed = null)
-        : base()
-    {
-        if (double.IsNaN(learningRate) || double.IsInfinity(learningRate) || learningRate <= 0)
-            throw new ArgumentOutOfRangeException(nameof(learningRate), "Must be a positive finite number.");
-        if (maxIterations < 1)
-            throw new ArgumentOutOfRangeException(nameof(maxIterations), "Must be >= 1.");
-        if (double.IsNaN(tolerance) || double.IsInfinity(tolerance) || tolerance <= 0)
-            throw new ArgumentOutOfRangeException(nameof(tolerance), "Must be a positive finite number.");
-        if (double.IsNaN(regularization) || double.IsInfinity(regularization) || regularization < 0)
-            throw new ArgumentOutOfRangeException(nameof(regularization), "Must be a non-negative finite number.");
-
-        _learningRate = learningRate;
         _maxIterations = maxIterations;
         _tolerance = tolerance;
         _regularizationStrength = regularization;
@@ -784,7 +745,7 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     /// </remarks>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var model = new OrdinalLogisticRegression<T>(_learningRate, _maxIterations, _tolerance, _regularizationStrength);
+        var model = new OrdinalLogisticRegression<T>(_maxIterations, _tolerance, _regularizationStrength);
         model.NumFeatures = NumFeatures;
         model.NumClasses = NumClasses;
         if (ClassLabels is not null)
