@@ -120,10 +120,12 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
     /// </para>
     /// </remarks>
     public SupportVectorRegression(SupportVectorRegressionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new SupportVectorRegressionOptions(), regularization)
     {
+        // One options instance for this class and the base: the kernel reads the base's, so a default-constructed
+        // model must not carry a second, separate NonLinearRegressionOptions with the base class's own defaults.
         _olsIntercept = NumOps.Zero;
-        _options = options ?? new SupportVectorRegressionOptions();
+        _options = options;
     }
 
     /// <summary>
@@ -177,6 +179,31 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
     }
 
     private bool _useOLS;
+
+    // Whether gamma is scikit-learn's 'scale', resolved from each training set (so a retrain on other data
+    // re-resolves it rather than reusing the previous data's value).
+    private bool _scaleGamma;
+
+    /// <summary>
+    /// scikit-learn's gamma = 'scale': 1 / (n_features * Var(X)) with the population variance over every entry of
+    /// X, or 1 when that variance is zero.
+    /// </summary>
+    private double ScaleGamma(Matrix<T> x)
+    {
+        int count = x.Rows * x.Columns;
+        if (count == 0)
+        {
+            return 1.0;
+        }
+
+        var all = Tensor<T>.FromMatrix(x);
+        T mean = NumOps.Divide(Engine.TensorSum(all), NumOps.FromDouble(count));
+        T variance = NumOps.Divide(
+            Engine.TensorSum(Engine.TensorSquare(Engine.TensorAddScalar(all, NumOps.Negate(mean)))),
+            NumOps.FromDouble(count));
+        double value = NumOps.ToDouble(variance);
+        return value > 0.0 ? 1.0 / (x.Columns * value) : 1.0;
+    }
     [AiDotNet.Attributes.Buffer]
     private Vector<T>? _olsCoefficients;
 
@@ -199,39 +226,18 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
         // coefficients rather than silently changing behaviour on load.
         _useOLS = false;
 
-        // Auto-scale gamma if using the default value of 1.0
-        // Standard heuristic (scikit-learn 'scale'): gamma = 1 / (n_features * variance(X))
-        if (Math.Abs(_options.Gamma - 1.0) < 1e-15 && Options.KernelType != KernelType.Linear)
+        // C, epsilon and gamma are used exactly as configured; their defaults are scikit-learn's (C = 1, epsilon = 0.1,
+        // gamma = 'scale'). The defaults used to be sentinels: a C of exactly 1 was replaced by the standard deviation
+        // of y, an epsilon of exactly 0.1 by 5% of y's range and a gamma of exactly 1 by 1 / sum_j Var(X_j), so those
+        // values could not be asked for and the defaults were a different model from scikit-learn's (issue #2819).
+        //
+        // gamma <= 0 asks for scikit-learn's 'scale': 1 / (n_features * Var(X)), the variance taken over every entry
+        // of X (1 when that variance is zero). The resolved value is stored in the options, which the prediction
+        // kernel reads.
+        if (_scaleGamma || Options.Gamma <= 0.0)
         {
-            T totalVar = RegressionEngineOps2.TotalColumnVariance(x);
-            T columns = NumOps.FromDouble(x.Columns);
-            T autoGamma = NumOps.GreaterThan(totalVar, NumOps.FromDouble(1e-10))
-                ? NumOps.Divide(NumOps.One, NumOps.Multiply(columns, NumOps.Divide(totalVar, columns)))
-                : NumOps.One;
-            // The option is a plain configuration number, so the fitted scalar is stored back into it.
-            Options.Gamma = NumOps.ToDouble(autoGamma);
-        }
-
-        // Auto-scale epsilon relative to y range if using default 0.1
-        if (Math.Abs(_options.Epsilon - 0.1) < 1e-10)
-        {
-            if (y.Length > 0)
-            {
-                var (yMin, yMax) = RegressionEngineOps2.MinMax(y);
-                T yRange = NumOps.Subtract(yMax, yMin);
-                if (NumOps.GreaterThan(yRange, NumOps.One))
-                {
-                    _options.Epsilon = NumOps.ToDouble(NumOps.Multiply(yRange, NumOps.FromDouble(0.05))); // 5% of range
-                }
-            }
-        }
-
-        // Auto-scale C relative to y range if using default 1.0
-        if (Math.Abs(_options.C - 1.0) < 1e-10)
-        {
-            T yStd = RegressionEngineOps2.PopulationStdDev(y);
-            if (NumOps.GreaterThan(yStd, NumOps.One))
-                _options.C = NumOps.ToDouble(yStd);
+            _scaleGamma = true;
+            Options.Gamma = ScaleGamma(x);
         }
 
         SequentialMinimalOptimization(x, y);
@@ -489,7 +495,7 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        var newModel = new SupportVectorRegression<T>(_options, Regularization);
+        var newModel = new SupportVectorRegression<T>(_options, Regularization) { _scaleGamma = _scaleGamma };
 
         // Copy support vectors if they exist
         if (SupportVectors != null)

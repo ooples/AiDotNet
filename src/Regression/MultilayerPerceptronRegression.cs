@@ -174,7 +174,8 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
         _options = options ?? new MultilayerPerceptronOptions<T, Matrix<T>, Vector<T>>();
         _optimizer = _options.Optimizer ?? new AdamOptimizer<T, Matrix<T>, Vector<T>>(this, new AdamOptimizerOptions<T, Matrix<T>, Vector<T>>
         {
-            InitialLearningRate = 0.001,
+            // The documented LearningRate is the step size of the default Adam optimizer.
+            InitialLearningRate = _options.LearningRate,
             Beta1 = 0.9,
             Beta2 = 0.999,
             Epsilon = 1e-8
@@ -222,6 +223,10 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
 
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? defaultSeed) + i);
 
+            // Xavier/Glorot uniform initialization (Glorot and Bengio 2010): U(-b, b) with b = sqrt(6 / (in + out)),
+            // for the weights and the biases alike (scikit-learn's MLP). This used to draw U(-0.5, 0.5) and scale
+            // the weights by sqrt(2 / (in + out)), a bound sqrt(12) times too small, and left the biases unscaled.
+            double bound = Math.Sqrt(6.0 / (inputSize + outputSize));
             Matrix<T> weight = new Matrix<T>(outputSize, inputSize);
             Vector<T> bias = new Vector<T>(outputSize);
 
@@ -229,15 +234,11 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
             {
                 for (int c = 0; c < inputSize; c++)
                 {
-                    weight[r, c] = NumOps.FromDouble(random.NextDouble() - 0.5);
+                    weight[r, c] = NumOps.FromDouble(bound * (2.0 * random.NextDouble() - 1.0));
                 }
 
-                bias[r] = NumOps.FromDouble(random.NextDouble() - 0.5);
+                bias[r] = NumOps.FromDouble(bound * (2.0 * random.NextDouble() - 1.0));
             }
-
-            // Xavier/Glorot initialization
-            T scaleFactor = NumOps.Sqrt(NumOps.FromDouble(2.0 / (inputSize + outputSize)));
-            weight = weight.Transform((w, _, _) => NumOps.Multiply(w, scaleFactor));
 
             _weights.Add(weight);
             _biases.Add(bias);

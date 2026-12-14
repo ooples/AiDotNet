@@ -27993,6 +27993,9 @@ override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SpecialTok
 virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
 virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.get -> int?
+AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.set -> void
+override AiDotNet.Optimizers.GeneticAlgorithmOptimizer<T, TInput, TOutput>.SkipTrainingInEvaluation.get -> bool
 virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.InitializeAuxiliaryParameters(int hiddenUnits, int outputUnits, System.Random! random) -> void
 override AiDotNet.Classification.NaiveBayes.ComplementNaiveBayes<T>.ComputeLogPriors(int totalSamples) -> void
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.EarlyStoppingTolerance.get -> double

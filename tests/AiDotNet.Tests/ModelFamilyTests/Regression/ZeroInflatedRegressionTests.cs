@@ -1,4 +1,6 @@
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
@@ -9,4 +11,28 @@ public class ZeroInflatedRegressionTests : RegressionModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new ZeroInflatedRegression<double>();
+}
+
+/// <summary>
+/// The negative-binomial family of <see cref="ZeroInflatedRegression{T}"/>: a ZINB maximum-likelihood fit of the count
+/// coefficients, the inflation coefficients and the NB2 dispersion, checked against statsmodels'
+/// ZeroInflatedNegativeBinomialP(p=2).
+/// </summary>
+public class ZeroInflatedNegativeBinomialRegressionTests : RegressionModelTestBase
+{
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
+        => new ZeroInflatedRegression<double>(new ZeroInflatedRegressionOptions
+        {
+            DistributionFamily = ZeroInflatedDistributionFamily.NegativeBinomial,
+        });
+
+    protected override string? Reference
+        => "statsmodels.ZeroInflatedNegativeBinomialP(p=2, exog_infl=X, inflation='logit') [mean] [no health dummies]";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new ZeroInflatedRegression<double>(new ZeroInflatedRegressionOptions
+        {
+            DistributionFamily = ZeroInflatedDistributionFamily.NegativeBinomial, ModelZeroInflation = true,
+            UseRegularization = false, MaxIterations = 100000, Tolerance = 1e-12,
+        });
 }
