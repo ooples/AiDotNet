@@ -1,3 +1,4 @@
+using System;
 using AiDotNet.Inference.PagedAttention;
 using AiDotNet.Inference.Quantization;
 using Xunit;
@@ -455,6 +456,36 @@ public class BlockTableManagerTests
 /// </summary>
 public class PagedKVCacheTests
 {
+    [Fact(Timeout = 60000)]
+    public async Task PagedKVCache_FromAOneGigabyteBudget_AllocatesOnlyTheBlocksItUses()
+    {
+        await Task.Yield();
+        // The serving default: a 1 GiB budget for a small model is about a million blocks. Allocating them all at
+        // construction made each cache cost the whole budget and threw OutOfMemoryException under memory pressure.
+        var cache = PagedKVCache<float>.FromMemorySize(1024L * 1024 * 1024, numLayers: 1, numHeads: 2, headDim: 4, blockSize: 16);
+        Assert.True(cache.AllocateSequence(1, 0));
+        var key = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+        cache.WriteKey(1, 0, 0, key);
+        var read = new float[8];
+        cache.ReadKey(1, 0, 0, read);
+
+        Assert.Equal(key, read);
+        Assert.Equal(1 << 20, cache.Config.NumBlocks);
+        Assert.Equal(1, cache.AllocatedStorageBlockCount);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task PagedKVCache_UnwrittenPositionReadsAsZero()
+    {
+        await Task.Yield();
+        var cache = new PagedKVCache<float>(new PagedKVCacheConfig { BlockSize = 4, NumBlocks = 8, NumLayers = 1, NumHeads = 1, HeadDimension = 2 });
+        Assert.True(cache.AllocateSequence(7, 4));
+        var value = new float[] { 9, 9 };
+        cache.ReadValue(7, 3, 0, value);
+        Assert.Equal(new float[] { 0, 0 }, value);
+        Assert.All(cache.GetStorageBlocks(), block => Assert.Equal(4 * 1 * 2 * 1 * 2, block.Length));
+    }
+
     [Fact(Timeout = 60000)]
     public async Task PagedKVCache_Creation_InitializesCorrectly()
     {
