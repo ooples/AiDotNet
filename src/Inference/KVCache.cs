@@ -545,6 +545,29 @@ public class KVCache<T>
     }
 
     /// <summary>
+    /// Gets the cached sequence length of one layer for a batch item.
+    /// </summary>
+    /// <remarks>
+    /// In a stack of cached attention layers sharing one cache, layer 0 has already appended the current
+    /// step's tokens by the time layer 1 runs, so each layer must read its own length (before appending)
+    /// to get the RoPE start position of its new tokens.
+    /// </remarks>
+    internal int GetLayerSequenceLength(int layerIndex, int batchIndex = 0)
+    {
+        if (layerIndex < 0 || layerIndex >= _sequenceLengths.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(layerIndex));
+        }
+
+        if (batchIndex < 0 || batchIndex >= _sequenceLengths[layerIndex].Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(batchIndex));
+        }
+
+        return _sequenceLengths[layerIndex][batchIndex];
+    }
+
+    /// <summary>
     /// Gets the current memory usage of the cache in bytes.
     /// </summary>
     public long GetCurrentMemoryUsage()
