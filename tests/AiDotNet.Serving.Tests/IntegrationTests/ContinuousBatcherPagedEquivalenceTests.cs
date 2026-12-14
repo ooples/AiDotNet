@@ -63,7 +63,7 @@ public class ContinuousBatcherPagedEquivalenceTests
     {
         await Task.Yield();
         var wrapper = BuildWrapper();
-        Assert.True(wrapper.SupportsIncrementalGeneration, wrapper.IncrementalUnavailableReason);
+        Assert.True(wrapper.SupportsIncrementalGeneration);
         Assert.True(wrapper.SupportsBatchedPrefill);
 
         var prompt = new[] { 1, 2, 3 };
@@ -90,7 +90,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         var cache = wrapper.IncrementalCache;
         if (model is null || cache is null)
         {
-            Assert.Fail($"wrapper must expose the incremental model + paged cache: {wrapper.IncrementalUnavailableReason}");
+            Assert.Fail("wrapper must expose the incremental model + paged cache");
             return;
         }
 
@@ -157,7 +157,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         var cache = wrapper.IncrementalCache;
         if (model is null || cache is null)
         {
-            Assert.Fail($"wrapper must expose the incremental model + paged cache: {wrapper.IncrementalUnavailableReason}");
+            Assert.Fail("wrapper must expose the incremental model + paged cache");
             return;
         }
         var config = new ContinuousBatcherConfig { AutoStart = false, EosTokenId = 999 };
@@ -191,7 +191,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         var cache = wrapper.IncrementalCache;
         if (model is null || cache is null)
         {
-            Assert.Fail($"wrapper must expose the incremental model + paged cache: {wrapper.IncrementalUnavailableReason}");
+            Assert.Fail("wrapper must expose the incremental model + paged cache");
             return;
         }
         var prompt = new[] { 1, 2, 3 };
@@ -230,7 +230,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         var cache = wrapper.IncrementalCache;
         if (model is null || cache is null)
         {
-            Assert.Fail($"wrapper must expose the incremental model + paged cache: {wrapper.IncrementalUnavailableReason}");
+            Assert.Fail("wrapper must expose the incremental model + paged cache");
             return;
         }
 
@@ -310,7 +310,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         var cache = wrapper.IncrementalCache;
         if (model is null || cache is null)
         {
-            Assert.Fail($"wrapper must expose the incremental model + paged cache: {wrapper.IncrementalUnavailableReason}");
+            Assert.Fail("wrapper must expose the incremental model + paged cache");
             return;
         }
 
@@ -364,7 +364,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         var cache = wrapper.IncrementalCache;
         if (model is null || cache is null)
         {
-            Assert.Fail($"wrapper must expose the incremental model + paged cache: {wrapper.IncrementalUnavailableReason}");
+            Assert.Fail("wrapper must expose the incremental model + paged cache");
             return;
         }
 
@@ -404,7 +404,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         var cache = wrapper.IncrementalCache;
         if (model is null || cache is null)
         {
-            Assert.Fail($"wrapper must expose the incremental model + paged cache: {wrapper.IncrementalUnavailableReason}");
+            Assert.Fail("wrapper must expose the incremental model + paged cache");
             return;
         }
 
@@ -454,7 +454,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         var cache = wrapper.IncrementalCache;
         if (model is null || cache is null)
         {
-            Assert.Fail($"wrapper must expose the incremental model + paged cache: {wrapper.IncrementalUnavailableReason}");
+            Assert.Fail("wrapper must expose the incremental model + paged cache");
             return;
         }
 
@@ -528,7 +528,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         var cache = wrapper.IncrementalCache;
         if (model is null || cache is null)
         {
-            Assert.Fail($"wrapper must expose the incremental model + paged cache: {wrapper.IncrementalUnavailableReason}");
+            Assert.Fail("wrapper must expose the incremental model + paged cache");
             return Array.Empty<int>();
         }
 
@@ -551,7 +551,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         var cache = wrapper.IncrementalCache;
         if (model is null || cache is null)
         {
-            Assert.Fail($"wrapper must expose the incremental model + paged cache: {wrapper.IncrementalUnavailableReason}");
+            Assert.Fail("wrapper must expose the incremental model + paged cache");
             return Array.Empty<int>();
         }
 
@@ -584,7 +584,7 @@ public class ContinuousBatcherPagedEquivalenceTests
         var cache = wrapper.IncrementalCache;
         if (model is null || cache is null)
         {
-            Assert.Fail($"wrapper must expose the incremental model + paged cache: {wrapper.IncrementalUnavailableReason}");
+            Assert.Fail("wrapper must expose the incremental model + paged cache");
             return Array.Empty<int>();
         }
 
