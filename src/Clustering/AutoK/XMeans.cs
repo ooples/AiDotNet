@@ -6,6 +6,7 @@ using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Clustering.AutoK;
 
@@ -80,7 +81,8 @@ public partial class XMeans<T> : ClusteringBase<T>
     }
 
     /// <summary>
-    /// Gets the final BIC value.
+    /// Gets the final model's information-criterion score in Pelleg and Moore's form (a log-likelihood minus the
+    /// penalty; higher is better).
     /// </summary>
     public T BIC => _bic;
 
@@ -100,229 +102,139 @@ public partial class XMeans<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
+        int maxClusters = Math.Max(1, _options.MaxClusters);
+        var rand = Options.Seed.HasValue ? RandomHelper.CreateSeededRandom(Options.Seed.Value) : RandomHelper.CreateSecureRandom();
 
-        // Start with minimum clusters
-        int currentK = _options.MinClusters;
-
-        var kmeans = new KMeans<T>(new KMeansOptions<T>
+        // X-means (Pelleg and Moore 2000, as pyclustering runs it): k-means on all the data from the current centers
+        // (Improve-Params), then each cluster is split in two by a local 2-means and keeps the split when the children
+        // score better than the parent (Improve-Structure); repeated until no cluster splits or MaxClusters is reached,
+        // and the centers are refined by k-means once more
+        var start = new KMeans<T>(new KMeansOptions<T>
         {
-            NumClusters = currentK,
+            NumClusters = Math.Max(1, Math.Min(_options.MinClusters, n)),
+            NumInitializations = 1,
             MaxIterations = Options.MaxIterations,
-            Seed = Options.Seed
+            Seed = rand.Next()
         });
-
-        kmeans.Train(x);
-        var currentLabels = kmeans.Labels ?? new Vector<T>(n);
-        var currentCenters = kmeans.ClusterCenters ?? new Matrix<T>(currentK, d);
-        currentK = currentCenters.Rows; // Sync with actual K after potential degenerate merge
-
-        // Iteratively try to split clusters
-        bool improved = true;
-        while (improved && currentK < _options.MaxClusters)
+        start.Train(x);
+        var centers = start.ClusterCenters ?? new Matrix<T>(0, d);
+        int[] labels;
+        while (true)
         {
-            improved = false;
-            var newCenters = new List<Vector<T>>();
-            var clusterMapping = new Dictionary<int, List<int>>();
-            var labelIds = ClusteringTensorOps.ToIntArray(currentLabels);
+            (labels, centers) = RefineCenters(x, centers);
+            int k = centers.Rows;
+            if (k > maxClusters) break;
 
-            // For each cluster, decide whether to split
-            for (int c = 0; c < currentK; c++)
+            var allocated = new List<Vector<T>>();
+            int free = maxClusters - k;
+            for (int c = 0; c < k; c++)
             {
-                // Get points in this cluster
-                var clusterPoints = new List<int>();
-                for (int i = 0; i < n; i++)
+                var members = Enumerable.Range(0, n).Where(i => labels[i] == c).ToArray();
+                var parent = centers.GetRow(c);
+                if (members.Length < 2)
                 {
-                    if (labelIds[i] == c)
-                    {
-                        clusterPoints.Add(i);
-                    }
-                }
-
-                if (clusterPoints.Count < 4)
-                {
-                    // Too few points to split
-                    clusterMapping[newCenters.Count] = clusterPoints;
-                    newCenters.Add(currentCenters.GetRow(c));
+                    allocated.Add(parent);
                     continue;
                 }
 
-                // Create sub-matrix for this cluster
-                var subMatrix = ClusteringTensorOps.SelectRows(x, clusterPoints.ToArray());
-
-                // Compute BIC for parent cluster
-                T parentBIC = ComputeClusterBIC(subMatrix, d);
-
-                // Try splitting with K=2
-                var subKMeans = new KMeans<T>(new KMeansOptions<T>
+                var local = ClusteringTensorOps.SelectRows(x, members);
+                var split = new KMeans<T>(new KMeansOptions<T>
                 {
                     NumClusters = 2,
+                    NumInitializations = 1,
                     MaxIterations = Options.MaxIterations,
-                    Seed = Options.Seed
+                    Seed = rand.Next()
                 });
-
-                subKMeans.Train(subMatrix);
-
-                var subLabels = subKMeans.Labels ?? new Vector<T>(clusterPoints.Count);
-                var subCenters = subKMeans.ClusterCenters ?? new Matrix<T>(2, d);
-
-                // Compute BIC for children
-                T childBIC = ComputeSplitBIC(subMatrix, subLabels, subCenters, d);
-
-                if (IsLower(childBIC, parentBIC) && newCenters.Count + 1 < _options.MaxClusters)
+                split.Train(local);
+                var childCenters = split.ClusterCenters ?? new Matrix<T>(0, d);
+                var childLabels = ClusteringTensorOps.ToIntArray(split.Labels ?? new Vector<T>(members.Length));
+                if (childCenters.Rows < 2 || childLabels.Distinct().Count() < 2)
                 {
-                    // Accept split
-                    var subIds = ClusteringTensorOps.ToIntArray(subLabels);
-                    for (int sc = 0; sc < 2; sc++)
-                    {
-                        var subClusterPoints = new List<int>();
-                        for (int i = 0; i < clusterPoints.Count; i++)
-                        {
-                            if (subIds[i] == sc)
-                            {
-                                subClusterPoints.Add(clusterPoints[i]);
-                            }
-                        }
+                    allocated.Add(parent);
+                    continue;
+                }
 
-                        clusterMapping[newCenters.Count] = subClusterPoints;
-                        newCenters.Add(subCenters.GetRow(sc));
-                    }
-                    improved = true;
+                double parentScore = Score(local, new int[members.Length], Tensor<T>.FromVector(parent, new[] { 1, d }).ToMatrix());
+                double childScore = Score(local, childLabels, childCenters);
+                if (parentScore < childScore && free > 0)
+                {
+                    allocated.Add(childCenters.GetRow(0));
+                    allocated.Add(childCenters.GetRow(1));
+                    free--;
                 }
                 else
                 {
-                    // Keep parent cluster
-                    clusterMapping[newCenters.Count] = clusterPoints;
-                    newCenters.Add(currentCenters.GetRow(c));
+                    allocated.Add(parent);
                 }
             }
 
-            // Update current state
-            currentK = newCenters.Count;
-            currentCenters = currentK > 0
-                ? Matrix<T>.FromRows(newCenters.Cast<IEnumerable<T>>().ToArray())
-                : new Matrix<T>(0, d);
-
-            var newLabels = new int[n];
-            for (int c = 0; c < currentK; c++)
-            {
-                foreach (int i in clusterMapping[c])
-                {
-                    newLabels[i] = c;
-                }
-            }
-
-            currentLabels = ClusteringTensorOps.FromIntArray<T>(newLabels);
+            if (allocated.Count == k) break;
+            centers = Matrix<T>.FromRows(allocated.Cast<IEnumerable<T>>().ToArray());
         }
 
-        // Set final results
-        NumClusters = currentK;
-        ClusterCenters = currentCenters;
-        Labels = currentLabels;
-        _bic = ComputeTotalBIC(x, currentLabels, currentCenters, n, d, currentK);
-
-        MergeDegenerateClusters(x);
-
-        // Recompute BIC after merge since cluster count and assignments may have changed
-        if (NumClusters < currentK && ClusterCenters is not null && Labels is not null)
-        {
-            _bic = ComputeTotalBIC(x, Labels, ClusterCenters, n, d, NumClusters);
-        }
-
+        (labels, centers) = RefineCenters(x, centers);
+        NumClusters = centers.Rows;
+        ClusterCenters = centers;
+        Labels = ClusteringTensorOps.FromIntArray<T>(labels);
+        _bic = NumOps.FromDouble(Score(x, labels, centers));
         IsTrained = true;
     }
 
-    /// <summary>Scalar comparison of two criterion values.</summary>
-    private bool IsLower(T candidate, T reference) => NumOps.LessThan(candidate, reference);
-
-    private T ComputeClusterBIC(Matrix<T> clusterData, int d)
+    /// <summary>Lloyd's k-means on all the data from the given centers; empty clusters are dropped.</summary>
+    private (int[] Labels, Matrix<T> Centers) RefineCenters(Matrix<T> x, Matrix<T> centers)
     {
-        int n = clusterData.Rows;
-        if (n == 0) return NumOps.Zero;
+        int n = x.Rows, k = centers.Rows;
+        var labels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(x, centers));
+        double tolerance = Options.Tolerance;
+        for (int iter = 0; iter < Options.MaxIterations; iter++)
+        {
+            var means = ClusteringTensorOps.ClusterMeans(Tensor<T>.FromMatrix(x), labels, k, out var counts);
+            var updated = ClusteringTensorOps.RowsWherePositive(counts, means, centers);
+            double shift = NumOps.ToDouble(ClusteringTensorOps.MaxOrZero(
+                ClusteringTensorOps.RowSquaredEuclidean(Tensor<T>.FromMatrix(updated), Tensor<T>.FromMatrix(centers)).ToVector()));
+            centers = updated;
+            labels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(x, centers));
+            if (shift < tolerance) break;
+        }
 
-        // Compute variance
-        T variance = ComputeVariance(clusterData, n, d);
+        // Drop clusters that ended empty, renumbering the rest in order
+        var used = labels.Distinct().OrderBy(c => c).ToArray();
+        if (used.Length < k)
+        {
+            var renumber = new Dictionary<int, int>();
+            for (int i = 0; i < used.Length; i++) renumber[used[i]] = i;
+            labels = labels.Select(c => renumber[c]).ToArray();
+            centers = ClusteringTensorOps.SelectRows(centers, used);
+        }
 
-        // Log-likelihood for single Gaussian
-        T eps = NumericTolerance.Of<T>(1e-10);
-        T logVariance = NumOps.Log(NumOps.Add(variance, eps));
-        T log2Pi = NumOps.FromDouble(Math.Log(2 * Math.PI));
-        T nT = NumOps.FromDouble(n);
-        T dT = NumOps.FromDouble(d);
-        T logL = NumOps.Negate(NumOps.Multiply(NumOps.Divide(nT, NumOps.FromDouble(2)),
-            NumOps.Add(NumOps.Add(NumOps.Multiply(dT, log2Pi), NumOps.Multiply(dT, logVariance)), dT)));
-
-        // Number of parameters: d (mean) + 1 (variance)
-        T numParams = NumOps.FromDouble(d + 1);
-
-        return _options.Criterion == InformationCriterion.BIC
-            ? NumOps.Add(NumOps.Multiply(NumOps.FromDouble(-2), logL), NumOps.Multiply(numParams, NumOps.Log(nT)))
-            : NumOps.Add(NumOps.Multiply(NumOps.FromDouble(-2), logL), NumOps.Multiply(NumOps.FromDouble(2), numParams));
-    }
-
-    private T ComputeSplitBIC(Matrix<T> data, Vector<T> labels, Matrix<T> centers, int d)
-    {
-        int n = data.Rows;
-        if (n == 0) return NumOps.Zero;
-
-        // Each non-empty child contributes d (mean) + 1 (variance) parameters
-        T totalLogL = SumClusterLogLikelihood(data, labels, 2, d, out int nonEmpty);
-        return Criterion(totalLogL, nonEmpty * (d + 1), n);
+        return (labels, centers);
     }
 
     /// <summary>
-    /// Sum over clusters 0..k-1 of the spherical Gaussian log-likelihood
-    /// -n_c / 2 (d log 2 pi + d log(var_c + eps) + d), where var_c is the per-dimension variance (1e-10 for n_c &lt;= 1).
+    /// The splitting score of a set of clusters (higher is better), as pyclustering computes it: with the pooled
+    /// spherical variance s = sum of squared distances to the centers / (N - K) and p = (K - 1) + d K + 1 free
+    /// parameters, the sum over clusters of n ln n - n ln N - n/2 ln 2 pi - n d/2 ln s - (n - K)/2 minus a penalty of
+    /// p/2 ln N (BIC, Pelleg and Moore 2000) or p (AIC) per cluster.
     /// </summary>
-    private T SumClusterLogLikelihood(Matrix<T> data, Vector<T> labels, int k, int d, out int nonEmpty)
+    private double Score(Matrix<T> data, int[] labels, Matrix<T> centers)
     {
-        int n = data.Rows;
-        var means = ClusteringTensorOps.ClusterMeans(data, labels, k, out var counts);
-        var squared = ClusteringTensorOps.AssignedSquaredDistances(data, labels, means);
-        var members = ClusteringTensorOps.OneHotMask(labels, k);
-        var sumSquares = Engine.TensorMatMul(Engine.TensorTranspose(members), Tensor<T>.FromVector(squared, new[] { n, 1 }));
-        var countTensor = counts.AsTensor();
+        int k = centers.Rows, total = labels.Length, d = data.Columns;
+        if (total - k <= 0) return double.NegativeInfinity;
 
-        var variance = Engine.TensorDivideScalar(
-            Engine.TensorDivide(Engine.Reshape(sumSquares, new[] { k }), Engine.TensorMax(countTensor, NumOps.One)),
-            NumOps.FromDouble(d));
-        var singular = Engine.TensorLessThan(countTensor, NumOps.FromDouble(1.5));
-        variance = Engine.TensorWhere(singular, Engine.TensorFullLike(variance, NumericTolerance.Of<T>(1e-10)), variance);
+        double variance = NumOps.ToDouble(ClusteringTensorOps.Inertia(data, labels, centers)) / (total - k);
+        double varianceTerm = variance <= 0 ? double.NegativeInfinity : d * 0.5 * Math.Log(variance);
+        int parameters = (k - 1) + d * k + 1;
+        double penalty = _options.Criterion == InformationCriterion.BIC ? parameters * 0.5 * Math.Log(total) : parameters;
+        var sizes = ClusteringTensorOps.CountIds(labels, k);
+        double score = 0;
+        foreach (int size in sizes)
+        {
+            if (size == 0) continue;
+            score += size * Math.Log(size) - size * Math.Log(total) - size * 0.5 * Math.Log(2.0 * Math.PI)
+                - size * varianceTerm - (size - k) * 0.5 - penalty;
+        }
 
-        T dT = NumOps.FromDouble(d);
-        var logVariance = Engine.TensorLog(Engine.TensorAddScalar(variance, NumericTolerance.Of<T>(1e-10)));
-        var inner = Engine.TensorAddScalar(
-            Engine.TensorMultiplyScalar(logVariance, dT),
-            NumOps.Add(NumOps.Multiply(dT, NumOps.FromDouble(Math.Log(2 * Math.PI))), dT));
-        T totalLogL = NumOps.Multiply(NumOps.FromDouble(-0.5), Engine.TensorSum(Engine.TensorMultiply(countTensor, inner)));
-
-        nonEmpty = ClusteringTensorOps.ToIntArray(
-            Engine.TensorGreaterThan(countTensor, NumOps.Zero).ToVector()).Sum();
-        return totalLogL;
-    }
-
-    /// <summary>BIC (-2 logL + p ln n) or AIC (-2 logL + 2 p) for the configured criterion.</summary>
-    private T Criterion(T logL, int numParams, int n)
-    {
-        T paramsT = NumOps.FromDouble(numParams);
-        T fit = NumOps.Multiply(NumOps.FromDouble(-2), logL);
-        return _options.Criterion == InformationCriterion.BIC
-            ? NumOps.Add(fit, NumOps.Multiply(paramsT, NumOps.Log(NumOps.FromDouble(n))))
-            : NumOps.Add(fit, NumOps.Multiply(NumOps.FromDouble(2), paramsT));
-    }
-
-    private T ComputeTotalBIC(Matrix<T> data, Vector<T> labels, Matrix<T> centers, int n, int d, int k)
-    {
-        T totalLogL = k > 0 && n > 0 ? SumClusterLogLikelihood(data, labels, k, d, out _) : NumOps.Zero;
-        return Criterion(totalLogL, k * (d + 1), n);
-    }
-
-    private T ComputeVariance(Matrix<T> data, int n, int d)
-    {
-        if (n <= 1) return NumericTolerance.Of<T>(1e-10);
-
-        // Mean squared deviation from the column means over all n * d entries
-        var centered = ClusteringTensorOps.SubtractRow(data, ClusteringTensorOps.ColumnMeans(data));
-        return NumOps.Divide(Engine.TensorSum(Engine.TensorSquare(centered)), NumOps.FromDouble((double)n * d));
+        return score;
     }
 
     /// <inheritdoc />

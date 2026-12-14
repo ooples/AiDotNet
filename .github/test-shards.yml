@@ -252,6 +252,8 @@ shard:
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
     filter: 'FullyQualifiedName~ModelFamilyTests.Classification'
+  # Includes the #2809 reference checks: ClusteringModelTestBase.Labels_MatchReferenceLibrary and
+  # ClusteringReferenceCoverageTests.
   - name: ModelFamily - Clustering/GP
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
