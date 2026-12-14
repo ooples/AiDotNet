@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Audio.Features;
 using AiDotNet.Audio.Speaker;
@@ -115,7 +116,7 @@ public class AudioFrontEndReferenceTests
         // frequency lies strictly inside its outer edges.
         var htk = MelFilterbanks.Htk(sr, nFft, nMels, 0, 8000);
         double hi = MelFilterbanks.HtkHzToMel(8000);
-        int empty = 0;
+        var empty = new List<int>();
         for (int m = 0; m < nMels; m++)
         {
             double sum = 0;
@@ -128,10 +129,12 @@ public class AudioFrontEndReferenceTests
             bool binInside = Enumerable.Range(0, bins).Any(k => k * (double)sr / nFft > lo && k * (double)sr / nFft < top);
             double rowMax = Enumerable.Range(0, bins).Max(k => fb[m * bins + k]);
             Assert.Equal(binInside, rowMax > 0);
-            if (rowMax == 0) empty++;
+            if (rowMax == 0) empty.Add(m);
         }
 
-        Assert.Equal(nMels == 80 ? 0 : 4, empty);
+        // librosa 0.10.2 filters.mel(sr=16000, n_fft=400, n_mels, htk=True): no empty rows at 80 mels; at 128 mels
+        // rows 0, 3, 6 and 13 are empty (librosa warns about them), and those are exactly the empty rows here.
+        Assert.Equal(nMels == 80 ? Array.Empty<int>() : new[] { 0, 3, 6, 13 }, empty);
     }
 
     private sealed class WhisperProbe : WhisperModel<float>
