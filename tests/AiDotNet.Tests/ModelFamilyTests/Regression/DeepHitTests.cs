@@ -260,4 +260,29 @@ public class DeepHitTests : RegressionModelTestBase
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => model.TrainAsync(x, times, events));
         Assert.Contains("NumRisks", ex.Message);
     }
+
+    protected override string? Reference =>
+        "sklearn LogisticRegression(C=inf, no penalty) on the time bin (DeepHit, no hidden layer, 5 bins, no ranking loss); expected bin center [bmi, s5]";
+
+    /// <summary>
+    /// No shared or cause-specific layers, one risk, no ranking term, every subject an event: the network is a single
+    /// linear softmax over 5 time bins trained on the bins' log-likelihood, i.e. multinomial logistic regression.
+    /// </summary>
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new DeepHit<double>(new DeepHitOptions<double>
+        {
+            NumSharedLayers = 0,
+            NumCauseLayers = 0,
+            NumRisks = 1,
+            NumTimeBins = 5,
+            RankingWeight = 0.0,
+            DropoutRate = 0.0,
+            L2Regularization = 0.0,
+            UseBatchNormalization = false,
+            BatchSize = 100000,
+            Epochs = 5000,
+            LearningRate = 0.01,
+            EarlyStoppingPatience = null,
+            Seed = 0
+        });
 }

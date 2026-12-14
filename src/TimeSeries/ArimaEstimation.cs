@@ -1233,6 +1233,36 @@ internal static class ArimaEstimation
     }
 
     /// <summary>
+    /// Whether the moving-average polynomial 1 + Σ θ_j L^j is invertible: every root lies strictly outside the unit
+    /// circle, so an error enters the innovation recursion e[t] = … - Σ θ_j e[t - j] and dies away instead of growing
+    /// without limit (statsmodels' <c>enforce_invertibility</c>). Schur-Cohn step-down: the polynomial is invertible
+    /// exactly when each partial autocorrelation the Durbin-Levinson recursion run backwards recovers from it lies
+    /// strictly inside (-1, 1).
+    /// </summary>
+    internal static bool IsInvertibleMa(double[] ma)
+    {
+        // 1 + Σ θ_j L^j = 1 - Σ φ_j L^j with φ = -θ, the autoregressive form the step-down runs on.
+        var current = new double[ma.Length];
+        for (int j = 0; j < ma.Length; j++)
+        {
+            if (double.IsNaN(ma[j]) || double.IsInfinity(ma[j])) return false;
+            current[j] = -ma[j];
+        }
+
+        for (int k = current.Length - 1; k >= 0; k--)
+        {
+            double r = current[k];
+            if (!(Math.Abs(r) < 1.0)) return false;
+            double denominator = 1.0 - r * r;
+            var lower = new double[k];
+            for (int i = 0; i < k; i++) lower[i] = (current[i] + r * current[k - 1 - i]) / denominator;
+            current = lower;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Keeps the forecast and innovation recursions bounded. Least squares does not constrain the coefficients, and
     /// a fit on a short or nearly non-stationary series can land outside the stationary (autoregressive) or
     /// invertible (moving-average) region, where the recursion grows without limit. The coefficients are shrunk

@@ -30,6 +30,7 @@ namespace AiDotNet.ActivationFunctions;
 [ActivationCategory(ActivationCategory.Stochastic)]
 [ActivationTask(ActivationTask.SpikingNeuron)]
 [ActivationProperty(IsMonotonic = false, ZeroPreserving = false, IsBounded = true, IsDifferentiable = false, Cost = ComputeCost.Low)]
+[BatchElementwiseActivation]
 public class BinarySpikingActivation<T> : ActivationFunctionBase<T>
 {
     /// <summary>

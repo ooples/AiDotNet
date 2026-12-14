@@ -26,6 +26,7 @@ namespace AiDotNet.ActivationFunctions;
 [ActivationCategory(ActivationCategory.General)]
 [ActivationTask(ActivationTask.HiddenLayer)]
 [ActivationProperty(IsMonotonic = true, ZeroPreserving = true, IsBounded = false, Cost = ComputeCost.Medium)]
+[BatchElementwiseActivation]
 public class CELUActivation<T> : ActivationFunctionBase<T>
 {
     /// <summary>

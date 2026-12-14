@@ -905,7 +905,11 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
         var modelData = new Dictionary<string, object>
         {
             { "NumFeatures", NumFeatures },
-            { "IsFitted", IsFitted }
+            { "IsFitted", IsFitted },
+            // The fitted coefficients and curves are the parameter vector. Nothing wrote it, so a model loaded into a
+            // fresh instance came back "fitted" with no coefficients (Cox) or no survival curve (Kaplan-Meier).
+            // Stored as doubles, as the clustering payload is: Newtonsoft.Json has no converter for Half.
+            { "Parameters", GetParameters().AsTensor().Cast<double>().ToArray() }
         };
 
         var modelMetadata = GetModelMetadata();
@@ -952,6 +956,12 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
 
         NumFeatures = modelDataObj["NumFeatures"]?.ToObject<int>() ?? 0;
         IsFitted = modelDataObj["IsFitted"]?.ToObject<bool>() ?? false;
+
+        var parameterValues = modelDataObj["Parameters"]?.ToObject<double[]>();
+        if (parameterValues is not null && parameterValues.Length > 0)
+        {
+            SetParameters(new Tensor<double>(parameterValues, new[] { parameterValues.Length }).Cast<T>().ToVector());
+        }
     }
 
     /// <summary>

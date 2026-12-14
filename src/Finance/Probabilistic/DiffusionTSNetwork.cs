@@ -98,6 +98,9 @@ internal sealed class DiffusionTSNetwork<T>
         _fourierTopK = retained > 0 ? (int)(fourierTopKFactor * Math.Log(retained)) : 0;
         int columns = Math.Max(retained, 1);
         var engine = AiDotNetEngine.Current;
+        // These bases live as long as the network: build them outside any caller's TensorArena, which would reissue
+        // an engine result's buffer after Reset/Dispose, and keep each one in storage of its own.
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             if (retained > 0)
@@ -114,15 +117,15 @@ internal sealed class DiffusionTSNetwork<T>
                     _numOps.FromDouble(window));
                 var cos = engine.TensorCos(angle);
                 var sin = engine.TensorSin(angle);
-                _fourierCos = cos;
-                _fourierSin = engine.TensorNegate(sin);
+                _fourierCos = ArenaOwnership.Owned(cos);
+                _fourierSin = ArenaOwnership.Owned(engine.TensorNegate(sin));
                 // A real signal's components at f and -f add up to (2 / L) Re(X e^{i angle}) (the inverse DFT's 1 / L).
                 T two = _numOps.FromDouble(2.0);
                 T length = _numOps.FromDouble(window);
-                _fourierCosInverse = engine.TensorTranspose(
-                    engine.TensorDivideScalar(engine.TensorMultiplyScalar(cos, two), length)).Contiguous();
-                _fourierSinInverse = engine.TensorTranspose(
-                    engine.TensorDivideScalar(engine.TensorMultiplyScalar(sin, _numOps.Negate(two)), length)).Contiguous();
+                _fourierCosInverse = ArenaOwnership.Owned(engine.TensorTranspose(
+                    engine.TensorDivideScalar(engine.TensorMultiplyScalar(cos, two), length)));
+                _fourierSinInverse = ArenaOwnership.Owned(engine.TensorTranspose(
+                    engine.TensorDivideScalar(engine.TensorMultiplyScalar(sin, _numOps.Negate(two)), length)));
             }
             else
             {
@@ -138,7 +141,7 @@ internal sealed class DiffusionTSNetwork<T>
             var rows = new Tensor<T>[TrendPolynomialOrder];
             for (int p = 0; p < TrendPolynomialOrder; p++)
                 rows[p] = engine.TensorPower(position, _numOps.FromDouble(p + 1));
-            _trendBasis = engine.TensorStack(rows, 0);
+            _trendBasis = ArenaOwnership.Owned(engine.TensorStack(rows, 0));
         }
 
         Build();

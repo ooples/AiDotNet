@@ -362,14 +362,16 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     /// </remarks>
     private void InitializeNodeEmbeddings()
     {
+        // Weights outlive any caller's TensorArena, which would reissue an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         // Uniform on [-scale, scale], as master's (u - 0.5) * 2 * scale draws were, sampled by the engine in T.
         // Each embedding's stream is seeded from the model's Random, so a fixed Seed reproduces both.
         double scale = Math.Sqrt(2.0 / (_numNodes + _nodeEmbeddingDim));
         var shape = new[] { _numNodes, _nodeEmbeddingDim };
         T low = NumOps.FromDouble(-scale);
         T high = NumOps.FromDouble(scale);
-        _nodeEmbedding1 = Engine.TensorRandomUniformRange(shape, low, high, _random.Next());
-        _nodeEmbedding2 = Engine.TensorRandomUniformRange(shape, low, high, _random.Next());
+        _nodeEmbedding1 = ArenaOwnership.Owned(Engine.TensorRandomUniformRange(shape, low, high, _random.Next()));
+        _nodeEmbedding2 = ArenaOwnership.Owned(Engine.TensorRandomUniformRange(shape, low, high, _random.Next()));
     }
 
     /// <summary>

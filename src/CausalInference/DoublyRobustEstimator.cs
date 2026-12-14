@@ -94,25 +94,28 @@ public partial class DoublyRobustEstimator<T> : CausalModelBase<T>
     /// </summary>
     private Vector<T>? _outcomeCoefficients0;
 
+    // The estimator's configuration. Not readonly: LoadAdditionalModelData restores it, because the estimates and
+    // their bootstrap refits read it, and a restored estimator must estimate the way it was saved.
+
     /// <summary>
     /// Minimum propensity score to avoid extreme weights.
     /// </summary>
-    private readonly double _trimMin;
+    private double _trimMin;
 
     /// <summary>
     /// Maximum propensity score to avoid extreme weights.
     /// </summary>
-    private readonly double _trimMax;
+    private double _trimMax;
 
     /// <summary>
     /// Whether to use cross-fitting for debiased estimation.
     /// </summary>
-    private readonly bool _useCrossFitting;
+    private bool _useCrossFitting;
 
     /// <summary>
     /// Number of folds for cross-fitting.
     /// </summary>
-    private readonly int _numFolds;
+    private int _numFolds;
 
     /// <summary>
     /// Initializes a new instance of the DoublyRobustEstimator class.
@@ -407,8 +410,12 @@ public partial class DoublyRobustEstimator<T> : CausalModelBase<T>
             ate = ComputeDRATE(x, treatment, outcome);
         }
 
-        T se = CalculateBootstrapStandardError(
-            (xB, tB, oB) => ComputeDRATE(xB, tB, oB),
+        // Each resample refits the outcome and propensity models and repeats the same estimate (cross-fitted when
+        // the point estimate is), issue #2842
+        T se = RefitBootstrapStandardError<DoublyRobustEstimator<T>>(
+            (model, xB, tB, oB) => model._useCrossFitting
+                ? model.ComputeDRATE_CrossFit(xB, tB, oB)
+                : model.ComputeDRATE(xB, tB, oB),
             x, treatment, outcome);
 
         return (ate, se);
@@ -517,8 +524,8 @@ public partial class DoublyRobustEstimator<T> : CausalModelBase<T>
         ValidateCausalData(x, treatment, outcome);
 
         T att = ComputeDRATT(x, treatment, outcome);
-        T se = CalculateBootstrapStandardError(
-            (xB, tB, oB) => ComputeDRATT(xB, tB, oB),
+        T se = RefitBootstrapStandardError<DoublyRobustEstimator<T>>(
+            (model, xB, tB, oB) => model.ComputeDRATT(xB, tB, oB),
             x, treatment, outcome);
 
         return (att, se);
@@ -588,6 +595,38 @@ public partial class DoublyRobustEstimator<T> : CausalModelBase<T>
     public override Vector<T> Predict(Matrix<T> input)
     {
         return PredictTreatmentEffect(input);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The configuration and seed: the estimates and their bootstrap refits read them, so an estimator loaded into a
+    /// default-constructed instance must keep the trimming, cross-fitting and resamples it was saved with.
+    /// </remarks>
+    protected override Dictionary<string, object> GetAdditionalModelData()
+    {
+        var data = base.GetAdditionalModelData();
+        data["TrimMin"] = _trimMin;
+        data["TrimMax"] = _trimMax;
+        data["UseCrossFitting"] = _useCrossFitting;
+        data["NumFolds"] = _numFolds;
+        // Written as an empty string when unset, as the meta-learners write theirs.
+        data["RandomSeed"] = RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty;
+        return data;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A legacy payload without a setting keeps this instance's value for it.</remarks>
+    protected override void LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject modelDataObj)
+    {
+        base.LoadAdditionalModelData(modelDataObj);
+        if (modelDataObj["TrimMin"] is { } trimMin) _trimMin = trimMin.ToObject<double>();
+        if (modelDataObj["TrimMax"] is { } trimMax) _trimMax = trimMax.ToObject<double>();
+        if (modelDataObj["UseCrossFitting"] is { } useCrossFitting) _useCrossFitting = useCrossFitting.ToObject<bool>();
+        if (modelDataObj["NumFolds"] is { } numFolds) _numFolds = numFolds.ToObject<int>();
+        if (modelDataObj["RandomSeed"] is { } seed)
+        {
+            RestoreRandomSeed(seed.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? seed.ToObject<int>() : null);
+        }
     }
 
     #region IFullModel Implementation

@@ -66,6 +66,11 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
 
     private T _residualStd;
 
+    // The largest k^2 m (k = 1 + p + q parameters, m errors) and k m (the polishing Jacobian's doubles) Fit accepts:
+    // ARIMA(5,d,5) on 3 million samples, or ARIMA(50,d,50) on 98 thousand, still fits.
+    private const long MaxFitWork = 1_000_000_000L;
+    private const long MaxJacobianElements = 1L << 25;
+
     /// <summary>
     /// Gets the AR order (p).
     /// </summary>
@@ -80,6 +85,12 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
     /// Gets the MA order (q).
     /// </summary>
     public int Q => _q;
+
+    // 1: the conditional-sum-of-squares fit, whose saved level is the constant c of the one-step prediction and
+    // whose errors start at time p. Checkpoints written before it carry no version: their level was the differenced
+    // series' mean and their coefficients the Yule-Walker/autocorrelation ones, so their state and threshold are
+    // refused on load.
+    private protected override int ScoringVersion => 1;
 
     /// <summary>
     /// Creates a new ARIMA anomaly detector.
@@ -118,7 +129,6 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
         _q = q;
     }
 
-    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
@@ -148,33 +158,86 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        // Extract values
-        var values = new double[n];
-        for (int i = 0; i < n; i++)
+        // The fit's cost grows with the parameter count k = 1 + p + q and the m = n - d - p errors: each search
+        // gradient takes 2k residual passes of m (p + q) operations, and the polishing Jacobian holds k m doubles.
+        // Orders far beyond what an ARIMA detector is meant for (thousands of lags) would run for hours and allocate
+        // gigabytes, so they are refused before any work starts.
+        long parameters = 1L + _p + _q;
+        long errors = Math.Max(1L, (long)n - _d - _p);
+        if (parameters * parameters * errors > MaxFitWork || parameters * errors > MaxJacobianElements)
         {
-            values[i] = NumOps.ToDouble(X[i, 0]);
+            throw new ArgumentException(
+                $"ARIMA({_p},{_d},{_q}) on {n} samples is too large to fit: its {parameters} parameters over {errors} " +
+                $"errors exceed the fit's work limit ({parameters}^2 x {errors} must stay at or below {MaxFitWork:N0}, " +
+                $"and {parameters} x {errors} at or below {MaxJacobianElements:N0}). Use smaller orders (p and q are " +
+                "usually 5 or less) or a shorter series.",
+                nameof(X));
         }
 
-        // Apply differencing
-        var diffValues = ApplyDifferencing(values, _d);
+        double[] w = ApplyDifferencing(Values(X), _d);
 
-        // Fit AR coefficients using Yule-Walker equations (simplified)
-        double meanD = diffValues.Average();
-        _mean = NumOps.FromDouble(meanD);
-        var centered = diffValues.Select(v => v - meanD).ToArray();
+        // Conditional sum of squares (Box and Jenkins): the ARMA(p, q) with a constant on the differenced series
+        // whose one-step errors e[t] = w[t] - c - sum phi_i w[t-i] - sum theta_j e[t-j], t >= p, with the
+        // pre-sample errors at their expectation 0, have the least sum of squares. BFGS from the Hannan-Rissanen
+        // estimate. (The previous fit took the AR part from Yule-Walker and the MA coefficients as the residuals'
+        // autocorrelations, which is no estimator of them.)
+        // The search runs over the level mu = c / (1 - sum phi) instead of the constant c: c and the AR
+        // coefficients are nearly collinear (c moves with mu (1 - phi)), which leaves a quasi-Newton search short of
+        // the minimum, while mu and phi are nearly independent. It is restarted from its own end until a restart
+        // gains nothing.
+        var start = AiDotNet.TimeSeries.ArimaEstimation.FitArma(
+            w, Enumerable.Range(1, _p).ToArray(), Enumerable.Range(1, _q).ToArray(), constant: true);
+        var x0 = new double[1 + _p + _q];
+        x0[0] = w.Average();
+        Array.Copy(start.Ar, 0, x0, 1, _p);
+        Array.Copy(start.Ma, 0, x0, 1 + _p, _q);
+        int count = Math.Max(1, w.Length - _p);
+        // The search stays in the invertible region (statsmodels' enforce_invertibility): a non-invertible MA
+        // polynomial can attain a lower conditional sum of squares on a short series, but it amplifies every later
+        // prediction error geometrically, so scoring a long series would overflow. Both the BFGS search and the
+        // Gauss-Newton polish accept a point only through this objective.
+        Func<double[], double> objective = x =>
+        {
+            double[] ma = x.Skip(1 + _p).ToArray();
+            if (!AiDotNet.TimeSeries.ArimaEstimation.IsInvertibleMa(ma)) return double.PositiveInfinity;
+            double[] e = Residuals(w, ConstantOf(x), x.Skip(1).Take(_p).ToArray(), ma);
+            double sum = 0;
+            for (int t = _p; t < e.Length; t++) sum += e[t] * e[t];
+            return double.IsNaN(sum) || double.IsInfinity(sum) ? double.PositiveInfinity : sum / count;
+        };
 
-        var arCoeffsD = FitARCoefficients(centered, _p);
-        var maCoeffsD = FitMACoefficients(centered, arCoeffsD, _q);
-        _arCoeffs = new Vector<T>(arCoeffsD.Select(v => NumOps.FromDouble(v)));
-        _maCoeffs = new Vector<T>(maCoeffsD.Select(v => NumOps.FromDouble(v)));
+        double f0 = objective(x0);
+        if (double.IsInfinity(f0))
+        {
+            Array.Clear(x0, 1, x0.Length - 1);
+            f0 = objective(x0);
+        }
 
-        // Compute residuals (skip leading zeros from warm-up period)
-        var residuals = ComputeResiduals(centered);
-        int warmupPeriod = Math.Max(_p, _q);
-        var validResiduals = residuals.Skip(warmupPeriod).ToArray();
-        double residualStdD = validResiduals.Length > 0
-            ? Math.Sqrt(validResiduals.Average(r => r * r))
-            : 1.0;
+        double[] x = x0;
+        double fx = f0;
+        for (int restart = 0; restart < 20; restart++)
+        {
+            var (next, value) = AiDotNet.TimeSeries.ArimaMaximumLikelihood.Minimize(objective, x, fx, 10000, 0.0);
+            bool improved = value < fx;
+            x = next;
+            fx = value;
+            if (!improved) break;
+        }
+
+        // Gauss-Newton on the error vector to finish: the sum of squares is flat near its minimum, so its own
+        // finite-difference gradient stops the search short; the errors' Jacobian (central differences) fixes the
+        // step to double precision. A step is kept only when it lowers the sum.
+        x = GaussNewtonPolish(w, x, objective);
+
+        _mean = NumOps.FromDouble(ConstantOf(x));
+        _arCoeffs = new Vector<double>(x.Skip(1).Take(_p).ToArray()).AsTensor().Cast<T>().ToVector();
+        _maCoeffs = new Vector<double>(x.Skip(1 + _p).ToArray()).AsTensor().Cast<T>().ToVector();
+
+        // The residuals' root mean square over the times with a prediction (t >= p)
+        double[] residuals = Residuals(w, ConstantOf(x), x.Skip(1).Take(_p).ToArray(), x.Skip(1 + _p).ToArray());
+        double sumSquares = 0;
+        for (int t = _p; t < residuals.Length; t++) sumSquares += residuals[t] * residuals[t];
+        double residualStdD = residuals.Length > _p ? Math.Sqrt(sumSquares / (residuals.Length - _p)) : 1.0;
         if (residualStdD < 1e-10) residualStdD = 1e-10;
         _residualStd = NumOps.FromDouble(residualStdD);
 
@@ -185,7 +248,55 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
         _isFitted = true;
     }
 
-    private double[] ApplyDifferencing(double[] values, int d)
+    // The constant c = mu (1 - sum phi) of the search coordinates (mu, phi, theta).
+    private double ConstantOf(double[] x)
+    {
+        double arSum = 0;
+        for (int i = 0; i < _p; i++) arSum += x[1 + i];
+        return x[0] * (1 - arSum);
+    }
+
+    private double[] ErrorVector(double[] w, double[] x)
+    {
+        double[] e = Residuals(w, ConstantOf(x), x.Skip(1).Take(_p).ToArray(), x.Skip(1 + _p).ToArray());
+        return e.Skip(_p).ToArray();
+    }
+
+    private double[] GaussNewtonPolish(double[] w, double[] x, Func<double[], double> objective)
+    {
+        double fx = objective(x);
+        for (int iteration = 0; iteration < 50; iteration++)
+        {
+            double[] r = ErrorVector(w, x);
+            var columns = new double[x.Length][];
+            for (int i = 0; i < x.Length; i++)
+            {
+                double h = 1e-6 * Math.Max(Math.Abs(x[i]), 1e-2);
+                var up = (double[])x.Clone();
+                var down = (double[])x.Clone();
+                up[i] += h;
+                down[i] -= h;
+                double[] ru = ErrorVector(w, up), rd = ErrorVector(w, down);
+                columns[i] = new double[r.Length];
+                for (int t = 0; t < r.Length; t++) columns[i][t] = (ru[t] - rd[t]) / (2 * h);
+            }
+
+            double[] negative = Array.ConvertAll(r, v => -v);
+            double[] step = AiDotNet.TimeSeries.ArimaEstimation.LeastSquares(columns, negative);
+            var next = new double[x.Length];
+            for (int i = 0; i < x.Length; i++) next[i] = x[i] + step[i];
+            double fNext = objective(next);
+            if (!(fNext < fx)) break;
+            x = next;
+            fx = fNext;
+        }
+
+        return x;
+    }
+
+    private static double[] Values(Matrix<T> X) => X.GetColumn(0).AsTensor().Cast<double>().ToArray();
+
+    private static double[] ApplyDifferencing(double[] values, int d)
     {
         var result = values;
         for (int i = 0; i < d; i++)
@@ -195,148 +306,32 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
             {
                 diffed[j] = result[j + 1] - result[j];
             }
+
             result = diffed;
         }
+
         return result;
     }
 
-    private double[] FitARCoefficients(double[] values, int p)
+    // The conditional one-step errors: zero before time p, and an MA term only for the errors from time p on.
+    private static double[] Residuals(double[] w, double constant, double[] ar, double[] ma)
     {
-        if (p == 0) return Array.Empty<double>();
-
-        int n = values.Length;
-        var coeffs = new double[p];
-
-        // Compute autocorrelation
-        var r = new double[p + 1];
-        for (int k = 0; k <= p; k++)
-        {
-            double sum = 0;
-            for (int t = k; t < n; t++)
-            {
-                sum += values[t] * values[t - k];
-            }
-            r[k] = sum / (n - k);
-        }
-
-        // Solve Yule-Walker using Levinson-Durbin algorithm
-        var a = new double[p];
-        var aNew = new double[p];
-
-        // Guard against division by zero (constant series has r[0] = 0)
-        if (Math.Abs(r[0]) < 1e-10)
-        {
-            // Return zero coefficients for constant series
-            return new double[p];
-        }
-
-        a[0] = r[1] / r[0];
-        double e = r[0] * (1 - a[0] * a[0]);
-
-        for (int k = 1; k < p; k++)
-        {
-            double lambda = r[k + 1];
-            for (int j = 0; j < k; j++)
-            {
-                lambda -= a[j] * r[k - j];
-            }
-            lambda /= e;
-
-            aNew[k] = lambda;
-            for (int j = 0; j < k; j++)
-            {
-                aNew[j] = a[j] - lambda * a[k - 1 - j];
-            }
-
-            Array.Copy(aNew, a, k + 1);
-            e *= (1 - lambda * lambda);
-            if (e <= 0) break;
-        }
-
-        Array.Copy(a, coeffs, p);
-        return coeffs;
-    }
-
-    private double[] FitMACoefficients(double[] values, double[] arCoeffs, int q)
-    {
-        if (q == 0) return Array.Empty<double>();
-
-        // Compute AR residuals
-        int p = arCoeffs.Length;
-        int n = values.Length;
-        var residuals = new double[n];
-
+        int n = w.Length;
+        int p = ar.Length;
+        var e = new double[n];
         for (int t = p; t < n; t++)
         {
-            double pred = 0;
-            for (int j = 0; j < p; j++)
+            double prediction = constant;
+            for (int i = 0; i < p; i++) prediction += ar[i] * w[t - 1 - i];
+            for (int j = 0; j < ma.Length; j++)
             {
-                pred += arCoeffs[j] * values[t - 1 - j];
-            }
-            residuals[t] = values[t] - pred;
-        }
-
-        // Fit MA coefficients from residual autocorrelation (simplified)
-        var maCoeffs = new double[q];
-        var rr = new double[q + 1];
-
-        for (int k = 0; k <= q; k++)
-        {
-            double sum = 0;
-            int count = 0;
-            for (int t = p + k; t < n; t++)
-            {
-                sum += residuals[t] * residuals[t - k];
-                count++;
-            }
-            rr[k] = count > 0 ? sum / count : 0;
-        }
-
-        if (rr[0] > 1e-10)
-        {
-            for (int k = 0; k < q; k++)
-            {
-                maCoeffs[k] = rr[k + 1] / rr[0];
-            }
-        }
-
-        return maCoeffs;
-    }
-
-    private double[] ComputeResiduals(double[] values)
-    {
-        int n = values.Length;
-        int start = Math.Max(_p, _q);
-        var residuals = new double[n];
-        var errors = new double[n];
-
-        var arCoeffs = _arCoeffs;
-        var maCoeffs = _maCoeffs;
-        if (arCoeffs == null || maCoeffs == null)
-        {
-            throw new InvalidOperationException("Model not properly fitted.");
-        }
-
-        for (int t = start; t < n; t++)
-        {
-            // AR prediction
-            double pred = 0;
-            for (int j = 0; j < arCoeffs.Length; j++)
-            {
-                pred += NumOps.ToDouble(arCoeffs[j]) * values[t - 1 - j];
+                if (t - 1 - j >= p) prediction += ma[j] * e[t - 1 - j];
             }
 
-            // MA correction
-            for (int j = 0; j < maCoeffs.Length && t - 1 - j >= 0; j++)
-            {
-                pred += NumOps.ToDouble(maCoeffs[j]) * errors[t - 1 - j];
-            }
-
-            errors[t] = values[t] - pred;
-            residuals[t] = errors[t];
+            e[t] = w[t] - prediction;
         }
 
-        return residuals;
+        return e;
     }
 
     /// <inheritdoc/>
@@ -357,49 +352,28 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
+        var arCoeffs = _arCoeffs;
+        var maCoeffs = _maCoeffs;
+        if (arCoeffs == null || maCoeffs == null)
+        {
+            throw new InvalidOperationException("Model not properly fitted.");
+        }
+
         int n = X.Rows;
-        var values = new double[n];
+        double[] w = n > _d ? ApplyDifferencing(Values(X), _d) : Array.Empty<double>();
+        double[] residuals = Residuals(w, NumOps.ToDouble(_mean),
+            arCoeffs.AsTensor().Cast<double>().ToArray(), maCoeffs.AsTensor().Cast<double>().ToArray());
+
+        // Standardized absolute one-step error |e| / rms(training e); a time without a prediction (the first
+        // p + d) gets the moderate score 0.5.
+        double scale = NumOps.ToDouble(_residualStd);
+        int start = _p + _d;
+        var scores = new double[n];
         for (int i = 0; i < n; i++)
         {
-            values[i] = NumOps.ToDouble(X[i, 0]);
+            scores[i] = i < start ? 0.5 : Math.Abs(residuals[i - _d]) / scale;
         }
 
-        // Apply differencing
-        var diffValues = ApplyDifferencing(values, _d);
-        double meanD2 = NumOps.ToDouble(_mean);
-        var centered = diffValues.Select(v => v - meanD2).ToArray();
-
-        // Compute residuals
-        var residuals = ComputeResiduals(centered);
-
-        // Score based on standardized residuals
-        var scores = new Vector<T>(n);
-        int start = Math.Max(_p, _q) + _d;
-
-        for (int i = 0; i < n; i++)
-        {
-            double score;
-            if (i < start)
-            {
-                // Not enough history - use moderate score
-                score = 0.5;
-            }
-            else
-            {
-                int residualIdx = i - _d;
-                if (residualIdx >= 0 && residualIdx < residuals.Length)
-                {
-                    // Standardized absolute residual
-                    score = Math.Abs(residuals[residualIdx]) / NumOps.ToDouble(_residualStd);
-                }
-                else
-                {
-                    score = 0.5;
-                }
-            }
-            scores[i] = NumOps.FromDouble(score);
-        }
-
-        return scores;
+        return new Vector<double>(scores).AsTensor().Cast<T>().ToVector();
     }
 }

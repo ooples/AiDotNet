@@ -24261,17 +24261,17 @@ AiDotNet.CausalInference.CausalModelBase<T>.FitLogisticRegression(AiDotNet.Tenso
 *REMOVED*AiDotNet.CausalInference.SLearner<T>.LearningRate.get -> double
 *REMOVED*AiDotNet.CausalInference.SLearner<T>.MaxIterations.get -> int
 *REMOVED*AiDotNet.CausalInference.SLearner<T>.SLearner(int maxIterations = 100, double learningRate = 0.1, double lambda = 0.01) -> void
-AiDotNet.CausalInference.SLearner<T>.SLearner(double lambda = 0.01) -> void
+AiDotNet.CausalInference.SLearner<T>.SLearner(double lambda = 0.01, int? randomSeed = null) -> void
 AiDotNet.CausalInference.SLearner<T>.SLearner(int maxIterations) -> void
 *REMOVED*AiDotNet.CausalInference.TLearner<T>.LearningRate.get -> double
 *REMOVED*AiDotNet.CausalInference.TLearner<T>.MaxIterations.get -> int
 *REMOVED*AiDotNet.CausalInference.TLearner<T>.TLearner(int maxIterations = 100, double learningRate = 0.1, double lambda = 0.01) -> void
-AiDotNet.CausalInference.TLearner<T>.TLearner(double lambda = 0.01) -> void
+AiDotNet.CausalInference.TLearner<T>.TLearner(double lambda = 0.01, int? randomSeed = null) -> void
 AiDotNet.CausalInference.TLearner<T>.TLearner(int maxIterations) -> void
 *REMOVED*AiDotNet.CausalInference.XLearner<T>.LearningRate.get -> double
 *REMOVED*AiDotNet.CausalInference.XLearner<T>.MaxIterations.get -> int
 *REMOVED*AiDotNet.CausalInference.XLearner<T>.XLearner(int maxIterations = 100, double learningRate = 0.1, double lambda = 0.01) -> void
-AiDotNet.CausalInference.XLearner<T>.XLearner(double lambda = 0.01) -> void
+AiDotNet.CausalInference.XLearner<T>.XLearner(double lambda = 0.01, int? randomSeed = null) -> void
 AiDotNet.CausalInference.XLearner<T>.XLearner(int maxIterations) -> void
 *REMOVED*AiDotNet.CausalInference.CausalForest<T>.CausalForest(int numTrees = 100, int maxDepth = 10, int minSamplesLeaf = 5, int? maxFeatures = null, bool honest = true, double honestFraction = 0.5, int? seed = null) -> void
 AiDotNet.CausalInference.CausalForest<T>.CausalForest(int numTrees = 100, int maxDepth = 10, int minSamplesLeaf = 5, int? maxFeatures = null, bool honest = true, double honestFraction = 0.5, int? seed = null, double sampleFraction = 0.5) -> void
@@ -27676,6 +27676,7 @@ abstract AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBa
 abstract AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.AdaptationMethod.get -> string!
 abstract AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.ComputeAlignmentGradients(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetOutput, double progress, double learningRate) -> AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>!
 override AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.Deserialize(byte[]! data) -> void
 override AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.PrepareFittedShapesForRestore() -> void
 override AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.PrepareFittedShapesForRestore() -> void
 override AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.PrepareFittedShapesForRestore() -> void
@@ -27995,7 +27996,11 @@ override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SpecialTok
 virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
 virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.get -> int?
+AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.set -> void
+override AiDotNet.Optimizers.GeneticAlgorithmOptimizer<T, TInput, TOutput>.SkipTrainingInEvaluation.get -> bool
 virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.InitializeAuxiliaryParameters(int hiddenUnits, int outputUnits, System.Random! random) -> void
+AiDotNet.AnomalyDetection.TimeSeries.SeasonalHybridESDDetector<T>.AnomalyCount.get -> int
 *REMOVED*override AiDotNet.AnomalyDetection.Statistical.ChiSquareDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 *REMOVED*override AiDotNet.AnomalyDetection.Statistical.DixonQTestDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 *REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
@@ -28036,6 +28041,24 @@ AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.RidgeClassifierOptions(
 AiDotNet.Classification.OrdinalRegression<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Classification.SemiSupervised.LabelPropagation<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Classification.SemiSupervised.LabelSpreading<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Models.ModelStateRegistry<T>.DeclareChild<TChild>(string! name, System.Func<TChild?>! get, System.Action<TChild?>! set, System.Func<System.Type!, TChild?>! createForType) -> void
+override AiDotNet.AutoML.NAS.NasAutoMLModelBase<T>.CreateBestModelForRestore(System.Type! recordedType) -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+virtual AiDotNet.AutoML.AutoMLModelBase<T, TInput, TOutput>.CreateBestModelForRestore(System.Type! recordedType) -> AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>?
+override AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.PrepareFittedShapesForRestore() -> void
+override AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.PrepareFittedShapesForRestore() -> void
+override AiDotNet.AnomalyDetection.TreeBased.ExtendedIsolationForest<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.AnomalyDetection.TreeBased.SCiForest<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.MultiLabel.BinaryRelevance<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.MultiLabel.LabelPowerset<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.MultiLabel.RAkELClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Classification.MultiLabel.MultiLabelClassifierBase<T>.InvalidateParameterComponents() -> void
+override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.PhysicsInformed.ScientificML.SymbolicPhysicsLearner<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.CausalInference.CausalForest<T>.GetAdditionalModelData() -> System.Collections.Generic.Dictionary<string!, object!>!
+override AiDotNet.CausalInference.CausalForest<T>.LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject! modelDataObj) -> void
+override AiDotNet.CausalInference.DoublyRobustEstimator<T>.GetAdditionalModelData() -> System.Collections.Generic.Dictionary<string!, object!>!
+override AiDotNet.CausalInference.DoublyRobustEstimator<T>.LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject! modelDataObj) -> void
+override AiDotNet.CausalInference.SLearner<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.TimeSeries.MAModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PredictVariance(int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.GARCHModel<T>.OnParametersRestored() -> void
@@ -28052,3 +28075,5 @@ override AiDotNet.TimeSeries.NLinearModel<T>.SerializeCore(System.IO.BinaryWrite
 AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(int maxIterations = 1000, double tolerance = 1E-06, double regularization = 0) -> void
 *REMOVED*AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? optimizer = null, int maxIterations = 1000, double tolerance = 1E-06, double regularization = 0, int? seed = null) -> void
 *REMOVED*AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(double learningRate, int maxIterations = 1000, double tolerance = 1E-06, double regularization = 0, int? seed = null) -> void
+override AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.OptimizeWeights(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+static AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.Allocate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

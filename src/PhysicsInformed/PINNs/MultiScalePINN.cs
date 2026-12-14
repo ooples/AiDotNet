@@ -310,8 +310,8 @@ namespace AiDotNet.PhysicsInformed.PINNs
             int totalPoints = _numCollocationPointsPerScale * _multiScalePDE.NumberOfScales;
 
             // Points in [0, 1]^d.
-            _collocationPoints = Engine.TensorRandomUniformRange<T>(
-                new[] { totalPoints, inputDim }, NumOps.Zero, NumOps.One, RandomHelper.CreateSeededRandom(42).Next());
+            _collocationPoints = ArenaOwnership.Owned(Engine.TensorRandomUniformRange<T>(
+                new[] { totalPoints, inputDim }, NumOps.Zero, NumOps.One, RandomHelper.CreateSeededRandom(42).Next()));
         }
 
         /// <summary>
