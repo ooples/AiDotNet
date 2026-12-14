@@ -283,7 +283,7 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
 
         RequireAdjacencyNodeCount(predefinedAdjacency, _numNodes, nameof(predefinedAdjacency));
         _predefinedAdjacency = predefinedAdjacency;
-        _predefinedAdjacencyTranspose = predefinedAdjacency is not null ? Engine.TensorTranspose(predefinedAdjacency).Contiguous() : null;
+        _predefinedAdjacencyTranspose = predefinedAdjacency is not null ? OwnedTranspose(predefinedAdjacency) : null;
         _random = LayerInitializationSeedScope.CreateComponentRandom(_options.Seed);
 
         if (_useAdaptiveGraph)
@@ -332,7 +332,7 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
 
         RequireAdjacencyNodeCount(predefinedAdjacency, _numNodes, nameof(predefinedAdjacency));
         _predefinedAdjacency = predefinedAdjacency ?? ProximityAdjacency(_numNodes, rowNormalize: true);
-        _predefinedAdjacencyTranspose = Engine.TensorTranspose(_predefinedAdjacency).Contiguous();
+        _predefinedAdjacencyTranspose = OwnedTranspose(_predefinedAdjacency);
         _random = LayerInitializationSeedScope.CreateComponentRandom(_options.Seed);
 
         if (_useAdaptiveGraph)
@@ -353,16 +353,26 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
     /// <b>For Beginners:</b> In the GraphWaveNet model, InitializeNodeEmbeddings builds and wires up model components. This sets up the GraphWaveNet architecture before use.
     /// </para>
     /// </remarks>
+    // The transpose is kept for the model's lifetime: computed outside any caller's TensorArena, which would
+    // reissue an engine result's buffer after Reset/Dispose, into storage of its own.
+    private Tensor<T> OwnedTranspose(Tensor<T> adjacency)
+    {
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        return ArenaOwnership.Owned(Engine.TensorTranspose(adjacency));
+    }
+
     private void InitializeNodeEmbeddings()
     {
+        // Weights outlive any caller's TensorArena, which would reissue an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         // Uniform on [-scale, scale], as master's (u - 0.5) * 2 * scale draws were, sampled by the engine in T.
         // Each embedding's stream is seeded from the model's Random, so a fixed Seed reproduces both.
         double scale = Math.Sqrt(2.0 / (_numNodes + _nodeEmbeddingDim));
         var shape = new[] { _numNodes, _nodeEmbeddingDim };
         T low = NumOps.FromDouble(-scale);
         T high = NumOps.FromDouble(scale);
-        _nodeEmbedding1 = Engine.TensorRandomUniformRange(shape, low, high, _random.Next());
-        _nodeEmbedding2 = Engine.TensorRandomUniformRange(shape, low, high, _random.Next());
+        _nodeEmbedding1 = ArenaOwnership.Owned(Engine.TensorRandomUniformRange(shape, low, high, _random.Next()));
+        _nodeEmbedding2 = ArenaOwnership.Owned(Engine.TensorRandomUniformRange(shape, low, high, _random.Next()));
     }
 
     /// <summary>

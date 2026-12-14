@@ -333,17 +333,20 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
 
     private PromptInfo PromptOf(Tensor<T> audioAtRate, double[] samples, int sampleRate)
     {
+        // Cached per voice across calls: computed outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and kept in storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var _ = new NoGradScope<T>();
         var audio16k = ResampleTorchaudio(samples, sampleRate, _options.SemanticSampleRate);
-        var features = SemanticFeatures(Doubles(audio16k));
+        var features = ArenaOwnership.Owned(SemanticFeatures(Doubles(audio16k)));
         return new PromptInfo
         {
             Samples = samples,
             SampleRate = sampleRate,
             Features = features,
-            Quantized = SemanticCodec.Embed(SemanticCodec.EncodeNormalized(features)),
-            Mel = MelSpectrogram(audioAtRate),
-            Style = Style(audio16k),
+            Quantized = ArenaOwnership.Owned(SemanticCodec.Embed(SemanticCodec.EncodeNormalized(features))),
+            Mel = ArenaOwnership.Owned(MelSpectrogram(audioAtRate)),
+            Style = ArenaOwnership.Owned(Style(audio16k)),
         };
     }
 

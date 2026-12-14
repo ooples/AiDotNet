@@ -156,7 +156,7 @@ internal static class DimensionalityReductionOps
         return take == n ? order : engine.TensorNarrow(order, 1, 0, take).Contiguous();
     }
 
-    /// <summary>Gathers source[indices[i, j], j] for a [n, k] index matrix.</summary>
+    /// <summary>Gathers source[i, indices[i, j]] for a [n, k] index matrix: row i takes its own columns.</summary>
     internal static Tensor<T> TakeRows<T>(Tensor<T> source, Tensor<int> indices) => Engine.TensorTakeAlongDim(source, indices, 1);
 
     /// <summary>

@@ -304,8 +304,19 @@ public abstract partial class MultiLabelClassifierBase<T> : IMultiLabelClassifie
     /// The components the parameters of this model live in. Empty until the model registers
     /// some, in which case the surfaces below fall back to what they always did.
     /// </summary>
-    private readonly ParameterComponentRegistry<T> _parameterRegistry = new();
+    private ParameterComponentRegistry<T> _parameterRegistry = new();
     private bool _componentsRegistered;
+
+    /// <summary>
+    /// Drops the registered parameter components, so the next parameter access registers them again against the
+    /// fields as they are now. Call it when a restore installs components the constructor did not build, such as
+    /// the classifiers training creates; otherwise the registry keeps pointing at what was there before.
+    /// </summary>
+    protected void InvalidateParameterComponents()
+    {
+        _parameterRegistry = new ParameterComponentRegistry<T>();
+        _componentsRegistered = false;
+    }
 
     /// <summary>
     /// Declares a component whose parameters belong to the surface of this model.

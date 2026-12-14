@@ -171,6 +171,9 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
     /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
+        // Fitting is not a training step of the caller: the fitted mixture outlives the call, and an engine result
+        // rented from the caller's TensorArena would be reissued after Reset/Dispose (as CausalDiscoveryBase does).
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         ValidateInput(X);
 
         int n = X.Rows;

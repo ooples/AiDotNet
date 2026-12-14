@@ -363,4 +363,242 @@ public class CausalEstimatorReferenceTests
         for (int i = 0; i < 9; i++) tooLong[i] = parameters[i];
         Assert.Throws<ArgumentException>(() => estimator.SetParameters(tooLong));
     }
+
+    [Fact]
+    public void CausalForest_SubjectSamples_KeepEveryCopyOfASubjectOnOneSide()
+    {
+        // A bootstrap resample of the 40 subjects: rows repeat subjects. Splitting its rows into the honest halves put
+        // one copy of a subject in the structure half and another in the estimation half.
+        var subjects = Enumerable.Range(0, N).Select(i => (3 * i * i + 5) % N).ToArray();
+        Assert.True(subjects.Distinct().Count() < N);
+        var forest = new CausalForest<double>(numTrees: 1, honest: true, honestFraction: 0.5, seed: 5);
+
+        for (int draw = 0; draw < 50; draw++)
+        {
+            var (structure, estimation) = forest.DrawSubjectTreeSamples(subjects);
+            var structureSubjects = structure.Select(row => subjects[row]).ToArray();
+            var estimationSubjects = estimation.Select(row => subjects[row]).ToArray();
+
+            Assert.Empty(structureSubjects.Intersect(estimationSubjects));
+            Assert.Equal(structure.Length + estimation.Length, structure.Concat(estimation).Distinct().Count());
+            // Each drawn subject brings all its rows.
+            foreach (int subject in structureSubjects.Concat(estimationSubjects).Distinct())
+            {
+                int copies = subjects.Count(s => s == subject);
+                Assert.Equal(copies, structure.Concat(estimation).Count(row => subjects[row] == subject));
+            }
+
+            Assert.True(structure.Length >= N / 4 && estimation.Length > 0);
+            Assert.True(structure.Length + estimation.Length >= N / 2);
+        }
+    }
+
+    public static IEnumerable<object[]> SeededLearners()
+    {
+        yield return new object[] { "SLearner" };
+        yield return new object[] { "TLearner" };
+        yield return new object[] { "XLearner" };
+    }
+
+    private static CausalModelBase<double> Learner(string name, int? seed, double lambda = 0.01) => name switch
+    {
+        "SLearner" => new SLearner<double>(lambda, seed),
+        "TLearner" => new TLearner<double>(lambda, seed),
+        _ => new XLearner<double>(lambda, seed),
+    };
+
+    private static (double Ate, double Att) StandardErrors(CausalModelBase<double> model, Matrix<double> x, Vector<int> t, Vector<double> y)
+        => (model.EstimateATE(x, t, y).standardError, model.EstimateATT(x, t, y).standardError);
+
+    [Theory]
+    [MemberData(nameof(SeededLearners))]
+    public void Learners_RefitStandardErrors_ReduceATreatmentColumnToTheCovariates(string name)
+    {
+        // The point estimate already drops the leading treatment column of a [treatment | covariates] matrix; the
+        // bootstrap refits used to keep it as a covariate and fit the treatment twice.
+        var (x, t, y) = Data();
+        var withTreatment = new Matrix<double>(N, 3);
+        for (int i = 0; i < N; i++)
+        {
+            withTreatment[i, 0] = t[i];
+            withTreatment[i, 1] = x[i, 0];
+            withTreatment[i, 2] = x[i, 1];
+        }
+
+        var learner = Learner(name, 7);
+        learner.Fit(x, AsDouble(t), y);
+
+        Assert.Equal(StandardErrors(learner, x, t, y), StandardErrors(learner, withTreatment, t, y));
+    }
+
+    [Theory]
+    [MemberData(nameof(SeededLearners))]
+    public void Learners_StandardErrors_RejectInvalidData(string name)
+    {
+        var (x, t, y) = Data();
+        var learner = Learner(name, 7);
+        learner.Fit(x, AsDouble(t), y);
+
+        // An outcome longer than x was truncated by the resampling, and an all-treated sample failed every refit and
+        // reported a standard error of 0.
+        var longer = new Vector<double>(N + 1);
+        for (int i = 0; i < N; i++) longer[i] = y[i];
+        var allTreated = new Vector<int>(N);
+        for (int i = 0; i < N; i++) allTreated[i] = 1;
+
+        Assert.Throws<ArgumentException>(() => learner.EstimateATE(x, t, longer));
+        Assert.Throws<ArgumentException>(() => learner.EstimateATT(x, t, longer));
+        Assert.Throws<ArgumentException>(() => learner.EstimateATE(x, allTreated, y));
+        Assert.Throws<ArgumentException>(() => learner.EstimateATT(x, allTreated, y));
+    }
+
+    [Theory]
+    [MemberData(nameof(SeededLearners))]
+    public void Learners_Seed_SurvivesSerializationAndWithParameters(string name)
+    {
+        var (x, t, y) = Data();
+        var learner = Learner(name, 7);
+        learner.Fit(x, AsDouble(t), y);
+        var expected = StandardErrors(learner, x, t, y);
+
+        // Loaded into an unseeded instance, the model used to draw fresh resamples on every call.
+        var restored = Learner(name, null);
+        restored.Deserialize(learner.Serialize());
+        Assert.Equal(expected, StandardErrors(restored, x, t, y));
+
+        // A WithParameters copy is a seeded learner too: refitted, it reproduces the standard errors.
+        var copy = (CausalModelBase<double>)learner.WithParameters(learner.GetParameters());
+        copy.Fit(x, AsDouble(t), y);
+        Assert.Equal(expected, StandardErrors(copy, x, t, y));
+    }
+
+    [Theory]
+    [MemberData(nameof(SeededLearners))]
+    public void Learners_Lambda_SurvivesSerialization(string name)
+    {
+        var (x, t, y) = Data();
+        var learner = Learner(name, 7, lambda: 10);
+        learner.Fit(x, AsDouble(t), y);
+        var expected = StandardErrors(learner, x, t, y);
+
+        // The default lambda gives other standard errors, so the comparison below can tell the two apart.
+        var unregularized = Learner(name, 7);
+        unregularized.Fit(x, AsDouble(t), y);
+        Assert.NotEqual(expected, StandardErrors(unregularized, x, t, y));
+
+        // Loaded into a default instance, the learner kept its fitted weights but refitted every bootstrap resample
+        // with lambda 0.01: a standard error of a different estimator than the one whose estimate it returned.
+        var restored = Learner(name, 7);
+        restored.Deserialize(learner.Serialize());
+        Assert.Equal(expected, StandardErrors(restored, x, t, y));
+    }
+
+    [Fact]
+    public void DoublyRobust_Configuration_SurvivesSerialization()
+    {
+        var (x, t, y) = Data();
+        var estimator = new DoublyRobustEstimator<double>(trimMin: 0.2, trimMax: 0.8, useCrossFitting: true, numFolds: 3, randomSeed: 7);
+        estimator.Fit(x, AsDouble(t), y);
+        var expected = estimator.EstimateATE(x, t, y);
+
+        // Loaded into a default instance, it estimated and refitted without cross-fitting, with the default trimming
+        // and with unseeded resamples.
+        var restored = new DoublyRobustEstimator<double>();
+        restored.Deserialize(estimator.Serialize());
+        Assert.Equal(expected, restored.EstimateATE(x, t, y));
+    }
+
+    [Fact]
+    public void CausalForest_Configuration_SurvivesSerialization()
+    {
+        var (x, t, y) = Data();
+        var forest = new CausalForest<double>(numTrees: 4, maxDepth: 3, minSamplesLeaf: 2, maxFeatures: 1, honest: false, seed: 3, sampleFraction: 0.8);
+        forest.Fit(x, AsDouble(t), y);
+        var expected = forest.EstimateATE(x, t, y);
+
+        // The standard error refits copies of the forest: loaded into a default instance, they were default
+        // forests with unseeded resamples.
+        var restored = new CausalForest<double>();
+        restored.Deserialize(forest.Serialize());
+        Assert.Equal(expected, restored.EstimateATE(x, t, y));
+    }
+
+    [Fact]
+    public void CausalForest_StandardErrors_FollowTheDataContentsNotItsReference()
+    {
+        var (x, t, y) = Data();
+        var forest = new CausalForest<double>(numTrees: 4, seed: 3);
+        forest.Fit(x, AsDouble(t), y);
+        var original = StandardErrors(forest, x, t, y);
+
+        // The same values in new arrays reuse the errors.
+        var (x2, t2, y2) = Data();
+        Assert.Equal(original, StandardErrors(forest, x2, t2, y2));
+
+        // Edited in place, the data used to return the errors of its old values, unvalidated: a forest refitted on
+        // the edited values is the reference.
+        y[0] += 5;
+        var fresh = new CausalForest<double>(numTrees: 4, seed: 3);
+        fresh.Fit(x, AsDouble(t), y);
+        var edited = StandardErrors(fresh, x, t, y);
+        Assert.NotEqual(original, edited);
+        Assert.Equal(edited, StandardErrors(forest, x, t, y));
+
+        t[1] = 2;
+        Assert.Throws<ArgumentException>(() => forest.EstimateATE(x, t, y));
+        Assert.Throws<ArgumentException>(() => forest.EstimateATT(x, t, y));
+    }
+
+    [Fact]
+    public void CausalForest_Prediction_RejectsAMatrixWithTheWrongColumnCount()
+    {
+        var (x, t, y) = Data();
+        var forest = new CausalForest<double>(numTrees: 4, seed: 3);
+        forest.Fit(x, AsDouble(t), y);
+
+        // The trees read a flat row-major copy of the input, so one column fewer routed each row by the next row's
+        // values instead of failing.
+        var narrow = new Matrix<double>(N, 1);
+        for (int i = 0; i < N; i++) narrow[i, 0] = x[i, 0];
+        Assert.Throws<ArgumentException>(() => forest.PredictTreatmentEffect(narrow));
+        Assert.Throws<ArgumentException>(() => forest.Predict(narrow));
+
+        // Predict also takes Train's [treatment | covariates] layout and drops the treatment column.
+        var withTreatment = new Matrix<double>(N, 3);
+        for (int i = 0; i < N; i++)
+        {
+            withTreatment[i, 0] = t[i];
+            withTreatment[i, 1] = x[i, 0];
+            withTreatment[i, 2] = x[i, 1];
+        }
+
+        Assert.Equal(forest.PredictTreatmentEffect(x), forest.Predict(withTreatment));
+    }
+
+    [Fact]
+    public void CausalForest_StandardError_FailsWhenTooFewResamplesRefit()
+    {
+        var (x, t, y) = Data();
+        var forest = new CausalForest<double>(seed: 3);
+        forest.Fit(x, AsDouble(t), y);
+
+        // Four rows estimate fine on the fitted forest, but a default honest forest cannot be grown on four rows, so
+        // every bootstrap refit failed and the standard error came back as 0, an exact estimate.
+        int[] rows = Enumerable.Range(0, N).Where(i => t[i] == 1).Take(2)
+            .Concat(Enumerable.Range(0, N).Where(i => t[i] == 0).Take(2)).ToArray();
+        var xSmall = new Matrix<double>(rows.Length, 2);
+        var tSmall = new Vector<int>(rows.Length);
+        var ySmall = new Vector<double>(rows.Length);
+        for (int i = 0; i < rows.Length; i++)
+        {
+            xSmall[i, 0] = x[rows[i], 0];
+            xSmall[i, 1] = x[rows[i], 1];
+            tSmall[i] = t[rows[i]];
+            ySmall[i] = y[rows[i]];
+        }
+
+        var ex = Assert.Throws<InvalidOperationException>(() => forest.EstimateATE(xSmall, tSmall, ySmall));
+        Assert.Contains("refit", ex.Message);
+        Assert.IsType<ArgumentException>(ex.InnerException);
+    }
 }

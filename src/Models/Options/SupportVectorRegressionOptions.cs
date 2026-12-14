@@ -40,6 +40,24 @@ namespace AiDotNet.Models.Options;
 public class SupportVectorRegressionOptions : NonLinearRegressionOptions
 {
     /// <summary>
+    /// Creates SVR options with scikit-learn's defaults: C = 1, epsilon = 0.1 and gamma = 'scale'.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="NonLinearRegressionOptions.Gamma"/> starts at 0 here, which SVR reads as scikit-learn's
+    /// <c>gamma='scale'</c>: 1 / (number of features * variance of every entry of X), resolved from the training data.
+    /// Any positive gamma is used as given.
+    /// </para>
+    /// <para><b>For Beginners:</b> Left alone, the kernel width adapts to how spread out your features are, as
+    /// scikit-learn's SVR does. Set Gamma to a positive number to choose it yourself.
+    /// </para>
+    /// </remarks>
+    public SupportVectorRegressionOptions()
+    {
+        Gamma = 0.0;
+    }
+
+    /// <summary>
     /// Gets or sets the width of the epsilon-insensitive tube.
     /// </summary>
     /// <value>A positive double value, defaulting to 0.1.</value>

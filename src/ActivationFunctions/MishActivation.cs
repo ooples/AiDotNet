@@ -32,6 +32,7 @@ namespace AiDotNet.ActivationFunctions;
 // FusedActivationType.Mish kernel (AiDotNet.Tensors #499, shipped 0.90.0+), so routing Mish
 // through the fused inference path matches its scalar Activate (verified by
 // FusedInferenceParityTests.FusedActivationKernel_MatchesScalarActivation).
+[BatchElementwiseActivation]
 public class MishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivation
 {
     /// <inheritdoc/>

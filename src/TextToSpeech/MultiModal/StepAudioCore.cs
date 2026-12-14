@@ -228,6 +228,9 @@ internal sealed class StepAudioCore<T>
     /// </summary>
     public StepAudioSpeaker<T> CreateSpeaker(Tensor<T> recording, int sampleRate, string transcript, string name)
     {
+        // The result outlives this call: build it outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and keep its tensors in storage of their own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var _ = new NoGradScope<T>();
         var (ids, _, _) = AudioTokens(recording, sampleRate);
         var at22 = Resample(recording, sampleRate, Options.SampleRate);
@@ -239,7 +242,8 @@ internal sealed class StepAudioCore<T>
         features = _engine.TensorSubtract(features, _engine.TensorBroadcastTo(_engine.ReduceMean(features, new[] { 0 }, true), features.Shape.ToArray()));
         var embedding = _engine.Reshape(Speaker.Forward(_engine.Reshape(features, new[] { 1, features.Shape[0], features.Shape[1] })),
             new[] { Options.SpeakerEmbeddingDimension });
-        return new StepAudioSpeaker<T> { Name = name, PromptText = transcript, PromptCode = ids, PromptMel = mel, Embedding = embedding };
+        return new StepAudioSpeaker<T> { Name = name, PromptText = transcript, PromptCode = ids,
+            PromptMel = ArenaOwnership.Owned(mel), Embedding = ArenaOwnership.Owned(embedding) };
     }
 
     // ---------------------------------------------------------------- generation

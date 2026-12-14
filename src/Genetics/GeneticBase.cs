@@ -101,6 +101,15 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     protected Random Random { get; set; }
 
     /// <summary>
+    /// Replaces the random source with one seeded from <paramref name="seed"/>, so an optimizer configured with a seed
+    /// evolves reproducibly.
+    /// </summary>
+    internal void UseSeed(int seed)
+    {
+        Random = RandomHelper.CreateSeededRandom(seed);
+    }
+
+    /// <summary>
     /// A dictionary mapping crossover operator names to implementations.
     /// </summary>
     protected Dictionary<string, Func<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>, ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>, double, ICollection<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>>> CrossoverOperators { get; set; }

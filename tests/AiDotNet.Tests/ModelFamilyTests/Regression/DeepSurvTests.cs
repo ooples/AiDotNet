@@ -286,4 +286,25 @@ public class DeepSurvTests : RegressionModelTestBase
 
         Assert.Contains("censored", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
+
+    protected override string? Reference =>
+        "statsmodels.PHReg(ties='breslow') (DeepSurv, no hidden layer); expected time of the Breslow survival curve";
+
+    /// <summary>
+    /// No hidden layer, so the risk score is linear and the network is a Cox model; full-batch (the risk set is the
+    /// whole sample, as in the partial likelihood), no dropout, batch normalization or L2, trained to convergence.
+    /// </summary>
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new DeepSurv<double>(new DeepSurvOptions<double>
+        {
+            NumHiddenLayers = 0,
+            DropoutRate = 0.0,
+            L2Regularization = 0.0,
+            UseBatchNormalization = false,
+            BatchSize = 100000,
+            Epochs = 3000,
+            LearningRate = 0.01,
+            EarlyStoppingPatience = null,
+            Seed = 0
+        });
 }

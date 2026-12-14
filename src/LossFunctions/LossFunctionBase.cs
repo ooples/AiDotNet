@@ -278,3 +278,15 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
         return Engine.TensorDivide(numerator, safeDenominator);
     }
 }
+
+/// <summary>
+/// Marks a loss whose <see cref="LossFunctionBase{T}.ComputeTapeLoss"/> is the mean, over every element, of a term that
+/// depends only on that element's prediction and target: mean_i l(p_i, t_i). For such a loss the gradient of one batch
+/// call, times the batch size, is each element's gradient, so per-sample backward chains can take all of a batch's loss
+/// gradients from one tape instead of one tape per sample. Read with inherit: false, so a subclass that overrides the
+/// loss is not assumed to keep the property.
+/// </summary>
+[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+internal sealed class ElementwiseMeanLossAttribute : Attribute
+{
+}

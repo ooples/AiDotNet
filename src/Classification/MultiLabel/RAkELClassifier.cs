@@ -324,6 +324,29 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The per-labelset weight matrices travel only as the flat parameter vector, which carries their values but not
+    /// their shapes. A freshly constructed classifier has no matrices, so loading threw "Expected 0 parameters". Their
+    /// shapes are now saved as (rows, columns) pairs and the matrices rebuilt before the values are restored.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareObject<int[]>(
+            "RAkELClassifier.LabelsetWeightShapes",
+            () => _labelsetWeights.SelectMany(w => new[] { w.Rows, w.Columns }).ToArray(),
+            shapes =>
+            {
+                if (shapes is null) return;
+                if (shapes.Length % 2 != 0)
+                    throw new System.IO.InvalidDataException("RAkEL labelset weight shapes must come in (rows, columns) pairs.");
+                _labelsetWeights = new List<Matrix<T>>(shapes.Length / 2);
+                for (int i = 0; i < shapes.Length; i += 2)
+                    _labelsetWeights.Add(new Matrix<T>(shapes[i], shapes[i + 1]));
+            });
+    }
+
+    /// <inheritdoc />
     protected override void RegisterComponents()
     {
         base.RegisterComponents();
