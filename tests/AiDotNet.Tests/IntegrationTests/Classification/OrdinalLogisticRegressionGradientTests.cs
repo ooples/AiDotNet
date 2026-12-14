@@ -48,8 +48,8 @@ public class OrdinalLogisticRegressionGradientTests
         SetField(trained, "_coefficients", new Vector<double>(Coefficients));
         SetField(trained, "_thresholds", new Vector<double>(Thresholds));
 
-        // No centre: the parameters are the raw-coordinate ones the finite differences below use
-        SetField(trained, "_featureMeans", null!);
+        // A zero centre: the parameters are then the raw-coordinate ones the finite differences below use
+        SetField(trained, "_featureMeans", new Vector<double>(trained.NumFeatures));
         var model = trained;
 
         // Act

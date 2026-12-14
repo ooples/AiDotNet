@@ -98,10 +98,11 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     /// Keeping the centre in the model, instead of folding it into the cut points as θₖ + β·mean, is what keeps
     /// distinct cut points distinct when the features sit far from zero: at a mean of 2^53 adjacent doubles are 1
     /// apart, so the folded cut points of a fit whose centred cut points differ by less than that would round to
-    /// one value and give a middle class zero probability. Null (a model restored from a file written before the
-    /// centre was kept) means no centring, the raw-coordinate interpretation those files were written with.
+    /// one value and give a middle class zero probability. Every fitted model with features has it; a payload without
+    /// it is rejected on load (it is <see cref="RequiredStateAttribute"/>), never read in raw coordinates.
     /// </remarks>
     [Buffer(Availability = ParameterAvailability.Fit)]
+    [RequiredState]
     private Vector<T>? _featureMeans;
 
     /// <summary>
@@ -197,7 +198,7 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
             {
                 _coefficients = new Vector<T>(P);
                 _thresholds = new Vector<T>(Math.Max(0, K - 1));
-                _featureMeans = null;
+                _featureMeans = P == 0 ? null : new Vector<T>(P);
                 return;
             }
 
@@ -389,10 +390,16 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
                 }
 
                 // A damped step is shorter than Newton's, so its decrement says nothing about the distance to the
-                // optimum; the diagonally scaled score does, and it is zero only at a stationary point.
+                // optimum; the diagonally scaled score does, and it is zero only at a stationary point. An undamped
+                // Newton step is the distance to the optimum to first order, so the fit stops only when that step is
+                // below the tolerance in every (scaled) coordinate as well as the decrement; the step is then taken,
+                // which leaves the error quadratically smaller. The decrement alone stopped the default fit 2.6e-6
+                // short of the MLE.
+                double largestStep = 0;
+                for (int j = 0; j < _m; j++) largestStep = Math.Max(largestStep, Math.Abs(direction[j]));
                 bool converged = damped
                     ? ScaledScore(gradient, hessian) / 2 / _n < tolerance
-                    : -slope / 2 / _n < tolerance;
+                    : -slope / 2 / _n < tolerance && largestStep < tolerance;
                 double accepted = LineSearch(theta, direction, slope, objective, candidate);
                 if (double.IsNaN(accepted))
                 {
@@ -922,7 +929,7 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
 
     /// <summary>
     /// The first <see cref="ClassifierBase{T}.NumFeatures"/> columns of <paramref name="features"/>, minus the
-    /// feature means the fit was centred on (none for a model without them).
+    /// feature means the fit was centred on.
     /// </summary>
     private Tensor<T> CentredFeatures(Matrix<T> features)
     {
@@ -932,12 +939,30 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
             x = x.Slice(1, 0, NumFeatures);
         }
 
-        if (_featureMeans is null || _featureMeans.Length != NumFeatures || NumFeatures == 0)
+        if (NumFeatures == 0)
         {
             return x;
         }
 
-        return Engine.TensorSubtract(x, _featureMeans.AsTensor().Reshape(1, NumFeatures));
+        RequireFeatureMeans();
+
+        return Engine.TensorSubtract(x, _featureMeans!.AsTensor().Reshape(1, NumFeatures));
+    }
+
+    /// <summary>
+    /// Every fitted model with features carries the feature means its centred coefficients and cut points are
+    /// relative to. A model restored from a payload without them (one not written by this version) has no valid
+    /// interpretation, so it is refused here rather than read in raw coordinates.
+    /// </summary>
+    private void RequireFeatureMeans()
+    {
+        if (_featureMeans is null || _featureMeans.Length != NumFeatures)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(OrdinalLogisticRegression<T>)} has {NumFeatures} feature(s) but no matching feature means, " +
+                "so its centred coefficients and cut points cannot be used. The model was not fitted or saved by " +
+                "this version; refit it and save it again.");
+        }
     }
 
     /// <summary>
