@@ -2700,7 +2700,6 @@
 1	ADNELEM002|AiDotNet.Classification.Meta.VotingClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>)
 1	ADNELEM002|AiDotNet.Classification.NaiveBayes.NaiveBayesBase<T>.ComputeLogPriors(int)
 1	ADNELEM002|AiDotNet.Classification.Online.HoeffdingTreeClassifier<T>.UpdateLeafStats(AiDotNet.Classification.Online.HoeffdingTreeClassifier<T>.HoeffdingNode, AiDotNet.Tensors.LinearAlgebra.Vector<T>, int)
-1	ADNELEM002|AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>)
 2	ADNELEM002|AiDotNet.Classification.OrdinalRegression<T>.EnforceThresholdOrdering()
 1	ADNELEM002|AiDotNet.Clustering.Evaluation.BootstrapValidation<T>.Evaluate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, int, double)
 3	ADNELEM002|AiDotNet.Clustering.Partitioning.FuzzyCMeans<T>.InitializeMembership(int, int, System.Random)
