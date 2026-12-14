@@ -27993,6 +27993,8 @@ AiDotNet.Tokenization.Algorithms.SentencePieceAddedToken.SentencePieceAddedToken
 AiDotNet.Tokenization.Algorithms.SentencePieceAddedToken.Special.get -> bool
 override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.EncodesEmptyText.get -> bool
 override AiDotNet.Tokenization.Algorithms.SentencePieceModelTokenizer.SpecialTokensAddedCount.get -> int
+override AiDotNet.Tokenization.Algorithms.UnigramTokenizer.AddSpecialTokensToSequence(System.Collections.Generic.List<string!>! tokens) -> System.Collections.Generic.List<string!>!
+override AiDotNet.Tokenization.Algorithms.UnigramTokenizer.SpecialTokensAddedCount.get -> int
 virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
 virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
