@@ -89,7 +89,7 @@ namespace AiDotNet.Diffusion.Control;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Adding Conditional Control to Text-to-Image Diffusion Models", "https://arxiv.org/abs/2302.05543", Year = 2023, Authors = "Zhang et al.")]
-public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
+public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <inheritdoc />
     /// <remarks>Registration order is serialization order, and matches the
@@ -534,6 +534,19 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
 
     /// <summary>The ControlNet for this model's control type.</summary>
     internal ControlNetBranch<T> PrimaryControlNet => _controlNet;
+
+    /// <summary>
+    /// Carries each ControlNet's initialized state to a clone. The weights move through the base clone, but a ControlNet
+    /// copies the U-Net's encoder on first use (section 3.2): without the state, a clone of a trained model, whose branch
+    /// tensors are shared rather than set, would replace them with the U-Net's on its first use.
+    /// </summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        var from = (ControlNetModel<T>)source;
+        _controlNet.IsInitialized = from._controlNet.IsInitialized;
+        foreach (var type in _additionalControlTypes)
+            _additionalControlNets[type].IsInitialized = from._additionalControlNets[type].IsInitialized;
+    }
 
     /// <summary>
     /// Scales a tensor by a scalar value.

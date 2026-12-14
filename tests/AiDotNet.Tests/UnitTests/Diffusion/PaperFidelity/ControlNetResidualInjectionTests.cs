@@ -204,6 +204,89 @@ public class ControlNetResidualInjectionTests
             restored.PredictNoiseWithControl(latent, 10, null, edges).ToArray());
     }
 
+    private static void AssertCopiesTheUNet(ControlNetBranch<float> branch)
+    {
+        var pairs = branch.CopiedLayers();
+        Assert.NotEmpty(pairs);
+        foreach (var (source, copy) in pairs)
+        {
+            var expected = source.GetParameters().ToArray();
+            Assert.NotEmpty(expected);
+            Assert.Equal(expected, copy.GetParameters().ToArray());
+        }
+    }
+
+    private static void AssertZeroConvolutionsAreZero(ControlNetBranch<float> branch)
+    {
+        foreach (var conv in branch.ZeroConvolutions.Append(branch.MiddleZeroConvolution))
+            Assert.All(conv.GetParameters().ToArray(), v => Assert.Equal(0f, v));
+    }
+
+    [Fact]
+    public void FreshControlNet_StartsAsACopyOfTheUNetsEncoder_WithZeroConvolutionsAtZero()
+    {
+        // Section 3.2: the trainable copy is the locked U-Net's encoder and middle block with its weights, not a fresh
+        // draw, and the zero convolutions start at zero. Construction takes no copy (it would materialize the U-Net);
+        // the first use does.
+        var model = SmallModel();
+        var branch = model.PrimaryControlNet;
+        Assert.False(branch.IsInitialized);
+
+        model.PredictNoiseWithControl(Latent(8), 10, null, EdgeMap(128, vertical: true));
+
+        Assert.True(branch.IsInitialized);
+        AssertCopiesTheUNet(branch);
+        AssertZeroConvolutionsAreZero(branch);
+    }
+
+    [Fact]
+    public void FreshControlNet_PredictsWhatTheUNetPredicts()
+    {
+        var model = SmallModel();
+        var latent = Latent(9);
+        var controlled = model.PredictNoiseWithControl(latent, 10, null, EdgeMap(128, vertical: false)).ToArray();
+        var plain = model.NoisePredictor.PredictNoise(latent, 10, null).ToArray();
+
+        AssertCopiesTheUNet(model.PrimaryControlNet);
+        Assert.Equal(plain, controlled);
+    }
+
+    [Fact]
+    public void Copy_TakesTheUNetsWeightsAsLoaded_WhenTheBranchIsFirstUsed()
+    {
+        // A pretrained U-Net loaded after construction is what the copy starts from, which is why the copy waits for
+        // first use instead of reading the U-Net's initial weights at construction.
+        var model = SmallModel();
+        var unet = Assert.IsType<UNetNoisePredictor<float>>(model.NoisePredictor);
+        var weights = unet.GetParameters();
+        var loaded = new float[weights.Length];
+        for (int i = 0; i < loaded.Length; i++) loaded[i] = weights[i] + 0.01f * (float)System.Math.Cos(i * 0.13);
+        unet.SetParameters(new Vector<float>(loaded));
+
+        var branch = model.PrimaryControlNet;
+        branch.GetParameters();
+
+        AssertCopiesTheUNet(branch);
+        var (source, copy) = branch.CopiedLayers()[0];
+        Assert.NotEqual(weights.ToArray().Take(source.GetParameters().Length).ToArray(), copy.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void GivenWeights_AreNotReplacedByTheCopy()
+    {
+        // A checkpoint restored into the branch before its first use is the branch's state; the copy must not
+        // overwrite it later.
+        var model = SmallModel();
+        var branch = model.PrimaryControlNet;
+        var given = new float[branch.ParameterCount];
+        for (int i = 0; i < given.Length; i++) given[i] = 0.02f * (float)System.Math.Sin(i * 0.29 + 0.5);
+        branch.SetParameters(new Vector<float>(given));
+
+        model.PredictNoiseWithControl(Latent(10), 10, null, EdgeMap(128, vertical: true));
+
+        Assert.Equal(given, branch.GetParameters().ToArray());
+    }
+
     [Fact]
     public void AdditionalControlTypes_EachGetTheirOwnControlNet()
     {

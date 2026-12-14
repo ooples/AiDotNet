@@ -607,6 +607,52 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     }
 
     /// <summary>
+    /// Pairs each layer of an encoder copy built by <see cref="CreateEncoderCopy"/> with the layer of this U-Net it
+    /// copies: the input convolution, the time-embedding projection, then every encoder and middle block layer in order.
+    /// A ControlNet initializes its trainable copy from these pairs (Zhang et al. 2023, section 3.2).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The copy does not have this U-Net's encoder layout.</exception>
+    internal List<(ILayer<T> Source, ILayer<T> Copy)> PairEncoderCopyLayers(
+        ConvolutionalLayer<T> inputConv, DenseLayer<T> timeMlp1, DenseLayer<T> timeMlp2,
+        IReadOnlyList<UNetBlock> encoder, IReadOnlyList<UNetBlock> middle)
+    {
+        if (inputConv is null) throw new ArgumentNullException(nameof(inputConv));
+        if (timeMlp1 is null) throw new ArgumentNullException(nameof(timeMlp1));
+        if (timeMlp2 is null) throw new ArgumentNullException(nameof(timeMlp2));
+        if (encoder is null) throw new ArgumentNullException(nameof(encoder));
+        if (middle is null) throw new ArgumentNullException(nameof(middle));
+
+        EnsureLayersInitialized();
+        if (!SameLayout(encoder, _encoderBlocks) || !SameLayout(middle, _middleBlocks))
+            throw new InvalidOperationException("The encoder copy does not have this U-Net's encoder layout.");
+
+        var pairs = new List<(ILayer<T> Source, ILayer<T> Copy)>
+        {
+            (_inputConv, inputConv),
+            (_timeEmbedMlp1, timeMlp1),
+            (_timeEmbedMlp2, timeMlp2),
+        };
+        AddBlockPairs(pairs, _encoderBlocks, encoder);
+        AddBlockPairs(pairs, _middleBlocks, middle);
+        return pairs;
+    }
+
+    private static void AddBlockPairs(
+        List<(ILayer<T> Source, ILayer<T> Copy)> pairs, IReadOnlyList<UNetBlock> held, IReadOnlyList<UNetBlock> copy)
+    {
+        for (int i = 0; i < held.Count; i++)
+        {
+            using var source = EnumerateBlockLayers(held[i]).GetEnumerator();
+            using var target = EnumerateBlockLayers(copy[i]).GetEnumerator();
+            while (source.MoveNext() && target.MoveNext())
+            {
+                if (source.Current is null || target.Current is null) continue;
+                pairs.Add((source.Current, target.Current));
+            }
+        }
+    }
+
+    /// <summary>
     /// Runs a ControlNet's encoder copy (built by <see cref="CreateEncoderCopy"/>) with this U-Net's block semantics,
     /// adding <paramref name="inputAddition"/> (the encoded control image) after the input convolution.
     /// </summary>
