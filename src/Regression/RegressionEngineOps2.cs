@@ -8,6 +8,50 @@ namespace AiDotNet.Regression;
 /// </summary>
 internal static class RegressionEngineOps2
 {
+    /// <summary>A rows x columns matrix over <paramref name="flat"/> read in row-major order (bulk copy).</summary>
+    public static Matrix<T> FromRowMajor<T>(Vector<T> flat, int rows, int columns)
+    {
+        var matrix = new Matrix<T>(rows, columns);
+        flat.AsSpan().Slice(0, rows * columns).CopyTo(matrix.AsWritableSpan());
+        return matrix;
+    }
+
+    /// <summary>
+    /// One dense layer over a batch: every row of <paramref name="inputs"/> (batch x in) times the transpose of
+    /// <paramref name="weights"/> (out x in), plus <paramref name="bias"/>: batch x out.
+    /// </summary>
+    public static Matrix<T> DenseForward<T>(Matrix<T> inputs, Matrix<T> weights, Vector<T> bias)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var product = engine.TensorMatMul(Tensor<T>.FromMatrix(inputs), Tensor<T>.FromMatrix(weights.Transpose()));
+        var rowBias = engine.TensorBroadcastTo(new Tensor<T>(new[] { 1, bias.Length }, bias), new[] { inputs.Rows, bias.Length });
+        return engine.TensorAdd(product, rowBias).ToMatrix();
+    }
+
+    /// <summary>
+    /// The sum over the batch of each sample's weight gradient delta_s a_s' (deltas: batch x out, inputs: batch x in),
+    /// as one product: deltas' inputs (out x in).
+    /// </summary>
+    public static Matrix<T> BatchOuterProductSum<T>(Matrix<T> deltas, Matrix<T> inputs)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        return engine.TensorMatMul(Tensor<T>.FromMatrix(deltas.Transpose()), Tensor<T>.FromMatrix(inputs)).ToMatrix();
+    }
+
+    /// <summary>The sum of each column over the rows (the batch sum of per-sample bias gradients).</summary>
+    public static Vector<T> ColumnSums<T>(Matrix<T> m)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        return engine.ReduceSum(Tensor<T>.FromMatrix(m), new[] { 0 }, keepDims: false).ToVector();
+    }
+
+    /// <summary>Each row of <paramref name="deltas"/> (batch x out) times <paramref name="weights"/> (out x in).</summary>
+    public static Matrix<T> BackpropagateThroughDense<T>(Matrix<T> deltas, Matrix<T> weights)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        return engine.TensorMatMul(Tensor<T>.FromMatrix(deltas), Tensor<T>.FromMatrix(weights)).ToMatrix();
+    }
+
     /// <summary>
     /// <paramref name="count"/> elements of <paramref name="source"/> from <paramref name="start"/>, or an empty vector
     /// when <paramref name="count"/> is 0.

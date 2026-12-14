@@ -31,6 +31,7 @@ namespace AiDotNet.ActivationFunctions;
 [ActivationTask(ActivationTask.HiddenLayer)]
 [ActivationTask(ActivationTask.TransformerFFN)]
 [ActivationProperty(IsMonotonic = false, ZeroPreserving = true, IsBounded = false, Cost = ComputeCost.High)]
+[BatchElementwiseActivation]
 public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivation
 {
     /// <inheritdoc/>

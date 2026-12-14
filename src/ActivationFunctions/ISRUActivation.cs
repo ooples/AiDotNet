@@ -30,6 +30,7 @@ namespace AiDotNet.ActivationFunctions;
 [ActivationCategory(ActivationCategory.General)]
 [ActivationTask(ActivationTask.HiddenLayer)]
 [ActivationProperty(IsMonotonic = true, ZeroPreserving = true, IsBounded = true, Cost = ComputeCost.Medium)]
+[BatchElementwiseActivation]
 public class ISRUActivation<T> : ActivationFunctionBase<T>
 {
     /// <summary>
