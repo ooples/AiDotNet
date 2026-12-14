@@ -131,8 +131,17 @@ public abstract class ControlWiringTestBase
             predictor.SetParameters(new Vector<float>(moved));
             plain = BasePrediction(model, latent).ToArray();
             controlled = PredictWithControl(model, latent, Control(vertical: true), 1.0).ToArray();
-            Assert.NotEqual(plain, controlled);
-            Assert.Equal(plain, PredictWithControl(model, latent, Control(vertical: true), 0.0).ToArray());
+            var off = PredictWithControl(model, latent, Control(vertical: true), 0.0).ToArray();
+            // The base predictor's inference path and the controlled one sum in a different order (eval-mode fast
+            // convolutions), so "unchanged" holds to float rounding; the control's own effect is far larger.
+            double offGap = 0, onGap = 0;
+            for (int i = 0; i < plain.Length; i++)
+            {
+                offGap = System.Math.Max(offGap, System.Math.Abs(plain[i] - off[i]));
+                onGap = System.Math.Max(onGap, System.Math.Abs(plain[i] - controlled[i]));
+            }
+            Assert.True(offGap < 1e-5, $"A strength of zero changed the prediction by {offGap}.");
+            Assert.True(onGap > 1e-3, $"The fresh control changed the prediction by only {onGap}.");
         }
     }
 
