@@ -27994,6 +27994,7 @@ virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
 virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.InitializeAuxiliaryParameters(int hiddenUnits, int outputUnits, System.Random! random) -> void
+AiDotNet.AnomalyDetection.TimeSeries.SeasonalHybridESDDetector<T>.AnomalyCount.get -> int
 override AiDotNet.Classification.NaiveBayes.ComplementNaiveBayes<T>.ComputeLogPriors(int totalSamples) -> void
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.EarlyStoppingTolerance.get -> double
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.EarlyStoppingTolerance.set -> void

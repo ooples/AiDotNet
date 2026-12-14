@@ -685,7 +685,7 @@ internal static class ArimaMaximumLikelihood
     // ARIMAOptions.Tolerance documents, divided by the series length because the objective is per value), when the largest gradient
     // component is negligible, when the line search finds no lower point, or when the iterations run out. A
     // cancelled evaluation stops the search at the last iterate whose evaluation completed.
-    private static (double[] X, double Value) Minimize(Func<double[], double> f, double[] x0, double f0, int maxIterations, double improvementTolerance)
+    internal static (double[] X, double Value) Minimize(Func<double[], double> f, double[] x0, double f0, int maxIterations, double improvementTolerance)
     {
         var x = (double[])x0.Clone();
         double fx = f0;

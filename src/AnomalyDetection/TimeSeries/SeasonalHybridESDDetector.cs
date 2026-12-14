@@ -62,6 +62,16 @@ public partial class SeasonalHybridESDDetector<T> : AnomalyDetectorBase<T>
 
     private int _nSamples;
 
+    private T _residualCenter = MathHelper.GetNumericOperations<T>().Zero;
+
+    private int _anomalyCount;
+
+    // The fitted decomposition in double, which the scores are computed from.
+    private double[] _patternD = Array.Empty<double>();
+    private double _levelD;
+    private double _centerD;
+    private double _scaleD;
+
     /// <summary>
     /// Gets the season length (period).
     /// </summary>
@@ -110,7 +120,6 @@ public partial class SeasonalHybridESDDetector<T> : AnomalyDetectorBase<T>
         _maxAnomalies = maxAnomalies;
     }
 
-    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
@@ -133,71 +142,103 @@ public partial class SeasonalHybridESDDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        // Compute seasonal decomposition
-        DecomposeTimeSeries(X.GetColumn(0).AsTensor());
+        double[] y = X.GetColumn(0).AsTensor().Cast<double>().ToArray();
+        double[] residuals = DecomposeTimeSeries(y);
 
-        // ESD critical value computed but not stored — scoring uses its own threshold
+        // Generalized ESD on the residuals (Rosner 1983), with the median and the MAD in place of the mean and the
+        // standard deviation (Hochenbaum, Vallis and Kejariwal 2017): the anomalies are the first k points removed,
+        // k the last step whose statistic exceeds its critical value.
+        int maxAnomalies = _maxAnomalies ?? (int)(0.10 * n);
+        maxAnomalies = Math.Max(0, Math.Min(maxAnomalies, n - 2));
+        var anomalies = GeneralizedEsd(residuals, maxAnomalies, _alpha);
 
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
+        // Predict flags a point when its score is above the threshold: the threshold is the largest score among the
+        // points the test kept (the largest of all when it found none), so the training points flagged are the
+        // test's anomalies whenever they are the highest-scoring ones (removing a point moves the median and the MAD
+        // only slightly, so they almost always are).
+        double[] scores = ScoreAnomaliesInternal(X).AsTensor().Cast<double>().ToArray();
+        var flagged = new HashSet<int>(anomalies);
+        double threshold = double.NegativeInfinity;
+        for (int i = 0; i < n; i++)
+        {
+            if (!flagged.Contains(i) && scores[i] > threshold) threshold = scores[i];
+        }
+
+        if (double.IsNegativeInfinity(threshold)) threshold = scores.Min() - 1;
+        _threshold = NumOps.FromDouble(threshold);
+        _anomalyCount = anomalies.Count;
 
         _isFitted = true;
     }
 
-    private double ComputeESDCriticalValue(int n, int maxAnomalies)
+    /// <summary>The number of anomalies the generalized ESD test found in the training series.</summary>
+    public int AnomalyCount => _anomalyCount;
+
+    private static double Median(IReadOnlyList<double> values)
     {
-        // Compute the critical value for the generalized ESD test
-        // Using approximation based on the t-distribution
-        // Critical value = t_(p,df) * (n-1) / sqrt((n-2 + t^2) * n)
-        // where p = alpha / (2 * (n - i + 1)) for iteration i
-
-        // For simplicity, use the first iteration's critical value
-        double p = _alpha / (2 * n);
-        int df = n - 2;
-        double tCritical = GetTCriticalApprox(p, df);
-
-        double criticalValue = (n - 1) * tCritical / Math.Sqrt((n - 2 + tCritical * tCritical) * n);
-        return criticalValue;
+        var sorted = values.ToArray();
+        Array.Sort(sorted);
+        int m = sorted.Length / 2;
+        return sorted.Length % 2 == 1 ? sorted[m] : 0.5 * (sorted[m - 1] + sorted[m]);
     }
 
-    private double GetTCriticalApprox(double p, int df)
+    // R's mad(): 1.4826 times the median absolute deviation from the median.
+    private static double Mad(IReadOnlyList<double> values, double median)
+        => 1.4826 * Median(values.Select(v => Math.Abs(v - median)).ToArray());
+
+    // The ESD's scale: the MAD, unless more than half the values sit at the median, where it is 0 or only the
+    // decomposition's rounding (below 1e-9 of the largest deviation; relative, so a series and its multiple are
+    // treated alike). R's test stops at an exact 0 and divides by the rounding otherwise; here the root-mean-square
+    // deviation from the median (summed in double) takes over, so a lone spike on an exactly periodic series is
+    // still tested. A series whose values all equal the median has scale 0.
+    private static double Scale(IReadOnlyList<double> values, double center)
     {
-        // Approximate t-distribution critical value using normal approximation for large df
-        if (df > 30)
+        double mad = Mad(values, center);
+        double largest = 0, sumSquares = 0;
+        foreach (double v in values)
         {
-            // Use normal approximation
-            return GetZCriticalApprox(p);
+            largest = Math.Max(largest, Math.Abs(v - center));
+            sumSquares += (v - center) * (v - center);
         }
 
-        // For smaller df, use a more accurate approximation
-        double z = GetZCriticalApprox(p);
-        double g1 = (z * z * z + z) / 4;
-        double g2 = ((5 * Math.Pow(z, 5)) + (16 * z * z * z) + (3 * z)) / 96;
-        double g3 = ((3 * Math.Pow(z, 7)) + (19 * Math.Pow(z, 5)) + (17 * z * z * z) - (15 * z)) / 384;
-
-        return z + g1 / df + g2 / (df * df) + g3 / (df * df * df);
+        return mad > 1e-9 * largest ? mad : Math.Sqrt(sumSquares / values.Count);
     }
 
-    private double GetZCriticalApprox(double p)
+    private static List<int> GeneralizedEsd(double[] residuals, int maxAnomalies, double alpha)
     {
-        // Approximate inverse normal CDF using rational approximation
-        // For p close to 0, use the approximation for the upper tail
-        double sign = 1;
-        if (p > 0.5)
+        int n = residuals.Length;
+        var remaining = Enumerable.Range(0, n).ToList();
+        var removed = new List<int>();
+        int count = 0;
+        for (int i = 1; i <= maxAnomalies; i++)
         {
-            p = 1 - p;
-            sign = -1;
+            var values = remaining.Select(k => residuals[k]).ToArray();
+            double median = Median(values);
+            double sigma = Scale(values, median);
+            if (!(sigma > 0)) break;
+
+            int worst = 0;
+            double r = double.NegativeInfinity;
+            for (int k = 0; k < values.Length; k++)
+            {
+                double deviation = Math.Abs(values[k] - median) / sigma;
+                if (deviation > r)
+                {
+                    r = deviation;
+                    worst = k;
+                }
+            }
+
+            removed.Add(remaining[worst]);
+            remaining.RemoveAt(worst);
+
+            double p = 1 - alpha / (2.0 * (n - i + 1));
+            double t = AnomalyTensorOps.StudentTQuantile(p, n - i - 1);
+            double lambda = t * (n - i) / Math.Sqrt((n - i - 1 + t * t) * (n - i + 1));
+            if (r > lambda) count = i;
         }
 
-        if (p < 1e-10) p = 1e-10;
-
-        double t = Math.Sqrt(-2 * Math.Log(p));
-        double c0 = 2.515517, c1 = 0.802853, c2 = 0.010328;
-        double d1 = 1.432788, d2 = 0.189269, d3 = 0.001308;
-
-        double z = t - (c0 + c1 * t + c2 * t * t) / (1 + d1 * t + d2 * t * t + d3 * t * t * t);
-        return sign * z;
+        return removed.GetRange(0, count);
     }
 
     /// <inheritdoc/>
@@ -219,49 +260,71 @@ public partial class SeasonalHybridESDDetector<T> : AnomalyDetectorBase<T>
         }
 
         var seasonalPattern = _seasonalPattern ?? throw new InvalidOperationException("_seasonalPattern has not been initialized.");
-        var engine = Engine;
 
-        // Score is the standardized residual |x - seasonal - trend| / residual std (0 for a non-positive std)
+        // Score: the robust z-score |r - median(r)| / MAD(r) of the residual r = x - seasonal - median(x), with the
+        // training residuals' median and MAD (the first step of the ESD test); 0 for a zero scale.
         if (!NumOps.GreaterThan(_residualStd, NumOps.Zero))
         {
             return new Vector<T>(X.Rows);
         }
 
-        var seasonal = AnomalyTensorOps.TileToLength(seasonalPattern.AsTensor(), X.Rows);
-        var deseasonalized = engine.TensorSubtractScalar(
-            engine.TensorSubtract(X.GetColumn(0).AsTensor(), seasonal), _trend);
-        return engine.TensorDivideScalar(engine.TensorAbs(deseasonalized), _residualStd).ToVector();
+        // In double: for Half the series' level and the seasonal pattern are far coarser than the residuals.
+        double[] x = X.GetColumn(0).AsTensor().Cast<double>().ToArray();
+        double[] pattern = _patternD.Length > 0 ? _patternD : seasonalPattern.AsTensor().Cast<double>().ToArray();
+        // (The double copies are absent from a detector restored without them: the stored T values then serve.)
+        bool haveDouble = _patternD.Length > 0;
+        double offset = haveDouble ? _levelD + _centerD : NumOps.ToDouble(_trend) + NumOps.ToDouble(_residualCenter);
+        double scale = haveDouble ? _scaleD : NumOps.ToDouble(_residualStd);
+        var scores = new double[x.Length];
+        for (int i = 0; i < x.Length; i++) scores[i] = Math.Abs(x[i] - pattern[i % pattern.Length] - offset) / scale;
+        return new Vector<double>(scores).AsTensor().Cast<T>().ToVector();
     }
 
-    private void DecomposeTimeSeries(Tensor<T> values)
+    // The residuals x - seasonal - median(x), the seasonal component from R's stl(x, s.window = "periodic",
+    // robust = TRUE) as Twitter's AnomalyDetection takes it: s.window 10 n + 1 with degree 0 (a cycle-subseries
+    // mean), t.window the smallest odd integer >= 1.5 period / (1 - 1.5 / s.window), l.window the smallest odd
+    // integer >= period, jumps a tenth of each window rounded up, one inner pass and fifteen robustness passes, and
+    // the seasonal component then averaged over each phase.
+    private double[] DecomposeTimeSeries(double[] y)
     {
-        int n = values.Length;
-        var engine = Engine;
+        int n = y.Length;
+        int period = _seasonLength;
+        int seasonalWindow = 10 * n + 1;
+        int trendWindow = NextOdd((int)Math.Ceiling(1.5 * period / (1 - 1.5 / seasonalWindow)));
+        int lowPassWindow = NextOdd(period);
+        var (_, seasonal) = AiDotNet.TimeSeries.StlLoess.Decompose(
+            y, period, seasonalWindow, trendWindow, lowPassWindow,
+            seasonalDegree: 0, trendDegree: 1, lowPassDegree: 1,
+            seasonalJump: (seasonalWindow + 9) / 10, trendJump: (trendWindow + 9) / 10, lowPassJump: (lowPassWindow + 9) / 10,
+            innerPasses: 1, robustPasses: 15, robustCutoff: 0.001);
 
-        // Trend: the overall mean
-        _trend = engine.TensorMean(values);
-
-        // Seasonal pattern: the mean detrended value at each season position
-        var detrended = engine.TensorSubtractScalar(values, _trend);
-        var seasonalPattern = AnomalyTensorOps.PhaseMeans(detrended, _seasonLength);
-        _seasonalPattern = seasonalPattern.ToVector();
-
-        // Residuals and their robust (MAD-based) standard deviation
-        var residuals = engine.TensorSubtract(detrended, AnomalyTensorOps.TileToLength(seasonalPattern, n));
-        var (sortedResiduals, _) = engine.TensorSort(engine.TensorAbs(residuals), 0, false);
-        T mad = sortedResiduals[n / 2];
-        T residualStd = NumOps.Multiply(NumOps.FromDouble(1.4826), mad);
-
-        // The floor is compared in double: 1e-10 rounds to 0 in Half (smallest positive value about 6e-8), where
-        // "less than the floor" was never true and a zero MAD skipped the fallback and scored every point 0.
-        const double floorValue = 1e-10;
-        T floor = NumOps.FromDouble(floorValue);
-        if (NumOps.ToDouble(residualStd) < floorValue)
+        var pattern = new double[period];
+        var counts = new int[period];
+        for (int i = 0; i < n; i++)
         {
-            // The root-mean-square residual, summed in double so a Half sum past 65504 does not make it infinite.
-            residualStd = NumOps.FromDouble(Math.Sqrt(TensorReductionHelper.SumOfSquaresAsDouble(engine, residuals) / n));
+            pattern[i % period] += seasonal[i];
+            counts[i % period]++;
         }
-        if (NumOps.ToDouble(residualStd) < floorValue) residualStd = floor;
-        _residualStd = residualStd;
+
+        for (int k = 0; k < period; k++) pattern[k] = counts[k] > 0 ? pattern[k] / counts[k] : 0;
+        _seasonalPattern = new Vector<double>(pattern).AsTensor().Cast<T>().ToVector();
+
+        double level = Median(y);
+        _trend = NumOps.FromDouble(level);
+        var residuals = new double[n];
+        for (int i = 0; i < n; i++) residuals[i] = y[i] - pattern[i % period] - level;
+
+        double center = Median(residuals);
+        double scale = Scale(residuals, center);
+
+        _residualCenter = NumOps.FromDouble(center);
+        _residualStd = NumOps.FromDouble(scale > 0 && !double.IsNaN(scale) ? scale : 0);
+        _patternD = pattern;
+        _levelD = level;
+        _centerD = center;
+        _scaleD = scale > 0 && !double.IsNaN(scale) ? scale : 0;
+        return residuals;
     }
+
+    private static int NextOdd(int x) => x % 2 == 0 ? x + 1 : x;
 }

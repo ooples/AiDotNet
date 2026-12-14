@@ -115,39 +115,72 @@ public class SpectralResidualDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        int n = X.Rows;
-        var engine = Engine;
+        double[] values = X.GetColumn(0).AsTensor().Cast<double>().ToArray();
+        return new Vector<double>(SaliencyMap(values, _windowSize)).AsTensor().Cast<T>().ToVector();
+    }
 
-        // Zero-pad to the next power of two for the FFT.
-        int fftSize = 1;
-        while (fftSize < n) fftSize *= 2;
+    /// <summary>
+    /// The spectral-residual saliency map of Ren et al. (2019), as Microsoft's reference implementation
+    /// (msanomalydetector.spectral_residual_transform) computes it: with F the DFT of the series (no padding),
+    /// A = |F| (amplitudes at or below 1e-8 set to 1e-8 and their log to 0), L = log A, R = L minus its trailing
+    /// average over <paramref name="window"/> frequencies (fewer at the start), the saliency is
+    /// |IDFT(F exp(R) / A)| (the spectrum with amplitude exp(R) and the original phase; the bins at or below 1e-8
+    /// set to 0).
+    /// </summary>
+    internal static double[] SaliencyMap(double[] values, int window)
+    {
+        const double eps = 1e-8;
+        int n = values.Length;
+        if (n == 0) return Array.Empty<double>();
 
-        var values = X.GetColumn(0).AsTensor();
-        var padded = fftSize > n
-            ? engine.TensorConcatenate(new[] { values, Tensor<T>.CreateZeros(new[] { fftSize - n }) }, 0)
-            : values;
-        engine.FFT(padded, Tensor<T>.CreateZeros(new[] { fftSize }), out var real, out var imag);
+        var fft = new FastFourierTransform<double>();
+        Complex<double>[] spectrum = fft.Forward(new Vector<double>(values)).ToArray();
+        var magnitude = new double[n];
+        var logMagnitude = new double[n];
+        var tiny = new bool[n];
+        for (int k = 0; k < n; k++)
+        {
+            double re = spectrum[k].Real, im = spectrum[k].Imaginary;
+            magnitude[k] = Math.Sqrt(re * re + im * im);
+            tiny[k] = magnitude[k] <= eps;
+            if (tiny[k]) magnitude[k] = eps;
+            logMagnitude[k] = tiny[k] ? 0 : Math.Log(magnitude[k]);
+        }
 
-        // Log amplitude spectrum.
-        var amplitude = engine.TensorSqrt(engine.TensorAdd(engine.TensorSquare(real), engine.TensorSquare(imag)));
-        var logAmplitude = engine.TensorLog(engine.TensorAddScalar(amplitude, NumOps.FromDouble(1e-10)));
+        // Trailing average of the log amplitudes: the mean of the last min(k + 1, q) values, q = min(window, n).
+        int q = Math.Min(window, n);
+        var average = new double[n];
+        double running = 0;
+        for (int k = 0; k < n; k++)
+        {
+            running += logMagnitude[k];
+            if (k >= q) running -= logMagnitude[k - q];
+            average[k] = running / Math.Min(k + 1, q);
+        }
 
-        // Spectral residual: log amplitude minus its centred moving average (window truncated at the ends).
-        int halfWindow = _windowSize / 2;
-        var windows = AnomalyTensorOps.SlidingWindows(logAmplitude, halfWindow, halfWindow, out var mask);
-        var avgLogAmplitude = engine.TensorDivide(
-            engine.ReduceSum(windows, new[] { 1 }, false), engine.ReduceSum(mask, new[] { 1 }, false));
-        var spectralResidual = engine.TensorSubtract(logAmplitude, avgLogAmplitude);
+        // The rescaled spectrum, split into its real and imaginary parts (each the DFT of a real series' share), so
+        // the inverse transform's complex value is IDFT(a) + i IDFT(b) = conj(DFT(conj ...)) / n.
+        var real = new double[n];
+        var imaginary = new double[n];
+        for (int k = 0; k < n; k++)
+        {
+            if (tiny[k]) continue;
+            double factor = Math.Exp(logMagnitude[k] - average[k]) / magnitude[k];
+            real[k] = spectrum[k].Real * factor;
+            imaginary[k] = spectrum[k].Imaginary * factor;
+        }
 
-        // Reconstruct with the residual amplitude and the original phase, then invert.
-        var phase = engine.TensorAtan2(imag, real);
-        var newAmplitude = engine.TensorExp(spectralResidual);
-        var newReal = engine.TensorMultiply(newAmplitude, engine.TensorCos(phase));
-        var newImag = engine.TensorMultiply(newAmplitude, engine.TensorSin(phase));
-        engine.IFFT(newReal, newImag, out var saliencyReal, out _);
+        // IDFT(z)[t] = conj(DFT(conj z))[t] / n, and DFT(conj z) = DFT(real) - i DFT(imaginary) by linearity.
+        Complex<double>[] fromReal = fft.Forward(new Vector<double>(real)).ToArray();
+        Complex<double>[] fromImaginary = fft.Forward(new Vector<double>(imaginary)).ToArray();
+        var saliency = new double[n];
+        for (int t = 0; t < n; t++)
+        {
+            double re = fromReal[t].Real + fromImaginary[t].Imaginary;
+            double im = fromReal[t].Imaginary - fromImaginary[t].Real;
+            saliency[t] = Math.Sqrt(re * re + im * im) / n;
+        }
 
-        // Saliency: squared magnitude of the real part, trimmed to the original length.
-        var trimmed = fftSize > n ? engine.TensorSlice(saliencyReal, new[] { 0 }, new[] { n }) : saliencyReal;
-        return engine.TensorSquare(trimmed).ToVector();
+        return saliency;
     }
 }
