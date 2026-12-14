@@ -319,24 +319,42 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
                 var biasGradients = new List<Vector<T>>();
                 var sampleLosses = new List<T>(batchX.Rows);
 
-                // Forward pass for every sample first, so the batch's loss gradients come from one tape
-                // (ComputePerSampleGradients) rather than one tape per sample; the backward is unchanged.
-                var batchActivations = new List<List<Vector<T>>>(batchX.Rows);
+                // With batch-element-wise activations (deterministic, stateless) every sample is forwarded first, so the
+                // batch's loss gradients come from one tape (ComputePerSampleGradients) rather than one tape per sample.
+                // Any other activation may keep state from its forward pass that its derivative reads (RReLU keeps the
+                // slope it drew), so each sample is then back-propagated before the next sample's forward pass.
+                bool forwardBatchFirst = ActivationsBatchElementwise();
+                var batchActivations = new List<List<Vector<T>>>(forwardBatchFirst ? batchX.Rows : 0);
                 for (int sample = 0; sample < batchX.Rows; sample++)
                 {
-                    batchActivations.Add(ForwardPass(batchX.GetRow(sample)));
+                    var activations = ForwardPass(batchX.GetRow(sample));
+                    if (forwardBatchFirst)
+                    {
+                        batchActivations.Add(activations);
+                        continue;
+                    }
+
+                    var target = batchY.GetSubVector(sample, 1);
+                    var error = OutputErrors(new List<List<Vector<T>>>(1) { activations }, target)[0];
+                    BackpropagateSample(activations, target, error);
                 }
 
-                var outputErrors = OutputErrors(batchActivations, batchY);
-                for (int sample = 0; sample < batchX.Rows; sample++)
+                if (forwardBatchFirst)
                 {
-                    var activations = batchActivations[sample];
-                    var target = batchY.GetSubVector(sample, 1);
+                    var outputErrors = OutputErrors(batchActivations, batchY);
+                    for (int sample = 0; sample < batchX.Rows; sample++)
+                    {
+                        BackpropagateSample(batchActivations[sample], batchY.GetSubVector(sample, 1), outputErrors[sample]);
+                    }
+                }
 
+                // One sample's loss and backward pass, accumulated into the minibatch's gradients.
+                void BackpropagateSample(List<Vector<T>> activations, Vector<T> target, Vector<T> error)
+                {
                     var prediction = activations[activations.Count - 1];
                     sampleLosses.Add(_options.LossFunction.CalculateLoss(prediction, target));
 
-                    var deltas = BackwardPass(activations, outputErrors[sample]);
+                    var deltas = BackwardPass(activations, error);
                     AccumulateGradients(activations, deltas, weightGradients, biasGradients);
                 }
 
@@ -524,12 +542,20 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     /// per-sample loop's: every activation acts element by element and the loss is a mean of per-element terms.
     /// </summary>
     private bool CanBatchGradients()
+        => _options.LossFunction.IsElementwiseMean() && ActivationsBatchElementwise();
+
+    /// <summary>
+    /// Whether every activation a layer can apply is marked batch-element-wise: deterministic and stateless, so samples
+    /// can be activated and differentiated together and in any order. Both the vector and the scalar activation are
+    /// checked because the forward pass prefers the vector one and the derivative the scalar one.
+    /// </summary>
+    private bool ActivationsBatchElementwise()
     {
-        static bool Elementwise(IVectorActivationFunction<T>? activation)
+        static bool Elementwise(object? activation)
             => activation is null || (activation is AiDotNet.ActivationFunctions.ActivationFunctionBase<T> { IsBatchElementwise: true });
 
-        return _options.LossFunction.IsElementwiseMean()
-            && Elementwise(_options.HiddenVectorActivation) && Elementwise(_options.OutputVectorActivation);
+        return Elementwise(_options.HiddenVectorActivation) && Elementwise(_options.HiddenActivationFunction)
+            && Elementwise(_options.OutputVectorActivation) && Elementwise(_options.OutputActivationFunction);
     }
 
     /// <summary>

@@ -494,10 +494,13 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
 
         var sampleLosses = new List<T>(batchSize);
 
-        // Forward pass for every sample first, so the loss gradients of the whole batch can come from one tape
-        // (ComputePerSampleGradients) rather than one tape per sample; the backward below is unchanged.
-        var batchActivations = new List<List<Vector<T>>>(batchSize);
-        var batchZs = new List<List<Vector<T>>>(batchSize);
+        // With batch-element-wise activations (deterministic, stateless) every sample is forwarded first, so the loss
+        // gradients of the whole batch come from one tape (ComputePerSampleGradients) rather than one tape per sample.
+        // Any other activation may keep state from its forward pass that its derivative reads (RReLU keeps the slope it
+        // drew), so each sample is then back-propagated before the next sample's forward pass replaces that state.
+        bool forwardBatchFirst = ActivationsBatchElementwise();
+        var batchActivations = new List<List<Vector<T>>>(forwardBatchFirst ? batchSize : 0);
+        var batchZs = new List<List<Vector<T>>>(forwardBatchFirst ? batchSize : 0);
         for (int sample = 0; sample < batchSize; sample++)
         {
             var activations = new List<Vector<T>>(numLayers + 1);
@@ -512,25 +515,43 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
                 activations.Add(ApplyActivation(z, i == numLayers - 1));
             }
 
-            batchActivations.Add(activations);
-            batchZs.Add(zs);
+            if (forwardBatchFirst)
+            {
+                batchActivations.Add(activations);
+                batchZs.Add(zs);
+            }
+            else
+            {
+                var sampleOutputError = OutputErrors(new List<List<Vector<T>>>(1) { activations }, y.GetSubVector(sample, 1))[0];
+                BackpropagateSample(activations, zs, sampleOutputError, sample);
+            }
         }
 
-        var outputErrors = OutputErrors(batchActivations, y);
-
-        // Process each sample in the batch
-        for (int sample = 0; sample < batchSize; sample++)
+        if (forwardBatchFirst)
         {
-            var activations = batchActivations[sample];
-            var zs = batchZs[sample];
+            var outputErrors = OutputErrors(batchActivations, y);
+            for (int sample = 0; sample < batchSize; sample++)
+            {
+                BackpropagateSample(batchActivations[sample], batchZs[sample], outputErrors[sample], sample);
+            }
+        }
 
+        // Average loss over batch
+        T totalLoss = sampleLosses.Count == 0 ? NumOps.Zero : Engine.Sum(new Vector<T>(sampleLosses));
+        T avgLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(batchSize));
+
+        return (avgLoss, totalWeightGradients, totalBiasGradients);
+
+        // One sample's loss and backward pass, accumulated into the batch totals.
+        void BackpropagateSample(List<Vector<T>> activations, List<Vector<T>> zs, Vector<T> outputError, int sample)
+        {
             // Compute loss for this sample (output is single value for regression)
             Vector<T> targetVec = y.GetSubVector(sample, 1);
             Vector<T> sampleError = Engine.Subtract(activations[activations.Count - 1].GetSubVector(0, 1), targetVec);
             sampleLosses.Add(Engine.DotProduct(sampleError, sampleError));
 
             // Backward pass
-            Vector<T> delta = BackpropagateThroughActivation(outputErrors[sample], zs[zs.Count - 1], true);
+            Vector<T> delta = BackpropagateThroughActivation(outputError, zs[zs.Count - 1], true);
 
             for (int i = numLayers - 1; i >= 0; i--)
             {
@@ -544,12 +565,6 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
                 }
             }
         }
-
-        // Average loss over batch
-        T totalLoss = sampleLosses.Count == 0 ? NumOps.Zero : Engine.Sum(new Vector<T>(sampleLosses));
-        T avgLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(batchSize));
-
-        return (avgLoss, totalWeightGradients, totalBiasGradients);
     }
 
     /// <summary>
@@ -559,13 +574,24 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     /// </summary>
     private bool CanBatchGradients()
     {
-        static bool Elementwise(IVectorActivationFunction<T>? activation)
-            => activation is null || (activation is AiDotNet.ActivationFunctions.ActivationFunctionBase<T> { IsBatchElementwise: true });
-
         bool lossSeparable = _options.LossFunction is null
             ? _weights[_weights.Count - 1].Rows == 1
             : _options.LossFunction.IsElementwiseMean();
-        return lossSeparable && Elementwise(_options.HiddenVectorActivation) && Elementwise(_options.OutputVectorActivation);
+        return lossSeparable && ActivationsBatchElementwise();
+    }
+
+    /// <summary>
+    /// Whether the activation each layer actually applies (the vector activation when set, otherwise the scalar one,
+    /// otherwise identity) is marked batch-element-wise: deterministic and stateless, so samples can be activated and
+    /// differentiated together and in any order.
+    /// </summary>
+    private bool ActivationsBatchElementwise()
+    {
+        static bool Elementwise(object? activation)
+            => activation is null || (activation is AiDotNet.ActivationFunctions.ActivationFunctionBase<T> { IsBatchElementwise: true });
+
+        return Elementwise((object?)_options.HiddenVectorActivation ?? _options.HiddenActivation)
+            && Elementwise((object?)_options.OutputVectorActivation ?? _options.OutputActivation);
     }
 
     /// <summary>
