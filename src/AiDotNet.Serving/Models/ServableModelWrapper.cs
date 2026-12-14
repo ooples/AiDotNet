@@ -28,11 +28,6 @@ public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenc
     private readonly AiDotNet.Inference.PagedAttention.PagedKVCache<T>? _incrementalCache;
     private readonly bool _supportsBatchedPrefill;
 
-    // Why the incremental path is off, when it is: the build's exception or the optimizer's refusal. Kept on the
-    // wrapper because the diagnostics sink records nothing unless AIDOTNET_DIAGNOSTICS is set, so a failed build
-    // otherwise left no trace of why generation fell back to stateless decode.
-    private readonly string? _incrementalUnavailableReason;
-
     // The ONE shared continuous-batching engine for this model (built lazily over the incremental model +
     // paged cache). All generation requests are submitted to it and co-batch; its background loop is the
     // single thread that runs model forwards, so concurrent requests never race per-forward layer scratch.
@@ -61,12 +56,6 @@ public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenc
     // The shared paged KV cache backing every sequence of this model, or null when there is no
     // incremental path. Same instance the GenerationSession path allocates its sequences in.
     internal AiDotNet.Inference.PagedAttention.PagedKVCache<T>? IncrementalCache => _incrementalCache;
-
-    /// <summary>
-    /// Why this wrapper has no incremental (KV-cached) generation path, or null when it has one or was never asked
-    /// to build one. Carries the full exception when the build threw.
-    /// </summary>
-    internal string? IncrementalUnavailableReason => _incrementalUnavailableReason;
 
 
 
@@ -391,11 +380,6 @@ public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenc
                 var built = BuildIncrementalModel(neural, quantizeIncrementalWeights, _servingInferenceConfig);
                 _incrementalModel = built.Model;
                 _incrementalCache = built.Cache;
-                if (_incrementalModel is null || _incrementalCache is null)
-                {
-                    _incrementalUnavailableReason =
-                        "The inference optimizer applied no paged KV-cached attention to this model.";
-                }
                 if (_incrementalModel is not null && _incrementalCache is not null)
                 {
                     _supportsBatchedPrefill = ProbeBatchedPrefill(_incrementalModel, _incrementalCache);
@@ -408,9 +392,6 @@ public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenc
                     feature: "IncrementalGeneration",
                     ex: ex,
                     reason: "Failed to build incremental KV-cached model; falling back to stateless decode.");
-                System.Diagnostics.Trace.TraceWarning(
-                    $"Serving model '{modelName}': building the incremental KV-cached path failed; falling back to stateless decode. {ex}");
-                _incrementalUnavailableReason = $"Building the incremental KV-cached path threw: {ex}";
                 _incrementalModel = null;
                 _incrementalCache = null;
             }

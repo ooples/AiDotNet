@@ -351,44 +351,6 @@ public class IncrementalGenerationEndToEndTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task GenerativeModelWithoutAttention_ReportsWhyItHasNoIncrementalPath()
-    {
-        // A generative model the optimizer cannot give paged attention has no incremental path. The wrapper used to
-        // drop that silently (the diagnostics sink is off unless AIDOTNET_DIAGNOSTICS is set), so a caller seeing the
-        // path missing had no way to learn why.
-        await Task.Yield();
-        var layers = new List<AiDotNet.Interfaces.ILayer<float>>
-        {
-            new EmbeddingLayer<float>(Vocab, EmbDim),
-            new FlattenLayer<float>(),
-            new DenseLayer<float>(Vocab, activationFunction: new AiDotNet.ActivationFunctions.IdentityActivation<float>())
-        };
-        var model = new NeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.TextGeneration,
-            complexity: NetworkComplexity.Simple,
-            inputSize: 1,
-            outputSize: Vocab,
-            layers: layers));
-
-        var wrapper = new ServableModelWrapper<float>(
-            "dense-lm", model, inputShape: new[] { 1 }, generationForward: model.Predict);
-
-        Assert.False(wrapper.SupportsIncrementalGeneration);
-        Assert.False(string.IsNullOrWhiteSpace(wrapper.IncrementalUnavailableReason));
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task ServedLm_HasNoUnavailableReason()
-    {
-        await Task.Yield();
-        var (_, wrapper) = BuildService();
-
-        Assert.True(wrapper.SupportsIncrementalGeneration, wrapper.IncrementalUnavailableReason);
-        Assert.Null(wrapper.IncrementalUnavailableReason);
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task FromModel_GenerationDisabledByDefault()
     {
         await Task.Yield();
