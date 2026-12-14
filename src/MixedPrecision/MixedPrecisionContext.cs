@@ -271,7 +271,7 @@ public class MixedPrecisionContext : IDisposable
 
             for (int i = 0; i < masterParams.Length; i++)
             {
-                workingParams[i] = (Half)masterParams[i];
+                workingParams[i] = (Half)BitConverterHelper.Fp16RoundTrip(masterParams[i]);
             }
 
             _workingWeights[name] = workingParams;

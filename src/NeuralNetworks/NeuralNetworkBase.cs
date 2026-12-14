@@ -9365,7 +9365,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 float fp32Value = fp32Span[i];
                 snapshot[i] = fp32Value;
                 fp32Span[i] = useFp16
-                    ? (float)(Half)fp32Value
+                    ? MixedPrecision.BitConverterHelper.Fp16RoundTrip(fp32Value)
                     : MixedPrecision.BitConverterHelper.Bf16RoundTrip(fp32Value);
             }
             snapshots.Add(snapshot);
@@ -18125,7 +18125,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                         float fp32Value = fp32Span[i];
                         snapshot[i] = fp32Value;
                         float rounded = useFp16
-                            ? (float)(Half)fp32Value
+                            ? MixedPrecision.BitConverterHelper.Fp16RoundTrip(fp32Value)
                             : MixedPrecision.BitConverterHelper.Bf16RoundTrip(fp32Value);
                         fp32Span[i] = rounded;
                     }

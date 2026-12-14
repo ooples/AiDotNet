@@ -749,6 +749,118 @@ jobs:
           path: ./artifacts/*.nupkg
           retention-days: 1
 
+  # Runs net471 tests on Windows, where .NET Framework can actually execute them. build-compat only
+  # COMPILES net471 on Linux, and every shard runs net10.0 from the build artifact, which leaves
+  # bin/Release/net471 out. So six tests failed on net471 while every check passed (#2855): five in
+  # SharedMemoryAllReduceExactnessTests and the FP16 case of StreamingTrainingConfigurationTests.
+  #
+  # Not the whole matrix: the test classes it runs are listed in .github/test-net471.yml (DistributedTraining,
+  # MixedPrecision, and the tests covering src types with #if NETFRAMEWORK / AIDN_LEGACY_TFM paths).
+  # windows-latest: the self-hosted pool is Linux (the one Windows machine is the GPU box), and only Windows
+  # runs .NET Framework.
+  #
+  # It waits for build so a broken compile does not spend Windows minutes; it builds net471 itself because
+  # the build artifact has none. validation-gate requires it whenever the shards are owed.
+  test-net471:
+    name: Tests (net471, Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    needs: [validation-source, select-shards, build]
+    if: "${{ !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && needs.build.result == 'success' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.Build.props') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Set up pinned Tensors validation feed
+        uses: ./.github/actions/setup-tensors-validation
+        with:
+          artifact-token: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && secrets.AUTOFIX_PAT || '' }}
+
+      # windows-latest ships gh and jq but not yq: install the pinned, checksummed yq the other jobs use.
+      - name: Ensure CI tools
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          gh: 'false'
+          yq: 'true'
+
+      - name: Read net471 test selection
+        id: selection
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command yq -ErrorAction SilentlyContinue)) { throw 'yq is not on PATH on this runner' }
+          $entries = @(yq -o=json -I=0 '.shard' .github/test-net471.yml | ConvertFrom-Json)
+          if ($LASTEXITCODE -ne 0 -or $entries.Count -eq 0) { throw '.github/test-net471.yml yielded no entries' }
+          $projects = @($entries | ForEach-Object { $_.project } | Sort-Object -Unique)
+          foreach ($entry in $entries) {
+            if ($entry.framework -cne 'net471') { throw "entry '$($entry.name)' targets '$($entry.framework)', not net471" }
+            if (-not $entry.filter) { throw "entry '$($entry.name)' has no filter" }
+          }
+          "projects=$($projects -join ';')" >> $env:GITHUB_OUTPUT
+
+      # Only the test project, narrowed to net471 the same way build-compat narrows it, so src and the
+      # satellites build for net471 alone. RunAnalyzers=false for the reason given in build-compat.
+      - name: Build (Release, net471)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($project in '${{ steps.selection.outputs.projects }}'.Split(';')) {
+            dotnet build $project -c Release -m:2 -p:RunAnalyzers=false -p:CompatBuildOnly=true -p:CompatNet471Only=true
+            if ($LASTEXITCODE -ne 0) { throw "net471 build of $project failed" }
+          }
+
+      - name: Run net471 tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $entries = @(yq -o=json -I=0 '.shard' .github/test-net471.yml | ConvertFrom-Json)
+          $failed = @()
+          $index = 0
+          foreach ($entry in $entries) {
+            $index++
+            # The file folds long filters across lines; no test name contains whitespace.
+            $filter = $entry.filter -replace '\s+', ''
+            Write-Host "::group::$($entry.name)"
+            dotnet test $entry.project -c Release -f net471 --no-build -p:CompatBuildOnly=true -p:CompatNet471Only=true `
+              --filter $filter --blame-hang --blame-hang-timeout 10m `
+              --logger "trx;LogFileName=net471-$index.trx" --logger 'console;verbosity=normal' --results-directory TestResults
+            $code = $LASTEXITCODE
+            Write-Host '::endgroup::'
+            if ($code -ne 0) { $failed += $entry.name }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Host "::error title=net471 tests::failed: $($failed -join ', ')"
+            exit 1
+          }
+
+      - name: Upload net471 test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: net471-test-results-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            TestResults/**/*.trx
+            TestResults/**/Sequence_*.xml
+            TestResults/**/*.dmp
+          if-no-files-found: warn
+          retention-days: 7
+
   # The model performance census, the samples build and the docs wiki are NOT pull-request work.
   # Each runs nightly on master from its own workflow's schedule; a PR never waits on them.
   # The cancellation must happen in a DIFFERENT job from the build that failed. Cancelling a
@@ -4505,6 +4617,7 @@ jobs:
       - build-compat
       - select-shards
       - test-net10-sharded
+      - test-net471
       - test-regression-analysis
       - ci-test-analysis
       - size-check
@@ -4539,6 +4652,8 @@ jobs:
             -PaperFidelityPlanResult '${{ needs.paper-fidelity-plan.result }}' `
             -PaperFidelityMode '${{ needs.paper-fidelity-plan.outputs.mode }}' `
             -PaperFidelityResult '${{ needs.paper-fidelity.result }}' `
+            -RequiresNet471Tests '${{ needs.select-shards.outputs.requires_shards == 'true' && needs.select-shards.outputs.requires_tests == 'true' }}' `
+            -Net471TestsResult '${{ needs.test-net471.result }}' `
             -SummaryFile $env:GITHUB_STEP_SUMMARY
 
   certify-expensive-validation:
@@ -4670,6 +4785,7 @@ jobs:
       - build-compat
       - select-shards
       - test-net10-sharded
+      - test-net471
       - test-regression-analysis
       - ci-test-analysis
       - size-check

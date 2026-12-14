@@ -7282,7 +7282,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             {
                 _lowPrecisionTensor.SetFlat(
                     index,
-                    (Half)(float)MathHelper.GetNumericOperations<T>().ToDouble(value));
+                    (Half)AiDotNet.MixedPrecision.BitConverterHelper.Fp16RoundTrip((float)MathHelper.GetNumericOperations<T>().ToDouble(value)));
                 return;
             }
 
