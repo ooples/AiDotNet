@@ -315,7 +315,10 @@ public partial class GPTSoVITS<T> : TtsModelBase<T>
         {
             string dir = _options.G2pwDirectory
                 ?? throw new InvalidOperationException("Chinese after v1 reads G2PW; set GPTSoVITSOptions.G2pwDirectory to G2PWModel_1.1.");
-            var model = new G2pwModel<T>(Engine, _g2pwLayers, new G2pwConfiguration());
+            G2pwModel<T>? built = null;
+            // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds
+            BuildFromConstructionSequence(() => built = new G2pwModel<T>(Engine, _g2pwLayers, new G2pwConfiguration()));
+            var model = built!;
             var weights = new AiDotNet.ComputerVision.Weights.WeightLoader().LoadWeights(Path.Combine(dir, "g2pW.onnx"));
             model.Load((name, _) =>
             {

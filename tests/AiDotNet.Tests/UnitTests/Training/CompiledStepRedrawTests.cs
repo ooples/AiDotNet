@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -726,6 +726,50 @@ public class CompiledStepRedrawTests
     /// session disabled, on the same fresh batch each step. Returns the eager losses, after requiring the compiled arm
     /// to engage and to follow them step for step.
     /// </summary>
+    /// <summary>
+    /// The MC dropout network's dropout layers (MCDropoutLayer, which it inserts by default). Each training step draws a
+    /// fresh mask; the compiled plan must refill the traced mask in place on every replay, as DropoutLayer's is, or every
+    /// later step trains on the first step's mask.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task McDropout_network_masks_are_redrawn_on_every_compiled_step()
+    {
+        await Task.Yield();
+        double[]? weights = null;
+        AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<double> Build()
+        {
+            var layers = new List<ILayer<double>>
+            {
+                new DenseLayer<double>(16, (AiDotNet.Interfaces.IActivationFunction<double>?)null),
+                new ActivationLayer<double>((AiDotNet.Interfaces.IActivationFunction<double>)
+                    new AiDotNet.ActivationFunctions.ReLUActivation<double>()),
+                new AiDotNet.UncertaintyQuantification.Layers.MCDropoutLayer<double>(0.5, randomSeed: 3),
+                new DenseLayer<double>(2, (AiDotNet.Interfaces.IActivationFunction<double>?)null),
+            };
+            var model = new AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<double>(
+                new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(AiDotNet.Enums.InputType.OneDimensional,
+                    AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 2, layers: layers),
+                new AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetworkOptions
+                {
+                    NumSamples = 2, Seed = 1,
+                });
+            model.Predict(new Tensor<double>(new[] { 1, 4 }));
+            weights ??= Enumerable.Range(0, model.GetParameters().Length).Select(i => 0.05 * ((i * 7) % 11) - 0.25).ToArray();
+            model.SetParameters(new Vector<double>(weights));
+            return model;
+        }
+
+        var eagerLosses = TrainModelsSideBySide<AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<double>>(
+            Build,
+            model => model.FusedSession,
+            step =>
+            {
+                var data = RandomHelper.CreateSeededRandom(40 + step);
+                return (Random(data, 8, 4), Random(data, 8, 2));
+            });
+        Assert.True(eagerLosses.Distinct().Count() == eagerLosses.Count, "the eager steps should differ.");
+    }
+
     private static List<double> TrainModelsSideBySide<TModel>(Func<TModel> build,
         Func<TModel, FusedTrainingSession<double>> sessionOf,
         Func<int, (Tensor<double> Input, Tensor<double> Target)> batchOf)

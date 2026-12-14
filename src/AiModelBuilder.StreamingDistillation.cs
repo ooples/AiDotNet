@@ -61,7 +61,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         out Action? endDistillationSession,
         out StreamingDistillationAccumulator? accumulator,
         int? rolloutSeed = null,
-        long rolloutStartBatch = 0)
+        long rolloutStartBatch = 0,
+        StreamingQatSession? streamingQat = null)
     {
         endDistillationSession = null;
         accumulator = null;
@@ -297,7 +298,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         var adapter = pendingAdapter ?? AdapterForClasses(StudentOutputClasses(nnStudent));
                         // Each micro-batch's forward rebinds the multi-token objective to that micro-batch's inputs.
                         adapter.AuxiliaryObjective = multiTokenObjective;
-                        return nnStudent.TrainDistillationAccumulated(pending, adapter, tensorGradOptimizer);
+                        // The accumulated step is one optimizer update: under QAT it runs on fake-quantized weights.
+                        return streamingQat is null
+                            ? nnStudent.TrainDistillationAccumulated(pending, adapter, tensorGradOptimizer)
+                            : streamingQat.RunUpdate(model, () => nnStudent.TrainDistillationAccumulated(pending, adapter, tensorGradOptimizer));
                     }
                     finally
                     {
@@ -321,6 +325,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ForEachSubBatch(inputs, targets, (inputBatch, effectiveTeacherOutput, lossAdapter) =>
             {
                 updates++;
+                // Each sub-batch is its own optimizer update, so under QAT each starts from freshly fake-quantized
+                // weights.
+                var qatStep = streamingQat?.BeginStep(model);
+                try
+                {
+                    TrainSubBatch(inputBatch, effectiveTeacherOutput, lossAdapter);
+                }
+                finally
+                {
+                    streamingQat?.CommitStep(model, qatStep);
+                }
+            }, maxUpdates);
+
+            return (lossBatches > 0 ? numOps.Divide(lossSum, numOps.FromDouble(lossBatches)) : numOps.Zero, updates);
+
+            void TrainSubBatch(Tensor<T> inputBatch, Tensor<T> effectiveTeacherOutput, DistillationLossAdapter<T> lossAdapter)
+            {
                 if (nnStudent is not null && tensorGradOptimizer is not null)
                 {
                     if (multiTokenObjective is not null)
@@ -356,9 +377,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         student.ApplyGradients(gradients, learningRate);
                     }
                 }
-            }, maxUpdates);
-
-            return (lossBatches > 0 ? numOps.Divide(lossSum, numOps.FromDouble(lossBatches)) : numOps.Zero, updates);
+            }
         };
     }
 

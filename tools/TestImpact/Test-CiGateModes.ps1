@@ -33,6 +33,8 @@ function Invoke-GateCase {
         [string] $PaperFidelityPlan = 'skipped',
         [string] $PaperFidelityMode = '',
         [string] $PaperFidelity = 'skipped',
+        [string] $RequiresNet471Tests = 'true',
+        [string] $Net471Tests = 'success',
         [int] $ExpectedExit
     )
 
@@ -45,7 +47,8 @@ function Invoke-GateCase {
         -PromotionResult $Promotion -SonarResult $Sonar `
         -ValidationGateResult $ValidationGate -RequiresPaperFidelity $RequiresPaperFidelity `
         -PaperFidelityPlanResult $PaperFidelityPlan -PaperFidelityMode $PaperFidelityMode `
-        -PaperFidelityResult $PaperFidelity *> $null
+        -PaperFidelityResult $PaperFidelity -RequiresNet471Tests $RequiresNet471Tests `
+        -Net471TestsResult $Net471Tests *> $null
     if ($LASTEXITCODE -ne $ExpectedExit) {
         [void] $failures.Add("$Name expected exit $ExpectedExit, got $LASTEXITCODE")
     }
@@ -63,6 +66,16 @@ Invoke-GateCase -Name validation_auxiliary_only -Stage Validation `
     -RequiresTests false -Tests skipped -Verdict false -ExpectedExit 0
 Invoke-GateCase -Name validation_required_tests_missing -Stage Validation `
     -Tests skipped -Verdict false -ExpectedExit 1
+# The Windows net471 tests are required whenever the change reaches tests, and the regression verdict
+# (which judges only the net10.0 shards) cannot excuse their failure.
+Invoke-GateCase -Name validation_net471_failure -Stage Validation `
+    -Net471Tests failure -ExpectedExit 1
+Invoke-GateCase -Name validation_net471_missing -Stage Validation `
+    -Net471Tests skipped -ExpectedExit 1
+Invoke-GateCase -Name validation_net471_not_owed -Stage Validation `
+    -RequiresNet471Tests false -Net471Tests skipped -ExpectedExit 0
+Invoke-GateCase -Name validation_net471_not_owed_but_failed -Stage Validation `
+    -RequiresNet471Tests false -Net471Tests failure -ExpectedExit 1
 Invoke-GateCase -Name validation_ignores_quality_failure -Stage Validation `
     -Sonar failure -ExpectedExit 0
 Invoke-GateCase -Name validation_known_test_failure -Stage Validation `

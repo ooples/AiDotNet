@@ -4,31 +4,24 @@ using AiDotNet.Attributes;
 namespace AiDotNet.Diffusion.Schedulers;
 
 /// <summary>
-/// DPM++ 2S Ancestral scheduler — single-step DPM-Solver++ with ancestral sampling.
+/// DPM-Solver++ singlestep scheduler (second order), as diffusers' <c>DPMSolverSinglestepScheduler</c>.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// DPM++ 2S a (single-step, ancestral) performs a second-order DPM-Solver step
-/// within each timestep and adds ancestral noise for diversity. Unlike DPM++ 2M which
-/// uses multi-step history, this computes the second-order update in a single step
-/// by performing two sub-steps internally.
+/// DPM-Solver++ (2S) takes each second-order step in two sampler calls: a first-order step to an intermediate
+/// timestep, where the model is evaluated, followed by a second-order step from the same starting sample that uses
+/// both stored model outputs. The orders follow diffusers' <c>solver_order=2</c> with <c>lower_order_final</c>:
+/// [1, 2, 1, 2, ..., 1] (an even step count ends [..., 1, 1]); the last step always goes to sigma = 0 with order 1.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> This sampler combines accuracy with diversity:
-///
-/// - "2S": Two sub-steps within each step for second-order accuracy
-/// - "Ancestral": Adds random noise at each step for diversity (like Euler Ancestral)
-///
-/// Key characteristics:
-/// - Second-order accuracy without needing history from previous steps
-/// - Stochastic (ancestral): different results each run unless seeded
-/// - Good for creative/artistic generation where diversity is valued
-/// - Works well with 20-30 steps
-///
-/// The "ancestral" noise means each step adds a small amount of noise,
-/// making the trajectory stochastic. This can produce more diverse results
-/// but may be less consistent than deterministic samplers.
+/// <b>For Beginners:</b> Like DPM++ 2M this is a fast, deterministic, second-order sampler (20-30 steps work well),
+/// but instead of reusing the previous step's prediction it pairs up steps: the first of a pair looks ahead, the
+/// second uses that look-ahead to take a more accurate step from where the pair began.
+/// </para>
+/// <para>
+/// The sample lives in variance-preserving space (x_t = alpha_t x_0 + sigma_t eps), like DDIM and DPM++ 2M, so no
+/// input scaling is needed.
 /// </para>
 /// <para>
 /// <b>Reference:</b> Lu et al., "DPM-Solver++: Fast Solver for Guided Sampling of Diffusion Probabilistic Models", NeurIPS 2022
@@ -38,143 +31,160 @@ namespace AiDotNet.Diffusion.Schedulers;
 [PipelineStage(PipelineStage.Training)]
 public sealed class DPMSolverSinglestepScheduler<T> : NoiseSchedulerBase<T>
 {
+    /// <summary>
+    /// The k-diffusion sigmas sqrt((1 - alpha_cumprod) / alpha_cumprod) at the inference timesteps, followed by 0.
+    /// </summary>
     [AiDotNet.Attributes.Scratch]
     private Vector<T>? _sigmas;
-    private readonly Random _random;
+
+    // The data predictions of the previous and current calls (diffusers' model_outputs[-2], [-1]).
+    private Vector<T>? _previousDataPrediction;
+    private Vector<T>? _currentDataPrediction;
+
+    // The sample a singlestep pair starts from (diffusers' self.sample).
+    private Vector<T>? _pairStartSample;
+
+    private int[] _orders = Array.Empty<int>();
 
     /// <summary>
-    /// Initializes a new instance of the DPM++ 2S ancestral scheduler.
+    /// Initializes a new instance of the DPM-Solver++ singlestep scheduler.
     /// </summary>
     /// <param name="config">Configuration for the scheduler.</param>
-    /// <param name="seed">Optional random seed for reproducible ancestral sampling.</param>
+    /// <param name="seed">Unused: the solver is deterministic. Kept for source compatibility.</param>
     public DPMSolverSinglestepScheduler(SchedulerConfig<T> config, int? seed = null) : base(config)
     {
-        _random = seed.HasValue ? Tensors.Helpers.RandomHelper.CreateSeededRandom(seed.Value) : Tensors.Helpers.RandomHelper.CreateSecureRandom();
+        _ = seed;
     }
 
     /// <inheritdoc />
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
-        ComputeSigmas();
-    }
-
-    private void ComputeSigmas()
-    {
-        _sigmas = ComputeTimestepSigmas();
+        _sigmas = SchedulerTensorOps.KarrasSigmas(AlphasCumulativeProduct, Timesteps);
+        _orders = ComputeOrders(Timesteps.Length);
+        _previousDataPrediction = null;
+        _currentDataPrediction = null;
+        _pairStartSample = null;
     }
 
     /// <summary>
-    /// Performs one DPM++ 2S ancestral denoising step.
+    /// diffusers' <c>get_order_list</c> for <c>solver_order=2</c>, <c>lower_order_final=True</c> and
+    /// <c>final_sigmas_type="zero"</c>.
+    /// </summary>
+    private static int[] ComputeOrders(int steps)
+    {
+        var orders = new int[steps];
+        int pairs = steps % 2 == 0 ? (steps / 2) - 1 : steps / 2;
+        for (int i = 0; i < steps; i++)
+            orders[i] = i < 2 * pairs && i % 2 == 1 ? 2 : 1;
+        return orders;
+    }
+
+    /// <summary>
+    /// Performs one DPM-Solver++ singlestep call.
     /// </summary>
     public override Vector<T> Step(Vector<T> modelOutput, int timestep, Vector<T> sample, T eta, Vector<T>? noise = null)
     {
         ValidateStepParameters(modelOutput, sample, timestep);
 
-        if (_sigmas == null)
-            throw new InvalidOperationException("Sigmas not initialized. Call SetTimesteps() before Step().");
+        var sigmas = _sigmas
+            ?? throw new InvalidOperationException("Sigmas not initialized. Call SetTimesteps() before Step().");
 
         int stepIndex = FindTimestepIndex(timestep);
-        T sigma = _sigmas[stepIndex];
-        T sigmaNext = _sigmas[stepIndex + 1];
+        var dataPrediction = ConvertToDataPrediction(modelOutput, sample, sigmas[stepIndex]);
+        _previousDataPrediction = _currentDataPrediction;
+        _currentDataPrediction = dataPrediction;
 
-        double sigmaDbl = NumOps.ToDouble(sigma);
-        double sigmaNextDbl = NumOps.ToDouble(sigmaNext);
+        // A schedule entered mid-way (img2img) has no stored output yet, so it starts with order 1.
+        int order = stepIndex < _orders.Length ? _orders[stepIndex] : 1;
+        if (order == 2 && (_previousDataPrediction is null || _pairStartSample is null || stepIndex < 1))
+            order = 1;
+        if (order == 2 && NumOps.Equals(sigmas[stepIndex + 1], NumOps.Zero))
+            order = 1;
 
-        // Convert model output to predicted original sample
-        Vector<T> predOriginal = ConvertToPredOriginal(modelOutput, sample, sigma, timestep);
-        predOriginal = ClipSampleIfNeeded(predOriginal);
-
-        // Compute sigma_down and sigma_up for ancestral step
-        double etaValue = NumOps.ToDouble(eta);
-        double sigmaUp = 0.0;
-        double sigmaDown = sigmaNextDbl;
-
-        if (etaValue > 0.0 && sigmaNextDbl > 0.0)
+        if (order == 1)
         {
-            // Ancestral step decomposition
-            sigmaUp = Math.Min(sigmaNextDbl,
-                etaValue * Math.Sqrt(sigmaNextDbl * sigmaNextDbl * (sigmaDbl * sigmaDbl - sigmaNextDbl * sigmaNextDbl)
-                / (sigmaDbl * sigmaDbl)) );
-            sigmaDown = Math.Sqrt(sigmaNextDbl * sigmaNextDbl - sigmaUp * sigmaUp);
+            _pairStartSample = sample;
+            return FirstOrderUpdate(dataPrediction, sample, sigmas[stepIndex], sigmas[stepIndex + 1]);
         }
 
-        // First-order step: compute midpoint sigma
-        double sigmaMid = Math.Sqrt(sigmaDbl * sigmaDown);
-
-        if (sigmaMid < 1e-10 || sigmaDown < 1e-10)
-        {
-            // Near-zero sigma: just use first-order Euler step
-            var d = Engine.Subtract(sample, predOriginal);
-            d = Engine.Divide(d, sigma);
-            T dt = NumOps.FromDouble(sigmaDown - sigmaDbl);
-            var result = Engine.Add(sample, Engine.Multiply(d, dt));
-
-            // Add ancestral noise
-            if (sigmaUp > 1e-10)
-            {
-                var ancestralNoise = noise ?? GenerateNoise(sample.Length);
-                result = Engine.Add(result, Engine.Multiply(ancestralNoise, NumOps.FromDouble(sigmaUp)));
-            }
-
-            return result;
-        }
-
-        // First sub-step: Euler step to midpoint
-        var derivative1 = Engine.Subtract(sample, predOriginal);
-        derivative1 = Engine.Divide(derivative1, sigma);
-
-        T dtMid = NumOps.FromDouble(sigmaMid - sigmaDbl);
-        var sampleMid = Engine.Add(sample, Engine.Multiply(derivative1, dtMid));
-
-        // Second sub-step: evaluate at midpoint and take corrected step
-        // For the midpoint evaluation, we reuse the model output with sigma correction
-        var predOriginalMid = ConvertToPredOriginal(modelOutput, sampleMid, NumOps.FromDouble(sigmaMid), timestep);
-        predOriginalMid = ClipSampleIfNeeded(predOriginalMid);
-
-        var derivative2 = Engine.Subtract(sampleMid, predOriginalMid);
-        derivative2 = Engine.Divide(derivative2, NumOps.FromDouble(sigmaMid));
-
-        // Full step using corrected derivative
-        T dtFull = NumOps.FromDouble(sigmaDown - sigmaDbl);
-        var prevSample = Engine.Add(sample, Engine.Multiply(derivative2, dtFull));
-
-        // Add ancestral noise
-        if (sigmaUp > 1e-10)
-        {
-            var ancestralNoise = noise ?? GenerateNoise(sample.Length);
-            prevSample = Engine.Add(prevSample, Engine.Multiply(ancestralNoise, NumOps.FromDouble(sigmaUp)));
-        }
-
-        return prevSample;
+        return SecondOrderUpdate(sigmas, stepIndex);
     }
 
-    private Vector<T> GenerateNoise(int length)
+    /// <summary>The variance-preserving (alpha_t, sigma_t) of a k-diffusion sigma.</summary>
+    private static (double Alpha, double Sigma) AlphaSigma(T sigma)
     {
-        var result = SeededNoiseTensors.StandardNormalVector<T>(length, _random);
-
-        return result;
+        double s = NumOps.ToDouble(sigma);
+        double alpha = 1.0 / Math.Sqrt((s * s) + 1.0);
+        return (alpha, s * alpha);
     }
 
-    private Vector<T> ConvertToPredOriginal(Vector<T> modelOutput, Vector<T> sample, T sigma, int timestep)
+    private Vector<T> ConvertToDataPrediction(Vector<T> modelOutput, Vector<T> sample, T sigma)
     {
+        var (alphaT, sigmaT) = AlphaSigma(sigma);
+        Vector<T> x0;
         switch (Config.PredictionType)
         {
             case DiffusionPredictionType.Sample:
-                return modelOutput;
+                x0 = modelOutput;
+                break;
 
             case DiffusionPredictionType.VPrediction:
-                T alphaCumprod = AlphasCumulativeProduct[timestep];
-                T sqrtAlpha = NumOps.Sqrt(alphaCumprod);
-                T sqrtOneMinusAlpha = NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod));
-                var vX0 = Engine.Multiply(sample, sqrtAlpha);
-                var vEps = Engine.Multiply(modelOutput, sqrtOneMinusAlpha);
-                return Engine.Subtract(vX0, vEps);
+                // x0 = alpha_t x_t - sigma_t v
+                x0 = Engine.Subtract(
+                    Engine.Multiply(sample, NumOps.FromDouble(alphaT)),
+                    Engine.Multiply(modelOutput, NumOps.FromDouble(sigmaT)));
+                break;
 
-            default: // Epsilon
-                var scaledNoise = Engine.Multiply(modelOutput, sigma);
-                return Engine.Subtract(sample, scaledNoise);
+            default: // Epsilon: x0 = (x_t - sigma_t eps) / alpha_t
+                x0 = Engine.Divide(
+                    Engine.Subtract(sample, Engine.Multiply(modelOutput, NumOps.FromDouble(sigmaT))),
+                    NumOps.FromDouble(alphaT));
+                break;
         }
+
+        return ClipSampleIfNeeded(x0);
+    }
+
+    private Vector<T> FirstOrderUpdate(Vector<T> dataPrediction, Vector<T> sample, T sigmaFrom, T sigmaTo)
+    {
+        // The step to sigma = 0 lands on the data prediction (the limit of the update below).
+        if (NumOps.Equals(sigmaTo, NumOps.Zero))
+            return dataPrediction;
+
+        var (alphaT, sigmaT) = AlphaSigma(sigmaTo);
+        var (alphaS, sigmaS) = AlphaSigma(sigmaFrom);
+        double h = (Math.Log(alphaT) - Math.Log(sigmaT)) - (Math.Log(alphaS) - Math.Log(sigmaS));
+
+        // x_t = (sigma_t / sigma_s) x_s - alpha_t (e^{-h} - 1) x0
+        return Engine.Subtract(
+            Engine.Multiply(sample, NumOps.FromDouble(sigmaT / sigmaS)),
+            Engine.Multiply(dataPrediction, NumOps.FromDouble(alphaT * (Math.Exp(-h) - 1.0))));
+    }
+
+    private Vector<T> SecondOrderUpdate(Vector<T> sigmas, int stepIndex)
+    {
+        var sample = _pairStartSample ?? throw new InvalidOperationException("Second-order step without a start sample.");
+        var m0 = _currentDataPrediction ?? throw new InvalidOperationException("Missing current model output.");
+        var m1 = _previousDataPrediction ?? throw new InvalidOperationException("Missing previous model output.");
+
+        var (alphaT, sigmaT) = AlphaSigma(sigmas[stepIndex + 1]);
+        var (alphaS0, sigmaS0) = AlphaSigma(sigmas[stepIndex]);
+        var (alphaS1, sigmaS1) = AlphaSigma(sigmas[stepIndex - 1]);
+        double lambdaT = Math.Log(alphaT) - Math.Log(sigmaT);
+        double lambdaS0 = Math.Log(alphaS0) - Math.Log(sigmaS0);
+        double lambdaS1 = Math.Log(alphaS1) - Math.Log(sigmaS1);
+
+        double h = lambdaT - lambdaS1;
+        double r0 = (lambdaS0 - lambdaS1) / h;
+        double expTerm = alphaT * (Math.Exp(-h) - 1.0);
+
+        // Midpoint DPM-Solver++(2S): D0 = m1, D1 = (m0 - m1) / r0,
+        // x_t = (sigma_t / sigma_s1) x_s1 - alpha_t (e^{-h} - 1) D0 - 0.5 alpha_t (e^{-h} - 1) D1
+        var d1 = Engine.Multiply(Engine.Subtract(m0, m1), NumOps.FromDouble(1.0 / r0));
+        var result = Engine.Multiply(sample, NumOps.FromDouble(sigmaT / sigmaS1));
+        result = Engine.Subtract(result, Engine.Multiply(m1, NumOps.FromDouble(expTerm)));
+        return Engine.Subtract(result, Engine.Multiply(d1, NumOps.FromDouble(0.5 * expTerm)));
     }
 
     private int FindTimestepIndex(int timestep)
@@ -202,7 +212,7 @@ public sealed class DPMSolverSinglestepScheduler<T> : NoiseSchedulerBase<T>
     }
 
     /// <summary>
-    /// Creates a DPM++ 2S scheduler with default Stable Diffusion settings.
+    /// Creates a DPM-Solver++ singlestep scheduler with default Stable Diffusion settings.
     /// </summary>
     public static DPMSolverSinglestepScheduler<T> CreateDefault(int? seed = null)
     {

@@ -285,6 +285,12 @@ internal sealed class ChronosT5<T>
         for (int s = 0; s < paths.Length; s++) paths[s] = new double[steps];
         int produced = 0;
         using var _ = new NoGradScope<T>();
+        // Outside the caller's inference arena: Predict runs PredictCore inside one per-call arena that keeps every
+        // buffer it hands out until the call returns, and this loop runs NumSamples x PredictionLength decoder passes
+        // (1,280 by default). Under that arena they all stayed live: 3.4 GB for one default-sized series and twice
+        // that for two, which got shared CI hosts' test processes killed. Each pass's tensors are dead once its token
+        // is read, so the collector reclaims them as the loop goes.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         while (produced < steps)
         {
             var (ids, mask, scale) = Tokenizer.Context(history);

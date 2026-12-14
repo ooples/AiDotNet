@@ -1139,6 +1139,15 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private readonly ConcurrentDictionary<Tensor<T>, Fp32AdamSlot> _fp32StepCache =
         new(TensorReferenceComparer<Tensor<T>>.Instance);
 
+    private static bool AnyStreamedParameter(System.Collections.Generic.IReadOnlyList<Tensor<T>> parameters)
+    {
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (parameters[i].Lifetime == AiDotNet.Tensors.LinearAlgebra.WeightLifetime.Streaming) return true;
+        }
+        return false;
+    }
+
     /// <inheritdoc />
     /// <summary>
     /// The parameter's own managed array for an in-place update, or null when it has none at offset 0 (a view, device
@@ -1766,7 +1775,10 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // Fan the independent per-parameter updates across CPU threads. Skipped for
         // the GPU-resident path (gpuAdam) to keep the single GPU stream ordered, and
         // for the trivial single-parameter case where thread dispatch is pure overhead.
-        bool __canParallel = !gpuAdam && __params.Count > 1;
+        // Also skipped when any parameter is a streamed weight: it holds an empty vector until the pool pages it back,
+        // and paging one in can evict another, so a parallel fan-out could evict a weight another thread is updating
+        // and that thread's AsWritableSpan would throw on the empty placeholder.
+        bool __canParallel = !gpuAdam && __params.Count > 1 && !AnyStreamedParameter(__params);
         if (__canParallel)
         {
             System.Threading.Tasks.Parallel.For(0, __params.Count,

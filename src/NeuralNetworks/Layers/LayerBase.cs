@@ -977,20 +977,6 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </remarks>
     internal bool RandomSeedCameFromConstructionScope { get; private set; }
 
-    /// <summary>
-    /// Snapshots this layer's own random progress (its seeded stream and per-step draw counter) so a diagnostic that
-    /// runs forwards can put it back afterwards. The thread-shared stream of an unseeded layer is not captured.
-    /// </summary>
-    internal (Random? SeededRandom, long? DrawCounter) CaptureRandomState()
-        => (_seededRandom is null ? null : LayerCloning.CloneRandom(_seededRandom), StochasticDrawCounter);
-
-    /// <summary>Restores a snapshot taken by <see cref="CaptureRandomState"/>.</summary>
-    internal void RestoreRandomState((Random? SeededRandom, long? DrawCounter) state)
-    {
-        _seededRandom = state.SeededRandom is null ? null : LayerCloning.CloneRandom(state.SeededRandom);
-        if (state.DrawCounter is long counter) StochasticDrawCounter = counter;
-    }
-
     /// <summary>Copies base-owned stochastic progress into a reconstructed clone.</summary>
     internal void CopyBaseRandomStateTo(LayerBase<T> clone, bool shareRandomState)
     {
@@ -3553,6 +3539,22 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     private static Dictionary<string, Tensor<T>>? s_residentUpcastScratch;
 
     /// <summary>
+    /// Rounds every value just written to an fp16-resident master to the binary16 value it stands for. On
+    /// net471/net462/netstandard2.0 <c>System.Half</c> is a polyfill that keeps the full float, so the bulk
+    /// <c>ToHalfSpan</c> stores unrounded values there, while a scalar write (which rounds through
+    /// <see cref="AiDotNet.MixedPrecision.BitConverterHelper.Fp16RoundTrip"/>) does not: without this, the same
+    /// weight read back differed with the write path, and a parameter round trip changed resident weights. A
+    /// no-op where the framework's own Half exists, so the vectorized path is unchanged there.
+    /// </summary>
+    internal static void RoundLegacyHalfSpan(Span<Half> values)
+    {
+#if AIDN_LEGACY_TFM
+        for (int i = 0; i < values.Length; i++)
+            values[i] = (Half)AiDotNet.MixedPrecision.BitConverterHelper.Fp16RoundTrip((float)values[i]);
+#endif
+    }
+
+    /// <summary>
     /// Returns the full-precision (T) form of an fp16-resident weight for use in one matmul, without
     /// keeping a full-precision copy resident. On the first call it SIMD-downcasts <paramref name="full"/>
     /// into the resident fp16 master <paramref name="half"/> (via <see cref="IVectorizedOperations{T}.ToHalfSpan"/>)
@@ -3572,6 +3574,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             for (int i = 0; i < frank; i++) hdims[i] = full.Shape[i];
             var master = new Tensor<Half>(hdims);
             NumOps.ToHalfSpan(full.AsSpan(), master.AsWritableSpan());
+            RoundLegacyHalfSpan(master.AsWritableSpan());
             half = master;
             // Drop the trainable-parameter registry's reference to the fp32 tensor BEFORE replacing it:
             // _registeredTensors (and the engine's persistent-tensor list) pin the original array, so
@@ -7296,7 +7299,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             {
                 _lowPrecisionTensor.SetFlat(
                     index,
-                    (Half)(float)MathHelper.GetNumericOperations<T>().ToDouble(value));
+                    (Half)AiDotNet.MixedPrecision.BitConverterHelper.Fp16RoundTrip((float)MathHelper.GetNumericOperations<T>().ToDouble(value)));
                 return;
             }
 
@@ -7360,7 +7363,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
             if (_lowPrecisionTensor is not null)
             {
-                MathHelper.GetNumericOperations<T>().ToHalfSpan(source, _lowPrecisionTensor.AsWritableSpan());
+                var destination = _lowPrecisionTensor.AsWritableSpan();
+                MathHelper.GetNumericOperations<T>().ToHalfSpan(source, destination);
+                RoundLegacyHalfSpan(destination);
                 _lowPrecisionTensor.IncrementVersion();
                 return;
             }
@@ -7391,8 +7396,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             // or checkpoint load kept computing with whatever weights were packed before it.
             if (_lowPrecisionTensor is not null)
             {
-                MathHelper.GetNumericOperations<T>().ToHalfSpan(
-                    source.AsSpan(), _lowPrecisionTensor.AsWritableSpan());
+                var destination = _lowPrecisionTensor.AsWritableSpan();
+                MathHelper.GetNumericOperations<T>().ToHalfSpan(source.AsSpan(), destination);
+                RoundLegacyHalfSpan(destination);
                 _lowPrecisionTensor.IncrementVersion();
                 return;
             }

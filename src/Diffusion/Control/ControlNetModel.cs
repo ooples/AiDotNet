@@ -225,7 +225,8 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
                 BetaSchedule = BetaSchedule.ScaledLinear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
-            architecture)
+            architecture,
+            constructionSeed: seed)
     {
         _controlType = controlType;
         _conditioner = conditioner;
@@ -303,7 +304,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
     /// </summary>
     /// <param name="controlType">The type of control signal.</param>
     /// <returns>A cached or newly created encoder for the control type.</returns>
-    private ControlNetEncoder<T> GetOrCreateEncoder(ControlType controlType)
+    internal ControlNetEncoder<T> GetOrCreateEncoder(ControlType controlType)
     {
         if (_encoderCache.TryGetValue(controlType, out var encoder))
         {
@@ -311,13 +312,15 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>
         }
 
         // Create a new encoder for this control type and cache it
-        var newEncoder = new ControlNetEncoder<T>(
+        // Built on first use: draw its layer seeds from this model's construction sequence
+        ControlNetEncoder<T>? newEncoder = null;
+        BuildFromConstructionSequence(() => newEncoder = new ControlNetEncoder<T>(
             inputChannels: GetControlChannels(controlType),
             baseChannels: 320,
-            channelMultipliers: new[] { 1, 2, 4, 4 });
+            channelMultipliers: new[] { 1, 2, 4, 4 }));
 
-        _encoderCache[controlType] = newEncoder;
-        return newEncoder;
+        _encoderCache[controlType] = newEncoder!;
+        return newEncoder!;
     }
 
     /// <summary>

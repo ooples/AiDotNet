@@ -113,6 +113,11 @@ public partial class QuantileRegression<T> : RegressionBase<T>
             throw new ArgumentException("Quantile regression requires at least one observation.", nameof(x));
         }
 
+        if (y.Length != n)
+        {
+            throw new ArgumentException("Expected one target per feature row.", nameof(y));
+        }
+
         // Quantile regression is solved EXACTLY as a linear program (Koenker and Bassett, 1978 —
         // the paper that introduced the method). Splitting each residual into its positive and
         // negative parts, u_i - v_i = y_i - (b0 + x_i . b) with u_i, v_i >= 0, turns the pinball
@@ -144,7 +149,12 @@ public partial class QuantileRegression<T> : RegressionBase<T>
         // which is a 3-by-200 tableau for the same fit. This is the formulation Koenker's own
         // software solves, and it is why quantile regression is practical at all at scale.
         int regressionParameterCount = p + (Options.UseIntercept ? 1 : 0);
-        long denseEntries = checked((long)regressionParameterCount * n);
+
+        // The solver allocates a k-by-(n + k) tableau (one column per observation plus one artificial per row), so
+        // the budget is checked against that allocation, not just the k-by-n design: one row with 10,000 features
+        // would otherwise pass a 10,000-entry check and then allocate 100 million doubles. It also bounds the k-by-k
+        // coefficient-recovery system, since k * k never exceeds the tableau's entry count.
+        long denseEntries = checked((long)regressionParameterCount * (n + (long)regressionParameterCount));
         if (denseEntries > _options.MaximumDenseLinearProgramEntries)
         {
             throw new InvalidOperationException(
@@ -154,45 +164,55 @@ public partial class QuantileRegression<T> : RegressionBase<T>
                 "or choose a large-scale quantile estimator.");
         }
 
+        if (denseEntries > MaximumArrayLength)
+        {
+            throw new InvalidOperationException(
+                $"Exact quantile regression requires {denseEntries:N0} dense matrix entries for {n:N0} rows and {p:N0} features, " +
+                $"which exceeds the largest supported array length of {MaximumArrayLength:N0}. " +
+                "Use fewer rows or features, or choose a large-scale quantile estimator.");
+        }
+
         double quantile = _options.Quantile;
 
         // Z = [1 | X], the design matrix including the intercept column when one is fitted.
         int coefficientColumn = Options.UseIntercept ? 1 : 0;
         var design = Options.UseIntercept ? x.AddConstantColumn(NumOps.One) : x.Clone();
 
-        // The solver minimizes, so the dual's maximization of yᵀa is posed as minimizing −yᵀa.
-        var objective = Engine.Negate(y);
-
-        var equalityMatrix = Engine.MatrixTranspose(design);
-
-        var equalityBounds = new Vector<T>(regressionParameterCount);
-
-        T lowerBound = NumOps.FromDouble(quantile - 1.0);
-        T upperBound = NumOps.FromDouble(quantile);
-        var lowerBounds = Engine.Fill(n, lowerBound);
-        var upperBounds = Engine.Fill(n, upperBound);
-
-        var program = new AiDotNet.Solvers.LinearProgramming.LinearProgram<T>(
-            objective,
-            equalityMatrix: equalityMatrix,
-            equalityBounds: equalityBounds,
-            lowerBounds: lowerBounds,
-            upperBounds: upperBounds);
-
-        var solver = new AiDotNet.Solvers.LinearProgramming.SimplexSolver<T>(
-            new SimplexSolverOptions(_options.SolverOptions));
-
-        var solution = solver.Solve(program);
-
-        if (solution.Status != AiDotNet.Solvers.LinearProgramming.LinearProgramStatus.Optimal || solution.Solution is null)
+        // The dual is solved by a bounded-variable simplex (the upper-bounding technique): each a_i stays a single
+        // column whose bounds the ratio test respects, instead of the general solver's extra row per bound. The
+        // tableau is k-by-(n + k) rather than (n + k)-by-(2n + k), so a pivot touches k rows instead of n, and the
+        // 200-row model-family fits take milliseconds instead of a minute. Substituting b = a - (tau - 1) gives
+        // b in [0, 1] with Z'b = (1 - tau) Z'1, and the objective max y'a becomes max y'b.
+        var designValues = DecisionTreeRegression<T>.ToDoubles(Tensor<T>.FromMatrix(design).ToVector());
+        var targetValues = DecisionTreeRegression<T>.ToDoubles(y);
+        if (Array.Exists(designValues, v => double.IsNaN(v) || double.IsInfinity(v)))
         {
-            throw new InvalidOperationException(
-                $"The quantile regression linear program did not solve (status {solution.Status}). " +
-                "This usually means the design matrix contains non-finite values.");
+            throw new ArgumentException("Quantile regression requires finite feature values.", nameof(x));
         }
 
-        var fitted = RecoverCoefficients(
-            design, y, solution.Solution, regressionParameterCount, quantile);
+        if (Array.Exists(targetValues, v => double.IsNaN(v) || double.IsInfinity(v)))
+        {
+            throw new ArgumentException("Quantile regression requires finite target values.", nameof(y));
+        }
+
+        var basicRows = SolveDualBasis(
+            designValues,
+            targetValues,
+            n,
+            regressionParameterCount,
+            quantile,
+            _options.SolverOptions.MaxIterations,
+            _options.SolverOptions.Tolerance,
+            _options.SolverOptions.DegeneratePivotsBeforeBlandsRule);
+
+        if (basicRows is null)
+        {
+            throw new InvalidOperationException(
+                "The quantile regression linear program did not solve within the iteration budget of " +
+                $"{_options.SolverOptions.MaxIterations:N0} pivots and bound flips. Raise SolverOptions.MaxIterations.");
+        }
+
+        var fitted = RecoverCoefficients(design, y, basicRows, regressionParameterCount);
 
         Intercept = Options.UseIntercept ? fitted[0] : NumOps.Zero;
         var coefficients = fitted.GetSubVector(coefficientColumn, p);
@@ -203,78 +223,474 @@ public partial class QuantileRegression<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// Recovers the regression coefficients from the dual solution.
+    /// Recovers the regression coefficients from the optimal basis of the dual.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A quantile regression fit passes exactly through <c>k</c> of the observations, where <c>k</c>
-    /// is the number of estimated parameters — that is the defining geometric property of the
-    /// solution, and it is what makes the fit robust to outliers in the response. Complementary
-    /// slackness says those interpolated points are precisely the ones whose dual variable sits
-    /// strictly between its bounds: a dual variable pinned at <c>τ</c> or <c>τ−1</c> marks an
-    /// observation the fit passes above or below, while one in between marks an observation the fit
-    /// passes through.
+    /// A quantile regression fit passes exactly through <c>k</c> of the observations, where <c>k</c> is the number of
+    /// estimated parameters: the observations whose dual variables are basic. Their reduced costs are zero, which is
+    /// <c>z_i . beta = y_i</c> for every basic row, so the coefficients are the solution of that k-by-k system - the
+    /// simplex multipliers of the dual, obtained without depending on the solver's sign convention.
     /// </para>
     /// <para>
-    /// So the coefficients follow from solving the small system <c>Z_h·β = y_h</c> over just those
-    /// rows. Recovering them this way rather than from the dual's own multipliers keeps the result
-    /// independent of the solver's sign convention for equality duals, and gives a fit that
-    /// satisfies the interpolation property exactly rather than to a tolerance.
-    /// </para>
-    /// <para>
-    /// Degeneracy — ties in the data, or a design in which more or fewer than <c>k</c> points end up
-    /// interior — is handled by least squares over whichever rows are interior, which reduces to the
-    /// exact interpolation when there are exactly <c>k</c> of them.
+    /// When the design is rank-deficient an artificial variable stays basic and fewer than <c>k</c> rows are basic;
+    /// the SVD pseudoinverse of those rows then gives the minimum-norm coefficients that still interpolate them
+    /// exactly, without the bias a ridge on the normal equations would add.
     /// </para>
     /// </remarks>
-    private Vector<T> RecoverCoefficients(
-        Matrix<T> design,
-        Vector<T> responses,
-        Vector<T> dualSolution,
-        int parameterCount,
-        double quantile)
+    private Vector<T> RecoverCoefficients(Matrix<T> design, Vector<T> responses, List<int> rows, int parameterCount)
     {
-        int n = design.Rows;
+        if (rows.Count == 0)
+        {
+            // Every constraint row was redundant, which happens only for an all-zero design: every coefficient vector
+            // predicts the same, and the minimum-norm solution over all rows is the zero vector.
+            rows = BuildAllRows(design.Rows);
+        }
 
-        // A dual variable is "interior" when it is strictly inside [τ−1, τ]. The tolerance is
-        // relative to the interval's width so it means the same thing at any quantile.
-        double interiorTolerance = 1e-7;
-        var duals = dualSolution.GetSubVector(0, n).AsTensor();
-        var isInterior = Engine.TensorMultiply(
-            Engine.TensorGreaterThan(duals, NumOps.FromDouble(quantile - 1.0 + interiorTolerance)),
-            Engine.TensorLessThan(duals, NumOps.FromDouble(quantile - interiorTolerance)));
-        var interior = new List<int>(Engine.TensorNonzero(isInterior).ToArray());
-
-        // Too few interior points to pin the fit down: fall back to every row, which is the
-        // least-absolute-deviations fit's least-squares shadow rather than a wrong answer.
-        var rows = interior.Count >= parameterCount ? interior : BuildAllRows(n);
-
-        // Normal equations over the selected rows. With exactly parameterCount rows this reproduces
-        // the interpolation Z_h β = y_h exactly; with more it is the least-squares compromise.
         var selectedDesign = RegressionEngineOps2.GatherRows(design, rows);
-        if (selectedDesign.Columns != parameterCount)
-        {
-            selectedDesign = selectedDesign.GetSubMatrix(0, 0, rows.Count, parameterCount);
-        }
-
         var selectedResponses = RegressionEngineOps2.Gather(responses, rows);
-        var selectedDesignT = Engine.MatrixTranspose(selectedDesign);
-        var normal = Engine.MatrixMultiply(selectedDesignT, selectedDesign);
-        var rightHandSide = Engine.MatrixVectorMultiply(selectedDesignT, selectedResponses);
-
-        // A ridge term keeps a rank-deficient selection solvable; it is far below the scale of the
-        // data and vanishes from a well-determined fit.
-        T ridge = NumOps.FromDouble(1e-12);
-        normal = RegressionEngineOps2.AddDiagonal(normal, ridge);
-
-        try
+        if (rows.Count == parameterCount)
         {
-            return new AiDotNet.DecompositionMethods.MatrixDecomposition.LuDecomposition<T>(normal)
-                .Solve(rightHandSide);
+            try
+            {
+                return new AiDotNet.DecompositionMethods.MatrixDecomposition.LuDecomposition<T>(selectedDesign)
+                    .Solve(selectedResponses);
+            }
+            catch (AiDotNet.Exceptions.MatrixFactorizationException)
+            {
+                // The basis matrix is non-singular in double precision, but rounding to T (float) can make
+                // near-duplicate columns exactly singular; the rank-revealing solve below handles that case.
+            }
         }
-        catch (Exception)
+
+        return new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(selectedDesign)
+            .Solve(selectedResponses);
+    }
+
+    /// <summary>The largest element count a <c>double[]</c> may have on every supported runtime.</summary>
+    private const long MaximumArrayLength = 0x7FEFFFFF;
+
+    /// <summary>
+    /// Tableau entries at or below this multiple of the entering column's largest entry are treated as zero in the
+    /// ratio test. The constraint rows are normalized to unit scale, so this is independent of the feature units.
+    /// </summary>
+    private const double RelativePivotTolerance = 1e-11;
+
+    /// <summary>
+    /// The smallest feasibility tolerance used for the scaled equality residuals and variable bounds (the square
+    /// root of double machine epsilon): Gauss-Jordan pivoting cannot be expected to reproduce the constraints more
+    /// accurately than that, so a tighter user tolerance would reject correct bases.
+    /// </summary>
+    private const double FeasibilityToleranceFloor = 1.4901161193847656e-8;
+
+    /// <summary>
+    /// Solves the quantile regression dual <c>max y'b</c> subject to <c>Z'b = (1 - tau) Z'1</c>, <c>0 &lt;= b &lt;= 1</c>
+    /// by a two-phase bounded-variable primal simplex, and returns the observations whose <c>b</c> is basic at the
+    /// optimum (null when the iteration budget runs out).
+    /// </summary>
+    /// <param name="z">The design, row-major, <paramref name="n"/> by <paramref name="k"/>.</param>
+    /// <param name="y">The responses.</param>
+    /// <param name="n">Observations.</param>
+    /// <param name="k">Regression parameters (columns of <paramref name="z"/>).</param>
+    /// <param name="tau">The quantile.</param>
+    /// <param name="maxIterations">Pivot and bound-flip budget shared by both phases and the cleanup between them.</param>
+    /// <param name="tolerance">Optimality and feasibility tolerance, in the units of the scaled problem.</param>
+    /// <param name="degenerateStepsBeforeBland">Degenerate steps in a row after which pricing switches to Bland's rule.</param>
+    /// <remarks>
+    /// <para>
+    /// Columns <c>0..n-1</c> are the observations' <c>b_i</c> (bounds [0, 1]); columns <c>n..n+k-1</c> are one
+    /// artificial per row (bounds [0, inf)), the starting basis with every <c>b_i</c> at 0. Phase one drives the
+    /// artificials to zero, phase two maximizes <c>y'b</c>. Entering columns are priced by Dantzig's rule, switching to
+    /// Bland's rule after a run of degenerate steps so the highly degenerate dual cannot cycle.
+    /// </para>
+    /// <para>
+    /// Each constraint row is divided by its largest design entry and the objective by the largest response before
+    /// solving. Neither changes the feasible set or the optimal basis, but together they make every tolerance a
+    /// pure number, so features measured in 1e-10 or 1e12 units select the same basis as unit features.
+    /// </para>
+    /// </remarks>
+    private static List<int>? SolveDualBasis(
+        double[] z, double[] y, int n, int k, double tau, int maxIterations, double tolerance, int degenerateStepsBeforeBland)
+    {
+        int m = n + k;
+        var tableau = new double[k * m];
+        var basic = new double[k];
+        var basis = new int[k];
+        var atUpper = new bool[m];
+        var isBasic = new bool[m];
+
+        var rowMax = new double[k];
+        for (int j = 0; j < k; j++)
         {
-            return new Vector<T>(parameterCount);
+            double largest = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                largest = Math.Max(largest, Math.Abs(z[i * k + j]));
+            }
+
+            rowMax[j] = largest > 0.0 ? largest : 1.0;
+        }
+
+        double yScale = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            yScale = Math.Max(yScale, Math.Abs(y[i]));
+        }
+
+        if (yScale == 0.0)
+        {
+            yScale = 1.0;
+        }
+
+        // The signed right-hand side of each row, kept to recompute the basic values from the tableau's inverse.
+        var rhs = new double[k];
+        for (int j = 0; j < k; j++)
+        {
+            double sum = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                sum += z[i * k + j] / rowMax[j];
+            }
+
+            sum *= 1.0 - tau;
+            double sign = sum < 0 ? -1.0 : 1.0;
+            for (int i = 0; i < n; i++)
+            {
+                tableau[j * m + i] = sign * z[i * k + j] / rowMax[j];
+            }
+
+            tableau[j * m + n + j] = 1.0;
+            rhs[j] = sign * sum;
+            basic[j] = rhs[j];
+            basis[j] = n + j;
+            isBasic[n + j] = true;
+        }
+
+        double feasibilityTolerance = Math.Max(tolerance, FeasibilityToleranceFloor);
+        int remaining = maxIterations;
+        var cost = new double[m];
+        for (int j = 0; j < k; j++)
+        {
+            cost[n + j] = 1.0;
+        }
+
+        if (!RunBoundedSimplex(tableau, basic, basis, atUpper, isBasic, cost, n, k, m,
+                ref remaining, tolerance, degenerateStepsBeforeBland))
+        {
+            return null;
+        }
+
+        // Phase one's optimality alone does not prove the artificials reached zero: confirm the equality residuals
+        // and bounds before treating the basis as feasible.
+        RefreshBasicValues(tableau, basic, atUpper, isBasic, rhs, n, k, m);
+        EnsureFeasible(z, rowMax, tau, basic, basis, atUpper, n, k, feasibilityTolerance, "phase one");
+
+        // Basic artificials (now known to be zero) are pivoted out on the structural column with the largest entry
+        // in their row - a zero-step pivot; one whose row has none marks a redundant row (a rank-deficient design)
+        // and stays, at zero.
+        for (int r = 0; r < k; r++)
+        {
+            if (basis[r] < n)
+            {
+                continue;
+            }
+
+            int best = -1;
+            double bestMagnitude = RelativePivotTolerance;
+            for (int q = 0; q < n; q++)
+            {
+                double magnitude = Math.Abs(tableau[r * m + q]);
+                if (!isBasic[q] && magnitude > bestMagnitude)
+                {
+                    best = q;
+                    bestMagnitude = magnitude;
+                }
+            }
+
+            if (best < 0)
+            {
+                continue;
+            }
+
+            if (remaining <= 0)
+            {
+                return null;
+            }
+
+            remaining--;
+            isBasic[basis[r]] = false;
+            atUpper[basis[r]] = false;
+            Pivot(tableau, k, m, r, best);
+            basis[r] = best;
+            isBasic[best] = true;
+            atUpper[best] = false;
+        }
+
+        RefreshBasicValues(tableau, basic, atUpper, isBasic, rhs, n, k, m);
+
+        Array.Clear(cost, 0, m);
+        for (int i = 0; i < n; i++)
+        {
+            cost[i] = -y[i] / yScale;
+        }
+
+        if (!RunBoundedSimplex(tableau, basic, basis, atUpper, isBasic, cost, n, k, m,
+                ref remaining, tolerance, degenerateStepsBeforeBland))
+        {
+            return null;
+        }
+
+        RefreshBasicValues(tableau, basic, atUpper, isBasic, rhs, n, k, m);
+        EnsureFeasible(z, rowMax, tau, basic, basis, atUpper, n, k, feasibilityTolerance, "phase two");
+
+        var rows = new List<int>(k);
+        for (int r = 0; r < k; r++)
+        {
+            if (basis[r] < n)
+            {
+                rows.Add(basis[r]);
+            }
+        }
+
+        rows.Sort();
+        return rows;
+    }
+
+    /// <summary>
+    /// Recomputes the basic values from the tableau: the artificial columns hold the basis inverse, so the basic
+    /// values are that inverse times the right-hand side, less the columns of the non-basic variables at their upper
+    /// bound of 1. This discards the drift the incremental updates accumulate.
+    /// </summary>
+    private static void RefreshBasicValues(
+        double[] tableau, double[] basic, bool[] atUpper, bool[] isBasic, double[] rhs, int n, int k, int m)
+    {
+        for (int r = 0; r < k; r++)
+        {
+            double value = 0.0;
+            for (int j = 0; j < k; j++)
+            {
+                value += tableau[r * m + n + j] * rhs[j];
+            }
+
+            for (int q = 0; q < n; q++)
+            {
+                if (!isBasic[q] && atUpper[q])
+                {
+                    value -= tableau[r * m + q];
+                }
+            }
+
+            basic[r] = value;
+        }
+    }
+
+    /// <summary>
+    /// Throws when the current solution violates a bound or a row-scaled equality <c>Z'b = (1 - tau) Z'1</c> by more
+    /// than the feasibility tolerance, evaluated on the original design rather than the pivoted tableau.
+    /// </summary>
+    private static void EnsureFeasible(
+        double[] z, double[] rowMax, double tau, double[] basic, int[] basis, bool[] atUpper, int n, int k,
+        double feasibilityTolerance, string phase)
+    {
+        var values = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            values[i] = atUpper[i] ? 1.0 : 0.0;
+        }
+
+        bool feasible = true;
+        for (int r = 0; r < k; r++)
+        {
+            if (basis[r] < n)
+            {
+                values[basis[r]] = basic[r];
+                feasible &= basic[r] >= -feasibilityTolerance && basic[r] <= 1.0 + feasibilityTolerance;
+            }
+        }
+
+        // A basic artificial is not a structural value: a positive one shows up below as the residual of its row,
+        // measured against that row's scale.
+
+        for (int j = 0; j < k && feasible; j++)
+        {
+            double residual = 0.0, magnitude = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double entry = z[i * k + j] / rowMax[j];
+                residual += entry * (values[i] - (1.0 - tau));
+                magnitude += Math.Abs(entry);
+            }
+
+            feasible = Math.Abs(residual) <= feasibilityTolerance * Math.Max(1.0, magnitude);
+        }
+
+        if (!feasible)
+        {
+            throw new InvalidOperationException(
+                $"The quantile regression linear program lost feasibility in {phase}: the design is too " +
+                "ill-conditioned for the exact solver. Rescale or remove nearly collinear features.");
+        }
+    }
+
+    /// <summary>
+    /// Minimizes <c>cost'x</c> from the current basic solution of the tableau, with structural columns
+    /// (<c>&lt; n</c>) bounded to [0, 1]; artificial columns never re-enter. Each pivot or bound flip consumes one
+    /// unit of <paramref name="remaining"/>; returns false when the budget is spent before optimality.
+    /// </summary>
+    /// <remarks>
+    /// A reduced cost counts as improving only when it exceeds <paramref name="tolerance"/> times the magnitude of
+    /// the cost terms that produced it, and a ratio-test entry counts as non-zero only above
+    /// <see cref="RelativePivotTolerance"/> times the entering column's largest entry, so both decisions depend on
+    /// the current tableau rather than on the raw data's units.
+    /// </remarks>
+    private static bool RunBoundedSimplex(
+        double[] tableau, double[] basic, int[] basis, bool[] atUpper, bool[] isBasic, double[] cost,
+        int n, int k, int m, ref int remaining, double tolerance, int degenerateStepsBeforeBland)
+    {
+        int degenerateSteps = 0;
+        while (true)
+        {
+            bool bland = degenerateSteps >= degenerateStepsBeforeBland;
+            int entering = -1;
+            double enteringDirection = 0.0, bestScore = 0.0;
+            for (int q = 0; q < n; q++)
+            {
+                if (isBasic[q])
+                {
+                    continue;
+                }
+
+                double reduced = cost[q];
+                double magnitude = Math.Abs(cost[q]);
+                for (int r = 0; r < k; r++)
+                {
+                    double term = cost[basis[r]] * tableau[r * m + q];
+                    reduced -= term;
+                    magnitude += Math.Abs(term);
+                }
+
+                double threshold = tolerance * magnitude;
+                double direction = !atUpper[q] && reduced < -threshold ? 1.0
+                    : atUpper[q] && reduced > threshold ? -1.0
+                    : 0.0;
+                if (direction == 0.0)
+                {
+                    continue;
+                }
+
+                if (bland)
+                {
+                    entering = q;
+                    enteringDirection = direction;
+                    break;
+                }
+
+                if (Math.Abs(reduced) > bestScore)
+                {
+                    bestScore = Math.Abs(reduced);
+                    entering = q;
+                    enteringDirection = direction;
+                }
+            }
+
+            if (entering < 0)
+            {
+                return true;
+            }
+
+            if (remaining <= 0)
+            {
+                return false;
+            }
+
+            remaining--;
+
+            double columnMax = 0.0;
+            for (int r = 0; r < k; r++)
+            {
+                columnMax = Math.Max(columnMax, Math.Abs(tableau[r * m + entering]));
+            }
+
+            double pivotTolerance = RelativePivotTolerance * columnMax;
+
+            // The entering variable is structural, so its own bound caps the step at 1 (a bound flip).
+            double step = 1.0;
+            int leavingRow = -1;
+            bool leavesAtUpper = false;
+            for (int r = 0; r < k; r++)
+            {
+                double change = enteringDirection * tableau[r * m + entering];
+                double limit;
+                bool toUpper;
+                if (change > pivotTolerance)
+                {
+                    limit = basic[r] / change;
+                    toUpper = false;
+                }
+                else if (change < -pivotTolerance && basis[r] < n)
+                {
+                    limit = (1.0 - basic[r]) / -change;
+                    toUpper = true;
+                }
+                else
+                {
+                    continue;
+                }
+
+                limit = Math.Max(limit, 0.0);
+                if (limit < step || (bland && limit == step && leavingRow >= 0 && basis[r] < basis[leavingRow]))
+                {
+                    step = limit;
+                    leavingRow = r;
+                    leavesAtUpper = toUpper;
+                }
+            }
+
+            for (int r = 0; r < k; r++)
+            {
+                basic[r] -= enteringDirection * step * tableau[r * m + entering];
+            }
+
+            degenerateSteps = step <= 1e-12 ? degenerateSteps + 1 : 0;
+            if (leavingRow < 0)
+            {
+                atUpper[entering] = !atUpper[entering];
+                continue;
+            }
+
+            double enteringValue = atUpper[entering] ? 1.0 - step : step;
+            int leaving = basis[leavingRow];
+            isBasic[leaving] = false;
+            atUpper[leaving] = leavesAtUpper;
+            Pivot(tableau, k, m, leavingRow, entering);
+            basis[leavingRow] = entering;
+            isBasic[entering] = true;
+            atUpper[entering] = false;
+            basic[leavingRow] = enteringValue;
+        }
+    }
+
+    /// <summary>Gauss-Jordan pivot of the k-by-m tableau on (<paramref name="row"/>, <paramref name="column"/>).</summary>
+    private static void Pivot(double[] tableau, int k, int m, int row, int column)
+    {
+        double pivot = tableau[row * m + column];
+        for (int c = 0; c < m; c++)
+        {
+            tableau[row * m + c] /= pivot;
+        }
+
+        for (int r = 0; r < k; r++)
+        {
+            double factor = tableau[r * m + column];
+            if (r == row || factor == 0.0)
+            {
+                continue;
+            }
+
+            for (int c = 0; c < m; c++)
+            {
+                tableau[r * m + c] -= factor * tableau[row * m + c];
+            }
         }
     }
 

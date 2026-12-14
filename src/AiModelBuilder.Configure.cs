@@ -1381,7 +1381,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private (NeuralNetworks.NeuralNetworkBase<T> Model, NeuralNetworks.NeuralNetworkBase<T>.MemorySettingsSnapshot Settings)?
         _memorySettingsBeforeBuilder;
 
-    private void ApplyGradientCheckpointingFromMemoryConfig()
+    internal void ApplyGradientCheckpointingFromMemoryConfig()
     {
         if (_model is not NeuralNetworks.NeuralNetworkBase<T> checkpointingTarget)
             return;
@@ -1396,6 +1396,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             _memorySettingsBeforeBuilder = null;
+
+            // No builder default: a model the builder leaves unconfigured keeps its automatic checkpointing, which decides
+            // each training step from its estimated footprint (see NeuralNetworkBase.RefreshAutomaticGradientCheckpointing).
+            // That keeps the uncheckpointed trajectory for a model that fits and never changes the segmentation of a
+            // committed fused plan, where a fixed depth-based default did both.
             return;
         }
 
@@ -3098,8 +3103,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 trialManager.RecordOperationOrThrow();
             }
 
-            var result = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>());
+            var result = new AiModelResult<T, TInput, TOutput>();
             result.Model = fullModel;
+            // After the model is set: the loss-attribution report measures it.
+            AttachDiagnostics(result);
 
             // Reattach Graph RAG components if configured
             if (_knowledgeGraph != null || _graphStore != null || _hybridGraphRetriever != null)

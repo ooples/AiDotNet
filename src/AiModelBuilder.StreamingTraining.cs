@@ -31,6 +31,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     internal const string StreamingRngBaseSeedKey = "rng.base_seed";
     internal const string StreamingRngDrawCountersKey = "rng.draw_counters";
     internal const string StreamingMpScaleKey = "mp.scale";
+    internal const string StreamingQatStateKey = "qat.state";
+
+    /// <summary>The streaming QAT session of the run in progress, whose state each checkpoint records.</summary>
+    private StreamingQatSession? _activeStreamingQat;
+
+    /// <summary>The QAT state the resumed checkpoint recorded, applied to the run's session once it exists.</summary>
+    private string? _resumedStreamingQatState;
 
     /// <summary>The seed drawn for this run's unseeded stochastic layers, or null when every one has its own seed.</summary>
     private int? _stochasticBaseSeed;
@@ -148,6 +155,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         metadata[StreamingRngDrawCountersKey] = text.ToString();
         if (_stochasticBaseSeed is int baseSeed) metadata[StreamingRngBaseSeedKey] = baseSeed;
     }
+
+    /// <summary>The QAT state a checkpoint recorded (<see cref="StreamingQatStateKey"/>), or null when it has none.</summary>
+    private static string? ReadStreamingQatState(Dictionary<string, object> metadata)
+        => metadata.TryGetValue(StreamingQatStateKey, out var state) && state is not null
+            ? Convert.ToString(state, CultureInfo.InvariantCulture) is { Length: > 0 } text ? text : null
+            : null;
 
     /// <summary>The random state of a checkpoint as one string ("seed|counters"), for broadcasting from rank 0.</summary>
     private static string ReadStochasticCheckpointState(Dictionary<string, object> metadata)
@@ -475,6 +488,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             metadata[StreamingMpSkippedUpdatesKey] = mpSkippedUpdates;
         }
 
+        if (_activeStreamingQat is { } streamingQat)
+        {
+            metadata[StreamingQatStateKey] = streamingQat.CaptureCheckpointState();
+        }
+
         return metadata;
     }
 
@@ -749,6 +767,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         DistributedTraining.ICommunicationBackend<T>? distBackend,
         DistributedTraining.DistributedTapeCoordinator<T>? distCoordinator)
     {
+        _resumedStreamingQatState = null;
         if (_checkpointManager is not { } checkpointManager)
         {
             throw new InvalidOperationException(
@@ -826,6 +845,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // After the model state: restoring it can rebuild the layers, which would drop draw counters restored earlier.
         RestoreStochasticCheckpointState(ReadStochasticCheckpointState(metadata), rank: 0, latest.CheckpointId);
+        _resumedStreamingQatState = ReadStreamingQatState(metadata);
 
         if (model is NeuralNetworks.NeuralNetworkBase<T> restoredNn)
         {
@@ -896,6 +916,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         byte[]? rank0StateBytes = null;
         byte[]? rank0OptimizerBytes = null;
         byte[]? rank0RngState = null;
+        byte[]? rank0QatState = null;
         string rngCheckpointId = string.Empty;
         Exception? rank0Error = null;
 
@@ -945,6 +966,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     RejectOutOfBandFusedStateForDistributedResume(latest);
                     rank0OptimizerBytes = latest.OptimizerData;
                     rank0RngState = System.Text.Encoding.UTF8.GetBytes(ReadStochasticCheckpointState(metadata));
+                    rank0QatState = System.Text.Encoding.UTF8.GetBytes(ReadStreamingQatState(metadata) ?? string.Empty);
                     rngCheckpointId = latest.CheckpointId;
                     hasMpScale = TryReadMpMetadata(metadata, out mpScale, out mpGrowthTracker, out mpTotalUpdates, out mpSkippedUpdates);
                     status = 1;
@@ -1027,6 +1049,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         byte[] sharedRngState = BroadcastByteArray(distBackend, distBackend.Rank == 0 ? rank0RngState : null, root: 0);
+        byte[] sharedQatState = BroadcastByteArray(distBackend, distBackend.Rank == 0 ? rank0QatState : null, root: 0);
+        _resumedStreamingQatState = sharedQatState.Length > 0 ? System.Text.Encoding.UTF8.GetString(sharedQatState) : null;
 
         byte[] sharedStateBytes = BroadcastByteArray(distBackend, distBackend.Rank == 0 ? rank0StateBytes : null, root: 0);
         if (sharedStateBytes.Length > 0 && model is ICheckpointableModel checkpointableModel)
@@ -1538,17 +1562,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             DistributedTraining.DistributedTapeCoordinator<T>? distCoordinator,
             int gradientAccumulationSteps,
             int? fitSeed,
-            int? fitBatchSize)
+            int? fitBatchSize,
+            StreamingQatSession? streamingQat = null)
     {
         T lastLoss;
         if (distillationAccumulator is not null)
         {
             // An accumulated distillation run buffers its micro-batches (with their teacher targets) in the accumulator.
+            // Its step conditions its own update for QAT (CreateStreamingDistillationStep).
             lastLoss = distillationAccumulator.Step();
         }
         else if (microBatchBuffer is not null)
         {
-            ExecuteAccumulatedStreamingStep(neuralNet, microBatchBuffer, gboTrain);
+            // The tail update is an optimizer step like any other, so it runs on fake-quantized weights under QAT.
+            var model = (IFullModel<T, TInput, TOutput>)(object)neuralNet;
+            var qatStep = streamingQat?.BeginStep(model);
+            try
+            {
+                ExecuteAccumulatedStreamingStep(neuralNet, microBatchBuffer, gboTrain);
+            }
+            finally
+            {
+                streamingQat?.CommitStep(model, qatStep);
+            }
+
             lastLoss = neuralNet.GetLastLoss();
         }
         else
@@ -1969,7 +2006,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (stepCount != lastOptimizerStepCount)
                 {
                     lastOptimizerStepCount = stepCount;
-                    return gradientOptimizer.LastStepGradientNorm;
+                    return gradientOptimizer.TryGetLastGradientNorm(allowDeviceRead: monitorGradNorm);
                 }
             }
 
@@ -2033,5 +2070,452 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_optimizer is IGradientBasedOptimizer<T, TInput, TOutput> gradientOptimizer)
             return gradientOptimizer.GetCurrentLearningRate();
         return _optimizer?.GetOptions().InitialLearningRate ?? double.NaN;
+    }
+
+    /// <summary>
+    /// Creates a per-epoch / per-step STE QAT session for streaming training and streaming distillation
+    /// when a quantizer with <see cref="Deployment.Optimization.Quantization.QuantizationConfiguration.UseQuantizationAwareTraining"/>
+    /// is configured, or <c>null</c> otherwise.
+    /// </summary>
+    private StreamingQatSession? CreateStreamingQatSession(int totalEpochs)
+    {
+        if (_quantizer is null) return null;
+
+        var config = _quantizer.Configuration;
+        if (!config.UseQuantizationAwareTraining
+            || config.Mode == QuantizationMode.None
+            || config.Mode == QuantizationMode.Float32)
+        {
+            return null;
+        }
+
+        return new StreamingQatSession(config, Math.Max(1, totalEpochs));
+    }
+
+    /// <summary>
+    /// Collects up to <see cref="Deployment.Optimization.Quantization.QuantizationConfiguration.NumCalibrationSamples"/>
+    /// preprocessed inputs from a streaming batch for post-training quantization calibration.
+    /// </summary>
+    private void CollectStreamingCalibrationSamples(List<TInput>? buffer, TInput[] processedInputs)
+    {
+        if (buffer is null || _quantizer is null || processedInputs.Length == 0) return;
+
+        int maxSamples = Math.Max(1, _quantizer.Configuration.NumCalibrationSamples);
+        for (int i = 0; i < processedInputs.Length && buffer.Count < maxSamples; i++)
+        {
+            buffer.Add(processedInputs[i]);
+        }
+    }
+
+    /// <summary>
+    /// Applies the configured quantizer to the stream-trained (or stream-distilled) model, mirroring the
+    /// in-memory <see cref="BuildSupervisedInternalAsync"/> pipeline.
+    /// </summary>
+    private QuantizationInfo? ApplyStreamingPostTrainingQuantization(
+        OptimizationResult<T, TInput, TOutput> optimizationResult,
+        List<TInput>? calibrationSamples,
+        bool skipPostTrainingQatSimulation)
+    {
+        if (_quantizer is null || optimizationResult.BestSolution is null)
+        {
+            return null;
+        }
+
+        ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
+        try
+        {
+            IEnumerable<TInput>? calibrationData = calibrationSamples is not null && calibrationSamples.Count > 0
+                ? calibrationSamples
+                : null;
+
+            var (quantizedModel, quantizationInfo) = ApplyQuantizationIfConfigured(
+                optimizationResult.BestSolution,
+                _quantizer,
+                calibrationData,
+                skipPostTrainingQatSimulation: skipPostTrainingQatSimulation);
+
+            if (quantizedModel is not null && quantizationInfo is not null)
+            {
+                optimizationResult.BestSolution = quantizedModel;
+                return quantizationInfo;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Warning: Streaming quantization failed: {ex}. Model will use original precision.");
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Manages real per-epoch and per-step straight-through-estimator (STE) fake-quantization conditioning
+    /// during streaming training and streaming distillation using existing <see cref="Deployment.Optimization.Quantization.Training.QATTrainingHook{T}"/>
+    /// and <see cref="Deployment.Optimization.Quantization.Training.EfficientQATOptimizer{T}"/>.
+    /// </summary>
+    /// <summary>
+    /// One streaming QAT update: the shadow weights, the fake-quantized parameters the update started from, and the
+    /// conditioned slices (layer index, offset, length and state key) of the forward pass.
+    /// </summary>
+    internal sealed class StreamingQatStep
+    {
+        public StreamingQatStep(
+            Vector<T> shadowWeights,
+            Vector<T> fakeQuantizedWeights,
+            IReadOnlyList<(int LayerIndex, int Offset, int Count, string Key)> slices)
+        {
+            ShadowWeights = shadowWeights;
+            FakeQuantizedWeights = fakeQuantizedWeights;
+            Slices = slices;
+        }
+
+        public Vector<T> ShadowWeights { get; }
+        public Vector<T> FakeQuantizedWeights { get; }
+        public IReadOnlyList<(int LayerIndex, int Offset, int Count, string Key)> Slices { get; }
+    }
+
+    internal sealed class StreamingQatSession
+    {
+        private readonly Deployment.Optimization.Quantization.QuantizationConfiguration _config;
+        private readonly Deployment.Optimization.Quantization.Training.QATTrainingHook<T>? _qatHook;
+        private readonly Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>? _efficientQat;
+        private readonly int _totalEpochs;
+
+        public StreamingQatSession(Deployment.Optimization.Quantization.QuantizationConfiguration config, int totalEpochs)
+        {
+            _config = config;
+            _totalEpochs = Math.Max(1, totalEpochs);
+            if (config.EnableTwoStageScaleInvariantSte || config.QATMethod == QATMethod.EfficientQAT)
+            {
+                _efficientQat = new Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>(config, _totalEpochs);
+            }
+            else
+            {
+                _qatHook = new Deployment.Optimization.Quantization.Training.QATTrainingHook<T>(config);
+            }
+        }
+
+        public int AppliedStepCount { get; private set; }
+
+        /// <summary>The version of the QAT checkpoint state; a checkpoint with any other version is refused.</summary>
+        internal const int CheckpointStateVersion = 1;
+
+        /// <summary>
+        /// The session's quantization state between two updates (cached ranges, learned scales and LSQ+ offsets,
+        /// observer statistics, block scales and frozen codes, the stage, the annealing factor and the step count), as a
+        /// base64 string for checkpoint metadata.
+        /// </summary>
+        public string CaptureCheckpointState()
+        {
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write(CheckpointStateVersion);
+                writer.Write(_efficientQat is not null);
+                writer.Write(AppliedStepCount);
+                if (_efficientQat is not null)
+                {
+                    _efficientQat.WriteCheckpointState(writer);
+                }
+                else
+                {
+                    _qatHook!.WriteCheckpointState(writer);
+                }
+            }
+
+            return Convert.ToBase64String(stream.ToArray());
+        }
+
+        /// <summary>
+        /// Replaces the session's quantization state with the state <see cref="CaptureCheckpointState"/> captured, so the
+        /// resumed updates are the updates the uninterrupted run would have taken.
+        /// </summary>
+        public void RestoreCheckpointState(string state, string checkpointId)
+        {
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(state);
+            }
+            catch (FormatException ex)
+            {
+                throw new InvalidOperationException($"Checkpoint '{checkpointId}' holds QAT state that is not valid base64.", ex);
+            }
+
+            using var stream = new MemoryStream(bytes, writable: false);
+            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8);
+            try
+            {
+                int version = reader.ReadInt32();
+                if (version != CheckpointStateVersion)
+                {
+                    throw new InvalidOperationException(
+                        $"Checkpoint '{checkpointId}' holds QAT state version {version}; this build reads version {CheckpointStateVersion} only.");
+                }
+
+                bool savedEfficient = reader.ReadBoolean();
+                if (savedEfficient != (_efficientQat is not null))
+                {
+                    throw new InvalidOperationException(
+                        $"Checkpoint '{checkpointId}' was trained with {(savedEfficient ? "EfficientQAT or the two-stage STE" : "the standard QAT hook")}, " +
+                        "but the configured quantizer uses the other method; resume with the configuration the run was started with.");
+                }
+
+                int appliedSteps = reader.ReadInt32();
+                if (_efficientQat is not null)
+                {
+                    _efficientQat.ReadCheckpointState(reader);
+                }
+                else
+                {
+                    _qatHook!.ReadCheckpointState(reader);
+                }
+
+                if (stream.Position != stream.Length)
+                {
+                    throw new InvalidOperationException(
+                        $"Checkpoint '{checkpointId}' holds QAT state with {stream.Length - stream.Position} unread trailing bytes.");
+                }
+
+                AppliedStepCount = appliedSteps;
+            }
+            catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException)
+            {
+                throw new InvalidOperationException($"Checkpoint '{checkpointId}' holds truncated or corrupt QAT state.", ex);
+            }
+        }
+
+        private bool IsQuantizationEnabled =>
+            _efficientQat is not null ? _efficientQat.QATHook.IsQuantizationEnabled :
+            _qatHook is not null && _qatHook.IsQuantizationEnabled;
+
+        public void OnEpochStart(int epoch)
+        {
+            if (_efficientQat is not null)
+            {
+                _efficientQat.OnEpochStart(epoch);
+                if (_config.EnableTwoStageScaleInvariantSte && epoch >= _config.QATWarmupEpochs)
+                {
+                    int postWarmup = epoch - _config.QATWarmupEpochs;
+                    int stageOneEpochs = Math.Max(1, (_totalEpochs - _config.QATWarmupEpochs) / 2);
+                    _efficientQat.SetQatStage(postWarmup < stageOneEpochs ? 1 : 2);
+                }
+            }
+            else if (_qatHook is not null)
+            {
+                _qatHook.OnEpochStart(epoch);
+            }
+        }
+
+        /// <summary>
+        /// Whether a run resumed at <paramref name="startEpoch"/>, after <paramref name="batchInEpoch"/> batches and
+        /// <paramref name="samplesInEpoch"/> samples of it, had already taken quantized steps, so its quantization state
+        /// (cached ranges, learned scales, frozen codes and counters) must come from the checkpoint. A resume inside the
+        /// warmup, or at the start of the first quantized epoch, has no such state yet.
+        /// </summary>
+        public bool ResumesPastQuantizedSteps(int startEpoch, int batchInEpoch, long samplesInEpoch)
+        {
+            int firstQuantizedEpoch = Math.Max(0, _config.QATWarmupEpochs);
+            return startEpoch > firstQuantizedEpoch
+                || (startEpoch == firstQuantizedEpoch && (batchInEpoch > 0 || samplesInEpoch > 0));
+        }
+
+        /// <summary>
+        /// Fake-quantizes the model's parameters for one optimizer update and returns the step's state, or <c>null</c>
+        /// when quantization is not active yet.
+        /// </summary>
+        public StreamingQatStep? BeginStep(IFullModel<T, TInput, TOutput> model)
+        {
+            if (!IsQuantizationEnabled) return null;
+
+            var paramModel = InterfaceGuard.Parameterizable(model);
+            var shadowWeights = paramModel.GetParameters();
+            if (shadowWeights.Length == 0) return null;
+
+            var slices = new List<(int LayerIndex, int Offset, int Count, string Key)>();
+            Vector<T> fakeQuantized;
+            if (_efficientQat is not null)
+            {
+                fakeQuantized = ConditionPerLayer(
+                    model,
+                    shadowWeights,
+                    _config,
+                    _efficientQat.SetLayerBitWidth,
+                    _efficientQat.ApplyBlockWiseQuantization,
+                    slices);
+            }
+            else if (_qatHook is not null)
+            {
+                fakeQuantized = ConditionPerLayer(
+                    model,
+                    shadowWeights,
+                    _config,
+                    _qatHook.SetLayerBitWidth,
+                    _qatHook.ApplyFakeQuantization,
+                    slices);
+            }
+            else
+            {
+                return null;
+            }
+
+            paramModel.SetParameters(fakeQuantized);
+            return new StreamingQatStep(shadowWeights, fakeQuantized, slices);
+        }
+
+        /// <summary>
+        /// Runs one optimizer update on fake-quantized weights: <see cref="BeginStep"/>, the update, then
+        /// <see cref="CommitStep"/> (also when the update throws).
+        /// </summary>
+        public TResult RunUpdate<TResult>(IFullModel<T, TInput, TOutput> model, Func<TResult> update)
+        {
+            var step = BeginStep(model);
+            try
+            {
+                return update();
+            }
+            finally
+            {
+                CommitStep(model, step);
+            }
+        }
+
+        /// <summary>
+        /// Maps the update the optimizer applied to the fake-quantized parameters back onto the shadow weights: each
+        /// conditioned slice through the straight-through estimator of the state its forward pass used (or, in Stage 1
+        /// of the two-stage method, into its log-scale multipliers with the codes frozen), and every other parameter
+        /// by its raw update.
+        /// </summary>
+        public void CommitStep(IFullModel<T, TInput, TOutput> model, StreamingQatStep? step)
+        {
+            if (step is null) return;
+
+            var paramModel = InterfaceGuard.Parameterizable(model);
+            var updated = Deployment.Optimization.Quantization.Strategies.TransformQuantizationHelper.ToDoubles(paramModel.GetParameters());
+            var shadow = Deployment.Optimization.Quantization.Strategies.TransformQuantizationHelper.ToDoubles(step.ShadowWeights);
+            var fakeQuantized = Deployment.Optimization.Quantization.Strategies.TransformQuantizationHelper.ToDoubles(step.FakeQuantizedWeights);
+
+            double[] next;
+            IReadOnlyList<(int LayerIndex, int Offset, int Count, string Key)> slices;
+            if (updated.Length == shadow.Length)
+            {
+                bool changed = false;
+                for (int i = 0; i < updated.Length && !changed; i++)
+                {
+                    changed = updated[i] != fakeQuantized[i];
+                }
+
+                if (!changed)
+                {
+                    paramModel.SetParameters(step.ShadowWeights);
+                    return;
+                }
+
+                // Parameters outside the conditioned slices were not quantized: they take the raw update.
+                next = new double[shadow.Length];
+                for (int i = 0; i < next.Length; i++)
+                {
+                    next[i] = shadow[i] + (updated[i] - fakeQuantized[i]);
+                }
+
+                slices = step.Slices;
+            }
+            else
+            {
+                // The step changed the parameter layout (a lazily sized layer materialized on its first forward pass):
+                // the model keeps its trained values, and each conditioned layer that still sits at the offset and
+                // length it had takes its shadow weights back with the update mapped through the estimator.
+                next = (double[])updated.Clone();
+                slices = SlicesUnchangedIn(model, step.Slices);
+            }
+
+            for (int s = 0; s < slices.Count; s++)
+            {
+                var (_, offset, count, key) = slices[s];
+                var delta = new double[count];
+                var shadowSlice = new double[count];
+                var quantizedSlice = new double[count];
+                for (int i = 0; i < count; i++)
+                {
+                    delta[i] = updated[offset + i] - fakeQuantized[offset + i];
+                    shadowSlice[i] = shadow[offset + i];
+                    quantizedSlice[i] = fakeQuantized[offset + i];
+                }
+
+                if (_efficientQat is not null && _config.EnableTwoStageScaleInvariantSte && _efficientQat.CurrentQatStage == 1)
+                {
+                    // Stage 1 trains the log-scale multipliers with the codes frozen. The optimizer's update to the
+                    // dequantized weights is -lr * (its gradient step), so the multipliers take that same step through
+                    // the chain rule dL/dlogMult = sum(g * w_q): pass the negated update as the gradient at rate 1.
+                    var negatedUpdate = new double[count];
+                    for (int i = 0; i < count; i++) negatedUpdate[i] = -delta[i];
+                    _efficientQat.UpdateLogScaleMultipliers(ToVector(negatedUpdate), key, learningRate: 1.0);
+                    Array.Copy(shadowSlice, 0, next, offset, count);
+                    continue;
+                }
+
+                var steDelta = Deployment.Optimization.Quantization.Strategies.TransformQuantizationHelper.ToDoubles(
+                    ApplySteToDelta(ToVector(delta), ToVector(quantizedSlice), ToVector(shadowSlice), key));
+                for (int i = 0; i < count; i++)
+                {
+                    next[offset + i] = shadowSlice[i] + steDelta[i];
+                }
+            }
+
+            paramModel.SetParameters(ToVector(next));
+            AppliedStepCount++;
+        }
+
+        private static Vector<T> ToVector(double[] values)
+            => Deployment.Optimization.Quantization.Strategies.TransformQuantizationHelper.FromPadded<T>(values, values.Length);
+
+        /// <summary>
+        /// The conditioned slices whose layer still reports the offset and length it had when the step began.
+        /// </summary>
+        private static IReadOnlyList<(int LayerIndex, int Offset, int Count, string Key)> SlicesUnchangedIn(
+            IFullModel<T, TInput, TOutput> model,
+            IReadOnlyList<(int LayerIndex, int Offset, int Count, string Key)> slices)
+        {
+            if (model is not ILayeredModel<T> layered)
+            {
+                return Array.Empty<(int, int, int, string)>();
+            }
+
+            var infoByIndex = new Dictionary<int, LayerInfo<T>>();
+            foreach (var info in layered.GetAllLayerInfo())
+            {
+                infoByIndex[info.Index] = info;
+            }
+
+            var unchanged = new List<(int LayerIndex, int Offset, int Count, string Key)>(slices.Count);
+            foreach (var slice in slices)
+            {
+                if (slice.LayerIndex >= 0
+                    && infoByIndex.TryGetValue(slice.LayerIndex, out var current)
+                    && current.ParameterOffset == slice.Offset
+                    && current.ParameterCount == slice.Count)
+                {
+                    unchanged.Add(slice);
+                }
+            }
+
+            return unchanged;
+        }
+
+        private Vector<T> ApplySteToDelta(Vector<T> delta, Vector<T> fakeQuantizedWeights, Vector<T> shadowWeights, string key)
+        {
+            if (_qatHook is not null)
+            {
+                return _qatHook.StraightThroughEstimator(delta, fakeQuantizedWeights, shadowWeights, key);
+            }
+
+            if (_efficientQat is not null && _config.EnableTwoStageScaleInvariantSte)
+            {
+                // Stage 2: the trust-region bound of each block, from the block scales the forward pass used.
+                return _efficientQat.ComputeQuantizationAwareGradient(delta, shadowWeights, key);
+            }
+
+            return delta;
+        }
     }
 }

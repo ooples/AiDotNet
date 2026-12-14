@@ -140,7 +140,8 @@ public partial class KMeans<T> : ClusteringBase<T>
         ClusterCenters = bestCenters;
         Labels = bestLabels;
         Inertia = bestInertia;
-        MergeDegenerateClusters(x);
+
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
     }
 

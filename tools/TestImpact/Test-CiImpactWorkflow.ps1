@@ -193,6 +193,7 @@ $validationJobs = @(
     'build',
     'build-compat',
     'test-net10-sharded',
+    'test-net471',
     'test-regression-analysis',
     'size-check',
     'ci-test-analysis',

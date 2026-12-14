@@ -1,7 +1,7 @@
 name: Ensure CI tools
 description: >-
   Puts gh (and optionally jq and yq) on PATH for the CI control jobs. Hosted runners already have all three; the
-  self-hosted aidotnet-control and aidotnet-cpu runners may not. Each tool is installed only when missing, from a pinned release checked against
+  self-hosted aidotnet-control and aidotnet-cpu runners may not, and hosted Windows runners have no yq. Each tool is installed only when missing, from a pinned release checked against
   its sha256. The one place these versions and checksums live.
 
 inputs:
@@ -34,12 +34,34 @@ runs:
         # yq_linux_amd64 of mikefarah/yq v4.54.3; the hash is the SHA-256 column of that release's checksums file.
         yq_version=4.54.3
         yq_sha256=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+        # yq_windows_amd64.exe of the same release (same SHA-256 column).
+        yq_windows_sha256=066ea0a09a282e47588ec1e1867280ff5ede458f7183617a2d99012e4e34f18a
 
         needs_install=false
         if [ "$WANT_GH" = "true" ] && ! command -v gh >/dev/null; then needs_install=true; fi
         if [ "$WANT_JQ" = "true" ] && ! command -v jq >/dev/null; then needs_install=true; fi
         if [ "$WANT_YQ" = "true" ] && ! command -v yq >/dev/null; then needs_install=true; fi
         [ "$needs_install" = true ] || exit 0
+
+        # Hosted Windows runners (Git Bash) have gh and jq but not yq: install the pinned Windows yq only.
+        case "$(uname -s)" in
+          MINGW*|MSYS*|CYGWIN*)
+            if [ "$(uname -m)" != "x86_64" ]; then
+              echo "::error::ensure-ci-tools pins windows/amd64 yq only; this runner is $(uname -s)/$(uname -m)."
+              exit 1
+            fi
+            if { [ "$WANT_GH" = "true" ] && ! command -v gh >/dev/null; } || { [ "$WANT_JQ" = "true" ] && ! command -v jq >/dev/null; }; then
+              echo "::error::ensure-ci-tools installs only yq on Windows; put gh and jq on this runner."
+              exit 1
+            fi
+            dir="$RUNNER_TEMP/yq-bin"
+            mkdir -p "$dir"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "https://github.com/mikefarah/yq/releases/download/v${yq_version}/yq_windows_amd64.exe" -o "$dir/yq.exe"
+            echo "${yq_windows_sha256}  $dir/yq.exe" | sha256sum -c -
+            cygpath -w "$dir" >> "$GITHUB_PATH"
+            exit 0
+            ;;
+        esac
 
         # The checksums are for linux/amd64 builds, the only platform the control runners use; any other platform
         # fails here, not at a checksum mismatch.

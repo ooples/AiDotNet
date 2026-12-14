@@ -28,6 +28,10 @@ param(
     [string] $PaperFidelityPlanResult = 'skipped',
     [string] $PaperFidelityMode = '',
     [string] $PaperFidelityResult = 'skipped',
+    # The Windows net471 test job (test-net471) runs only when the change reaches tests at all, so the
+    # caller says whether this run owes it; the shard selector's requires_shards and requires_tests decide.
+    [string] $RequiresNet471Tests = 'false',
+    [string] $Net471TestsResult = 'skipped',
     [string] $SummaryFile = ''
 )
 
@@ -120,6 +124,7 @@ $requiresGpuNow = ConvertTo-RequiredBoolean $RequiresGpu 'RequiresGpu'
 $gpu = ConvertTo-CiJobConclusion $GpuResult 'required-gpu-contracts'
 $verdictIsEnforced = ConvertTo-RequiredBoolean $VerdictEnforced 'VerdictEnforced'
 $requiresPaperFidelityNow = ConvertTo-RequiredBoolean $RequiresPaperFidelity 'RequiresPaperFidelity'
+$requiresNet471TestsNow = ConvertTo-RequiredBoolean $RequiresNet471Tests 'RequiresNet471Tests'
 
 $source = ConvertTo-CiJobConclusion $SourceResult 'validation-source'
 $select = ConvertTo-CiJobConclusion $SelectResult 'select-shards'
@@ -134,6 +139,7 @@ $sonar = ConvertTo-CiJobConclusion $SonarResult 'sonarcloud'
 $validationGate = ConvertTo-CiJobConclusion $ValidationGateResult 'validation-gate'
 $paperFidelityPlan = ConvertTo-CiJobConclusion $PaperFidelityPlanResult 'paper-fidelity-plan'
 $paperFidelity = ConvertTo-CiJobConclusion $PaperFidelityResult 'paper-fidelity'
+$net471Tests = ConvertTo-CiJobConclusion $Net471TestsResult 'test-net471'
 
 $requirements = [System.Collections.Generic.List[object]]::new()
 Add-RequiredSuccess $requirements 'validation-source' $source
@@ -149,6 +155,11 @@ if ($gateStage -eq [CiGateStage]::Validation) {
         Add-RequiredSuccess $requirements 'test-regression-analysis' $regression
         Add-RequiredSuccess $requirements 'ci-test-analysis' $aggregate
         Add-RequiredSuccess $requirements 'size-check' $sizeCheck
+        # net471 is the only framework whose runtime behaviour no shard exercises (#2855); a failure here is
+        # never waved through by the regression verdict, which only judges the net10.0 shards.
+        if ($requiresNet471TestsNow -or $net471Tests -ne [CiJobConclusion]::Skipped) {
+            Add-RequiredSuccess $requirements 'test-net471' $net471Tests
+        }
         if (-not $verdictIsEnforced -and ($requiresTestsNow -or $tests -ne [CiJobConclusion]::Skipped)) {
             Add-RequiredSuccess $requirements 'test-net10-sharded' $tests
         }

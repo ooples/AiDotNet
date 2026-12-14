@@ -119,6 +119,7 @@ public class ProfilerSession
         {
             _entries.Clear();
             _callStacks.Clear();
+            _lossAttribution = null;
         }
     }
 
@@ -217,7 +218,7 @@ public class ProfilerSession
     }
 
     /// <summary>
-    /// Attaches the measured loss-attribution report to this profiling session.
+    /// Attaches a reverse-attribution loss and weight-entropy diagnostic report to this profiling session.
     /// </summary>
     internal void SetLossAttribution(LossAttributionReport? report)
     {
@@ -679,11 +680,9 @@ public class ProfileReport
     public IReadOnlyDictionary<string, string> Tags => _tags;
 
     /// <summary>
-    /// Gets the measured loss-attribution report, or <c>null</c> when it was not requested
-    /// (<see cref="Deployment.Configuration.ProfilingConfig.EnableLossAttribution"/> /
-    /// <see cref="Deployment.Configuration.ProfilingConfig.EnableWeightBitEntropy"/>).
+    /// Gets the optional reverse-attribution loss and weight-entropy diagnostic report, if enabled.
     /// </summary>
-    public LossAttributionReport? LossAttribution { get; }
+    public LossAttributionReport? LossAttribution { get; internal set; }
 
     internal ProfileReport(
         List<IProfilerEntry> entries,
@@ -735,7 +734,7 @@ public class ProfileReport
     /// </summary>
     public Dictionary<string, object> ToDictionary()
     {
-        return new Dictionary<string, object>
+        var result = new Dictionary<string, object>
         {
             ["startTime"] = _startTime.ToString("O"),
             ["totalRuntimeMs"] = _totalRuntime.TotalMilliseconds,
@@ -762,6 +761,9 @@ public class ProfileReport
                 };
             }).ToList()
         };
+        if (LossAttribution is not null)
+            result["lossAttribution"] = LossAttribution.ToDictionary();
+        return result;
     }
 
     public override string ToString()
@@ -934,7 +936,17 @@ public class ProfileReport
             if (i < stats.Count - 1) sb.AppendLine(",");
             else sb.AppendLine();
         }
-        sb.AppendLine("  ]");
+        if (LossAttribution is null)
+        {
+            sb.AppendLine("  ]");
+        }
+        else
+        {
+            sb.AppendLine("  ],");
+            string attribution = Newtonsoft.Json.JsonConvert.SerializeObject(
+                LossAttribution.ToDictionary(), Newtonsoft.Json.Formatting.Indented);
+            sb.AppendLine($"  \"lossAttribution\": {attribution.Replace("\n", "\n  ")}");
+        }
         sb.AppendLine("}");
 
         return sb.ToString();

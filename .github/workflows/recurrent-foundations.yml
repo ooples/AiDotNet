@@ -43,6 +43,13 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          # The patched System.Text.Json the companion build is moved to (PatchedDependencies.targets).
+          stj=$(sed -n 's/.*Include="System.Text.Json" Version="\([^"]*\)".*/\1/p' Directory.Packages.props)
+          if [ -z "$stj" ]; then
+            echo "::error::No System.Text.Json version in Directory.Packages.props."
+            exit 1
+          fi
+          echo "system_text_json=$stj" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !contains(steps.tensors.outputs.version, '-coordination.') }}
         with:
@@ -63,11 +70,16 @@ jobs:
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y ocl-icd-opencl-dev pocl-opencl-icd clinfo
           clinfo
+      # Built from source, the companion references System.Text.Json directly (10.0.14 at v0.156.0), so this
+      # repository's patched pin (#2810) does not reach it and NU1903 failed the restore. PatchedDependencies.targets
+      # moves the companion's reference to the version Directory.Packages.props pins; the NuGet audit stays on.
       - name: Run CPU and OpenCL foundation regressions against companion kernels
         run: >-
           dotnet test tests/AiDotNet.FoundationReview/AiDotNet.FoundationReview.csproj
           -c Release -f net10.0 -p:UseLocalTensors=${{ steps.validation-feed.outputs.active != 'true' }}
           -p:LocalTensorsRoot=${{ github.workspace }}/companion-tensors
+          -p:CustomAfterMicrosoftCommonTargets=${{ github.workspace }}/library/.github/companion-tensors/PatchedDependencies.targets
+          -p:CompanionSystemTextJsonVersion=${{ steps.tensors.outputs.system_text_json }}
           -p:GeneratePackageOnBuild=false --logger 'trx;LogFileName=foundations.trx'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

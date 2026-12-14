@@ -164,18 +164,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         // Compute cluster centers
         ComputeClusterCenters(x);
 
-        int premergeK = NumClusters;
-        MergeDegenerateClusters(x);
-
-        // Carry a merge over to the label of each cluster
-        if (NumClusters < premergeK && Labels is not null)
-        {
-            var merged = ClusteringTensorOps.ToIntArray(Labels);
-            for (int i = 0; i < labelIds.Length; i++)
-            {
-                if (labelIds[i] >= 0) _clusterLabels[labelIds[i]] = merged[i];
-            }
-        }
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
 
         IsTrained = true;
     }

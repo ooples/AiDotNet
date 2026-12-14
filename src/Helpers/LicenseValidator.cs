@@ -91,7 +91,9 @@ internal sealed class LicenseValidator
             {
                 response = ValidateOnline(endpoint);
             }
-            catch (Exception ex)
+            // A non-fatal failure is an unreachable server (cache and grace period apply); a fatal runtime error is not
+            // an outage and propagates, exactly as in the seat renewal (EphemeralSeatRenewal.IsFatal).
+            catch (Exception ex) when (!EphemeralSeatRenewal.IsFatal(ex))
             {
                 System.Diagnostics.Trace.TraceWarning("LicenseValidator: online validation failed: " + ex.Message);
                 return RecordOutage(endpoint);
@@ -147,6 +149,8 @@ internal sealed class LicenseValidator
     private LicenseValidationResult? TryReuseOnlineSuccess(TimeSpan window)
     {
         if (_lastOnline?.Status != LicenseKeyStatus.Active) return null;
+        // A background seat renewal was denied: the cached Active is stale, so it is never reused.
+        if (EphemeralSeatRenewal.TryGetDenial(_licenseKey, out _)) return null;
         var now = _utcNow();
         var age = now - _onlineCheckedAt;
         if (age < TimeSpan.Zero || age >= window) return null;
@@ -186,7 +190,11 @@ internal sealed class LicenseValidator
             // A revocation recorded after the clear above (for example by a concurrent validation) wins.
             if (!OnlineValidationAttestation.RecordUnlessRevoked(_licenseKey.Key))
                 return _cached = _lastOnline = OnlineLicenseServices.RecordedRevocation();
+            // The server accepts the key again: a denial an earlier background renewal recorded no longer applies.
+            EphemeralSeatRenewal.ClearDenial(_licenseKey);
             OnlineLicenseServices.RefreshInBackground(ResolveValidateUrls(), _licenseKey.Key, GetMachineIdHash());
+            // A short ephemeral lease must be renewed while the process works, not only when it next saves or loads.
+            EphemeralSeatRenewal.TrackIfEphemeral(_licenseKey);
         }
         else if (result.Status == LicenseKeyStatus.Revoked)
         {
@@ -209,6 +217,11 @@ internal sealed class LicenseValidator
     {
         var signedDenial = GetSignedDenial(_utcNow());
         if (signedDenial is not null) return _cached = signedDenial;
+        // The server denied this key's seat renewal and cannot be reached to say otherwise: that denial is the latest
+        // verdict, so neither the cached Active, its grace window nor an offline token may outlive it.
+        if (EphemeralSeatRenewal.TryGetDenial(_licenseKey, out var renewalDenial))
+            return _cached = new LicenseValidationResult(renewalDenial, tier: _cached?.Tier,
+                message: "The license server denied this machine's seat renewal (" + renewalDenial + ").");
         if (_lastOnline is not null && _lastOnline.Status != LicenseKeyStatus.Active)
             return _cached = _lastOnline;
 
@@ -522,13 +535,16 @@ internal sealed class LicenseValidator
             // vs AiDotNet.Tensors. The server does NOT gate on this field —
             // it always returns the full capability set the user's tier
             // authorises, regardless of which package asked.
-            ["package"] = "AiDotNet"
+            ["package"] = "AiDotNet",
+            // A CI job or throwaway container asks for a short seat lease, so the seat frees itself soon after the
+            // container exits instead of being held for the key's full activation lease (see LicenseSeatIdentity).
+            ["seat_mode"] = LicenseSeatIdentity.ToWireValue(LicenseSeatIdentity.GetSeatMode())
         };
 
         if (_licenseKey.EnableTelemetry)
         {
             try { body["hostname"] = System.Environment.MachineName; }
-            catch (Exception ex)
+            catch (Exception ex) when (!EphemeralSeatRenewal.IsFatal(ex))
             {
                 System.Diagnostics.Trace.TraceWarning("LicenseValidator: unable to read MachineName: " + ex.Message);
             }
@@ -537,7 +553,7 @@ internal sealed class LicenseValidator
             {
                 body["os_description"] = System.Runtime.InteropServices.RuntimeInformation.OSDescription;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!EphemeralSeatRenewal.IsFatal(ex))
             {
                 System.Diagnostics.Trace.TraceWarning("LicenseValidator: unable to read OSDescription: " + ex.Message);
             }
@@ -610,7 +626,7 @@ internal sealed class LicenseValidator
             {
                 response = await ValidateOnlineAsync(endpoint, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && !EphemeralSeatRenewal.IsFatal(ex))
             {
                 System.Diagnostics.Trace.TraceWarning("LicenseValidator: online validation failed: " + ex.Message);
                 return RecordOutage(endpoint);
