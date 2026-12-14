@@ -15,13 +15,12 @@ internal static class DiffusionModelCatalog
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> CannotBuild = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        ["AiDotNet.Diffusion.ThreeD.DreamFusionModel"] =
-            "its parameter registry walks a self-referencing component without end and overflows the stack; the fix is in #2847",
     };
 
     /// <summary>Models whose sizes do not come from DiffusionModelOptions, each with the reason.</summary>
     internal static readonly IReadOnlyDictionary<string, string> SizedElsewhere = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        ["AiDotNet.Diffusion.ThreeD.DreamFusionModel"] = "its constructor takes no DiffusionModelOptions",
         ["AiDotNet.AutoML.DiffusionAutoMLModel"] = "its sizes are the trial configuration the architecture search chose",
     };
 
@@ -315,6 +314,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.ThreeD.SyncDreamerModel"] = 643792419L,
         ["AiDotNet.Diffusion.ThreeD.TripoSRModel"] = 407519907L,
         ["AiDotNet.Diffusion.ThreeD.Wonder3DModel"] = 643792419L,
+        // Recorded after #2847 fixed its construction (it overflowed the stack before).
+        ["AiDotNet.Diffusion.ThreeD.DreamFusionModel"] = 42914247L,
         // master + 28,359,168: the image encoder's blocks gained the self-attention and layer norms it lacked (review of #2852).
         ["AiDotNet.Diffusion.ThreeD.Zero123Model"] = 729422883L,
         ["AiDotNet.Diffusion.Video.AllegroModel"] = 2857885083L,
