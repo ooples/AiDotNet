@@ -157,49 +157,12 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
             ? ClusteringTensorOps.FromIntArray<T>(bmus.Select(b => trainedNeuronLabels[b]).ToArray())
             : new Vector<T>(n);
 
-        // Recompute ClusterCenters from actual data (not neuron weights)
-        // so MergeDegenerateClusters can accurately assess inter-cluster distances
+        // Cluster centers are the means of the training rows each cluster holds (not the neuron weights).
         ClusterCenters = NumClusters > 0
             ? ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _)
             : new Matrix<T>(0, d);
 
-        int premergeK = NumClusters;
-        MergeDegenerateClusters(x);
-
-        // Update _neuronLabels to match merged cluster IDs so Predict() is consistent
-        if (NumClusters < premergeK && _neuronLabels is not null)
-        {
-            // Build mapping from old labels to new labels using the merged Labels vector
-            var mergedLabels = Labels is not null ? ClusteringTensorOps.ToIntArray(Labels) : new int[n];
-            var labelMap = new Dictionary<int, int>();
-            for (int i = 0; i < n; i++)
-            {
-                labelMap[_neuronLabels[bmus[i]]] = mergedLabels[i];
-            }
-
-            // Remap ALL neurons (not just BMU winners) to valid post-merge labels.
-            // Neurons that never won a BMU could retain stale labels >= NumClusters:
-            // they go to the nearest cluster center (squared Euclidean, first on ties) instead.
-            var neuronLabels = _neuronLabels;
-            var unmapped = Enumerable.Range(0, neuronLabels.Length).Where(ni => !labelMap.ContainsKey(neuronLabels[ni])).ToArray();
-            var nearest = unmapped.Length > 0 && ClusterCenters is not null && ClusterCenters.Rows > 0
-                ? ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(
-                    ClusteringTensorOps.SelectRows(FittedWeights, unmapped), ClusterCenters))
-                : new int[unmapped.Length];
-
-            for (int ni = 0; ni < _neuronLabels.Length; ni++)
-            {
-                if (labelMap.TryGetValue(_neuronLabels[ni], out int mapped))
-                {
-                    _neuronLabels[ni] = mapped;
-                }
-            }
-
-            for (int u = 0; u < unmapped.Length; u++)
-            {
-                _neuronLabels[unmapped[u]] = nearest[u];
-            }
-        }
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
 
         IsTrained = true;
     }

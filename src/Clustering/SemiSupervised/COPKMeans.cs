@@ -166,14 +166,7 @@ public partial class COPKMeans<T> : ClusteringBase<T>
         ClusterCenters = centers;
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
 
-        MergeDegenerateClusters(x);
-
-        // Recompute constraint status after merge since labels may have changed
-        if (Labels is not null)
-        {
-            ConstraintViolations = CountViolations(ClusteringTensorOps.ToIntArray(Labels));
-            ConstraintsSatisfied = ConstraintViolations == 0;
-        }
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
 
         IsTrained = true;
     }

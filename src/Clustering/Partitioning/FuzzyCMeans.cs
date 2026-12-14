@@ -117,38 +117,55 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
 
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
 
-        // Initialize membership matrix randomly
-        _membershipMatrix = new Matrix<T>(n, k);
-        InitializeMembership(n, k, rand);
-
-        // Cluster centers
+        // Fuzzy c-means converges to a local minimum of J_m = sum_i sum_c u_ic^m d(x_i, c_c)^2 that depends on the
+        // random initial memberships. As k-means does with n_init, NumInitializations starts are run and the one with
+        // the lowest objective is kept (issue #2884: a single start could settle with two centers on one group).
+        Matrix<T>? bestMemberships = null;
         var centers = new Matrix<T>(k, d);
-
-        // Iterative optimization
-        for (int iter = 0; iter < Options.MaxIterations; iter++)
+        double bestObjective = double.PositiveInfinity;
+        int starts = Math.Max(1, Options.NumInitializations);
+        for (int start = 0; start < starts; start++)
         {
-            // Step 1: Update centers
-            centers = UpdateCenters(x, m);
-
-            // Step 2: Update memberships
-            T maxChange = UpdateMemberships(x, centers, m, metric);
-
-            // Check convergence
-            if (IsBelowTolerance(maxChange))
+            _membershipMatrix = new Matrix<T>(n, k);
+            InitializeMembership(n, k, rand);
+            var startCenters = new Matrix<T>(k, d);
+            for (int iter = 0; iter < Options.MaxIterations; iter++)
             {
-                break;
+                startCenters = UpdateCenters(x, m);
+                T maxChange = UpdateMemberships(x, startCenters, m, metric);
+                if (IsBelowTolerance(maxChange))
+                {
+                    break;
+                }
+            }
+
+            double objective = Objective(x, startCenters, m, metric);
+            if (bestMemberships is null || objective < bestObjective)
+            {
+                bestObjective = objective;
+                bestMemberships = _membershipMatrix;
+                centers = startCenters;
             }
         }
 
-        // Set cluster centers
+        _membershipMatrix = bestMemberships ?? new Matrix<T>(n, k);
         ClusterCenters = centers;
 
         // Assign hard labels based on maximum membership (first one on ties)
         Labels = ClusteringTensorOps.FromIntArray<T>(
             Engine.TensorArgMax(Tensor<T>.FromMatrix(_membershipMatrix), 1).ToArray());
 
-        MergeDegenerateClusters(x);
+        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
+    }
+
+    /// <summary>The fuzzy c-means objective J_m = sum_i sum_c u_ic^m d(x_i, c_c)^2 of the current memberships.</summary>
+    private double Objective(Matrix<T> x, Matrix<T> centers, double m, IDistanceMetric<T> metric)
+    {
+        var weights = Engine.TensorPower(Tensor<T>.FromMatrix(_membershipMatrix), NumOps.FromDouble(m));
+        var squared = Engine.TensorSquare(Tensor<T>.FromMatrix(metric.ComputePairwise(x, centers)));
+        double objective = NumOps.ToDouble(Engine.TensorSum(Engine.TensorMultiply(weights, squared)));
+        return double.IsNaN(objective) ? double.PositiveInfinity : objective;
     }
 
     /// <summary>True when the largest membership change is below the tolerance.</summary>
