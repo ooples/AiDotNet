@@ -57,4 +57,32 @@ public sealed class ControlNetLazyEncoderSeedTests
             LayerInitializationSeedScope.ResetForModelConstruction(null);
         }
     }
+
+    private static int?[] StandaloneEncoderSeeds(int? encoderSeed, int foreignSeed)
+    {
+        LayerInitializationSeedScope.ResetForModelConstruction(foreignSeed);
+        var encoder = new ControlNetEncoder<float>(
+            inputChannels: 1, baseChannels: 8, channelMultipliers: new[] { 1, 2 }, imageSize: 16, seed: encoderSeed);
+        return encoder.ZeroConvolutions.Select(c => c.RandomSeed).ToArray();
+    }
+
+    [Fact]
+    public void StandaloneEncoder_DrawsItsSeedsFromItsOwnSeed()
+    {
+        try
+        {
+            var first = StandaloneEncoderSeeds(encoderSeed: 42, foreignSeed: 7);
+            var second = StandaloneEncoderSeeds(encoderSeed: 42, foreignSeed: 1234);
+            var otherSeed = StandaloneEncoderSeeds(encoderSeed: 43, foreignSeed: 7);
+
+            Assert.NotEmpty(first);
+            Assert.All(first, s => Assert.NotNull(s));
+            Assert.Equal(first, second);
+            Assert.NotEqual(first, otherSeed);
+        }
+        finally
+        {
+            LayerInitializationSeedScope.ResetForModelConstruction(null);
+        }
+    }
 }

@@ -681,6 +681,9 @@ public class ControlNetEncoder<T> : IParameterSource<T>, AiDotNet.Models.Paramet
         int imageSize = 64,
         int? seed = null)
     {
+        // No model builds this encoder any more (the ControlNet models use ControlNetBranch), so it arms its own
+        // seed sequence: equal seeds give equal layers whatever the thread built last.
+        LayerInitializationSeedScope.ResetForModelConstruction(seed);
         _inputChannels = inputChannels;
         _baseChannels = baseChannels;
         _channelMultipliers = channelMultipliers;
