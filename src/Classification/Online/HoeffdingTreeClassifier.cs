@@ -307,6 +307,10 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        // The batch is validated before a fresh model registers its classes, so a rejected batch leaves no labels.
+        if (x.Rows != y.Length)
+            throw new ArgumentException($"Feature rows ({x.Rows}) must match label count ({y.Length}).", nameof(y));
+
         // Batch training: one streaming pass (the splits the Hoeffding bound already supports), then every leaf is
         // grown greedily from the rows that reach it, since the whole batch has been seen.
         // A fresh model registers the batch's classes in sorted order first, so ClassLabels (and the probability

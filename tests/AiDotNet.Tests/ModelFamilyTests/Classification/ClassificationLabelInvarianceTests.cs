@@ -386,4 +386,38 @@ public class ClassificationLabelInvarianceTests
         var testX = Make(perClassTest, out _);
         return (trainX, trainY, testX);
     }
+
+    public static IEnumerable<object[]> OnlineClassifiers()
+    {
+        yield return new object[] { "HoeffdingTree" };
+        yield return new object[] { "AdaptiveRandomForest" };
+        yield return new object[] { "OnlineNaiveBayes" };
+    }
+
+    private static ClassifierBase<double> Online(string name) => name switch
+    {
+        "HoeffdingTree" => new HoeffdingTreeClassifier<double>(new HoeffdingTreeOptions<double> { Seed = 7 }),
+        "AdaptiveRandomForest" => new AdaptiveRandomForestClassifier<double>(new AdaptiveRandomForestOptions<double> { Seed = 7 }),
+        _ => new OnlineNaiveBayesClassifier<double>(new OnlineNaiveBayesOptions<double> { Seed = 7 }),
+    };
+
+    [Theory]
+    [MemberData(nameof(OnlineClassifiers))]
+    public void OnlineClassifier_RejectedBatch_RegistersNoClasses(string name)
+    {
+        // A fresh online model registers a batch's classes in sorted order before fitting it. A batch with more
+        // labels than rows must be rejected before that, or its labels stay registered after the exception.
+        var model = Online(name);
+        Assert.Throws<ArgumentException>(() => model.Train(new Matrix<double>(1, 2), new Vector<double>(new[] { 1.0, 5.0 })));
+
+        var x = new Matrix<double>(4, 2);
+        for (int i = 0; i < 4; i++)
+        {
+            x[i, 0] = i < 2 ? 0.0 : 10.0;
+            x[i, 1] = i;
+        }
+
+        model.Train(x, new Vector<double>(new[] { 9.0, 9.0, 3.0, 3.0 }));
+        Assert.Equal(new[] { 3.0, 9.0 }, model.ClassLabels!.ToArray());
+    }
 }
