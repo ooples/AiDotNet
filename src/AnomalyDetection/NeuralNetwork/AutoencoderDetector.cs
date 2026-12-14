@@ -166,7 +166,7 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         _inputDim = X.Columns;
-        int effectiveEncodingDim = _encodingDim > 0 ? _encodingDim : Math.Max(1, _inputDim / 2);
+        int effectiveEncodingDim = EffectiveEncodingDim();
 
         // Initialize weights using Xavier initialization
         InitializeWeights(_inputDim, effectiveEncodingDim);
@@ -205,6 +205,19 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
         var (_, _, reconstruction) = ForwardPass(input);
         return engine.TensorDivideScalar(engine.ReduceSum(engine.TensorSquare(engine.TensorSubtract(input, reconstruction)),
             new[] { 1 }, false), NumOps.FromDouble(X.Columns)).ToVector();
+    }
+
+    // The encoder width: the configured one, or half the input width (at least 1) when none was configured.
+    private int EffectiveEncodingDim() => _encodingDim > 0 ? _encodingDim : Math.Max(1, _inputDim / 2);
+
+    /// <inheritdoc/>
+    /// <remarks>Allocates the weights with the restored input width so the saved parameter values can be loaded into a fresh instance.</remarks>
+    protected override void PrepareFittedShapesForRestore()
+    {
+        if (_inputDim > 0 && _encoderWeights is null)
+        {
+            InitializeWeights(_inputDim, EffectiveEncodingDim());
+        }
     }
 
     private void InitializeWeights(int inputDim, int encodingDim)
