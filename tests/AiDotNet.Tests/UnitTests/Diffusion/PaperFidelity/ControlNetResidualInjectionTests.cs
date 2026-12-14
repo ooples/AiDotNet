@@ -112,6 +112,23 @@ public class ControlNetResidualInjectionTests
     }
 
     [Fact]
+    public void UntrainedControlNet_OnAPretrainedUNet_LeavesThePredictionExactlyUnchanged()
+    {
+        // With a fresh U-Net the output convolution is zero, so any two paths agree trivially. With the U-Net moved off
+        // its initialization, the controlled path must still equal the U-Net's own prediction bit for bit: it runs the
+        // U-Net in the same inference mode, and the zero convolutions add exactly zero (section 3.2).
+        var model = SmallModel();
+        ControlWiringTestBase.SetPretrainedBase(model);
+        var latent = Latent(11);
+        var plain = model.NoisePredictor.PredictNoise(latent, 10, null).ToArray();
+        Assert.Contains(plain, v => v != 0f);
+
+        var controlled = model.PredictNoiseWithControl(latent, 10, null, EdgeMap(128, vertical: true)).ToArray();
+
+        Assert.Equal(plain, controlled);
+    }
+
+    [Fact]
     public void Residuals_HaveTheShapesOfTheUNetsSkipFeatures()
     {
         // The residuals land on intermediate U-Net activations: one per skip connection plus the middle block, each

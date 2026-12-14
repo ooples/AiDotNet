@@ -568,17 +568,83 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             throw new ArgumentException(
                 $"The U-Net has {skipCount} skip connections; got {skipResiduals.Count} residuals.", nameof(skipResiduals));
 
+        return PredictNoiseWithControl(noisySample, timestep, conditioning, skipResiduals, middleResidual, null);
+    }
+
+    /// <summary>
+    /// Predicts noise with <paramref name="inputFeatureTransform"/> applied to the features the input convolution
+    /// produces, before the first encoder block: ControlNeXt (Peng et al. 2024) adds its control features there.
+    /// </summary>
+    /// <param name="noisySample">The noisy latent.</param>
+    /// <param name="timestep">The timestep.</param>
+    /// <param name="conditioning">Optional cross-attention conditioning.</param>
+    /// <param name="inputFeatureTransform">
+    /// Maps the input convolution's output [batch, base channels, height, width] to the features the encoder reads; it
+    /// must keep the shape.
+    /// </param>
+    /// <returns>The predicted noise.</returns>
+    internal Tensor<T> PredictNoiseWithInputFeatureTransform(
+        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, Func<Tensor<T>, Tensor<T>> inputFeatureTransform)
+    {
+        if (noisySample is null) throw new ArgumentNullException(nameof(noisySample));
+        if (inputFeatureTransform is null) throw new ArgumentNullException(nameof(inputFeatureTransform));
+        EnsureLayersInitialized();
+        return PredictNoiseWithControl(noisySample, timestep, conditioning, null, null, inputFeatureTransform);
+    }
+
+    /// <summary>
+    /// The width of each skip connection in encoder order, and of the middle block's output: the shapes a control
+    /// branch's residuals must have (channels; the resolution halves after each downsample).
+    /// </summary>
+    /// <returns>
+    /// The encoder's blocks in order, each a skip connection (<c>Downsample</c> false, with its channels) or a
+    /// downsample (<c>Downsample</c> true, with the channels it keeps), and the middle block's channels.
+    /// </returns>
+    internal (IReadOnlyList<(bool Downsample, int Channels)> Encoder, int MiddleChannels) ControlResidualLayout()
+    {
+        EnsureLayersInitialized();
+        var layout = new List<(bool Downsample, int Channels)>(_encoderBlocks.Count);
+        int channels = _baseChannels;
+        foreach (var block in _encoderBlocks)
+        {
+            if (block.Downsample is null) channels = block.AttentionChannels;
+            layout.Add((block.Downsample is not null, channels));
+        }
+        int middle = _middleBlocks.Count > 0 && _middleBlocks[0].AttentionChannels > 0
+            ? _middleBlocks[0].AttentionChannels
+            : _baseChannels * _channelMultipliers[^1];
+        return (layout, middle);
+    }
+
+    private Tensor<T> PredictNoiseWithControl(
+        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning,
+        IReadOnlyList<Tensor<T>>? skipResiduals, Tensor<T>? middleResidual,
+        Func<Tensor<T>, Tensor<T>>? inputFeatureTransform)
+    {
         using var streaming = LayerBase<T>.IsInferringShapes ? null : BeginWeightStreamingForward();
         if (!LayerBase<T>.IsInferringShapes)
             _preserveMaterializedParameters = true;
         _lastInput = noisySample;
 
-        var timeEmbed = ProjectTimeEmbedding(GetTimestepEmbedding(timestep));
-        var (output, skips) = ForwardUNetWithSkips(noisySample, timeEmbed, conditioning, skipResiduals, middleResidual);
-        SaveForwardState(skips, timeEmbed);
+        // The same inference handling as PredictNoise: eval mode unless a tape is recording, so a controlled
+        // prediction runs every layer exactly as the uncontrolled one does.
+        bool evalForInference = !LayerBase<T>.IsInferringShapes
+            && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>();
+        if (evalForInference) SetAllLayersTrainingMode(false);
+        try
+        {
+            var timeEmbed = ProjectTimeEmbedding(GetTimestepEmbedding(timestep));
+            var (output, skips) = ForwardUNetWithSkips(
+                noisySample, timeEmbed, conditioning, skipResiduals, middleResidual, inputFeatureTransform);
+            SaveForwardState(skips, timeEmbed);
 
-        _lastOutput = output;
-        return streaming is null ? output : streaming.Complete(output);
+            _lastOutput = output;
+            return streaming is null ? output : streaming.Complete(output);
+        }
+        finally
+        {
+            if (evalForInference) SetAllLayersTrainingMode(true);
+        }
     }
 
     /// <summary>
@@ -656,13 +722,15 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
     /// <summary>
     /// Runs a ControlNet's encoder copy (built by <see cref="CreateEncoderCopy"/>) with this U-Net's block semantics,
-    /// adding <paramref name="inputAddition"/> (the encoded control image) after the input convolution.
+    /// adding <paramref name="inputAddition"/> (the encoded control image) after the input convolution and
+    /// <paramref name="addedTimeEmbedding"/>, when given, to the copy's projected time embedding.
     /// </summary>
     /// <returns>The skip features in encoder order, and the middle block's output.</returns>
     internal (List<Tensor<T>> Skips, Tensor<T> Middle) ForwardEncoderCopy(
         ConvolutionalLayer<T> inputConv, DenseLayer<T> timeMlp1, DenseLayer<T> timeMlp2,
         IReadOnlyList<UNetBlock> encoder, IReadOnlyList<UNetBlock> middle,
-        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, Tensor<T> inputAddition)
+        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, Tensor<T> inputAddition,
+        Tensor<T>? addedTimeEmbedding = null)
     {
         if (inputConv is null) throw new ArgumentNullException(nameof(inputConv));
         if (timeMlp1 is null) throw new ArgumentNullException(nameof(timeMlp1));
@@ -672,7 +740,16 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         if (noisySample is null) throw new ArgumentNullException(nameof(noisySample));
         if (inputAddition is null) throw new ArgumentNullException(nameof(inputAddition));
 
+        // The copy's layers are put in eval mode by the ControlNet that owns them; the U-Net's own time embedding is
+        // not used here.
         var timeEmbed = timeMlp2.Forward(timeMlp1.Forward(GetTimestepEmbedding(timestep)));
+        if (addedTimeEmbedding is not null)
+        {
+            // ControlNet-Union adds its control-type embedding to the copy's time embedding (emb = emb + control_emb).
+            int batch = noisySample.Shape.Length >= 4 ? noisySample.Shape[0] : 1;
+            ValidateAddedTimeEmbedding(addedTimeEmbedding, TimeEmbeddingDim, batch);
+            timeEmbed = AddToTimeEmbedding(timeEmbed, addedTimeEmbedding);
+        }
         var x = AddResidual(inputConv.Forward(noisySample), inputAddition, "encoded control image");
 
         var skips = new List<Tensor<T>>();
@@ -1042,12 +1119,22 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     private (Tensor<T> output, List<Tensor<T>> skips) ForwardUNetWithSkips(
         Tensor<T> x, Tensor<T> timeEmbed, Tensor<T>? conditioning,
-        IReadOnlyList<Tensor<T>>? skipResiduals = null, Tensor<T>? middleResidual = null)
+        IReadOnlyList<Tensor<T>>? skipResiduals = null, Tensor<T>? middleResidual = null,
+        Func<Tensor<T>, Tensor<T>>? inputFeatureTransform = null)
     {
         if (_inputConv == null || _outputConv == null)
             throw new InvalidOperationException("Convolutional layers not initialized.");
 
         x = _inputConv.Forward(x);
+        if (inputFeatureTransform is not null)
+        {
+            var transformed = inputFeatureTransform(x);
+            if (!transformed.Shape.ToArray().SequenceEqual(x.Shape.ToArray()))
+                throw new InvalidOperationException(
+                    $"The input-feature transform must keep the shape [{string.Join(", ", x.Shape)}]; got " +
+                    $"[{string.Join(", ", transformed.Shape)}].");
+            x = transformed;
+        }
         var skips = new List<Tensor<T>>(_encoderBlocks.Count);
 
         for (int i = 0; i < _encoderBlocks.Count; i++)

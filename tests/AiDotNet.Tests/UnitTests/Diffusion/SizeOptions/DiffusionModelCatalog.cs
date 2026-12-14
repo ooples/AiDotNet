@@ -124,20 +124,31 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.Audio.RiffusionModel"] = 643792419L,
         ["AiDotNet.Diffusion.Audio.StableAudioModel"] = 1206167041L,
         ["AiDotNet.Diffusion.Audio.UdioModel"] = 2771604481L,
-        ["AiDotNet.Diffusion.Control.ControlARModel"] = 732456195L,
-        ["AiDotNet.Diffusion.Control.ControlNeXtModel"] = 651733283L,
-        ["AiDotNet.Diffusion.Control.ControlNetFluxModel"] = 12001970099L,
-        ["AiDotNet.Diffusion.Control.ControlNetInpaintingModel"] = 672597539L,
-        ["AiDotNet.Diffusion.Control.ControlNetLiteModel"] = 646896899L,
+        // master -181,328: the unused ControlNetEncoder is replaced by ControlAR's control encoder (hint encoder, one conv per U-Net encoder block at half width, zero 1x1 projections into the skips and middle block).
+        ["AiDotNet.Diffusion.Control.ControlARModel"] = 732274867L,
+        // master -6,225,344: the unused ControlNetEncoder is replaced by ControlNeXt's light conv module (Peng et al. 2024), added cross-normalized after the input conv.
+        ["AiDotNet.Diffusion.Control.ControlNeXtModel"] = 645507939L,
+        // master +3,288,275,008: the unused ControlNetEncoder is replaced by a FLUX ControlNet: copy of the embeddings and 5 double + 10 single blocks, zero control embedding and projections.
+        ["AiDotNet.Diffusion.Control.ControlNetFluxModel"] = 15290245107L,
+        // master +246,014,832: the unused ControlNetEncoder is replaced by a ControlNet branch (copy of the 9-channel inpainting U-Net's encoder and middle, hint encoder, zero convs), Zhang et al. 2023.
+        ["AiDotNet.Diffusion.Control.ControlNetInpaintingModel"] = 918612371L,
+        // master +5,564,032: the unused ControlNetEncoder is replaced by a reduced ControlNet (hint encoder, latent input conv, one conv per encoder block at quarter width, zero convs).
+        ["AiDotNet.Diffusion.Control.ControlNetLiteModel"] = 652460931L,
         // U-Net + VAE + the ControlNet branch (encoder copy, hint encoder, zero convolutions), Zhang et al. 2023.
         ["AiDotNet.Diffusion.Control.ControlNetModel"] = 918583571L,
-        ["AiDotNet.Diffusion.Control.ControlNetPlusPlusFluxModel"] = 12001970099L,
-        ["AiDotNet.Diffusion.Control.ControlNetPlusPlusModel"] = 672583139L,
-        ["AiDotNet.Diffusion.Control.ControlNetQRModel"] = 672577379L,
-        ["AiDotNet.Diffusion.Control.ControlNetSD3Model"] = 3748601779L,
-        ["AiDotNet.Diffusion.Control.ControlNetTileModel"] = 672583139L,
+        // master +3,288,275,008: the unused ControlNetEncoder is replaced by a FLUX ControlNet: copy of the embeddings and 5 double + 10 single blocks, zero control embedding and projections.
+        ["AiDotNet.Diffusion.Control.ControlNetPlusPlusFluxModel"] = 15290245107L,
+        // master +246,000,432: the unused ControlNetEncoder is replaced by a ControlNet branch (encoder copy, 1-channel hint encoder, zero convs), Zhang et al. 2023.
+        ["AiDotNet.Diffusion.Control.ControlNetPlusPlusModel"] = 918583571L,
+        // master +246,006,192: the unused ControlNetEncoder is replaced by a ControlNet branch (encoder copy, 1-channel hint encoder, zero convs), Zhang et al. 2023.
+        ["AiDotNet.Diffusion.Control.ControlNetQRModel"] = 918583571L,
+        // master +1,864,071,232: the unused ControlNetEncoder is replaced by an SD3 ControlNet: copy of the embeddings and 12 of 24 joint blocks, zero control embedding and projections.
+        ["AiDotNet.Diffusion.Control.ControlNetSD3Model"] = 5612673011L,
+        // master +246,000,720: the unused ControlNetEncoder is replaced by a ControlNet branch (encoder copy, 3-channel hint encoder, zero convs), Zhang et al. 2023.
+        ["AiDotNet.Diffusion.Control.ControlNetTileModel"] = 918583859L,
         ["AiDotNet.Diffusion.Control.ControlNetUnionModel"] = 833797543L,
-        ["AiDotNet.Diffusion.Control.ControlNetUnionProModel"] = 643792419L,
+        // master +274,804,240: the control types' unregistered, unused ControlNetEncoders are replaced by one ControlNet branch plus the control-type embedding (9 types -> 1280).
+        ["AiDotNet.Diffusion.Control.ControlNetUnionProModel"] = 918596659L,
         ["AiDotNet.Diffusion.Control.ControlNetXSModel"] = 646162951L,
         ["AiDotNet.Diffusion.Control.IPAdapterFaceIDModel"] = 643792419L,
         ["AiDotNet.Diffusion.Control.IPAdapterFaceIDPlusModel"] = 644973603L,
