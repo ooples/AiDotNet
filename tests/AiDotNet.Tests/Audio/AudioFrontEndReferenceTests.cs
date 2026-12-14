@@ -133,4 +133,77 @@ public class AudioFrontEndReferenceTests
 
         Assert.Equal(nMels == 80 ? 0 : 4, empty);
     }
+
+    private sealed class WhisperProbe : WhisperModel<float>
+    {
+        public WhisperProbe(WhisperOptions options)
+            : base(new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.SequenceToSequence,
+                inputSize: options.NumMels, outputSize: 51865), options)
+        {
+        }
+
+        public Tensor<float> Features(Tensor<float> audio) => PreprocessAudio(audio);
+    }
+
+    [Fact]
+    public void WhisperModel_PreprocessAudio_IsWhisperLogMelSpectrogram()
+    {
+        const int sr = 16000, nFft = 400, hop = 160, mels = 80, bins = nFft / 2 + 1;
+        var tone = Tone(440, sr, sr);
+        var model = new WhisperProbe(new WhisperOptions { ModelSize = WhisperModelSize.Tiny, MaxAudioLengthSeconds = 1, NumMels = mels });
+        var features = model.Features(tone.Cast<float>());
+        Assert.Equal(new[] { sr / hop, mels }, features.Shape.ToArray());
+
+        // whisper.audio.log_mel_spectrogram: reflect-padded centred STFT with a periodic Hann window, stft[..., :-1],
+        // librosa.filters.mel(sr=16000, n_fft=400, n_mels=80) (Slaney), log10(max(., 1e-10)), max(x, x.max() - 8),
+        // (x + 4) / 4.
+        var wave = tone.ToArray();
+        int frames = wave.Length / hop;
+        var padded = new double[wave.Length + nFft];
+        for (int i = 0; i < padded.Length; i++)
+        {
+            int j = i - nFft / 2;
+            if (j < 0) j = -j;
+            if (j >= wave.Length) j = 2 * (wave.Length - 1) - j;
+            padded[i] = wave[j];
+        }
+        var filters = MelFilterbanks.Slaney(sr, nFft, mels, 0, 8000);
+        var log = new double[frames, mels];
+        double max = double.NegativeInfinity;
+        var power = new double[bins];
+        for (int f = 0; f < frames; f++)
+        {
+            for (int k = 0; k < bins; k++)
+            {
+                double r = 0, im = 0;
+                for (int n = 0; n < nFft; n++)
+                {
+                    double v = padded[f * hop + n] * 0.5 * (1 - Math.Cos(2 * Math.PI * n / nFft));
+                    r += v * Math.Cos(2 * Math.PI * n * k / nFft);
+                    im -= v * Math.Sin(2 * Math.PI * n * k / nFft);
+                }
+                power[k] = r * r + im * im;
+            }
+            for (int m = 0; m < mels; m++)
+            {
+                double s = 0;
+                for (int k = 0; k < bins; k++) s += filters[m, k] * power[k];
+                log[f, m] = Math.Log10(Math.Max(s, 1e-10));
+                max = Math.Max(max, log[f, m]);
+            }
+        }
+
+        var actual = features.ToArray();
+        for (int f = 0; f < frames; f++)
+            for (int m = 0; m < mels; m++)
+            {
+                double expected = (Math.Max(log[f, m], max - 8) + 4) / 4;
+                Assert.True(Math.Abs(expected - actual[f * mels + m]) < 1e-3,
+                    $"frame {f}, mel {m}: expected {expected}, got {actual[f * mels + m]}");
+            }
+
+        // The documented range: at most (max + 4) / 4, at least 2 below it (the 8-decade clamp).
+        Assert.InRange(actual.Max(), (max + 4) / 4 - 1e-3, (max + 4) / 4 + 1e-3);
+        Assert.True(actual.Min() >= (max + 4) / 4 - 2 - 1e-3);
+    }
 }
