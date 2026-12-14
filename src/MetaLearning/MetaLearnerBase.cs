@@ -52,6 +52,79 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     {
         RegisterParameterComponent("meta-model", MetaModel);
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// <para>The meta-model is saved whole, as declared child state, not only as the flat parameter vector. Its own
+    /// serializer carries what the vector cannot: its architecture, input width and any fitted non-parameter state.
+    /// Restoring only the vector into a learner built around a fresh inner model of another width left the
+    /// constructed model in place, so the loaded learner predicted with the wrong shape.</para>
+    /// <para>These are layout entries: they restore before the generated state and the parameter vector. When the
+    /// restored meta-model's parameter layout differs from the one this learner was built around,
+    /// <see cref="RebuildForMetaModel"/> resizes the learner's own members first, so the saved values that follow
+    /// land in members of the saved size. A file written before these entries existed restores exactly as before,
+    /// from the parameter vector alone.</para>
+    /// <para><b>For Beginners:</b> Saving a meta-learner now saves the whole inner model it trains, so loading it
+    /// gives you the same model even if the new learner was created around a blank or differently sized one.</para>
+    /// </remarks>
+    protected override void RegisterLayoutState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterLayoutState(state);
+        state.DeclareChild<IFullModel<T, TInput, TOutput>>(
+            "MetaLearnerBase.MetaModel",
+            () => MetaModel,
+            model =>
+            {
+                if (model is not null) MetaModel = model;
+            });
+        state.DeclareAfterRestore("MetaLearnerBase.$metaModelLayout", () =>
+        {
+            _cachedParamModel = null;
+            InvalidateParameterComponents();
+            long restoredCount = ParamModel.ParameterCount;
+            if (restoredCount != _builtForMetaParameterCount)
+            {
+                _builtForMetaParameterCount = restoredCount;
+                RebuildForMetaModel();
+                InvalidateParameterComponents();
+            }
+        });
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The saved meta-model is restored as a child of this payload, so a neural meta-model adopts the architecture
+    /// recorded with it - not the one this learner happened to be constructed around. Without the scope a direct
+    /// <c>Deserialize</c> or <c>LoadModel</c> restored the saved layers but kept the constructed descriptor, so the
+    /// next metadata call and the next save reported the wrong sizes.
+    /// </remarks>
+    public override void Deserialize(byte[] data)
+    {
+        using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
+        {
+            base.Deserialize(data);
+        }
+    }
+
+    /// <summary>The meta-model parameter count this learner's own members are sized for.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private long _builtForMetaParameterCount;
+
+    /// <summary>
+    /// Resizes the learner's own members after a restore installed a meta-model with a different parameter layout.
+    /// </summary>
+    /// <remarks>
+    /// <para>Learners that size their own components from the meta-model at construction - a basis over its
+    /// parameters, a per-parameter learning rate, a network over its feature width - override this and rebuild
+    /// those components exactly as their constructor does, from <see cref="MetaModel"/> as it is now. The saved
+    /// values are restored into the rebuilt members afterwards, so the rebuild only needs the right shapes.</para>
+    /// <para><b>For Beginners:</b> If a learner keeps extra weights whose size depends on the inner model, this is
+    /// where it re-creates them at the loaded model's size.</para>
+    /// </remarks>
+    protected virtual void RebuildForMetaModel()
+    {
+    }
+
     /// <summary>A cached parameter view of <see cref="MetaModel"/>: the same storage, never a second copy.</summary>
     [AiDotNet.Attributes.ParameterAlias(nameof(MetaModel))]
     private IParameterizable<T, TInput, TOutput>? _cachedParamModel;
@@ -185,6 +258,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     {
         Guard.NotNull(metaModel);
         MetaModel = metaModel;
+        _builtForMetaParameterCount = InterfaceGuard.Parameterizable(metaModel).ParameterCount;
         Guard.NotNull(lossFunction);
         LossFunction = lossFunction;
         Guard.NotNull(options);

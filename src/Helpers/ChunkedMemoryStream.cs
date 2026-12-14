@@ -17,6 +17,26 @@ internal sealed class ChunkedMemoryStream : Stream
     private const int MaxBlockSize = 64 * 1024 * 1024;
 
     private readonly List<byte[]> _blocks = new();
+    private readonly long _maxLength;
+    private readonly Func<long, Exception>? _onLimitExceeded;
+
+    /// <summary>Creates an unbounded stream.</summary>
+    public ChunkedMemoryStream()
+        : this(long.MaxValue, null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a stream that refuses to grow past <paramref name="maxLength"/> bytes. The write that would cross
+    /// the limit throws the exception <paramref name="onLimitExceeded"/> builds from the length it asked for, so a
+    /// caller that must end in one array fails on the first byte too many instead of after buffering gigabytes.
+    /// </summary>
+    public ChunkedMemoryStream(long maxLength, Func<long, Exception>? onLimitExceeded)
+    {
+        if (maxLength < 0) throw new ArgumentOutOfRangeException(nameof(maxLength));
+        _maxLength = maxLength;
+        _onLimitExceeded = onLimitExceeded;
+    }
     private readonly List<long> _blockStarts = new();
     private long _capacity;
     private long _length;
@@ -104,6 +124,9 @@ internal sealed class ChunkedMemoryStream : Stream
     private void WriteCore(ReadOnlySpan<byte> source)
     {
         int count = source.Length;
+        if (_position + count > _maxLength)
+            throw _onLimitExceeded?.Invoke(_position + count)
+                ?? new IOException($"The stream is limited to {_maxLength:N0} bytes.");
         EnsureCapacity(_position + count);
         int done = 0;
         while (done < count)

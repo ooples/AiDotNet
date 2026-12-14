@@ -51,10 +51,12 @@ public partial class HyperNetMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
 {
 
     private readonly HyperNetMetaRLOptions<T, TInput, TOutput> _algoOptions;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _embDim;
     private readonly int _hiddenDim;
-    private readonly int _compressedDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _compressedDim;
 
     private const int MaxCompressedDim = 128;
 
@@ -87,14 +89,32 @@ public partial class HyperNetMetaRLAlgorithm<T, TInput, TOutput> : MetaLearnerBa
             throw new ArgumentOutOfRangeException(nameof(options), "HyperNetHiddenDim must be positive.");
 
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _embDim = options.TaskEmbeddingDim;
         _hiddenDim = options.HyperNetHiddenDim;
+
+        SizeForMetaModel();
+    }
+
+    /// <summary>
+    /// Derives the parameter and compressed dimensions from the meta-model and allocates the encoder and hypernetwork weights, drawing them in the constructor's order.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_encoderParams), nameof(_hyperLayer1), nameof(_hyperLayer2))]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
         _compressedDim = Math.Min(_paramDim, MaxCompressedDim);
 
         _encoderParams = InitRandom(_compressedDim * _embDim);
         _hyperLayer1 = InitRandom(_embDim * _hiddenDim);
         _hyperLayer2 = InitRandom(_hiddenDim * _compressedDim);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     private Vector<T> InitRandom(int size)

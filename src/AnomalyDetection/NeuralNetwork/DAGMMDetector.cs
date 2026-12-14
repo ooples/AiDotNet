@@ -210,6 +210,16 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         return (normalized.ToMatrix(), mean.ToVector(), stds.ToVector());
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Allocates the weights with the restored input width so the saved parameter values can be loaded into a fresh instance.</remarks>
+    protected override void PrepareFittedShapesForRestore()
+    {
+        if (_inputDim > 0 && _encW1 is null)
+        {
+            InitializeWeights();
+        }
+    }
+
     private void InitializeWeights()
     {
         double scale1 = Math.Sqrt(2.0 / (_inputDim + _hiddenDim));
