@@ -1517,12 +1517,6 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
             {
                 currentOutput = ApplyControllerCell(currentOutput);
             }
-
-            // Store input/output for each layer if in training mode
-            if (IsTrainingMode)
-            {
-                _layerInputs[i] = currentOutput;
-            }
         }
 
         return currentOutput;

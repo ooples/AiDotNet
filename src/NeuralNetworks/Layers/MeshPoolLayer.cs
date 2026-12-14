@@ -216,11 +216,13 @@ public partial class MeshPoolLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     private void InitializeWeights()
     {
+        // Weights outlive any caller's TensorArena, which would reissue an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         // === Vectorized: Weight initialization using TensorRandomUniformRange (Phase C: New IEngine methods) ===
         T scale = NumOps.FromDouble(1.0 / Math.Sqrt(InputChannels));
 
         // Initialize importance weights in [-scale, scale] range
-        _importanceWeights = Engine.TensorRandomUniformRange<T>([InputChannels], NumOps.Negate(scale), scale, Random.Next());
+        _importanceWeights = ArenaOwnership.Owned(Engine.TensorRandomUniformRange<T>([InputChannels], NumOps.Negate(scale), scale, Random.Next()));
 
         RegisterTrainableParameter(_importanceWeights, PersistentTensorRole.Weights);
     }

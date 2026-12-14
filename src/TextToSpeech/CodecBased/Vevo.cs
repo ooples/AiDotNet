@@ -295,7 +295,10 @@ public partial class Vevo<T> : TtsModelBase<T>
     internal Reference ReferenceOf(Tensor<T> audio)
     {
         if (_references.TryGetValue(audio, out var r)) return r;
-        r = new Reference { Audio = audio, Audio16k = AtContentRate(audio) };
+        // Cached per recording across calls: computed outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and kept in storage of its own.
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+            r = new Reference { Audio = audio, Audio16k = ArenaOwnership.Owned(AtContentRate(audio)) };
         _references.Add(audio, r);
         return r;
     }
@@ -305,7 +308,10 @@ public partial class Vevo<T> : TtsModelBase<T>
     private Tensor<T> MelOf(Reference r)
     {
         if (r.Mel is null)
-            using (new NoGradScope<T>()) r.Mel = Mel(r.Audio);
+        {
+            using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            using (new NoGradScope<T>()) r.Mel = ArenaOwnership.Owned(Mel(r.Audio));
+        }
         return r.Mel;
     }
 

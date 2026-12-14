@@ -7,6 +7,11 @@ namespace AiDotNet.Tests.ModelFamilyTests.TimeSeries;
 
 public class InformerModelTests : TimeSeriesModelTestBase
 {
+    // A neural forecaster checked against its reference implementation's stored outputs (no statsmodels equivalent).
+    public override ExternalReference? ExternalReferenceCheck => new(
+        "the official Informer2020 model (tools/reference-data/informer_reference.py)",
+        typeof(AiDotNet.Tests.UnitTests.TimeSeries.InformerReferenceTests));
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new InformerModel<double>(new AiDotNet.Models.Options.InformerOptions<double>
         {

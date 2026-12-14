@@ -38,8 +38,19 @@ namespace AiDotNet.AutoML
         protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
         {
             // The selected model, with its concrete type, so a fresh instance can rebuild it on load.
-            state.DeclareChild<IFullModel<T, TInput, TOutput>>("AutoMLModelBase.BestModel", () => BestModel, model => BestModel = model);
+            state.DeclareChild<IFullModel<T, TInput, TOutput>>(
+                "AutoMLModelBase.BestModel", () => BestModel, model => BestModel = model, CreateBestModelForRestore);
         }
+
+        /// <summary>
+        /// Builds an empty best model of the recorded type so a freshly constructed instance can restore one, or
+        /// returns null to construct it by the default convention.
+        /// </summary>
+        /// <param name="recordedType">The concrete type the saved best model was written as.</param>
+        /// <remarks>
+        /// Override when the best model needs something only this instance holds, such as a search space.
+        /// </remarks>
+        protected virtual IFullModel<T, TInput, TOutput>? CreateBestModelForRestore(Type recordedType) => null;
         /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
         /// <param name="state">The registry to declare into.</param>
         /// <remarks>

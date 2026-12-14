@@ -16,8 +16,11 @@ namespace AiDotNet.Regression;
 /// </para>
 /// <para>
 /// The algorithm works by building multiple decision trees on bootstrap samples of the training data, similar to
-/// Random Forests. However, instead of averaging the predictions, it uses the empirical distribution of the predictions
-/// from all trees to estimate quantiles.
+/// Random Forests. A quantile is then read from the conditional distribution Meinshausen (2006) defines: every
+/// training observation is dropped down every tree, a new point gives each training observation the weight
+/// <c>w_i(x) = (1/K) sum_t 1{X_i in leaf_t(x)} / #{j : X_j in leaf_t(x)}</c>, the conditional distribution is
+/// <c>F(y | x) = sum_i w_i(x) 1{Y_i &lt;= y}</c>, and the alpha-quantile is <c>inf{y : F(y | x) &gt;= alpha}</c>.
+/// The leaves keep every training target rather than their mean, which is what makes the quantiles consistent.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> While standard Random Forests tell you the average prediction, Quantile Regression Forests can tell you about
@@ -90,6 +93,12 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     /// </value>
     private Random _random;
 
+    /// <summary>The training features, dropped down every tree to find each leaf's training observations.</summary>
+    private Matrix<T> _trainX = new Matrix<T>(0, 0);
+
+    /// <summary>The training targets whose leaf-weighted distribution gives the quantiles.</summary>
+    private Vector<T> _trainY = new Vector<T>(0);
+
     /// <summary>
     /// Gets the number of trees in the forest.
     /// </summary>
@@ -157,23 +166,49 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        if (x.Rows != y.Length)
+        {
+            throw new ArgumentException(
+                $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
+        }
+
         _trees.Clear();
-        var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(_ => new Func<DecisionTreeRegression<T>>(() =>
+
+        // Every random draw happens here, in tree order, before any tree trains: the trees run in parallel,
+        // and drawing from the shared generator inside them made the forest depend on thread scheduling.
+        var seeds = Enumerable.Range(0, _options.NumberOfTrees).Select(_ => _random.Next()).ToArray();
+        var bootstrapSamples = Enumerable.Range(0, _options.NumberOfTrees)
+            .Select(_ => GetBootstrapSampleIndices(x.Rows)).ToArray();
+        var columns = _options.SplitCriterion == SplitCriterion.VarianceReduction ? DecisionTreeRegression<T>.ToColumns(x) : null;
+        var target = columns is null ? null : DecisionTreeRegression<T>.ToDoubles(y);
+
+        var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => new Func<DecisionTreeRegression<T>>(() =>
         {
             var tree = new DecisionTreeRegression<T>(new DecisionTreeOptions
             {
                 MaxDepth = _options.MaxDepth,
                 MinSamplesSplit = _options.MinSamplesSplit,
+                MinSamplesLeaf = _options.MinSamplesLeaf,
                 MaxFeatures = _options.MaxFeatures,
-                Seed = _random.Next()
+                SplitCriterion = _options.SplitCriterion,
+                Seed = seeds[i]
             }, Regularization);
 
-            var (sampledX, sampledY) = SampleWithReplacement(x, y);
-            tree.Train(sampledX, sampledY);
+            if (columns is not null && target is not null)
+            {
+                tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
+            }
+            else
+            {
+                tree.Train(x.GetRows(bootstrapSamples[i]), y.GetElements(bootstrapSamples[i]));
+            }
+
             return tree;
         }));
 
         _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
+        _trainX = x;
+        _trainY = y;
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
@@ -210,27 +245,92 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
             throw new ArgumentException("Quantile must be between 0 and 1", nameof(quantile));
         }
 
-        // Note: Tree-based methods handle regularization through tree structure parameters
-        // (MaxDepth, MinSamplesSplit, etc.), not through data transformation
-        var predictionTasks = _trees.Select(tree => new Func<Vector<T>>(() => tree.Predict(input)));
-        var predictions = await ParallelProcessingHelper.ProcessTasksInParallel(predictionTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
-
         if (input.Rows == 0)
         {
             return new Vector<T>(0);
         }
 
-        int treeCount = predictions.Count;
-        int index = (int)Math.Floor(quantile * (treeCount - 1));
-        if (index < 0 || index >= treeCount)
+        if (_trees.Count == 0 || _trainY.Length == 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(index), "The forest has no trees to take a quantile over.");
+            throw new InvalidOperationException("The forest has no trees to take a quantile over; train it first.");
         }
 
-        // [trees, rows]: sort each row's tree predictions ascending and take the order statistic.
-        var stacked = Engine.TensorStack(predictions.Select(p => p.AsTensor()).ToArray(), 0);
-        var sorted = Engine.TensorSort(stacked, 0, false).Values;
-        return Engine.TensorSelect(sorted, 0, index).ToVector();
+        // Per tree: the leaf of every training observation and of every input row, numbered consistently.
+        var leafTasks = _trees.Select(tree => new Func<(int[] Train, int[] Input, int Leaves)>(() =>
+        {
+            var numbers = new Dictionary<DecisionTreeNode<T>, int>();
+            var train = tree.ApplyLeaves(_trainX, numbers);
+            var rows = tree.ApplyLeaves(input, numbers);
+            return (train, rows, numbers.Count);
+        }));
+        var leaves = await ParallelProcessingHelper.ProcessTasksInParallel(leafTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
+
+        var targets = DecisionTreeRegression<T>.ToDoubles(_trainY);
+        var order = Enumerable.Range(0, targets.Length).OrderBy(i => targets[i]).ToArray();
+        return new Vector<T>(MeinshausenQuantiles(leaves, targets, order, input.Rows, quantile).Select(NumOps.FromDouble));
+    }
+
+    /// <summary>
+    /// The alpha-quantile of Meinshausen's weighted conditional distribution for every input row.
+    /// </summary>
+    /// <param name="leaves">Per tree: the leaf of every training observation, of every input row, and the leaf count.</param>
+    /// <param name="targets">The training targets.</param>
+    /// <param name="order">The training observations in ascending target order (stable).</param>
+    /// <param name="rows">The number of input rows.</param>
+    /// <param name="quantile">The quantile level alpha.</param>
+    /// <returns>Per row, the smallest training target y with <c>F(y | x) &gt;= alpha</c>.</returns>
+    [AiDotNet.Attributes.ScalarKernel("Per row and tree, a leaf co-membership count over integer leaf ids followed by a cumulative sweep that stops at the quantile; the leaf lookups are gathers over ints with no tensor form.")]
+    private static double[] MeinshausenQuantiles(
+        List<(int[] Train, int[] Input, int Leaves)> leaves, double[] targets, int[] order, int rows, double quantile)
+    {
+        int n = targets.Length;
+        int treeCount = leaves.Count;
+        var leafSizes = leaves.Select(tree =>
+        {
+            var sizes = new int[tree.Leaves];
+            foreach (int leaf in tree.Train)
+            {
+                if (leaf >= 0) sizes[leaf]++;
+            }
+
+            return sizes;
+        }).ToArray();
+
+        var result = new double[rows];
+        var weights = new double[n];
+        for (int row = 0; row < rows; row++)
+        {
+            Array.Clear(weights, 0, n);
+            for (int t = 0; t < treeCount; t++)
+            {
+                int leaf = leaves[t].Input[row];
+                int size = leaf < 0 ? 0 : leafSizes[t][leaf];
+                if (size == 0) continue;
+                double share = 1.0 / (treeCount * (double)size);
+                var train = leaves[t].Train;
+                for (int i = 0; i < n; i++)
+                {
+                    if (train[i] == leaf) weights[i] += share;
+                }
+            }
+
+            // inf{y : F(y | x) >= alpha}: sweep the targets in ascending order, accumulating their weights.
+            double cumulative = 0.0;
+            double value = targets[order[n - 1]];
+            foreach (int i in order)
+            {
+                cumulative += weights[i];
+                if (cumulative >= quantile)
+                {
+                    value = targets[i];
+                    break;
+                }
+            }
+
+            result[row] = value;
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -255,35 +355,19 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     }
 
     /// <summary>
-    /// Creates a bootstrap sample of the training data by sampling with replacement.
+    /// Draws the row indices of one bootstrap sample (with replacement) from the forest's generator.
     /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <returns>A tuple containing the sampled features matrix and target values vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method creates a bootstrap sample by randomly selecting examples from the original data with replacement,
-    /// meaning the same example can be selected multiple times.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Bootstrap sampling is a technique where we create a new dataset by randomly selecting examples from the
-    /// original dataset, with the possibility of selecting the same example multiple times. This creates slightly
-    /// different versions of the data for each tree, which helps the forest capture different aspects of the
-    /// relationships in the data and reduces overfitting.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> sampledX, Vector<T> sampledY) SampleWithReplacement(Matrix<T> x, Vector<T> y)
+    /// <param name="numSamples">The number of training rows.</param>
+    /// <returns>The sampled row indices.</returns>
+    private int[] GetBootstrapSampleIndices(int numSamples)
     {
-        var sampledIndices = new List<int>();
-        for (int i = 0; i < x.Rows; i++)
+        var indices = new int[numSamples];
+        for (int i = 0; i < numSamples; i++)
         {
-            sampledIndices.Add(_random.Next(0, x.Rows));
+            indices[i] = _random.Next(numSamples);
         }
 
-        var sampledX = RegressionEngineOps2.GatherRows(x, sampledIndices);
-        var sampledY = RegressionEngineOps2.Gather(y, sampledIndices);
-
-        return (sampledX, sampledY);
+        return indices;
     }
 
     /// <summary>

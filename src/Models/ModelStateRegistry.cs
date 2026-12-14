@@ -1948,6 +1948,34 @@ public sealed class ModelStateRegistry<T>
     /// </remarks>
     public void DeclareChild<TChild>(string name, Func<TChild?> get, Action<TChild?> set)
         where TChild : class, IModelSerializer
+        => DeclareTypedChild(name, get, set, createForType: null);
+
+    /// <summary>
+    /// Declares an assignable child, recorded with its concrete type, that the parent knows how to build for a
+    /// recorded type the default construction convention cannot create.
+    /// </summary>
+    /// <typeparam name="TChild">The child's concrete or abstract serializer type.</typeparam>
+    /// <param name="name">A stable name, unique within the model.</param>
+    /// <param name="get">Reads the current child, if materialized.</param>
+    /// <param name="set">Installs a child constructed from the serialized state.</param>
+    /// <param name="createForType">
+    /// Builds an empty child of the recorded type, or returns null to fall back to the default convention.
+    /// </param>
+    /// <remarks>
+    /// A neural-architecture-search model's best model is a supernet built around the parent's search space, so it
+    /// has no parameterless constructor and the default convention could not create one. Only the parent holds the
+    /// search space, so restoring into a freshly constructed parent failed. The payload is identical to the
+    /// overload without a factory.
+    /// </remarks>
+    public void DeclareChild<TChild>(string name, Func<TChild?> get, Action<TChild?> set, Func<Type, TChild?> createForType)
+        where TChild : class, IModelSerializer
+    {
+        if (createForType is null) throw new ArgumentNullException(nameof(createForType));
+        DeclareTypedChild(name, get, set, createForType);
+    }
+
+    private void DeclareTypedChild<TChild>(string name, Func<TChild?> get, Action<TChild?> set, Func<Type, TChild?>? createForType)
+        where TChild : class, IModelSerializer
         => Add(name,
             w =>
             {
@@ -1990,11 +2018,21 @@ public sealed class ModelStateRegistry<T>
 
                 // No child yet, or one of a different type than the payload recorded: the bytes belong to the
                 // recorded type, so build that, load it, and only then publish it in place of the old one.
-                var replacement = CreateChild<TChild>(name, typeName);
+                var replacement = CreateFromFactory(createForType, typeName) ?? CreateChild<TChild>(name, typeName);
                 if (length > 0) replacement.Deserialize(bytes);
                 set(replacement);
                 if (child is IDisposable previous && !ReferenceEquals(previous, replacement)) previous.Dispose();
             }));
+
+    private static TChild? CreateFromFactory<TChild>(Func<Type, TChild?>? createForType, string typeName)
+        where TChild : class, IModelSerializer
+    {
+        if (createForType is null || string.IsNullOrEmpty(typeName)) return null;
+        Type? recordedType = Type.GetType(typeName, throwOnError: false);
+        if (recordedType is null) return null;
+        var created = createForType(recordedType);
+        return created is not null && created.GetType() == recordedType ? created : null;
+    }
 
     private static string TypeKey(Type type) => type.AssemblyQualifiedName ?? type.FullName ?? type.Name;
 

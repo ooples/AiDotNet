@@ -7,6 +7,11 @@ namespace AiDotNet.Tests.ModelFamilyTests.TimeSeries;
 
 public class DeepANTTests : TimeSeriesModelTestBase
 {
+    // A neural forecaster checked against its reference implementation's stored outputs (no statsmodels equivalent).
+    public override ExternalReference? ExternalReferenceCheck => new(
+        "the DeepAnT reference module (tools/reference-data/deepant_reference.py)",
+        typeof(AiDotNet.Tests.UnitTests.TimeSeries.DeepAntReferenceTests));
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new DeepANT<double>(new DeepANTOptions<double>
         {

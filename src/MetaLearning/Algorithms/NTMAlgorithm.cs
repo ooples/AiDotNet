@@ -400,6 +400,22 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
     /// <summary>The controller the algorithm trains, shared with every adapted model.</summary>
     internal INTMController<T> Controller => _controller;
 
+    /// <summary>
+    /// Drops the last episode's memory and head weightings once meta-training returns.
+    /// </summary>
+    /// <remarks>
+    /// They are one episode's working state, written by engine ops inside the caller's TensorArena, which reissues
+    /// those buffers after Reset/Dispose. Every episode and every Adapt starts with <see cref="ResetMemoryState"/>,
+    /// so nothing reads them again; clearing them here leaves the learner holding owned, empty state rather than
+    /// buffers the arena will hand to someone else. Nothing random is drawn, so later episodes are unchanged.
+    /// </remarks>
+    private void ReleaseEpisodeState()
+    {
+        _memory.Reset();
+        foreach (var readHead in _readHeads) readHead.Reset();
+        _writeHead.Reset();
+    }
+
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
     {
@@ -417,6 +433,8 @@ public partial class NTMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
             // Train on this episode
             episodeLosses.Add(TrainEpisode(task));
         }
+
+        ReleaseEpisodeState();
 
         if (episodeLosses.Count == 0)
         {

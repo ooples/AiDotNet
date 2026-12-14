@@ -277,7 +277,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
 
         // PSM doesn't naturally produce heterogeneous effects
         // We return the estimated ATE for all individuals
-        var (ate, _) = EstimateATE(_cachedFeatures, _cachedTreatment, _cachedOutcome);
+        T ate = EstimateATEInternal(_cachedFeatures, _cachedTreatment, _cachedOutcome);
         return Constant(features.Rows, ate);
     }
 
@@ -431,8 +431,9 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         ValidateCausalData(x, treatment, outcome);
 
         T ate = EstimateATEInternal(x, treatment, outcome);
-        T se = CalculateBootstrapStandardError(
-            (xB, tB, oB) => EstimateATEInternal(xB, tB, oB),
+        // Each resample refits the propensity model before matching (issue #2842)
+        T se = RefitBootstrapStandardError<PropensityScoreMatching<T>>(
+            (model, xB, tB, oB) => model.EstimateATEInternal(xB, tB, oB),
             x, treatment, outcome);
 
         return (ate, se);
@@ -528,8 +529,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
 
         // Matching from treated to controls estimates the effect on the treated
         T att = EstimateATTInternal(x, treatment, outcome);
-        T se = CalculateBootstrapStandardError(
-            (xB, tB, oB) => EstimateATTInternal(xB, tB, oB),
+        T se = RefitBootstrapStandardError<PropensityScoreMatching<T>>(
+            (model, xB, tB, oB) => model.EstimateATTInternal(xB, tB, oB),
             x, treatment, outcome);
 
         return (att, se);
@@ -560,7 +561,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         var controlSide = MatchedEffect(propensityScores, treatment, outcome, 0);
 
         // Average effect for the unmatched
-        T avgEffect = EstimateATE(x, treatment, outcome).estimate;
+        T avgEffect = EstimateATEInternal(x, treatment, outcome);
 
         // Individual effects for the matched: each treated against its matched controls, each control against its
         // matched treated (a unit is a source in only one direction, so the two never overlap)
@@ -592,7 +593,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
 
         // PSM doesn't model heterogeneous effects well
         // Return a constant effect (the ATE from training data)
-        var (ate, _) = EstimateATE(_cachedFeatures, _cachedTreatment, _cachedOutcome);
+        T ate = EstimateATEInternal(_cachedFeatures, _cachedTreatment, _cachedOutcome);
         return Constant(x.Rows, ate);
     }
 
@@ -616,47 +617,87 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         var targetCoordinates = Engine.TensorNonzero(Engine.TensorNotEquals(assignment, group));
         var sourceIndices = Engine.Reshape(sourceCoordinates, new[] { sourceCoordinates.Length });
         var targetIndices = Engine.Reshape(targetCoordinates, new[] { targetCoordinates.Length });
-        int targetCount = targetIndices.Length;
 
         // Shuffle the sources for random matching order (one draw per source, as before)
         var shuffled = sourceIndices.ToArray().OrderBy(_ => _random.Next()).ToArray();
         var sourceScores = Engine.TensorIndexSelect(propensityScores, new Tensor<int>(shuffled, new[] { shuffled.Length }), 0);
         var targetScores = Engine.TensorIndexSelect(propensityScores, targetIndices, 0);
 
-        T caliper = NumOps.FromDouble(_caliper);
-        var available = Engine.TensorOnesLike(targetScores);
-        var unavailable = Tensor<T>.CreateDefault(new[] { targetCount }, NumOps.MaxValue);
-        var sources = new List<Tensor<int>>();
-        var targets = new List<Tensor<int>>();
+        var (sources, targets) = MatchInOrder(
+            sourceScores.ToArray(), targetScores.ToArray(), targetIndices.ToArray(), shuffled);
 
-        for (int k = 0; k < shuffled.Length && targetCount > 0; k++)
+        return (new Tensor<int>(sources, new[] { sources.Length }), new Tensor<int>(targets, new[] { targets.Length }));
+    }
+
+    /// <summary>
+    /// Greedy caliper matching in source order: each source takes its <c>matchRatio</c> nearest still-available
+    /// targets with |score difference| not above the caliper, nearest first and the earlier target on a tie (the order
+    /// of a stable ascending argsort, NaN last), and without replacement a taken target is no longer available.
+    /// </summary>
+    /// <remarks>
+    /// The per-source search was a dozen tensor operations over every target plus a full argsort, for each source in
+    /// turn; on a refitting bootstrap (a matching per resample) that took minutes. This walks the scores directly and
+    /// makes the same choices.
+    /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Greedy matching is sequential: each source's choice changes which targets the next one may take, and only the matchRatio nearest of each source are wanted, not a sort of every target.")]
+    private (int[] Sources, int[] Targets) MatchInOrder(T[] sourceScores, T[] targetScores, int[] targetIndices, int[] sourceRows)
+    {
+        T caliper = NumOps.FromDouble(_caliper);
+        int targetCount = targetScores.Length;
+        var available = new bool[targetCount];
+        for (int j = 0; j < targetCount; j++) available[j] = true;
+        var distance = new T[targetCount];
+        var taken = new bool[targetCount];
+        var sources = new List<int>();
+        var targets = new List<int>();
+
+        for (int k = 0; k < sourceScores.Length && targetCount > 0; k++)
         {
-            // Distances to the still-available candidates within the caliper
-            var score = Engine.TensorBroadcastTo(Engine.TensorNarrow(sourceScores, 0, k, 1), new[] { targetCount });
-            var distance = Engine.TensorAbs(Engine.TensorSubtract(score, targetScores));
-            var eligible = Engine.TensorMultiply(available,
-                Engine.TensorSubtract(Engine.TensorOnesLike(distance), Engine.TensorGreaterThan(distance, caliper)));
-            int candidates = Engine.TensorCountNonzero(eligible);
+            int candidates = 0;
+            for (int j = 0; j < targetCount; j++)
+            {
+                distance[j] = NumOps.Abs(NumOps.Subtract(sourceScores[k], targetScores[j]));
+                if (available[j] && !NumOps.GreaterThan(distance[j], caliper)) candidates++;
+            }
+
             if (candidates == 0)
                 continue;
 
-            // Sort by distance and take the closest matches
+            // The argsort ranked ineligible targets at T's maximum, so with a NaN distance (sorted last) among the
+            // eligible ones an ineligible target could rank ahead of it; the same ranking is kept here.
             int take = Math.Min(_matchRatio, candidates);
-            var order = Engine.TensorArgsort(Engine.TensorWhere(eligible, distance, unavailable), 0, false);
-            var chosen = Engine.TensorNarrow(order, 0, 0, take);
-            targets.Add(Engine.TensorIndexSelect(targetIndices, chosen, 0));
-            sources.Add(Tensor<int>.CreateDefault(new[] { take }, shuffled[k]));
-
-            if (!_withReplacement)
+            Array.Clear(taken, 0, targetCount);
+            for (int pick = 0; pick < take; pick++)
             {
-                available = Engine.TensorScatter(available, chosen, new Tensor<T>(new[] { take }), 0);
+                int best = -1;
+                for (int j = 0; j < targetCount; j++)
+                {
+                    if (taken[j]) continue;
+                    if (best < 0 || RanksBefore(Key(j), Key(best))) best = j;
+                }
+
+                taken[best] = true;
+                sources.Add(sourceRows[k]);
+                targets.Add(targetIndices[best]);
+                if (!_withReplacement) available[best] = false;
             }
+
+            T Key(int j) => available[j] && !NumOps.GreaterThan(distance[j], caliper) ? distance[j] : NumOps.MaxValue;
         }
 
-        if (sources.Count == 0)
-            return (new Tensor<int>(new[] { 0 }), new Tensor<int>(new[] { 0 }));
+        return (sources.ToArray(), targets.ToArray());
+    }
 
-        return (Engine.TensorConcatenate(sources.ToArray(), 0), Engine.TensorConcatenate(targets.ToArray(), 0));
+    /// <summary>
+    /// Whether <paramref name="a"/> sorts strictly before <paramref name="b"/> ascending, NaN last (a tie keeps the
+    /// earlier index, so it is not "before").
+    /// </summary>
+    private bool RanksBefore(T a, T b)
+    {
+        bool aNaN = NumOps.IsNaN(a);
+        bool bNaN = NumOps.IsNaN(b);
+        if (aNaN || bNaN) return !aNaN && bNaN;
+        return NumOps.LessThan(a, b);
     }
 
     /// <summary>

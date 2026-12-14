@@ -716,17 +716,27 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
                 NumOps.FromDouble(2.0));
         }
 
-        // Use quantiles: the values at positions floor(i / maxBins * (n - 1)) for i = 1..maxBins-1
-        var quantileIndices = new int[maxBins - 1];
+        // Quantile thresholds, as scikit-learn's HistGradientBoosting bins: the i/maxBins quantiles (i = 1..maxBins-1)
+        // of the inverted empirical CDF, averaged where it is flat ("averaged_inverted_cdf"): the order statistic
+        // ceil(i*n/maxBins) when i*n/maxBins is fractional, else the mean of order statistics i*n/maxBins and the next.
+        // This read the order statistic at floor(i/maxBins * (n - 1)), a different percentile definition, so the bin
+        // edges and the trees grown on them differed from the reference algorithm's.
+        var lowerIndices = new int[maxBins - 1];
+        var upperIndices = new int[maxBins - 1];
         for (int i = 1; i < maxBins; i++)
         {
-            double quantile = (double)i / maxBins;
-            quantileIndices[i - 1] = (int)(quantile * (n - 1));
+            long scaled = (long)i * n;
+            int rank = (int)(scaled / maxBins);
+            bool onStep = scaled % maxBins == 0;
+            lowerIndices[i - 1] = onStep ? rank - 1 : rank;
+            upperIndices[i - 1] = rank;
         }
 
-        // The picked values are non-decreasing, so dropping repeats keeps exactly the strictly
+        // The thresholds are non-decreasing, so dropping repeats keeps exactly the strictly
         // increasing thresholds (avoids duplicate thresholds).
-        var picked = RegressionEngineOps.Gather(sortedValues, quantileIndices);
+        var picked = engine.Divide(
+            engine.Add(RegressionEngineOps.Gather(sortedValues, lowerIndices), RegressionEngineOps.Gather(sortedValues, upperIndices)),
+            NumOps.FromDouble(2.0));
         return new Vector<T>(picked.Distinct());
     }
 

@@ -345,6 +345,51 @@ public partial class SCiForest<T> : AnomalyDetectorBase<T>
         return engine.TensorSqrt(engine.TensorMax(variance, numOps.Zero));
     }
 
+    /// <summary>Saved trees waiting for the restored feature count before they are rebuilt.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private double[][]? _pendingTrees;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The SCiForest trees are the fitted model, and nothing saved them: a detector loaded into a fresh instance had
+    /// no trees and threw "Model not properly fitted". Each tree is now saved as a pre-order list of its nodes and
+    /// rebuilt once the saved feature count is back.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareObject<double[][]>(
+            "SCiForest.Trees",
+            () => _trees?.Select(tree =>
+            {
+                var values = new List<double>();
+                tree.Save(values);
+                return values.ToArray();
+            }).ToArray(),
+            saved =>
+            {
+                _pendingTrees = saved;
+                if (saved is null) _trees = null;
+            });
+        state.DeclareAfterRestore("SCiForest.$trees", () =>
+        {
+            var saved = _pendingTrees;
+            _pendingTrees = null;
+            if (saved is null) return;
+            int q = Math.Min(_attributesPerHyperplane, _nFeatures);
+            var trees = new List<SCiTree>(saved.Length);
+            foreach (var values in saved)
+            {
+                int position = 0;
+                trees.Add(SCiTree.Load(values, ref position, _nFeatures, q, _hyperplanesPerNode, NumOps));
+                if (position != values.Length)
+                    throw new System.IO.InvalidDataException("A saved SCiForest tree has values after its last node.");
+            }
+
+            _trees = trees;
+        });
+    }
+
     private partial class SCiTree
     {
         private readonly INumericOperations<T> _ops;
@@ -472,6 +517,56 @@ public partial class SCiForest<T> : AnomalyDetectorBase<T>
             Route(data, rows, AnomalyTensorOps.Range(rows.Length), Tensor<T>.CreateZeros(new[] { rows.Length }),
                 leafRows, leafValues);
             return AnomalyTensorOps.AssembleByRow(leafRows, leafValues);
+        }
+
+        /// <summary>
+        /// Appends this subtree in pre-order: leaf flag, size, then for a split its weights, split point and limits.
+        /// </summary>
+        public void Save(List<double> sink)
+        {
+            var weights = _weights;
+            bool leaf = _isLeaf || weights is null || _left is null || _right is null;
+            sink.Add(leaf ? 1 : 0);
+            sink.Add(_size);
+            if (leaf) return;
+            sink.Add(weights!.Length);
+            sink.AddRange(weights.AsTensor().Cast<double>().ToArray());
+            sink.Add(_ops.ToDouble(_splitPoint));
+            sink.Add(_ops.ToDouble(_upperLimit));
+            sink.Add(_ops.ToDouble(_lowerLimit));
+            _left!.Save(sink);
+            _right!.Save(sink);
+        }
+
+        /// <summary>Rebuilds a subtree written by <see cref="Save"/>, advancing <paramref name="position"/>.</summary>
+        public static SCiTree Load(double[] values, ref int position, int nFeatures, int attributesPerHyperplane,
+            int hyperplanesPerNode, INumericOperations<T> numOps)
+        {
+            // The generator only drives Build, which a loaded tree never runs.
+            var tree = new SCiTree(nFeatures, attributesPerHyperplane, hyperplanesPerNode,
+                RandomHelper.CreateSeededRandom(0), numOps);
+            tree._isLeaf = Next(values, ref position) != 0;
+            tree._size = (int)Next(values, ref position);
+            if (tree._isLeaf) return tree;
+            int length = (int)Next(values, ref position);
+            if (length < 0 || position + length > values.Length)
+                throw new System.IO.InvalidDataException("A saved tree node is shorter than its stored coefficient count.");
+            var weights = new Tensor<double>(values.Skip(position).Take(length).ToArray(), new[] { length }).Cast<T>().ToVector();
+            position += length;
+            tree._weights = weights;
+            tree._splitPoint = numOps.FromDouble(Next(values, ref position));
+            tree._upperLimit = numOps.FromDouble(Next(values, ref position));
+            tree._lowerLimit = numOps.FromDouble(Next(values, ref position));
+            tree._left = Load(values, ref position, nFeatures, attributesPerHyperplane, hyperplanesPerNode, numOps);
+            tree._right = Load(values, ref position, nFeatures, attributesPerHyperplane, hyperplanesPerNode, numOps);
+            return tree;
+        }
+
+        private static double Next(double[] values, ref int position)
+        {
+            if (position >= values.Length)
+                throw new System.IO.InvalidDataException("A saved SCiForest tree ends before its last node.");
+            return values[position++];
         }
 
         // Routes rows (identified by their positions in the caller's row list) down the tree with their edge

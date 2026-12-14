@@ -765,7 +765,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
     }
 
     /// <summary>Identifies a model state payload written by <see cref="Serialize"/>.</summary>
-    private const int ModelSerializationMagic = unchecked((int)0xA1D00DE1);
+    internal const int ModelSerializationMagic = unchecked((int)0xA1D00DE1);
 
     /// <inheritdoc/>
     public virtual void SaveModel(string filePath)

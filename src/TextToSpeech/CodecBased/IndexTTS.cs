@@ -301,9 +301,12 @@ public partial class IndexTTS<T> : TtsModelBase<T>
 
     private PromptInfo PromptOf(Tensor<T> audio)
     {
+        // Cached per voice across calls: computed outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and kept in storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var _ = new NoGradScope<T>();
-        var mel = MelSpectrogram(audio);
-        return new PromptInfo { Mel = mel, Speaker = SpeakerEmbedding(mel) };
+        var mel = ArenaOwnership.Owned(MelSpectrogram(audio));
+        return new PromptInfo { Mel = mel, Speaker = ArenaOwnership.Owned(SpeakerEmbedding(mel)) };
     }
 
     private PromptInfo Prompt(TtsVoice<T> voice)

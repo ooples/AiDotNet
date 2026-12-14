@@ -110,11 +110,20 @@ public class MultipleRegression<T> : RegressionBase<T>
     {
         if (Options.UseIntercept)
             x = x.AddConstantColumn(NumOps.One);
-        var xTx = x.Transpose().Multiply(x);
-        var regularizedXTx = xTx.Add(Regularization.Regularize(xTx));
-        ApplyNumericalConditioning(regularizedXTx);
-        var xTy = x.Transpose().Multiply(y);
-        var solution = SolveSystem(regularizedXTx, xTy);
+        Vector<T> solution;
+        if (Regularization is NoRegularization<T, Matrix<T>, Vector<T>> && Options.DecompositionMethod is null)
+        {
+            // Ordinary least squares: solved from the design, so no conditioning ridge biases the fit
+            // and collinear columns give the minimum-norm solution instead of blowing up.
+            solution = RegressionEngineOps2.SolveLeastSquares(x, y);
+        }
+        else
+        {
+            var xTx = x.Transpose().Multiply(x);
+            var regularizedXTx = xTx.Add(Regularization.Regularize(xTx));
+            var xTy = x.Transpose().Multiply(y);
+            solution = SolveSystem(regularizedXTx, xTy);
+        }
         if (Options.UseIntercept)
         {
             Intercept = solution[0];
@@ -124,41 +133,5 @@ public class MultipleRegression<T> : RegressionBase<T>
         {
             Coefficients = new Vector<T>(solution);
         }
-    }
-
-    /// <summary>
-    /// Adds a tiny Tikhonov diagonal-loading (ridge) to the normal-equations matrix for NUMERICAL CONDITIONING.
-    /// Normal equations square the condition number, so a near-collinear design yields a severely ill-conditioned
-    /// X'X. Cholesky still succeeds on it (it is positive-definite, just ill-conditioned) and returns absurd,
-    /// blown-up coefficients — huge but FINITE, so the NaN/Infinity guard in SolveSystem never trips and the
-    /// prediction explodes (e.g. ~1e10). The ridge is scaled to the matrix's own diagonal magnitude, so it is
-    /// negligible for well-conditioned problems (below solver noise) yet bounds the blow-up for collinear ones.
-    /// </summary>
-    private void ApplyNumericalConditioning(Matrix<T> matrix)
-    {
-        var n = matrix.Rows;
-        if (n == 0)
-        {
-            return;
-        }
-
-        var engine = AiDotNetEngine.Current;
-        var trace = engine.Sum(matrix.Diagonal());
-
-        // ridge = 1e-9 * mean(diagonal), with a tiny absolute floor for a degenerate (zero-diagonal) matrix.
-        var meanDiag = NumOps.Divide(trace, NumOps.FromDouble(n));
-        var ridge = NumOps.Multiply(NumOps.FromDouble(1e-9), meanDiag);
-        var floor = NumOps.FromDouble(1e-12);
-        if (NumOps.LessThanOrEquals(ridge, floor))
-        {
-            ridge = floor;
-        }
-
-        // Accumulate the ridge onto the n diagonal positions only (no n x n diagonal operand).
-        var diagonalIndex = RegressionEngineOps2.IndexTensor(Enumerable.Range(0, n).ToArray());
-        var conditioned = Tensor<T>.FromMatrix(matrix);
-        engine.TensorIndexPutInPlace(
-            conditioned, new[] { diagonalIndex, diagonalIndex }, engine.Fill(n, ridge).AsTensor(), true);
-        conditioned.CopyTo(matrix.AsWritableSpan());
     }
 }

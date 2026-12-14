@@ -63,16 +63,6 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
     /// </value>
     private readonly RadialBasisFunctionOptions _options;
 
-    /// <summary>
-    /// Relative scale factor for the adaptive ridge penalty (fraction of mean diagonal magnitude).
-    /// </summary>
-    private const double StabilityLambdaScale = 1e-6;
-
-    /// <summary>
-    /// Absolute floor for the ridge penalty when diagonal magnitude is near zero.
-    /// </summary>
-    private const double MinimumStabilityLambda = 1e-6;
-
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
@@ -164,18 +154,9 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
     /// <inheritdoc />
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
     {
-        // Auto-scale gamma if using the default value of 1.0
-        if (Math.Abs(_options.Gamma - 1.0) < 1e-10)
-        {
-            T totalVar = RegressionEngineOps2.TotalColumnVariance(x);
-            T columns = NumOps.FromDouble(x.Columns);
-            T gamma = NumOps.GreaterThan(totalVar, NumOps.FromDouble(1e-10))
-                ? NumOps.Divide(NumOps.One, NumOps.Multiply(columns, NumOps.Divide(totalVar, columns)))
-                : NumOps.One;
-            // The option is a plain configuration number, so the fitted scalar is stored back into it.
-            _options.Gamma = NumOps.ToDouble(gamma);
-        }
-
+        // Gamma is used as configured. A Gamma of exactly 1.0 (the default) used to be replaced by 1 / total feature
+        // variance and written back into the options, so the documented default and an explicit 1.0 meant something
+        // else, and a reused options object carried the first data set's scale into the next fit.
         // Select centers
         _centers = SelectCenters(x);
 
@@ -453,177 +434,37 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
     /// </remarks>
 
     /// <summary>
-    /// Solves a linear regression problem to find the optimal weights using ridge regularization.
+    /// Solves the least-squares problem for the output weights.
     /// </summary>
     /// <param name="x">The input features matrix.</param>
     /// <param name="y">The target values vector.</param>
-    /// <returns>The optimal weights vector.</returns>
+    /// <returns>The least-squares weights vector.</returns>
     /// <remarks>
     /// <para>
-    /// This method solves the linear regression problem using the normal equations approach with ridge
-    /// regularization (Tikhonov regularization). The regularization term (lambda * I) is added to X^T * X
-    /// to ensure numerical stability and prevent overfitting. This computes: w = (X^T * X + lambda * I)^-1 * X^T * y.
+    /// The weights are the minimum-norm least-squares solution w = X^+ y, computed from the singular value
+    /// decomposition of the design matrix [1, x, rbf features].
     /// </para>
     /// <para>
     /// <b>For Beginners:</b>
-    /// After transforming the input data using radial basis functions, this method finds the best weights
-    /// to combine these transformed features to predict the target values. It uses a mathematical technique
-    /// called the "normal equations" with a small regularization penalty to find stable weights that
-    /// minimize prediction error while avoiding numerical issues.
+    /// After transforming the input data using radial basis functions, this method finds the weights that
+    /// combine these transformed features with the smallest squared prediction error on the training data.
     /// </para>
     /// </remarks>
     private Vector<T> SolveLinearRegression(Matrix<T> x, Vector<T> y)
     {
-        // Solve via SVD pseudoinverse first; if that returns null / non-finite
-        // weights, OR weights so small they collapse predictions to zero
-        // relative to the response magnitude (a symptom seen when a parallel
-        // GPU SVD silently produces near-zero singular values on the second
-        // model in TranslationEquivariance_ShiftingTargets_ShiftsPredictions),
-        // fall back to a normal-equations ridge solve. The fallback is the
-        // straightforward (XᵀX + λI)⁻¹·Xᵀy form with λ scaled to the trace
-        // of XᵀX so it matches the design matrix's magnitude regardless of
-        // input scale; that path doesn't depend on the GPU SVD kernel and
-        // delivers the right-magnitude bias term needed to track a shifted Y.
-        Vector<T>? weights = TrySvdSolve(x, y);
-        if (weights == null || !ModelTestHelpers_AllFinite(weights) || SvdWeightsAreBad(x, y, weights))
-        {
-            weights = NormalEquationsRidgeSolve(x, y);
-        }
+        // Least squares on [1, x, rbf features]: the SVD pseudoinverse gives the minimum-norm least-squares solution.
+        // This used to damp every singular value with a Tikhonov term of 1e-6 * sigma_max, and replaced the result by
+        // a trace-scaled ridge solve whenever the training fit looked "bad" (predictions under 1% of max |y|, or a
+        // negative training R^2) -- heuristics that changed which estimator ran depending on the data.
+        Vector<T> weights = new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(x).Solve(y);
 
-        // Apply external regularization (if any) on the learned weight
-        // vector — the pseudoinverse path doesn't build the normal-equations
-        // matrix that the previous code was regularizing.
+        // Apply external regularization (if any) on the learned weight vector.
         if (Regularization != null)
         {
             weights = Regularization.Regularize(weights);
         }
 
         return weights;
-    }
-
-    private bool SvdWeightsAreBad(Matrix<T> x, Vector<T> y, Vector<T> weights)
-    {
-        // Decide whether the SVD-produced weights are bad enough that the
-        // CPU-deterministic NormalEquationsRidgeSolve fallback should take over.
-        // We check two distinct failure modes a parallel/GPU SVD can land in:
-        //
-        //   (A) Collapsed-to-zero predictions: max |pred| < 1% of max |y|.
-        //       Originally surfaced on TranslationEquivariance_ShiftingTargets
-        //       (a second model in a parallel run silently produced near-zero
-        //       singular values and weights that mapped everything to ~0).
-        //
-        //   (B) Systematically wrong predictions: training R² < 0. This catches
-        //       the case where the SVD path returns finite weights of plausible
-        //       magnitude but the predictions are anti-correlated with y (the
-        //       symptom on PR #1488 CI was Builder R²=-0.95 on linear data
-        //       while the same model on a single-threaded local run produced
-        //       R²=1.0). R²<0 on the training set means the solve underfits
-        //       worse than predicting the mean — a clear "use the CPU
-        //       fallback" signal regardless of solver internals.
-        //
-        // Both checks operate on the supplied (x, y) pair, so they cost a
-        // single x · w mat-vec and one pass over y — negligible vs SVD itself.
-        var preds = x.Multiply(weights);
-        T maxPred = RegressionEngineOps2.MaxAbs(preds);
-        T maxY = RegressionEngineOps2.MaxAbs(y);
-        T meanY = y.Length == 0 ? NumOps.Zero : Engine.Mean(y);
-
-        if (NumOps.GreaterThan(maxY, NumOps.FromDouble(1e-10)) &&
-            NumOps.LessThan(maxPred, NumOps.Multiply(maxY, NumOps.FromDouble(0.01))))
-            return true;
-
-        T ssRes = RegressionEngineOps2.SumOfSquares(Engine.Subtract(y, preds));
-        T ssTot = RegressionEngineOps2.SumOfSquares(RegressionEngineOps2.AddScalar(y, NumOps.Negate(meanY)));
-        if (NumOps.GreaterThan(ssTot, NumOps.FromDouble(1e-12)))
-        {
-            T trainR2 = NumOps.Subtract(NumOps.One, NumOps.Divide(ssRes, ssTot));
-            if (NumOps.LessThan(trainR2, NumOps.Zero))
-                return true;
-        }
-
-        return false;
-    }
-
-    private Vector<T>? TrySvdSolve(Matrix<T> x, Vector<T> y)
-    {
-        try
-        {
-            var svd = new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(x);
-
-            // Largest singular value, ignoring NaN and never below zero.
-            T sigmaMax = NumOps.Zero;
-            int k = svd.S.Length;
-            if (k > 0)
-            {
-                var s = svd.S.AsTensor();
-                var sNoNan = Engine.TensorWhere(Engine.TensorIsNan(s), Engine.TensorZerosLike(s), s);
-                T largest = Engine.TensorMaxValue(sNoNan);
-                if (NumOps.GreaterThan(largest, sigmaMax))
-                    sigmaMax = largest;
-            }
-
-            if (!NumOps.GreaterThan(sigmaMax, NumOps.Zero) || NumOps.IsNaN(sigmaMax))
-            {
-                // Caller falls back to normal-equations ridge solve.
-                return null;
-            }
-
-            // Tikhonov-regularized SVD solve: weights = V · diag(σ / (σ² + λ²)) · Uᵀ · y.
-            // Unlike a hard tolerance-based pseudoinverse this smoothly damps
-            // small singular values instead of zeroing them. Small λ ≈ 1e-6 · σ_max
-            // gives a stable solve while barely biasing the well-conditioned directions.
-            T lambda = NumOps.Multiply(sigmaMax, NumOps.FromDouble(1e-6));
-            T lambdaSq = NumOps.Multiply(lambda, lambda);
-
-            // weights = Σ_i Vt[i, :] · (U[:, i] · y) · σ_i / (σ_i² + λ²)
-            var sigmas = svd.S;
-            var damped = Engine.Divide(
-                sigmas, RegressionEngineOps2.AddScalar(Engine.Multiply(sigmas, sigmas), lambdaSq));
-            var uUsed = svd.U.Columns == k ? svd.U : svd.U.GetSubMatrix(0, 0, svd.U.Rows, k);
-            var vtUsed = svd.Vt.Rows == k ? svd.Vt : svd.Vt.GetSubMatrix(0, 0, k, svd.Vt.Columns);
-            var coefficients = Engine.Multiply(Engine.MatrixVectorMultiply(Engine.MatrixTranspose(uUsed), y), damped);
-            return Engine.MatrixVectorMultiply(Engine.MatrixTranspose(vtUsed), coefficients);
-        }
-        catch (Exception ex) when (
-            ex is InvalidOperationException ||
-            ex is ArithmeticException)
-        {
-            // Narrow the catch so unrelated bugs (NullReference, argument
-            // mismatch, etc.) bubble up instead of forcing the caller into
-            // the normal-equations fallback under the wrong circumstances.
-            System.Diagnostics.Debug.WriteLine(
-                $"[RadialBasisFunctionRegression] SVD path failed, falling back: {ex.GetType().Name}: {ex.Message}");
-            return null;
-        }
-    }
-
-    private Vector<T> NormalEquationsRidgeSolve(Matrix<T> x, Vector<T> y)
-    {
-        // Normal-equations ridge OLS: w = (XᵀX + λI)⁻¹ Xᵀy.
-        // Slower-condition path used as fallback when SVD fails — λ chosen
-        // proportional to the trace of XᵀX so it scales sensibly with the
-        // magnitude of the design matrix without manual tuning.
-        var xT = x.Transpose();
-        var xTx = xT.Multiply(x);
-        T trace = xTx.Rows == 0 ? NumOps.Zero : Engine.Sum(xTx.Diagonal());
-        T lambdaRidge = NumOps.Divide(
-            NumOps.Multiply(trace, NumOps.FromDouble(1e-6)),
-            NumOps.FromDouble(Math.Max(1, xTx.Rows)));
-        // Floor lambda at a tiny absolute value so a near-zero design matrix
-        // (trace ≈ 0) doesn't leave xTx singular when we go to invert it.
-        // The minimum is the same threshold normal-equations ridge solvers
-        // pick to keep the diagonal numerically nonzero.
-        T minLambda = NumOps.FromDouble(1e-12);
-        if (NumOps.LessThan(lambdaRidge, minLambda))
-            lambdaRidge = minLambda;
-        xTx = RegressionEngineOps2.AddDiagonal(xTx, lambdaRidge);
-        var xTy = xT.Multiply(y);
-        return xTx.Inverse().Multiply(xTy);
-    }
-
-    private static bool ModelTestHelpers_AllFinite(Vector<T> v)
-    {
-        return RegressionEngineOps2.AllFinite(v);
     }
 
     /// <summary>

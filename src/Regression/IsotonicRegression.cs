@@ -217,6 +217,7 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// monotonically increasing function that best fits your data.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Pool-adjacent-violators is a sequential stack merge over the sorted points.")]
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
     {
         // Single-pass Pool Adjacent Violators (PAV) algorithm using block sums
@@ -229,60 +230,52 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
             return;
         }
 
-        // Track blocks by their sum and count (avoids large weight * value products)
-        var blockSum = new double[n];
-        var blockCount = new int[n];
-        var blockEnd = new int[n]; // blockEnd[i] = last index in block starting at i
-
+        // Rows that share an x value are one point: their mean, weighted by how many there are (the "secondary"
+        // treatment of ties, as in scikit-learn). They were separate points before, so the fit at a repeated x
+        // depended on the order the tied rows happened to arrive in, and could step up between two equal x values.
+        var blocks = new List<(int start, int end, double sum, int count)>();
         for (int i = 0; i < n; i++)
         {
-            blockSum[i] = NumOps.ToDouble(y[i]);
-            blockCount[i] = 1;
-            blockEnd[i] = i;
+            double yi = NumOps.ToDouble(y[i]);
+            if (i > 0 && NumOps.Equals(_xValues[i], _xValues[i - 1]))
+            {
+                var tie = blocks[^1];
+                blocks[^1] = (tie.start, i, tie.sum + yi, tie.count + 1);
+                continue;
+            }
+
+            blocks.Add((i, i, yi, 1));
         }
 
-        // Single-pass PAV: scan left-to-right, merge backward when violation found
-        var blocks = new List<(int start, int end, double sum, int count)>();
-        blocks.Add((0, 0, blockSum[0], 1));
-
-        for (int i = 1; i < n; i++)
+        // Single-pass PAV over the pooled points: scan left-to-right, merge backward when a violation is found.
+        var pooled = new List<(int start, int end, double sum, int count)>(blocks.Count);
+        foreach (var point in blocks)
         {
-            double yi = NumOps.ToDouble(y[i]);
-            blocks.Add((i, i, yi, 1));
-
-            // Merge backward while monotonicity is violated
-            while (blocks.Count > 1)
+            pooled.Add(point);
+            while (pooled.Count > 1)
             {
-                var last = blocks[^1];
-                var prev = blocks[^2];
-                double lastMean = last.sum / last.count;
-                double prevMean = prev.sum / prev.count;
-
-                if (prevMean <= lastMean)
+                var last = pooled[^1];
+                var prev = pooled[^2];
+                if (prev.sum / prev.count <= last.sum / last.count)
                     break;
 
-                // Merge last two blocks
-                blocks.RemoveAt(blocks.Count - 1);
-                blocks[^1] = (prev.start, last.end, prev.sum + last.sum, prev.count + last.count);
+                pooled.RemoveAt(pooled.Count - 1);
+                pooled[^1] = (prev.start, last.end, prev.sum + last.sum, prev.count + last.count);
             }
-        }
-
-        // Expand blocks back to per-element predictions
-        var yhat = new double[n];
-        foreach (var (start, end, sum, count) in blocks)
-        {
-            double mean = sum / count;
-            for (int i = start; i <= end; i++)
-                yhat[i] = mean;
         }
 
         SupportVectors = new Matrix<T>(n, 1);
         var alphas = new Vector<T>(n);
-        for (int i = 0; i < n; i++)
+        foreach (var (start, end, sum, count) in pooled)
         {
-            SupportVectors[i, 0] = _xValues[i];
-            alphas[i] = NumOps.FromDouble(yhat[i]);
+            T mean = NumOps.FromDouble(sum / count);
+            for (int i = start; i <= end; i++)
+            {
+                SupportVectors[i, 0] = _xValues[i];
+                alphas[i] = mean;
+            }
         }
+
         Alphas = alphas;
     }
 

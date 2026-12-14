@@ -92,11 +92,14 @@ internal sealed class JanusVQCodebook<T>
         // recovers the same id (nearest-neighbour to itself).
         var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(1234);
         double scale = 1.0 / Math.Sqrt(embeddingDim);
-        _codebook = AiDotNetEngine.Current.TensorRandomUniformRange(
+        // The codebook outlives any caller's TensorArena, which would reissue an engine result's buffer after
+        // Reset/Dispose: draw it outside the arena, into storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        _codebook = ArenaOwnership.Owned(AiDotNetEngine.Current.TensorRandomUniformRange(
             [codebookSize, embeddingDim],
             _numOps.FromDouble(-scale),
             _numOps.FromDouble(scale),
-            rng.Next());
+            rng.Next()));
 
         _isLoaded = false;
     }
