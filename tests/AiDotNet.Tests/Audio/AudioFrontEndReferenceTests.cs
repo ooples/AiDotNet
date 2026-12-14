@@ -206,4 +206,32 @@ public class AudioFrontEndReferenceTests
         Assert.InRange(actual.Max(), (max + 4) / 4 - 1e-3, (max + 4) / 4 + 1e-3);
         Assert.True(actual.Min() >= (max + 4) / 4 - 2 - 1e-3);
     }
+
+    [Fact]
+    public void EcapaTdnn_ExtractEmbedding_AcceptsAWaveformThroughSpeechBrainFbank()
+    {
+        var options = new ECAPATDNNSpeakerOptions
+        {
+            NumMels = 8, Channels = [16, 16, 16, 48], KernelSizes = [5, 3, 3, 1], Dilations = [1, 2, 3, 1],
+            Res2NetScale = 4, SEBottleneckDim = 8, AttentionChannels = 8, EmbeddingDim = 12
+        };
+        var speaker = new ECAPATDNNSpeaker<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 8, outputSize: 12), options);
+        var tone = Tone(200, 16000, 16000);
+
+        var embedding = speaker.ExtractEmbedding(tone);
+
+        Assert.Equal(new[] { 12 }, embedding.Shape.ToArray());
+        var e = embedding.ToArray();
+        Assert.Equal(1.0, Math.Sqrt(e.Sum(v => v * v)), 9);
+
+        // The waveform path is speechbrain's Fbank of NumMels bands, sentence mean removed.
+        var fbank = SpeechBrainFbank.Features(tone.ToArray(), SpeechBrainFbank.Filters(8, 16000));
+        int frames = fbank.GetLength(0);
+        var features = new Tensor<double>(new[] { frames, 8 });
+        for (int f = 0; f < frames; f++)
+            for (int m = 0; m < 8; m++) features[f, m] = fbank[f, m];
+        var fromFeatures = speaker.ExtractEmbedding(features).ToArray();
+        for (int i = 0; i < 12; i++) Assert.Equal(fromFeatures[i], e[i], 9);
+    }
 }
