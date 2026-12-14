@@ -106,7 +106,8 @@ public partial class MetaSGDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _metaSGDOptions;
-    private readonly PerParameterOptimizer<T, TInput, TOutput> _optimizer;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private PerParameterOptimizer<T, TInput, TOutput> _optimizer;
 
     /// <summary>
     /// Initializes a new instance of the MetaSGDAlgorithm class.
@@ -173,6 +174,15 @@ public partial class MetaSGDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
             throw new ArgumentException("Meta-SGD configuration is invalid. Check all parameters.", nameof(options));
         }
 
+        SizeForMetaModel();
+    }
+
+    /// <summary>
+    /// Creates the per-parameter optimizer sized to the meta-model's parameter count, warm-started if enabled.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_optimizer))]
+    private void SizeForMetaModel()
+    {
         // Initialize per-parameter optimizer with learned coefficients
         var numParams = ParamModel.GetParameters().Length;
         _optimizer = new PerParameterOptimizer<T, TInput, TOutput>(numParams, _metaSGDOptions, Engine);
@@ -182,6 +192,14 @@ public partial class MetaSGDAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, T
         {
             InitializeOptimizer();
         }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <summary>

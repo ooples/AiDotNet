@@ -84,7 +84,8 @@ public partial class LoRARecycleAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
     private Vector<T> _encoderParams;
 
     private const int MaxEncoderInputDim = 128;
-    private readonly int _paramDim;
+    // Not readonly: re-derived from the meta-model when a restore installs one of another width (RebuildForMetaModel).
+    private int _paramDim;
     private readonly int _rank;
     private readonly int _prototypeDim;
     private int _bankInsertIdx;
@@ -98,13 +99,24 @@ public partial class LoRARecycleAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
                options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer)
     {
         _algoOptions = options;
-        _paramDim = InterfaceGuard.Parameterizable(options.MetaModel).GetParameters().Length;
         _rank = Math.Max(1, options.Rank);
         _prototypeDim = Math.Max(1, options.PrototypeDim);
 
         _adapterBank = new List<Vector<T>>();
         _adapterPrototypes = new List<Vector<T>>();
         _bankInsertIdx = 0;
+
+        SizeForMetaModel();
+    }
+
+    /// <summary>
+    /// Derives the parameter width from the meta-model and allocates the prototype encoder sized by it.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_encoderParams))]
+    [AiDotNet.Attributes.ScalarKernel("Sequential random initialization: each element takes the next draw of the seeded generator, in order.")]
+    private void SizeForMetaModel()
+    {
+        _paramDim = ParamModel.GetParameters().Length;
 
         // Initialize the prototype encoder: linear projection from feature space to prototype space
         // Size: min(paramDim, MaxEncoderInputDim) input features → prototypeDim output
@@ -114,6 +126,14 @@ public partial class LoRARecycleAlgorithm<T, TInput, TOutput> : MetaLearnerBase<
         double initScale = 1.0 / Math.Sqrt(encoderInputDim);
         for (int i = 0; i < encoderSize; i++)
             _encoderParams[i] = NumOps.FromDouble(SampleNormal() * initScale);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Re-sizes the members this learner derives from the meta-model, exactly as the constructor does.</remarks>
+    protected override void RebuildForMetaModel()
+    {
+        base.RebuildForMetaModel();
+        SizeForMetaModel();
     }
 
     /// <inheritdoc/>
