@@ -278,4 +278,24 @@ public class LicenseSeatIdentityTests
             EphemeralSeatRenewal.Stop(id);
         }
     }
+
+    [Fact]
+    public void Renewal_StoppedRenewalNeverTicks()
+    {
+        // Stop releases the timer: a renewal stopped before its first tick never calls the server.
+        string id = RenewalId();
+        int calls = 0;
+        EphemeralSeatRenewal.Track(id, () =>
+        {
+            System.Threading.Interlocked.Increment(ref calls);
+            return LicenseKeyStatus.Active;
+        }, System.TimeSpan.FromMilliseconds(100));
+        EphemeralSeatRenewal.Stop(id);
+
+        System.Threading.Thread.Sleep(400);
+        Assert.Equal(0, System.Threading.Volatile.Read(ref calls));
+        Assert.False(EphemeralSeatRenewal.IsTracked(id));
+        Assert.True(EphemeralSeatRenewal.Track(id, () => LicenseKeyStatus.Active, System.TimeSpan.FromHours(1)));
+        EphemeralSeatRenewal.Stop(id);
+    }
 }
