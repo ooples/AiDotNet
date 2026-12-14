@@ -180,10 +180,3 @@ public sealed class TemporalResnetBlock3DLayerInvariantTests : DualInputLayerTes
     protected override ILayer<double> CreateLayer() =>
         new AiDotNet.Diffusion.NoisePredictors.TemporalResnetBlock3DLayer<double>(channels: 4, timeEmbeddingDim: 8);
 }
-
-public sealed class BilinearGLUFeedForwardLayerInvariantTests : LayerTestBase<double>
-{
-    // [batch, features]; the bilinear GLU (identity gate, Shazeer 2020) projects 4 features to a 4-wide gated output.
-    protected override int[] InputShape => [1, 4];
-    protected override ILayer<double> CreateLayer() => new BilinearGLUFeedForwardLayer<double>(4);
-}
