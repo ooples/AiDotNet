@@ -8568,6 +8568,22 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 $"Per-micro-batch targets were bound for {microBatches.Count} micro-batches, but {preparedMicroBatches.Count} " +
                 "remained after preparation; every bound micro-batch must be non-empty.");
 
+        // The examples of the whole logical batch: every micro-batch on this rank, and with data parallelism every
+        // rank's (each rank takes part in the count, an idle one with zero). Counted on the leading axis, as a single
+        // forward counts its own examples, whether or not the model prepares its own inputs.
+        //
+        // The collectives run in TrainWithTape's order - training-set count, logical-batch count, then the initial
+        // parameter broadcast - because one rank of a step can land here while a peer takes TrainWithTape (a
+        // TrainWithGradientAccumulation rank with at most batchSize rows, or none, falls back to Train). In any other
+        // order the two ranks met at different collectives: one blocked in the broadcast while its peer summed a
+        // count, or the two counts were summed into each other.
+        int logicalExamples = 0;
+        foreach (var prepared in preparedMicroBatches)
+            logicalExamples += LeadingAxisExamples(prepared.Input);
+        ResolveGlobalTrainingSetExamples();
+        if (_distributedCoordinator is { } exampleCoordinator)
+            logicalExamples = checked((int)exampleCoordinator.SumAcrossRanks(logicalExamples));
+
         if (preparedMicroBatches.Count > 0 && HasLazyUninitializedLayers())
         {
             WarmupLazyLayersForInput(preparedMicroBatches[0].Input);
@@ -8578,16 +8594,6 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             preInitDistCoord.EnsureInitialParametersSynchronized(selectedParameters, InvalidateLayerWeightCaches);
         }
-
-        // The examples of the whole logical batch: every micro-batch on this rank, and with data parallelism every
-        // rank's (each rank takes part in the count, an idle one with zero). Counted on the leading axis, as a single
-        // forward counts its own examples, whether or not the model prepares its own inputs.
-        int logicalExamples = 0;
-        foreach (var prepared in preparedMicroBatches)
-            logicalExamples += LeadingAxisExamples(prepared.Input);
-        if (_distributedCoordinator is { } exampleCoordinator)
-            logicalExamples = checked((int)exampleCoordinator.SumAcrossRanks(logicalExamples));
-        ResolveGlobalTrainingSetExamples();
 
         if (preparedMicroBatches.Count == 0)
         {
