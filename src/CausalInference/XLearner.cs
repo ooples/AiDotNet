@@ -116,7 +116,7 @@ public partial class XLearner<T> : CausalModelBase<T>
     /// <summary>
     /// Gets the L2 regularization strength.
     /// </summary>
-    public double Lambda { get; }
+    public double Lambda { get; private set; }
 
     /// <summary>
     /// The removed gradient-descent signature, kept only so that a positional call such as <c>new XLearner&lt;T&gt;(100)</c>
@@ -347,6 +347,8 @@ public partial class XLearner<T> : CausalModelBase<T>
         // The seed makes the standard errors reproducible; the state serializer skips nullable values, so it is
         // written here, as an empty string when unset.
         data["RandomSeed"] = RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty;
+        // The bootstrap refits fit with Lambda, so a restored learner must refit with the one it was saved with.
+        data["Lambda"] = Lambda;
         data["BiasControl"] = NumOps.ToDouble(BiasControl);
         data["BiasTreated"] = NumOps.ToDouble(BiasTreated);
         data["BiasTau0"] = NumOps.ToDouble(BiasTau0);
@@ -369,6 +371,9 @@ public partial class XLearner<T> : CausalModelBase<T>
         {
             RestoreRandomSeed(seedToken.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? seedToken.ToObject<int>() : null);
         }
+        // A legacy payload without it keeps this instance's Lambda.
+        if (modelDataObj["Lambda"] is { } lambdaToken)
+            Lambda = lambdaToken.ToObject<double>();
         if (modelDataObj["BiasControl"] is not null)
             BiasControl = NumOps.FromDouble((modelDataObj["BiasControl"] ?? throw new InvalidOperationException("modelDataObj[\"BiasControl\"] is null where it is required.")).ToObject<double>());
         if (modelDataObj["BiasTreated"] is not null)

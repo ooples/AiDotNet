@@ -941,6 +941,7 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
             ? Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : Tensors.Helpers.RandomHelper.CreateSecureRandom();
         var estimates = new List<T>();
+        var failures = new BootstrapFailures(1);
         int n = x.Rows;
         var rows = Tensor<T>.FromMatrix(x);
         var assignment = treatment.AsTensor();
@@ -969,25 +970,18 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
             {
                 estimates.Add(estimator(xBoot, treatmentBoot, outcomeBoot));
             }
-            catch (InvalidOperationException)
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
             {
                 // Some bootstrap resamples are not estimable, e.g. propensity
                 // matching can draw a sample with no treated-control overlap
-                // inside the configured caliper. Discard the invalid resample;
-                // the primary estimator already validates the original data.
-            }
-            catch (ArgumentException)
-            {
-                // Degenerate resamples can also violate estimator preconditions
-                // such as requiring both treatment groups. They do not
-                // invalidate the original estimate.
+                // inside the configured caliper, or a resample can miss a
+                // treatment group. Discard it, keeping the reason.
+                failures.RecordEstimate(0, ex);
             }
         }
 
-        if (estimates.Count < 2)
-        {
-            return NumOps.Zero;
-        }
+        // Fewer than two estimates have no spread to measure; 0 would claim an exact estimate.
+        failures.ThrowIfTooFew(0, estimates.Count, attempts);
 
         // Standard deviation of the estimates (n - 1 denominator).
         var values = new Vector<T>(estimates);
@@ -1054,6 +1048,8 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
             ? Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : Tensors.Helpers.RandomHelper.CreateSecureRandom();
         var collected = estimates.Select(_ => new List<T>()).ToArray();
+        // Why resamples were dropped, kept for the error raised when too few survive.
+        var failures = new BootstrapFailures(estimates.Count);
         int n = x.Rows;
         var rows = Tensor<T>.FromMatrix(x);
         var assignment = treatment.AsTensor();
@@ -1075,18 +1071,17 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
             var treatmentBoot = Engine.TensorIndexSelect(assignment, draw, 0).ToVector();
             var outcomeBoot = Engine.TensorIndexSelect(outcomes, draw, 0).ToVector();
 
-            TModel model;
+            // Built outside the catch: a copy that cannot be configured is a fault of this model, not a degenerate
+            // resample, and must not be skipped as one.
+            var model = (TModel)CreateNewInstance();
             try
             {
-                model = (TModel)CreateNewInstance();
                 model.FitResample(xBoot, treatmentBoot, outcomeBoot, indices);
             }
-            catch (InvalidOperationException)
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
             {
-                continue;
-            }
-            catch (ArgumentException)
-            {
+                // A degenerate resample (e.g. one treatment group missing); skipped for every estimate.
+                failures.RecordFit(ex);
                 continue;
             }
 
@@ -1097,23 +1092,60 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
                 {
                     collected[e].Add(estimates[e](model, xBoot, treatmentBoot, outcomeBoot));
                 }
-                catch (InvalidOperationException)
+                catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
                 {
                     // Not estimable on this resample; as in CalculateBootstrapStandardError.
-                }
-                catch (ArgumentException)
-                {
-                    // A degenerate resample; as in CalculateBootstrapStandardError.
+                    failures.RecordEstimate(e, ex);
                 }
             }
         }
 
-        return collected.Select(values =>
+        var errors = new T[estimates.Count];
+        for (int e = 0; e < estimates.Count; e++)
         {
-            if (values.Count < 2) return NumOps.Zero;
+            var values = collected[e];
+            failures.ThrowIfTooFew(e, values.Count, attempts);
             var vector = new Vector<T>(values);
-            return SampleStandardDeviation(vector, Engine.Mean(vector));
-        }).ToArray();
+            errors[e] = SampleStandardDeviation(vector, Engine.Mean(vector));
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// The resamples a bootstrap dropped and the last reason, so a bootstrap left with fewer than two estimates fails
+    /// with its cause instead of reporting a standard error of 0, which reads as an exact estimate.
+    /// </summary>
+    private sealed class BootstrapFailures
+    {
+        private readonly int[] _estimateFailures;
+        private int _fitFailures;
+        private Exception? _last;
+
+        public BootstrapFailures(int estimates) => _estimateFailures = new int[estimates];
+
+        public void RecordFit(Exception ex)
+        {
+            _fitFailures++;
+            _last = ex;
+        }
+
+        public void RecordEstimate(int estimate, Exception ex)
+        {
+            _estimateFailures[estimate]++;
+            _last = ex;
+        }
+
+        /// <summary>Throws, with the failures recorded, when estimate <paramref name="estimate"/> has fewer than 2 values.</summary>
+        public void ThrowIfTooFew(int estimate, int succeeded, int attempts)
+        {
+            if (succeeded >= 2) return;
+            throw new InvalidOperationException(
+                $"The bootstrap standard error needs at least 2 resample estimates but only {succeeded} of " +
+                $"{attempts} resample(s) gave one: {_fitFailures} refit(s) and {_estimateFailures[estimate]} estimate(s) " +
+                $"failed. Last failure: {_last?.Message ?? "none"}",
+                _last);
+        }
     }
 
     /// <summary>
@@ -1213,6 +1245,15 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
     /// </summary>
     protected Vector<T> PredictPropensityWithCoefficients(Matrix<T> x, Vector<T> coefficients)
     {
+        // [intercept, one slope per covariate]: a narrower input took the first slopes and scored each covariate
+        // with another's coefficient.
+        if (x.Columns != coefficients.Length - 1)
+        {
+            throw new ArgumentException(
+                $"The propensity model has {coefficients.Length - 1} slope(s) but the input has {x.Columns} column(s).",
+                nameof(x));
+        }
+
         var slopes = coefficients.GetSubVector(1, x.Columns);
         return Engine.Sigmoid(PredictLinear(x, slopes, coefficients[0]));
     }
