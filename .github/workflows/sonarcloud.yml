@@ -117,7 +117,7 @@ jobs:
   validation-source:
     name: Resolve certified PR validation
     # Always hosted: the first job of every run. It also decides, as its last step and from the live runner list and
-    # job queue, where select-shards runs (Resolve-ControlRunsOn.ps1). A job keeps the runner labels it was queued
+    # job queue, where select-shards runs (Resolve-ControlRunsOn.ps1); select-shards in turn routes the two builds. A job keeps the runner labels it was queued
     # with, so that decision is made seconds before select-shards queues, never from state minutes old: routed by a
     # repository variable a watchdog refreshed every 10 minutes (#2845), dozens of runs queued behind the one
     # aidotnet-control runner while the hosted pool and other runners had room.
@@ -345,7 +345,9 @@ jobs:
 
   build:
     name: Build
-    runs-on: ubuntu-latest
+    # A free self-hosted aidotnet-cpu runner when select-shards, the job this needs, found one seconds ago (its step
+    # "Route builds"); else hosted. Hosted capacity is shared by every run, and this job and build-compat gate them all.
+    runs-on: ${{ fromJSON(needs.select-shards.outputs.build_runs_on || '"ubuntu-latest"') }}
     needs: [validation-source, select-shards]
     outputs:
       artifact_id: ${{ steps.upload-build-artifact.outputs.artifact-id }}
@@ -375,6 +377,9 @@ jobs:
       # ~25 GB by deleting preinstalled toolchains this .NET build never uses.
       # We deliberately do NOT touch /usr/share/dotnet (the SDK the build needs).
       - name: Free up disk space
+        # GitHub-hosted only: these are hosted-image preinstalls. A self-hosted runner has its own disk, and with
+        # passwordless sudo this would delete from the host machine.
+        if: runner.environment == 'github-hosted'
         run: |
           echo "Disk before cleanup:"; df -h /
           sudo rm -rf /usr/local/lib/android || true
@@ -445,8 +450,16 @@ jobs:
             echo "Injected LicenseRevocation.json ($(wc -c < src/BuildKey/LicenseRevocation.json) bytes)"
           fi
           # Refuse a value that is not JSON rather than embed a manifest no build can parse.
+          # pwsh's Test-Json where python3 is missing: this job may run on a self-hosted runner without it.
+          valid_json() {
+            if command -v python3 >/dev/null; then
+              python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=lambda c: sys.exit("not valid JSON: " + c))' "$1"
+            else
+              pwsh -NoProfile -Command 'if (-not (Test-Json -Json (Get-Content -LiteralPath $args[0] -Raw) -ErrorAction SilentlyContinue)) { exit 1 }' "$1"
+            fi
+          }
           for f in src/BuildKey/LicensePublicKey.json src/BuildKey/LicenseRevocation.json; do
-            if [ -f "$f" ] && ! python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=lambda c: sys.exit("not valid JSON: " + c))' "$f"; then
+            if [ -f "$f" ] && ! valid_json "$f"; then
               echo "::error::$f is not valid JSON"
               exit 1
             fi
@@ -615,7 +628,8 @@ jobs:
   # ci-gate.
   build-compat:
     name: Build (compat frameworks + pack)
-    runs-on: ubuntu-latest
+    # Routed with build: a second free aidotnet-cpu runner, else hosted (select-shards' step "Route builds").
+    runs-on: ${{ fromJSON(needs.select-shards.outputs.build_compat_runs_on || '"ubuntu-latest"') }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -627,6 +641,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
       - name: Free up disk space
+        # GitHub-hosted only (see build): `apt-get clean` takes the apt lock, which fails on a shared self-hosted host.
+        if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/local/lib/android || true
           sudo rm -rf /opt/ghc /usr/local/.ghcup || true
@@ -873,6 +889,9 @@ jobs:
       # Rolling map refresh (TEST_IMPACT_ROLLING_MAP): the heavy shards tonight's scheduled run instruments.
       # '[]' on every other event and whenever the flag is off.
       coverage_rolling: ${{ steps.select.outputs.coverage_rolling }}
+      # Where build and build-compat run: JSON runs-on values (Resolve-ControlRunsOn.ps1 -Kind Build), hosted when unset.
+      build_runs_on: ${{ steps.build-route.outputs.build_runs_on }}
+      build_compat_runs_on: ${{ steps.build-route.outputs.build_compat_runs_on }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -1751,6 +1770,23 @@ jobs:
           # 30, with the per-shard digests: see "Upload test-impact digest".
           retention-days: 30
           overwrite: true
+
+      # Last, so the decision is fresh when build and build-compat queue: each takes a free aidotnet-cpu runner while
+      # one is left, from the live runner list and queue, counting other runs deciding at the same moment; else hosted.
+      # Never fails the job. Fork and bot pull requests always build hosted.
+      - name: Route builds
+        id: build-route
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN_FOR_RUNNERS: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && secrets.SELF_HOSTED_RUNNER_TOKEN || '' }}
+          SELF_HOSTED_RUNNERS: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && secrets.SELF_HOSTED_RUNNERS || '' }}
+          TRUSTED: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) }}
+        run: |
+          ./tools/TestImpact/Resolve-ControlRunsOn.ps1 -Repository $env:GITHUB_REPOSITORY -RunId $env:GITHUB_RUN_ID `
+            -Trusted ($env:TRUSTED -ceq 'true') -Token $env:GH_TOKEN_FOR_RUNNERS -Config $env:SELF_HOSTED_RUNNERS `
+            -Kind Build -Outputs build_runs_on, build_compat_runs_on
 
   test-net10-sharded:
     name: Tests (${{ matrix.shard.framework }}) - ${{ matrix.shard.name }}
