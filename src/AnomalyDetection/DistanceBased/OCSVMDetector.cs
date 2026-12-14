@@ -7,7 +7,7 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.AnomalyDetection.DistanceBased;
 
 /// <summary>
-/// Detects anomalies using One-Class SVM with simplified SGD training.
+/// Detects anomalies using One-Class SVM, trained with LIBSVM's one-class dual solver (as scikit-learn's OneClassSVM).
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (e.g., float, double).</typeparam>
 /// <remarks>
@@ -51,6 +51,10 @@ public partial class OCSVMDetector<T> : AnomalyDetectorBase<T>
     private readonly double _nu;
     private readonly double _gamma;
     private readonly int _maxIterations;
+
+    // LIBSVM's and scikit-learn's default stopping tolerance on the maximal KKT violation.
+    private const double SolverTolerance = 1e-3;
+
     [Buffer]
     private Matrix<T>? _supportVectors;
     private Vector<T>? _alphas;
@@ -68,12 +72,19 @@ public partial class OCSVMDetector<T> : AnomalyDetectorBase<T>
     /// </summary>
     public double Gamma => _gamma;
 
+    // The fitted support vectors, their dual coefficients (summing to 1) and rho, for tests against LIBSVM.
+    internal Matrix<T>? SupportVectorsInternal => _supportVectors;
+
+    internal Vector<T>? DualCoefficientsInternal => _alphas;
+
+    internal T RhoInternal => _rho;
+
     /// <summary>
     /// Creates a new OCSVM anomaly detector.
     /// </summary>
     /// <param name="nu">Upper bound on outlier fraction. Default is 0.1.</param>
     /// <param name="gamma">RBF kernel parameter. -1 means auto (1/n_features). Default is -1.</param>
-    /// <param name="maxIterations">Maximum training iterations. Default is 1000.</param>
+    /// <param name="maxIterations">Bound on the solver's work: at most <c>maxIterations × n</c> pair updates for n training rows. Default is 1000.</param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
     public OCSVMDetector(double nu = 0.1, double gamma = -1, int maxIterations = 1000,
@@ -108,7 +119,7 @@ public partial class OCSVMDetector<T> : AnomalyDetectorBase<T>
             ? NumOps.FromDouble(_gamma)
             : NumOps.Divide(NumOps.One, NumOps.FromDouble(d));
 
-        // Train using simplified SMO-like algorithm
+        // Solve the one-class dual as LIBSVM does
         TrainOCSVM(X, effectiveGamma);
 
         // Calculate scores for training data to set threshold
@@ -123,62 +134,34 @@ public partial class OCSVMDetector<T> : AnomalyDetectorBase<T>
         int n = data.Rows;
 
         // The one-class dual (Scholkopf et al., 2001) is
-        //     minimize  ½·alphaᵀK·alpha    subject to  sum(alpha) = 1,  0 <= alpha_i <= 1/(nu·n)
-        // with no linear term. Treating every point as carrying label +1 makes this an instance of
-        // the shared SMO solver's problem: a step that moves one multiplier up and another down by
-        // the same amount leaves sum(alpha) at 1, which is the constraint this formulation needs.
-        //
-        // This replaces an inlined loop that described itself as "SMO-like", chose its partner
-        // multiplier at RANDOM, and applied a fixed fractional step of the exact update rather than
-        // the exact update itself — so it neither converged to the optimum nor respected the
-        // equality constraint, since clipping each multiplier independently after the step breaks
-        // the sum.
-        var engine = Engine;
+        //     minimize  ½·alphaᵀK·alpha    subject to  sum(alpha) = 1,  0 <= alpha_i <= 1/(nu·n).
+        // It is solved by the dedicated port of LIBSVM's one-class solver (the solver scikit-learn's
+        // OneClassSVM runs: LIBSVM's starting point, WSS3 pair selection, shrinking, stopping tolerance 1e-3
+        // and LIBSVM's rho), in LIBSVM's scale 0 <= alpha_i <= 1, sum(alpha) = nu·n; dividing alpha and rho
+        // by nu·n gives the formulation above. The shared SMO solver used before stopped short of this
+        // optimum (issue #2829).
         var points = AnomalyTensorOps.ToTensor(data);
-        var kernel = RBFKernel(points, points, gamma);
-        var K = kernel.ToMatrix();
+        double[] kernel = RBFKernel(points, points, gamma).Contiguous().Cast<double>().ToArray();
+        var (alphaScaled, rhoScaled) = OneClassSvmDualSolver.Solve(
+            kernel, n, _nu, SolverTolerance, (long)_maxIterations * Math.Max(1, n));
+        double scale = _nu * n;
 
-        T maxAlpha = NumOps.Divide(NumOps.One, NumOps.FromDouble(_nu * n));
-
-        // Spread the unit mass evenly, capped at the per-multiplier bound, so the start is feasible.
-        T evenShare = NumOps.Divide(NumOps.One, NumOps.FromDouble(n));
-        T even = NumOps.LessThan(maxAlpha, evenShare) ? maxAlpha : evenShare;
-        var labels = engine.Fill(n, NumOps.One);
-        var linear = new Vector<T>(n);          // one-class has no linear term
-        var upperBounds = engine.Fill(n, maxAlpha);
-        var initialAlphas = engine.Fill(n, even);
-
-        var solver = new AiDotNet.Solvers.QuadraticProgramming.SequentialMinimalOptimizationSolver<T>(
-            new AiDotNet.Models.Options.SequentialMinimalOptimizationOptions
+        // Support vectors are the points with a nonzero multiplier
+        var svIndexList = new List<int>();
+        var svAlphaList = new List<double>();
+        for (int i = 0; i < n; i++)
+        {
+            if (alphaScaled[i] > 0)
             {
-                MaxIterations = _maxIterations * Math.Max(1, n),
-            });
+                svIndexList.Add(i);
+                svAlphaList.Add(alphaScaled[i] / scale);
+            }
+        }
 
-        var (solved, _, _) = solver.Solve(
-            (a, b) => K[a, b], labels, linear, upperBounds, initialAlphas);
-
-        var alphas = solved;
-        T eps8 = NumOps.FromDouble(1e-8);
-
-        // Extract support vectors
-        var svIndices = AnomalyTensorOps.NonzeroIndices(engine.TensorGreaterThan(alphas.AsTensor(), eps8));
-        var supportAlphas = AnomalyTensorOps.SelectElements(alphas, svIndices);
-        _alphas = supportAlphas;
+        var svIndices = svIndexList.ToArray();
+        _alphas = new Tensor<double>(svAlphaList.ToArray(), new[] { svIndices.Length }).Cast<T>().ToVector();
         _supportVectors = AnomalyTensorOps.SelectRows(points, svIndices).ToMatrix();
-
-        // Compute rho (threshold): the mean decision value sum_j alpha_j K(sv_j, sv_i) over the free
-        // support vectors (eps8 < alpha_i < maxAlpha - eps8)
-        int svCount = svIndices.Length;
-        var svKernel = AnomalyTensorOps.SelectColumns(AnomalyTensorOps.SelectRows(kernel, svIndices), svIndices);
-        var decision = engine.Reshape(
-            engine.TensorMatMul(svKernel, engine.Reshape(supportAlphas.AsTensor(), new[] { svCount, 1 })), new[] { svCount });
-        var free = engine.TensorMultiply(
-            engine.TensorGreaterThan(supportAlphas.AsTensor(), eps8),
-            engine.TensorLessThan(supportAlphas.AsTensor(), NumOps.Subtract(maxAlpha, eps8)));
-        T count = engine.TensorSum(free);
-        _rho = NumOps.GreaterThan(count, NumOps.Zero)
-            ? NumOps.Divide(engine.TensorSum(engine.TensorMultiply(free, decision)), count)
-            : NumOps.Zero;
+        _rho = NumOps.FromDouble(rhoScaled / scale);
     }
 
     // RBF kernel exp(-gamma * ||a_i - b_j||^2) between the rows of a and b.

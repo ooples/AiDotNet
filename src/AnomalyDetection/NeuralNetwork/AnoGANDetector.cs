@@ -88,6 +88,9 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
 
     private int _inputDim;
 
+    // Latent codes every query's search starts from (the score is the best over them)
+    private const int LatentRestarts = 8;
+
     // Normalization parameters
     [Buffer]
     private Vector<T>? _dataMeans;
@@ -111,7 +114,9 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     /// <param name="hiddenDim">Dimensions of hidden layers. Default is 128.</param>
     /// <param name="epochs">Number of training epochs. Default is 100.</param>
     /// <param name="learningRate">Learning rate. Default is 0.0002.</param>
-    /// <param name="inferenceSteps">Steps to find optimal z during scoring. Default is 100.</param>
+    /// <param name="inferenceSteps">
+    /// Gradient steps of the latent search from each of the fixed restart codes during scoring. Default is 100.
+    /// </param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
     public AnoGANDetector(int latentDim = 64, int hiddenDim = 128, int epochs = 100,
@@ -556,22 +561,25 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         var x = AnomalyTensorOps.DivideRow(
             AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), dataMeans.AsTensor()), dataStds.AsTensor());
 
-        // Scoring-local RNG, re-seeded from the model's own seed on every call, so the latent
-        // restarts are identical for identical input. The model's shared _random is deliberately
-        // untouched here: scoring must not advance the training stream either. One latent restart per
-        // row, drawn in row order; the ONE stream is shared by every block, so the draws keep that order.
-        // Query rows are searched in bounded blocks so only [block, width] activations are live at once.
-        var scoringRng = RandomHelper.CreateSeededRandom(_randomSeed);
-        long perRow = 4L * (_inputDim + _latentDim + _hiddenDim);
-        return AnomalyTensorOps.MapRowBlocks(x, perRow, block => ScoreBlock(block, scoringRng)).ToVector();
+        // The latent search starts every row from the same LatentRestarts codes, drawn from a scoring-local RNG
+        // seeded with the model's seed (the shared _random, the training stream, is untouched). A row's score
+        // therefore depends only on the row and the fitted model, not on its position in X or on the other
+        // rows. Query rows are searched in bounded blocks so only [block, width] activations are live at once.
+        var restarts = SampleLatent(RandomHelper.CreateSeededRandom(_randomSeed), LatentRestarts);
+        long perRow = 4L * LatentRestarts * (_inputDim + _latentDim + _hiddenDim);
+        return AnomalyTensorOps.MapRowBlocks(x, perRow, block => ScoreBlock(block, restarts)).ToVector();
     }
 
-    // Latent search (Schlegl et al. 2017) for one block of normalized query rows; returns the lowest loss per row.
-    private Tensor<T> ScoreBlock(Tensor<T> x, Random scoringRng)
+    // Latent search (Schlegl et al. 2017) for one block of normalized query rows from every restart code;
+    // returns, per row, the lowest loss over the restarts and the steps.
+    private Tensor<T> ScoreBlock(Tensor<T> rows, Tensor<T> restarts)
     {
         var engine = Engine;
-        int n = x.Shape[0];
-        var z = SampleLatent(scoringRng, n);
+        int queries = rows.Shape[0];
+        int restartCount = restarts.Shape[0];
+        int n = queries * restartCount;
+        var x = engine.TensorRepeatInterleave(rows, restartCount, 0);
+        var z = engine.TensorTile(restarts, new[] { queries, 1 });
 
         // Find optimal z per row via gradient descent; the score is the lowest loss seen
         var bestLoss = Tensor<T>.CreateDefault(new[] { n }, NumOps.MaxValue);
@@ -617,6 +625,6 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
                 engine.TensorAdd(dz, engine.TensorMultiplyScalar(z, regularization)), zLr));
         }
 
-        return bestLoss;
+        return engine.TensorAmin(engine.Reshape(bestLoss, new[] { queries, restartCount }), new[] { 1 }, false);
     }
 }

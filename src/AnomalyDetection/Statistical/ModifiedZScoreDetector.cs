@@ -54,7 +54,8 @@ public partial class ModifiedZScoreDetector<T> : AnomalyDetectorBase<T>
     private int _nFeatures;
 
     /// <summary>
-    /// Gets the Modified Z-Score threshold. Points with |Modified Z| > threshold are anomalies.
+    /// Gets the conventional Modified Z-Score cut-off. It is reported for reference only: <see cref="AnomalyDetectorBase{T}.Predict"/>
+    /// flags the scores above <see cref="AnomalyDetectorBase{T}.Threshold"/>, which Fit sets from the contamination.
     /// </summary>
     public double ModifiedZThreshold => _modifiedZThreshold;
 
@@ -72,7 +73,9 @@ public partial class ModifiedZScoreDetector<T> : AnomalyDetectorBase<T>
     /// Creates a new Modified Z-Score (MAD-based) anomaly detector.
     /// </summary>
     /// <param name="modifiedZThreshold">
-    /// The Modified Z-Score threshold for anomaly detection. Default is 3.5 (Iglewicz and Hoaglin recommendation).
+    /// The conventional Modified Z-Score cut-off, reported through <see cref="ModifiedZThreshold"/>. Default is 3.5
+    /// (Iglewicz and Hoaglin recommendation). Predict does not use it: it flags the scores above
+    /// <see cref="AnomalyDetectorBase{T}.Threshold"/>, set from the contamination, like every other detector.
     /// Common values:
     /// - 3.0: More sensitive
     /// - 3.5: Standard (recommended by Iglewicz and Hoaglin)
@@ -138,15 +141,5 @@ public partial class ModifiedZScoreDetector<T> : AnomalyDetectorBase<T>
         // Maximum absolute Modified Z-Score |k * (x - median) / MAD| (k = 0.6745) across features,
         // skipping constant (zero-MAD) features
         return AnomalyTensorOps.MaxScaledDeviation(X, medians, mads, true, NumOps.FromDouble(MAD_SCALE_FACTOR));
-    }
-
-    /// <inheritdoc/>
-    public override Vector<T> Predict(Matrix<T> X)
-    {
-        EnsureFitted();
-
-        var scores = ScoreAnomalies(X);
-        // Points with max |Modified Z| > threshold are anomalies (-1), otherwise inliers (1)
-        return AnomalyTensorOps.LabelsFromThreshold(scores, NumOps.FromDouble(_modifiedZThreshold));
     }
 }

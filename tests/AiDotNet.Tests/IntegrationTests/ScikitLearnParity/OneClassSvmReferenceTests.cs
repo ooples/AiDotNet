@@ -1,0 +1,307 @@
+using AiDotNet.AnomalyDetection.DistanceBased;
+using AiDotNet.AnomalyDetection.Linear;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace AiDotNet.Tests.IntegrationTests.ScikitLearnParity;
+
+/// <summary>
+/// <c>OneClassSVM</c> and <c>OCSVMDetector</c> compared with scikit-learn 1.10's <c>OneClassSVM</c> (LIBSVM's
+/// one-class solver) on the stored UCI Seeds data (issue #2829).
+/// </summary>
+/// <remarks>
+/// <para>
+/// References: ReferenceData/seeds.csv, all 210 rows, 7 raw features, produced with
+/// <c>m = OneClassSVM(nu=0.1, gamma=1/7).fit(X)</c> (the defaults of both AiDotNet classes: nu 0.1, gamma
+/// 1/n_features, tol 1e-3, shrinking on) and <c>e = OneClassSVM(nu=0.1, gamma=1/7, tol=1e-10).fit(X)</c> for the
+/// exact optimum. LIBSVM solves the dual in the scale 0 &lt;= alpha &lt;= 1, sum(alpha) = nu·n; AiDotNet uses
+/// Schölkopf's scale 0 &lt;= alpha &lt;= 1/(nu·n), sum(alpha) = 1, so every value was divided by nu·n = 21:
+/// <c>dual_coef_[0] / 21</c>, <c>offset_[0] / 21</c>, and scores <c>-decision_function(X) / 21</c> (negated, as
+/// AiDotNet scores higher = more anomalous). Values printed with Python's <c>repr</c>.
+/// </para>
+/// <para>
+/// Tolerances. Against <c>m</c> (same algorithm, same tolerance, same iterates): 1e-7. The only difference is
+/// that LIBSVM caches kernel rows in single precision (<c>Qfloat</c> is <c>float</c>) while AiDotNet keeps them in
+/// double; that perturbs the solution by about 3e-8 in alpha and 7e-9 in the scores (a Python port of the
+/// solver with float32 kernel rows reproduces scikit-learn to 1e-14). Against the exact optimum <c>e</c>: the
+/// stopping rule allows a maximal KKT violation of eps = 1e-3 on LIBSVM's gradient, i.e. 1e-3 / 21 = 4.8e-5 on
+/// these scores (scikit-learn's own default fit is 3.6e-5 from it).
+/// </para>
+/// </remarks>
+[Trait("Category", "Integration")]
+public class OneClassSvmReferenceTests
+{
+    private const double Nu = 0.1;
+    private const double MatchTolerance = 1e-7;
+    private const double OptimumTolerance = 1e-3 / (Nu * 210);
+
+    private readonly ITestOutputHelper _output;
+
+    public OneClassSvmReferenceTests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task OneClassSVM_Seeds_MatchesScikitLearn()
+    {
+        await Task.Yield();
+        var x = LoadSeeds();
+        var model = new OneClassSVM<double>();
+        model.Fit(x);
+
+        Assert.Equal(SupportIndices.Length, model.NumSupportVectors);
+        AssertMatches(x, model.ScoreAnomalies(x), model.SupportVectorsInternal, model.DualCoefficientsInternal,
+            model.RhoInternal, "OneClassSVM");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task OCSVMDetector_Seeds_MatchesScikitLearn()
+    {
+        await Task.Yield();
+        var x = LoadSeeds();
+        var model = new OCSVMDetector<double>();
+        model.Fit(x);
+
+        AssertMatches(x, model.ScoreAnomalies(x), model.SupportVectorsInternal, model.DualCoefficientsInternal,
+            model.RhoInternal, "OCSVMDetector");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task OneClassSVM_Seeds_HoldsTheNuProperty()
+    {
+        await Task.Yield();
+        var x = LoadSeeds();
+        var model = new OneClassSVM<double>(nu: Nu);
+        model.Fit(x);
+        AssertNuProperty(model.ScoreAnomalies(x), model.NumSupportVectors, "OneClassSVM");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task OCSVMDetector_Seeds_HoldsTheNuProperty()
+    {
+        await Task.Yield();
+        var x = LoadSeeds();
+        var model = new OCSVMDetector<double>(nu: Nu);
+        model.Fit(x);
+        AssertNuProperty(model.ScoreAnomalies(x), model.SupportVectorsInternal!.Rows, "OCSVMDetector");
+    }
+
+    private static Matrix<double> LoadSeeds()
+    {
+        var x = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("seeds.csv").TrainX;
+        Assert.Equal(210, x.Rows);
+        Assert.Equal(7, x.Columns);
+        Assert.Equal(210, Scores.Length);
+        Assert.Equal(210, ExactScores.Length);
+        Assert.Equal(SupportIndices.Length, DualCoefficients.Length);
+        return x;
+    }
+
+    private void AssertMatches(Matrix<double> x, Vector<double> scores, Matrix<double>? supportVectors,
+        Vector<double>? dualCoefficients, double rho, string what)
+    {
+        Assert.NotNull(supportVectors);
+        Assert.NotNull(dualCoefficients);
+
+        double maxScore = 0, maxExact = 0;
+        for (int i = 0; i < Scores.Length; i++)
+        {
+            maxScore = Math.Max(maxScore, Math.Abs(scores[i] - Scores[i]));
+            maxExact = Math.Max(maxExact, Math.Abs(scores[i] - ExactScores[i]));
+        }
+
+        _output.WriteLine($"{what}: max |score - scikit-learn| = {maxScore:E3}, max |score - exact| = {maxExact:E3}");
+        Assert.True(maxScore <= MatchTolerance, $"{what}: scores differ from scikit-learn by {maxScore:E3}");
+        Assert.True(maxExact <= OptimumTolerance, $"{what}: scores differ from the exact optimum by {maxExact:E3}");
+        Assert.Equal(Rho, rho, MatchTolerance);
+
+        // The same support vectors (the rows of X with a nonzero multiplier, in row order) with the same
+        // dual coefficients
+        Assert.Equal(SupportIndices.Length, supportVectors!.Rows);
+        Assert.Equal(SupportIndices.Length, dualCoefficients!.Length);
+        for (int k = 0; k < SupportIndices.Length; k++)
+        {
+            for (int c = 0; c < x.Columns; c++)
+            {
+                Assert.Equal(x[SupportIndices[k], c], supportVectors[k, c]);
+            }
+
+            Assert.True(Math.Abs(dualCoefficients[k] - DualCoefficients[k]) <= MatchTolerance,
+                $"{what}: alpha of row {SupportIndices[k]} is {dualCoefficients[k]:R}, scikit-learn {DualCoefficients[k]:R}");
+        }
+
+        // Rows outside the boundary (score > 0): scikit-learn's default fit has 25 (the issue counted 43 and 75
+        // before the fix). The smallest |score| is 6.6e-7, far above MatchTolerance, so the count is exact.
+        int outside = 0;
+        for (int i = 0; i < scores.Length; i++)
+        {
+            if (scores[i] > 0) outside++;
+        }
+
+        Assert.Equal(25, outside);
+    }
+
+    // Schölkopf et al. (2001), Proposition 4: the fraction of outliers is at most nu and the fraction of
+    // support vectors at least nu. At the exact optimum an outlier (slack > 0) has alpha at its bound
+    // 1/(nu·n); with the solver stopped at tolerance eps the free support vectors on the boundary scatter
+    // around 0 by up to eps/(nu·n), so an outlier is a row whose score exceeds that margin.
+    private void AssertNuProperty(Vector<double> scores, int supportVectors, string what)
+    {
+        int n = scores.Length;
+        int outliers = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (scores[i] > OptimumTolerance) outliers++;
+        }
+
+        double outlierFraction = (double)outliers / n;
+        double supportFraction = (double)supportVectors / n;
+        _output.WriteLine($"{what}: outliers {outliers}/{n} = {outlierFraction:F4}, support vectors {supportVectors}/{n} = {supportFraction:F4}");
+        Assert.True(outlierFraction <= Nu, $"{what}: outlier fraction {outlierFraction} exceeds nu {Nu}");
+        Assert.True(Nu <= supportFraction, $"{what}: support-vector fraction {supportFraction} is below nu {Nu}");
+
+        // scikit-learn: 14 outliers (the multipliers at the bound) and 33 support vectors
+        Assert.Equal(14, outliers);
+        Assert.Equal(33, supportVectors);
+    }
+
+    // scikit-learn 1.10, OneClassSVM(nu=0.1, gamma=1/7).fit(X) on all 210 Seeds rows: support_
+    private static readonly int[] SupportIndices =
+    {
+        12, 15, 16, 18, 22, 23, 25, 30, 32, 39, 51, 59, 61, 80, 83, 88, 89, 90, 93, 94, 95, 101, 113, 114, 128, 137, 146, 149, 177, 188, 189, 203, 207
+    };
+
+    // dual_coef_[0] / (nu * n)
+    private static readonly double[] DualCoefficients =
+    {
+        0.001286218044110769, 0.011904163937520936, 0.024060551541144375, 0.009725555945189198,
+        0.047619047619047616, 0.018336478388529465, 0.047619047619047616, 0.047619047619047616,
+        0.02282083110551453, 0.02474766265024261, 0.029448743732679875, 0.024206086409997964,
+        0.047619047619047616, 0.047619047619047616, 0.047619047619047616, 0.047619047619047616,
+        0.0003029544101135214, 0.019467081796357328, 0.02719007826645759, 0.015836721375490345,
+        0.013127706970415563, 0.023863014397174843, 0.047619047619047616, 0.047619047619047616,
+        0.047619047619047616, 0.010830899770033476, 0.011274597183257401, 0.028702617357631265,
+        0.016201370051473638, 0.047619047619047616, 0.047619047619047616, 0.047619047619047616,
+        0.047619047619047616,
+    };
+
+    // offset_[0] / (nu * n)
+    private const double Rho = 0.1504722693271225;
+
+    // -decision_function(X) / (nu * n)
+    private static readonly double[] Scores =
+    {
+        -0.010138500291725255, -0.0013605623350501084, -0.004048402523948362, -0.006827744931855609,
+        -0.0052613919733663595, -0.007303150897147334, -0.004659680705607035, -0.006818918342070337,
+        -0.0017891385533499555, -0.007134069235593391, -0.0059883001277645335, -0.008377952777615348,
+        1.1278153826949342e-05, -0.004560751865833733, -0.005402395022465132, 1.490847851909074e-05,
+        6.572091461307767e-07, -0.007785714854332813, -2.57431612011966e-05, -0.005782946875822677,
+        -0.0038911444335794606, -0.006842960274134605, 0.0036448451023131895, 7.467039386281693e-06,
+        -0.008481917741740648, 0.0016795865082009022, -0.005970609756185701, -0.012022397717721548,
+        -0.0068951108418343465, -0.0028587640956970802, 0.007067034572599226, -0.005736090861085423,
+        3.5772100529994433e-06, -0.008897831044715315, -0.00996654205789394, -0.008780453045306159,
+        -0.006138225623614245, -0.0006957262281650712, -0.0058858973011107815, 1.0714197465318198e-05,
+        -0.008407910098755014, -0.009633278422738242, -0.009274074932642106, -0.005796356970173724,
+        -0.005929091216746653, -0.007188584919000583, -0.00828418373850918, -0.007007293550910411,
+        -0.007866937026645114, -0.009261387030355854, -0.003535618091356755, 1.0716743114152785e-05,
+        -0.0008756488287995463, -0.004256964803018647, -0.0027212188725441785, -0.008802986805599381,
+        -0.0060904382525222645, -0.002815121724375036, -0.011133332320328945, -9.724021044905873e-06,
+        -0.003343814951483049, 0.0071008989003494465, -0.008687298032870642, -0.002640328157488185,
+        -0.0003938144974163623, -0.009837926813275237, -0.004651721661148874, -0.008256293400066707,
+        -0.005762248455234579, -0.005199386888123661, -0.002951278486978187, -0.003959063378220453,
+        -0.004949917005388023, -0.010869541120778954, -0.0031202932650314878, -0.004332405707423479,
+        -0.0011007455786605199, -0.0023811041547838435, -0.012054263705674575, -0.002171871708090512,
+        0.00011893519243709791, -0.00914606969894922, -0.012492541173694608, 0.0022032867637360666,
+        -0.01593496259365567, -0.003970212047564922, -0.00011370855088410097, -0.008784254936704369,
+        0.018062878440676496, -2.3876338977046885e-05, 1.095959626911431e-05, -0.009820366258240945,
+        -0.011265116950892575, 5.4756256026287196e-06, -3.4509349497790525e-06, 8.271993880918213e-06,
+        -0.015536210511600548, -0.00576506955986427, -0.002623608520275153, -0.007818743376508104,
+        -0.005148448825077446, -1.2644314562620146e-05, -0.01462476994365126, -0.014655261515882569,
+        -0.012895888905198724, -0.008375424760739174, -0.00923363176072579, -0.0029599367642358827,
+        -0.010175977055692472, -0.0007333882763664656, -0.0042848683897563225, -0.015214714231605253,
+        -0.007132194963494852, 0.013688314504161525, 0.0030078306171065377, -0.010655700917596985,
+        -0.008351028770941384, -0.013986639584793731, -0.011012302898972275, -0.012777190526213459,
+        -0.0019910574908556127, -0.005153782306276674, -0.0044324647510387664, -0.004489508617416361,
+        -0.00015299875838866347, -0.01009630717726023, -0.011539779439954788, -0.0015466598522465727,
+        0.0005877507637461543, -0.001606734832747441, -0.003384084415774403, -0.010998275793245669,
+        -0.00158519682518412, -0.004037286949080999, -0.0023064519849361914, -0.00450642517037027,
+        -0.001161485621073956, -6.204911174920301e-06, -0.0035891042127044878, -0.0018121348389039988,
+        -0.002092929144426513, -0.0071429863016367464, -0.008328373502701578, -0.012281734259653499,
+        -0.006698644550148733, -0.006479159803168134, -8.005673626137757e-06, -0.007225789521708725,
+        -0.004761319360098963, 1.1399624601573405e-05, -0.009755034287766352, -0.01337999940214782,
+        -0.0025118979134095766, -0.003038634464004351, -0.005335619747482608, -0.0076662842443104735,
+        -0.006175482516212646, -0.0018392334093930494, -0.0006264914245763915, -0.007918745036352006,
+        -0.0017661400917384192, -0.005335448139405843, -0.010131929177583189, -0.005122180066952869,
+        -0.006496455801756068, -0.01032837511758364, -0.005552028387967819, -0.004124867924937545,
+        -0.006776556601379483, -0.004573563881908269, -0.00021738679074815673, -0.014202874788556287,
+        -0.008114901581160815, -0.012153601859921558, -0.0010290621741341475, -0.0002447429675533802,
+        -0.009929583619462782, -5.773830926491556e-06, -0.013776186207662886, -0.004369819290318237,
+        -0.010970479567395624, -0.00876884977634264, -0.009221567260842065, -0.012420872752360384,
+        -0.0109971002786538, -0.004648226674703796, -0.003523642275140105, -0.0019865865136092574,
+        0.004241477948932456, 0.0065046808118817715, -0.005308108588454076, -0.0071329389256327355,
+        -0.009363199561653815, -0.0016332262598526906, -0.009432663371572796, -0.006496088363329166,
+        -0.010852860213249403, -0.0033919977635174753, -0.005956391440383323, -0.010132339941610658,
+        -0.012693084245953116, -0.010307467926188847, -0.005457859788061628, 0.0010707251840374227,
+        -0.008097400523286188, -0.010322297354207548, -0.007758652202449227, 0.0019630339259179485,
+        -0.010141568494749877, -0.014432336731015611,
+    };
+
+    // Exact optimum: OneClassSVM(nu=0.1, gamma=1/7, tol=1e-10).fit(X), -decision_function(X) / (nu * n)
+    private static readonly double[] ExactScores =
+    {
+        -0.01012248523310031, -0.0013248990304320337, -0.004046636555851421, -0.006818306299318725,
+        -0.005232143454169272, -0.007295084872937893, -0.004667386605036088, -0.006816326571660874,
+        -0.0017763134267812905, -0.007117361696130589, -0.0059991409562934975, -0.008358837359277085,
+        -9.459628847437108e-11, -0.004564595643175293, -0.0054037543314611825, 3.127183802914282e-10,
+        8.894487263113487e-10, -0.00775663889950085, -7.717757226950133e-10, -0.005779828092663139,
+        -0.003891458771376839, -0.00683856294457106, 0.003679147541988498, -9.120203639919769e-10,
+        -0.008456588796435235, 0.0017091342421510912, -0.0059705891566308985, -0.012016582045413565,
+        -0.006892832512683123, -0.0028612527635223798, 0.007070875019442728, -0.005744147907779392,
+        1.6405500450186343e-09, -0.008885070574620095, -0.009948510012059023, -0.008767354852483462,
+        -0.006136693448406119, -0.0006945762178675622, -0.005887303869741979, -1.2812122579795132e-09,
+        -0.008406648044965518, -0.009629270897919392, -0.009272105022906032, -0.005805433077415133,
+        -0.0059322995150594485, -0.007171383966858579, -0.008252362522620854, -0.007007262189491807,
+        -0.007861996123439343, -0.009243475247811692, -0.003544327302059172, 1.2619073616736474e-09,
+        -0.0008807200848062509, -0.004261568428924826, -0.00269687948123347, -0.008781851969432222,
+        -0.006087817815999446, -0.002781184944383952, -0.01111221828674043, 2.3320909224908283e-10,
+        -0.0033238040899571226, 0.0071141636131260115, -0.008678634035983627, -0.002640955066443452,
+        -0.00039143056632922376, -0.009832122284013211, -0.004625029136528201, -0.008243840640300577,
+        -0.00573821969799256, -0.005195766515665413, -0.0029566260994617686, -0.003970949927520345,
+        -0.004960818025339288, -0.010864648310353588, -0.0031312164913087797, -0.0043445937337921615,
+        -0.001107452706327537, -0.0023608321054621236, -0.012046840592943137, -0.0021694512570329606,
+        0.00010855198776996542, -0.009146948114804744, -0.01247270308400848, 0.0021965543685075035,
+        -0.015932512436635987, -0.003963095081716883, -0.00010850759723514072, -0.008777526561852347,
+        0.018086233601749515, -1.546988780462687e-10, -7.147669969126149e-10, -0.009815141916743184,
+        -0.011260077816954726, -5.647601751336748e-10, 1.9573141414531123e-09, 5.741618820598844e-10,
+        -0.015529673194984423, -0.005764770757447915, -0.0026192060774873085, -0.007813413252016168,
+        -0.005161433841669851, -1.0113124517713025e-09, -0.014614296553015086, -0.014649691535015344,
+        -0.012890419671875477, -0.00836937503395042, -0.009228470505403784, -0.0029641452690446542,
+        -0.010172359644087395, -0.0007247244718380442, -0.004275959933212366, -0.015206726793047173,
+        -0.007128876813226609, 0.013688539541140693, 0.0030303850683357078, -0.010654043971106137,
+        -0.008346469803019289, -0.0139820092546415, -0.011006915960520286, -0.012775548145862606,
+        -0.0019736180831261855, -0.005152890850138771, -0.004444600668303032, -0.0044837346735171054,
+        -0.00016041741720428435, -0.010092585057500795, -0.011535660404002128, -0.0015359663896641657,
+        0.0005769296600024031, -0.0016182698204931366, -0.003377690278575194, -0.010993029958296804,
+        -0.001591323360233239, -0.004048824036841544, -0.0023119701944390144, -0.004514222659296072,
+        -0.0011658551846607458, 1.2041877759489104e-09, -0.0035842113108442404, -0.001821362901087856,
+        -0.002089557932967062, -0.007157818881643283, -0.00832930064532988, -0.01228307098072938,
+        -0.006691419130583364, -0.006498738950725254, 1.9668105662636512e-09, -0.007221021859469479,
+        -0.004757614198982294, -1.5608653417383982e-09, -0.009756490954880011, -0.013399839641168901,
+        -0.0025077527132867003, -0.0030168286000002986, -0.005322116737266654, -0.007681347703189411,
+        -0.006156344283293237, -0.0018361911761248689, -0.0006187915656685009, -0.007925836274200864,
+        -0.0017620182608739019, -0.005327712541704673, -0.010130016232250025, -0.005117211462036121,
+        -0.0065155496827446506, -0.010328400333263701, -0.005548566022446355, -0.00411586928942335,
+        -0.006765908366349678, -0.004553966103166195, -0.00024144564188798343, -0.014222274244786911,
+        -0.008102491861024155, -0.012162686365519516, -0.0010348590798152117, -0.0002399252657350933,
+        -0.009935736460718785, -3.0401854578783404e-10, -0.013788765956791703, -0.004374203200356377,
+        -0.010967879420993394, -0.008765227857239802, -0.009217818338286816, -0.012422339637254677,
+        -0.011002518429599989, -0.004635744950840219, -0.003522291933896902, -0.001971037038522131,
+        0.0042210066066757975, 0.006507182208258279, -0.005315581917059006, -0.007116580277758506,
+        -0.009351283281842707, -0.0016313872099379453, -0.009423761180570787, -0.006492584534745195,
+        -0.010851653444570387, -0.003391258279933563, -0.005951767256879678, -0.010130240195243995,
+        -0.012693570877940985, -0.01030477354595978, -0.005440688685489467, 0.0010530313081034773,
+        -0.008090197162340999, -0.010312613820292523, -0.00774654133085522, 0.0019428729941480657,
+        -0.010127998744314899, -0.014435064753732563,
+    };
+}

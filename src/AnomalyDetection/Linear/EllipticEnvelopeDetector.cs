@@ -51,6 +51,9 @@ namespace AiDotNet.AnomalyDetection.Linear;
     Authors = "Peter J. Rousseeuw, Katrien Van Driessen")]
 public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
 {
+    // C-step limit, scikit-learn's c_step max_iter
+    private const int MaxCSteps = 30;
+
     private readonly double _supportFraction;
     private Vector<T>? _location;
     [AiDotNet.Attributes.FittedParameter]
@@ -101,8 +104,8 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         var (location, covariance) = ComputeRobustEstimates(AnomalyTensorOps.ToTensor(X));
         _location = location.ToVector();
 
-        // Compute precision matrix (inverse of covariance)
-        _precisionMatrix = LinalgDispatch<T>.Inv(covariance).ToMatrix();
+        // Precision matrix: the exact inverse of the covariance (throws when it is singular)
+        _precisionMatrix = AnomalyTensorOps.InvertCovariance(covariance, nameof(EllipticEnvelopeDetector<T>)).ToMatrix();
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -140,28 +143,31 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
 
         // Start with median-based initial estimates
         var location = AnomalyTensorOps.ColumnMedians(X);
-        var covariance = RegularizedCovariance(AnomalyTensorOps.SubtractRow(X, location), n - 1);
+        var covariance = AnomalyTensorOps.Covariance(AnomalyTensorOps.SubtractRow(X, location), NumOps.FromDouble(n - 1));
 
         // Iterative refinement (C-steps): keep the h points with the smallest Mahalanobis distances
-        // (by index on ties) and recompute location and covariance from that subset
-        for (int iter = 0; iter < 10; iter++)
+        // (by index on ties) and recompute location and covariance from that subset, until the subset stops
+        // changing (the covariance determinant has converged), at most 30 times: scikit-learn's c_step
+        int[]? previousSupport = null;
+        for (int iter = 0; iter < MaxCSteps; iter++)
         {
-            var precision = LinalgDispatch<T>.Inv(covariance);
+            var precision = AnomalyTensorOps.InvertCovariance(covariance, nameof(EllipticEnvelopeDetector<T>));
             var distances = AnomalyTensorOps.MahalanobisSquared(AnomalyTensorOps.SubtractRow(X, location), precision);
             var order = AnomalyTensorOps.StableOrder(distances, descending: false);
-            var subset = engine.TensorGather(X, engine.TensorSlice(order, new[] { 0 }, new[] { h }), 0);
+            var selected = engine.TensorSlice(order, new[] { 0 }, new[] { h });
+            var support = selected.ToArray();
+            Array.Sort(support);
+            if (previousSupport is not null && System.Linq.Enumerable.SequenceEqual(support, previousSupport))
+            {
+                break;
+            }
+
+            previousSupport = support;
+            var subset = engine.TensorGather(X, selected, 0);
             location = engine.ReduceMean(subset, new[] { 0 }, false);
-            covariance = RegularizedCovariance(AnomalyTensorOps.SubtractRow(subset, location), h - 1);
+            covariance = AnomalyTensorOps.Covariance(AnomalyTensorOps.SubtractRow(subset, location), NumOps.FromDouble(h - 1));
         }
 
         return (location, covariance);
-    }
-
-    // centered' centered / divisor + 1e-6 I.
-    private Tensor<T> RegularizedCovariance(Tensor<T> centered, int divisor)
-    {
-        int d = centered.Shape[1];
-        return Engine.TensorAdd(AnomalyTensorOps.Covariance(centered, NumOps.FromDouble(divisor)),
-            AnomalyTensorOps.ScaledIdentity(d, NumOps.FromDouble(1e-6)));
     }
 }

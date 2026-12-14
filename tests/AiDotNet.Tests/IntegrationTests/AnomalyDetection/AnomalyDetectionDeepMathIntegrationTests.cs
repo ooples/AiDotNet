@@ -129,20 +129,25 @@ public class AnomalyDetectionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ZScore_Predict_UsesZThreshold_NotContamination()
+    public async Task ZScore_Predict_UsesContaminationThreshold()
     {
+        // This test was ZScore_Predict_UsesZThreshold_NotContamination, which encoded the bug of #2828: Predict
+        // compared against zThreshold, so Predict, ScoreAnomalies and Threshold disagreed. Predict now flags the
+        // scores above Threshold, which Fit sets from the contamination, like every other detector.
         // Data: [0,0,0,0,0,0,0,0,0,100]
         // mean=10, pop_var=(10000)/10-100=900, std=30
         // z(100) = 90/30 = 3.0, z(0) = 10/30 = 0.333
+        // contamination 0.3: ceil(0.3 * 10) = 3 outliers, Threshold = sorted scores[7] = 0.333
         var data = ToMatrix1D([0, 0, 0, 0, 0, 0, 0, 0, 0, 100]);
         var detector = new ZScoreDetector<double>(zThreshold: 2.5, contamination: 0.3);
         detector.Fit(data);
 
+        Assert.Equal(1.0 / 3.0, detector.Threshold, Tolerance);
         var predictions = detector.Predict(data);
 
-        // z(100)=3.0 > 2.5 → anomaly (-1)
+        // z(100)=3.0 > Threshold → anomaly (-1)
         Assert.Equal(-1.0, predictions[9], Tolerance);
-        // z(0)=0.333 < 2.5 → inlier (1)
+        // z(0)=0.333 is not above Threshold → inlier (1)
         Assert.Equal(1.0, predictions[0], Tolerance);
     }
 
