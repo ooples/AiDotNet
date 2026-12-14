@@ -155,15 +155,21 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         // Initialize genetic algorithm parameters
         var geneticParams = _geneticAlgorithm.GetGeneticParameters();
         geneticParams.PopulationSize = _geneticOptions.PopulationSize;
-        geneticParams.MaxGenerations = Options.MaxIterations;
+        geneticParams.MaxGenerations = _geneticOptions.MaxGenerations;
         geneticParams.CrossoverRate = Convert.ToDouble(_currentCrossoverRate);
         geneticParams.MutationRate = Convert.ToDouble(_currentMutationRate);
 
         _geneticAlgorithm.ConfigureGeneticParameters(geneticParams);
 
+        if (Options.Seed.HasValue)
+        {
+            _geneticAlgorithm.UseSeed(Options.Seed.Value);
+        }
+
         // Let the genetic algorithm handle the evolutionary process
+        // MaxGenerations is the evolution's budget (MaxIterations, the generic optimizer cap, used to stand in for it).
         var evolutionStats = _geneticAlgorithm.Evolve(
-            Options.MaxIterations,
+            _geneticOptions.MaxGenerations,
             inputData.XTrain,
             inputData.YTrain,
             inputData.XValidation,
@@ -199,6 +205,13 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
     /// </para>
     /// </remarks>
     /// <returns>The current genetic algorithm optimizer options.</returns>
+    /// <summary>
+    /// The evolved model's parameters ARE its genes, so evaluating it must not retrain it: Train on the linear
+    /// template is ordinary least squares, which replaced the evolved solution with the closed-form one and made the
+    /// whole evolution irrelevant to the result.
+    /// </summary>
+    protected override bool SkipTrainingInEvaluation => true;
+
     public override OptimizationAlgorithmOptions<T, TInput, TOutput> GetOptions()
     {
         return _geneticOptions;

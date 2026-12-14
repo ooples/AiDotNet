@@ -102,4 +102,84 @@ public class GeneralizedLinearMixedModelTests : RegressionModelTestBase
             }
         }
     }
+
+    protected override string? Reference =>
+        "statsmodels.MixedLM(groups=firm, reml=False) fixed part + BLUP [GLMM Gaussian/identity, PQL]";
+
+    /// <summary>
+    /// Gaussian family, identity link, PQL: one maximum-likelihood linear mixed fit with a random intercept per firm.
+    /// </summary>
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+    {
+        var model = new GeneralizedLinearMixedModel<double>(new GLMMOptions<double>
+        {
+            Family = GLMMFamily.Gaussian,
+            LinkFunction = GLMMLinkFunction.Identity,
+            EstimationMethod = GLMMEstimationMethod.PQL,
+            MaxIterations = 100000,
+            Tolerance = 1e-12,
+            NegBinomialTheta = 1.0
+        });
+        model.AddRandomIntercept("firm", groupColumnIndex: 0);
+        return model;
+    }
+
+    /// <summary>
+    /// For the Gaussian family with the identity link the Laplace approximation is exact, so the Laplace fit is the
+    /// maximum-likelihood linear mixed model: the same statsmodels reference as PQL.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task Laplace_Gaussian_IsMaximumLikelihood()
+    {
+        await Task.Yield();
+        var reference = RegressionReferenceFixtures.Get(Reference!);
+        var data = reference.LoadData();
+        var model = new GeneralizedLinearMixedModel<double>(new GLMMOptions<double>
+        {
+            Family = GLMMFamily.Gaussian,
+            LinkFunction = GLMMLinkFunction.Identity,
+            EstimationMethod = GLMMEstimationMethod.Laplace,
+            MaxIterations = 100000,
+            Tolerance = 1e-12,
+            NegBinomialTheta = 1.0
+        });
+        model.AddRandomIntercept("firm", groupColumnIndex: 0);
+        model.Train(data.TrainX, data.TrainY);
+        reference.AssertMatches(model.Predict(data.TestX), data.TestY);
+    }
+}
+
+/// <summary>
+/// Reference test for the Laplace estimation option on a non-Gaussian family, where it differs from PQL.
+/// </summary>
+public class GeneralizedLinearMixedModelLaplaceTests
+{
+    /// <summary>The fixture this class checks (read by the reference coverage gate).</summary>
+    protected string? Reference =>
+        "SciPy Laplace-approximation Poisson GLMM (random intercept per firm), exp(fixed part + conditional mode)";
+
+    /// <summary>
+    /// The Laplace option maximizes the Laplace-approximated likelihood (it used to run PQL under another name). For a
+    /// Poisson random-intercept model the reference is an independent SciPy implementation of the same criterion
+    /// (lme4's nAGQ = 1); no installed library fits a frequentist Laplace GLMM.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task Laplace_Poisson_MatchesIndependentLaplaceFit()
+    {
+        await Task.Yield();
+        var reference = RegressionReferenceFixtures.Get(Reference!);
+        var data = reference.LoadData();
+        var model = new GeneralizedLinearMixedModel<double>(new GLMMOptions<double>
+        {
+            Family = GLMMFamily.Poisson,
+            LinkFunction = GLMMLinkFunction.Log,
+            EstimationMethod = GLMMEstimationMethod.Laplace,
+            MaxIterations = 2000,
+            Tolerance = 1e-12,
+            NegBinomialTheta = 1.0
+        });
+        model.AddRandomIntercept("firm", groupColumnIndex: 0);
+        model.Train(data.TrainX, data.TrainY);
+        reference.AssertMatches(model.Predict(data.TestX), data.TestY);
+    }
 }

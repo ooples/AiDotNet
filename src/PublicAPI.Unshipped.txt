@@ -28012,6 +28012,9 @@ virtual AiDotNet.Tokenization.Core.TokenizerBase.EncodesEmptyText.get -> bool
 virtual AiDotNet.Tokenization.Core.TokenizerBase.SpecialTokensAddedCount.get -> int
 AiDotNet.Diffusion.VideoDiffusionModelBase<T>.NoiseImageLatentIntoEveryFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageLatent, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.TimeSeries.DLinearModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.get -> int?
+AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.set -> void
+override AiDotNet.Optimizers.GeneticAlgorithmOptimizer<T, TInput, TOutput>.SkipTrainingInEvaluation.get -> bool
 virtual AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.InitializeAuxiliaryParameters(int hiddenUnits, int outputUnits, System.Random! random) -> void
 AiDotNet.AnomalyDetection.TimeSeries.SeasonalHybridESDDetector<T>.AnomalyCount.get -> int
 *REMOVED*override AiDotNet.AnomalyDetection.Statistical.ChiSquareDetector<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
@@ -28085,3 +28088,5 @@ override AiDotNet.TimeSeries.NHiTSModel<T>.DeserializeCore(System.IO.BinaryReade
 override AiDotNet.TimeSeries.NHiTSModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.TimeSeries.NLinearModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+override AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.OptimizeWeights(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+static AiDotNet.Finance.Portfolio.HierarchicalRiskParity<T>.Allocate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! covariance) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

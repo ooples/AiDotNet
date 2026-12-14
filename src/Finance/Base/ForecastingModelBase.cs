@@ -656,6 +656,9 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// </summary>
     private protected Tensor<T> ProximityAdjacency(int numNodes, bool rowNormalize)
     {
+        // Callers keep the graph for the model's lifetime: build it outside any caller's TensorArena, which would
+        // reissue an engine result's buffer after Reset/Dispose, and return storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         int range = Math.Max(1, numNodes / 10);
         var distance = new int[numNodes * numNodes];
@@ -679,10 +682,10 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         var adjacency = Engine.TensorWhere(
             Engine.TensorEquals(distances, NumOps.Zero), Engine.TensorFullLike(weights, NumOps.One), connected);
         if (!rowNormalize || numNodes == 0)
-            return adjacency;
+            return ArenaOwnership.Owned(adjacency);
 
         // Every row holds its diagonal 1, so each row sum is positive.
-        return Engine.TensorDivide(
-            adjacency, Engine.TensorBroadcastTo(Engine.ReduceSum(adjacency, new[] { 1 }, true), square));
+        return ArenaOwnership.Owned(Engine.TensorDivide(
+            adjacency, Engine.TensorBroadcastTo(Engine.ReduceSum(adjacency, new[] { 1 }, true), square)));
     }
 }
