@@ -10,9 +10,9 @@ namespace AiDotNet.Tests.UnitTests.LinearAlgebra;
 /// The two gathers the library's callers depend on. TensorGather is numpy.take: the whole index tensor is applied
 /// along the axis for every position of the other axes. INFLODetector relies on that when it gathers each query's
 /// neighbour mask at the flattened kNN lists of every training row. TensorTakeAlongDim is torch.take_along_dim:
-/// every row uses its own index row. CausalForest's split search needs that to sort each candidate feature by its
-/// own order; it called TensorGather and scored every feature but the first in the first feature's order. A change
-/// to either contract would silently break one of the two.
+/// every row uses its own index row. CausalForest's split search once called TensorGather where it meant this, and
+/// scored every candidate feature but the first in the first feature's order. A change to either contract would
+/// silently break the callers of one of the two.
 /// </summary>
 public class TensorGatherContractTests
 {
