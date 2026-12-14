@@ -261,4 +261,21 @@ public class LicenseSeatIdentityTests
         // The server enforces ephemeral_activation_lease >= 1 hour; two renewals must fit in it.
         Assert.True(EphemeralSeatRenewal.RenewalInterval <= System.TimeSpan.FromMinutes(30));
     }
+
+    [Fact]
+    public void Renewal_FatalRuntimeErrorsPropagate()
+    {
+        // Only non-fatal failures count as "server unreachable"; an out-of-memory condition is not swallowed.
+        string id = RenewalId();
+        try
+        {
+            EphemeralSeatRenewal.Track(id, () => throw new System.OutOfMemoryException(), System.TimeSpan.FromHours(1));
+            Assert.Throws<System.OutOfMemoryException>(() => EphemeralSeatRenewal.RenewNow(id));
+            Assert.True(EphemeralSeatRenewal.IsTracked(id));
+        }
+        finally
+        {
+            EphemeralSeatRenewal.Stop(id);
+        }
+    }
 }
