@@ -113,7 +113,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     /// <summary>
@@ -1048,45 +1048,45 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
                         ? distributionParams.Data.Span[sigmaIdx]
                         : NumOps.FromDouble(1.0);
 
-                double adjustmentFactor;
+                    double adjustmentFactor;
 
-                if (isStudentT)
-                {
-                    // Extract nu (degrees of freedom) for this step (index 2 in each 3-param group)
-                    int nuIdx = batchOffset + i * paramsPerStep + 2;
-                    double nu = nuIdx < distributionParams.Length
-                        ? NumOps.ToDouble(distributionParams.Data.Span[nuIdx])
-                        : 3.0; // Default nu = 3 for heavy tails
-
-                    // Student-t quantile: use approximation based on normal with tail adjustment
-                    // For large nu, Student-t approaches Normal; for small nu, tails are heavier
-                    if (nu <= 2.0)
+                    if (isStudentT)
                     {
-                        // Very heavy tails - variance is undefined, use normal approximation
+                        // Extract nu (degrees of freedom) for this step (index 2 in each 3-param group)
+                        int nuIdx = batchOffset + i * paramsPerStep + 2;
+                        double nu = nuIdx < distributionParams.Length
+                            ? NumOps.ToDouble(distributionParams.Data.Span[nuIdx])
+                            : 3.0; // Default nu = 3 for heavy tails
+
+                        // Student-t quantile: use approximation based on normal with tail adjustment
+                        // For large nu, Student-t approaches Normal; for small nu, tails are heavier
+                        if (nu <= 2.0)
+                        {
+                            // Very heavy tails - variance is undefined, use normal approximation
+                            adjustmentFactor = ApproximateInverseNormal(quantile);
+                        }
+                        else
+                        {
+                            // Approximate Student-t quantile using scaled normal
+                            // t_q ≈ z_q * sqrt(nu / (nu - 2)) for moderate nu
+                            double zScore = ApproximateInverseNormal(quantile);
+                            double tailScale = Math.Sqrt(nu / (nu - 2));
+                            adjustmentFactor = zScore * tailScale;
+                        }
+                    }
+                    else if (isNormal)
+                    {
+                        // Normal distribution: use standard inverse normal (z-score)
                         adjustmentFactor = ApproximateInverseNormal(quantile);
                     }
                     else
                     {
-                        // Approximate Student-t quantile using scaled normal
-                        // t_q ≈ z_q * sqrt(nu / (nu - 2)) for moderate nu
-                        double zScore = ApproximateInverseNormal(quantile);
-                        double tailScale = Math.Sqrt(nu / (nu - 2));
-                        adjustmentFactor = zScore * tailScale;
+                        // Unsupported distribution - throw clear error
+                        throw new NotSupportedException(
+                            $"SampleQuantiles does not support distribution type '{_distributionOutput}'. " +
+                            $"Supported types are: StudentT, Normal. For StudentT, nu (degrees of freedom) " +
+                            $"is expected at index 2 of each 3-param group in distributionParams.");
                     }
-                }
-                else if (isNormal)
-                {
-                    // Normal distribution: use standard inverse normal (z-score)
-                    adjustmentFactor = ApproximateInverseNormal(quantile);
-                }
-                else
-                {
-                    // Unsupported distribution - throw clear error
-                    throw new NotSupportedException(
-                        $"SampleQuantiles does not support distribution type '{_distributionOutput}'. " +
-                        $"Supported types are: StudentT, Normal. For StudentT, nu (degrees of freedom) " +
-                        $"is expected at index 2 of each 3-param group in distributionParams.");
-                }
 
                     // quantile_value = mu + adjustment * sigma
                     T adjustment = NumOps.Multiply(sigma, NumOps.FromDouble(adjustmentFactor));

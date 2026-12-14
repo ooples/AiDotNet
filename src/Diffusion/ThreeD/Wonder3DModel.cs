@@ -170,8 +170,10 @@ public partial class Wonder3DModel<T> : ThreeDDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.00085,
-                BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear
+                TrainTimesteps = 1000,
+                BetaStart = 0.00085,
+                BetaEnd = 0.012,
+                BetaSchedule = BetaSchedule.ScaledLinear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             defaultPointCount, architecture)
@@ -231,9 +233,11 @@ public partial class Wonder3DModel<T> : ThreeDDiffusionModelBase<T>
     {
         var metadata = new ModelMetadata<T>
         {
-            Name = "Wonder3D", Version = "1.0",
+            Name = "Wonder3D",
+            Version = "1.0",
             Description = "Wonder3D cross-domain multi-view 3D generation with RGB and normal maps",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         metadata.SetProperty("architecture", "cross-domain-multiview-unet");
         metadata.SetProperty("num_views", NUM_VIEWS);

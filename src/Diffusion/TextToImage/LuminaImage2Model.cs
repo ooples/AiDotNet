@@ -131,7 +131,10 @@ public partial class LuminaImage2Model<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001, BetaEnd = 1.0, BetaSchedule = BetaSchedule.Linear
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 1.0,
+                BetaSchedule = BetaSchedule.Linear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
             architecture)
@@ -198,9 +201,11 @@ public partial class LuminaImage2Model<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "Lumina Image 2.0", Version = "2.0",
+            Name = "Lumina Image 2.0",
+            Version = "2.0",
             Description = "Flag-DiT with flow matching, Gemma text encoder, and multi-resolution support",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "flag-dit-flow-matching");
         m.SetProperty("base_model", "Lumina-Image 2.0");

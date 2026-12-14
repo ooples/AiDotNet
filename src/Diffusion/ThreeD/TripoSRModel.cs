@@ -169,8 +169,10 @@ public partial class TripoSRModel<T> : ThreeDDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1, BetaStart = 0.0001,
-                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear
+                TrainTimesteps = 1,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateDefault()),
             defaultPointCount, architecture)
@@ -232,9 +234,11 @@ public partial class TripoSRModel<T> : ThreeDDiffusionModelBase<T>
     {
         var metadata = new ModelMetadata<T>
         {
-            Name = "TripoSR", Version = "1.0",
+            Name = "TripoSR",
+            Version = "1.0",
             Description = "TripoSR fast single-image 3D reconstruction with LRM transformer",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         metadata.SetProperty("architecture", "lrm-transformer-triplane");
         metadata.SetProperty("hidden_dim", HIDDEN_DIM);

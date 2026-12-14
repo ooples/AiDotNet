@@ -79,7 +79,7 @@ namespace AiDotNet.DistributedTraining;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.VeryHigh)]
 [ResearchPaper("GPipe: Efficient Training of Giant Neural Networks", "https://arxiv.org/abs/1811.06965")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class PipelineParallelModel<T, TInput, TOutput> : ShardedModelBase<T, TInput, TOutput>
 {
     private readonly int _microBatchCount;

@@ -46,7 +46,7 @@ namespace AiDotNet.Diffusion.Panorama;
 [ModelTask(ModelTask.TextToImage)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("SPOTDiffusion: Spherical Panorama Outpainting", "https://doi.org/10.1007/978-3-031-72989-8_14")]
+[ResearchPaper("SPOTDiffusion: Spherical Panorama Outpainting", "https://doi.org/10.1007/978-3-031-72989-8_14")]
 public partial class SpotDiffusionModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -108,9 +108,14 @@ public partial class SpotDiffusionModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "SpotDiffusion", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "SpotDiffusion",
+            Version = "1.0",
             Description = "Spatially-organized text-guided panorama with region-specific prompts",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "spatial-prompt-panorama");
         m.SetProperty("base_model", "Stable Diffusion 1.5");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");

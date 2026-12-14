@@ -88,7 +88,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 [ModelTask(ModelTask.TextToImage)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Midjourney V7", "https://www.midjourney.com")]
+[ResearchPaper("Midjourney V7", "https://www.midjourney.com")]
 public partial class MidJourneyV7Model<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -148,7 +148,10 @@ public partial class MidJourneyV7Model<T> : LatentDiffusionModelBase<T>
         : base(
             options ?? new DiffusionModelOptions<T>
             {
-                TrainTimesteps = 1000, BetaStart = 0.0001, BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear
+                TrainTimesteps = 1000,
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.Linear
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
@@ -215,9 +218,11 @@ public partial class MidJourneyV7Model<T> : LatentDiffusionModelBase<T>
     {
         var m = new ModelMetadata<T>
         {
-            Name = "MidJourney V7", Version = "7.0",
+            Name = "MidJourney V7",
+            Version = "7.0",
             Description = "Multi-scale MMDiT-X with aesthetic-aware training and stylize control",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         m.SetProperty("architecture", "multi-scale-mmdit-x-aesthetic");
         m.SetProperty("base_model", "Midjourney V7");

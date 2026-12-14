@@ -108,9 +108,14 @@ public partial class MultiDiffusionModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "MultiDiffusion", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "MultiDiffusion",
+            Version = "1.0",
             Description = "Seamless panoramic generation via overlapping diffusion path averaging",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "overlapping-patch-panorama");
         m.SetProperty("base_model", "Stable Diffusion 1.5");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");

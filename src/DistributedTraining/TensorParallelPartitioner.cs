@@ -173,13 +173,20 @@ internal static class TensorParallelPartitioner<T>
 
             perLayer[l] = new TensorParallelLayerWeights<T>
             {
-                QWeight = qW, QBias = Zeros(qDim),
-                KWeight = kW, KBias = Zeros(kvDim),
-                VWeight = vW, VBias = Zeros(kvDim),
-                OWeight = oW, OBias = oBias,
-                UpWeight = upW, UpBias = DenseBias(b.FfnUp, ffnDim),
-                DownWeight = downW, DownBias = DenseBias(b.FfnDown, embedDim),
-                GateWeight = gateW, GateBias = gateBias,
+                QWeight = qW,
+                QBias = Zeros(qDim),
+                KWeight = kW,
+                KBias = Zeros(kvDim),
+                VWeight = vW,
+                VBias = Zeros(kvDim),
+                OWeight = oW,
+                OBias = oBias,
+                UpWeight = upW,
+                UpBias = DenseBias(b.FfnUp, ffnDim),
+                DownWeight = downW,
+                DownBias = DenseBias(b.FfnDown, embedDim),
+                GateWeight = gateW,
+                GateBias = gateBias,
                 Norm1Gamma = b.Norm1.GetGammaTensor(),
                 Norm2Gamma = b.Norm2.GetGammaTensor(),
             };

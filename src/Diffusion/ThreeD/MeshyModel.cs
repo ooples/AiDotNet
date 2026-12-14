@@ -91,7 +91,7 @@ namespace AiDotNet.Diffusion.ThreeD;
 [ModelTask(ModelTask.ThreeDGeneration)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Meshy: AI 3D Model Generator", "https://www.meshy.ai")]
+[ResearchPaper("Meshy: AI 3D Model Generator", "https://www.meshy.ai")]
 public partial class MeshyModel<T> : ThreeDDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -228,9 +228,11 @@ public partial class MeshyModel<T> : ThreeDDiffusionModelBase<T>
     {
         var metadata = new ModelMetadata<T>
         {
-            Name = "Meshy", Version = "4.0",
+            Name = "Meshy",
+            Version = "4.0",
             Description = "Meshy production-grade 3D generation with PBR texturing",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
         };
         metadata.SetProperty("architecture", "multiview-plus-pbr-texturing");
         metadata.SetProperty("pbr_maps", "albedo,normal,roughness,metallic");

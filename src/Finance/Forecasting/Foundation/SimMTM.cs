@@ -308,15 +308,15 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
 
     /// <inheritdoc/>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-        // RevIN forward (Kim et al. 2022), delegated to the shared tape-tracked helper. The previous
-        // hand-rolled version accumulated mean/variance with scalar NumOps arithmetic and wrote the
-        // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
-        // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
-        // differentiable layer in the paper, not a preprocessing step.
-        //
-        // SimMTM keeps its per-instance statistics in T[] fields (not the _revinMean/_revinStd
-        // Vector<T> the sibling models use), so they are copied across explicitly here for
-        // DenormalizeForecast to broadcast.
+    // RevIN forward (Kim et al. 2022), delegated to the shared tape-tracked helper. The previous
+    // hand-rolled version accumulated mean/variance with scalar NumOps arithmetic and wrote the
+    // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
+    // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
+    // differentiable layer in the paper, not a preprocessing step.
+    //
+    // SimMTM keeps its per-instance statistics in T[] fields (not the _revinMean/_revinStd
+    // Vector<T> the sibling models use), so they are copied across explicitly here for
+    // DenormalizeForecast to broadcast.
     {
         var normalized = NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out var mean, out var std);
 

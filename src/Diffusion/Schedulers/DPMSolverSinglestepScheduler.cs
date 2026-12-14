@@ -95,7 +95,7 @@ public sealed class DPMSolverSinglestepScheduler<T> : NoiseSchedulerBase<T>
             // Ancestral step decomposition
             sigmaUp = Math.Min(sigmaNextDbl,
                 etaValue * Math.Sqrt(sigmaNextDbl * sigmaNextDbl * (sigmaDbl * sigmaDbl - sigmaNextDbl * sigmaNextDbl)
-                / (sigmaDbl * sigmaDbl)) );
+                / (sigmaDbl * sigmaDbl)));
             sigmaDown = Math.Sqrt(sigmaNextDbl * sigmaNextDbl - sigmaUp * sigmaUp);
         }
 

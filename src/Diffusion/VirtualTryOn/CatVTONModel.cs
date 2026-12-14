@@ -104,9 +104,14 @@ public partial class CatVTONModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = "CatVTON", Version = "1.0",
+        var m = new ModelMetadata<T>
+        {
+            Name = "CatVTON",
+            Version = "1.0",
             Description = "Concatenation-based virtual try-on without explicit warping",
-            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount), Complexity = ParameterCount };
+            FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
+            Complexity = ParameterCount
+        };
         m.SetProperty("architecture", "concat-diffusion-tryon");
         m.SetProperty("base_model", "Stable Diffusion 1.5");
         m.SetProperty("text_encoder", "CLIP ViT-L/14");
