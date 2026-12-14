@@ -27674,6 +27674,7 @@ abstract AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBa
 abstract AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.AdaptationMethod.get -> string!
 abstract AiDotNet.TransferLearning.DomainAdaptation.DomainAdaptationClassifierBase<T>.ComputeAlignmentGradients(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceOutput, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetHidden, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targetOutput, double progress, double learningRate) -> AiDotNet.TransferLearning.DomainAdaptation.DomainAlignmentGradients<T>!
 override AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.Deserialize(byte[]! data) -> void
 override AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.PrepareFittedShapesForRestore() -> void
 override AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.PrepareFittedShapesForRestore() -> void
 override AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.PrepareFittedShapesForRestore() -> void

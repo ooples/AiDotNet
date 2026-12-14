@@ -57,6 +57,10 @@ public class SpectralResidualDetector<T> : AnomalyDetectorBase<T>
     /// </summary>
     public int WindowSize => _windowSize;
 
+    // 1: the saliency map of Ren et al. (2019) as msanomalydetector computes it (SaliencyMap). Checkpoints written
+    // before it carry no version; their threshold was calibrated on the earlier saliency and is refused on load.
+    private protected override int ScoringVersion => 1;
+
     /// <summary>
     /// Creates a new Spectral Residual anomaly detector.
     /// </summary>
@@ -158,27 +162,27 @@ public class SpectralResidualDetector<T> : AnomalyDetectorBase<T>
             average[k] = running / Math.Min(k + 1, q);
         }
 
-        // The rescaled spectrum, split into its real and imaginary parts (each the DFT of a real series' share), so
-        // the inverse transform's complex value is IDFT(a) + i IDFT(b) = conj(DFT(conj ...)) / n.
-        var real = new double[n];
-        var imaginary = new double[n];
+        // The rescaled spectrum (amplitude exp(R), the original phase; the tiny bins 0), and its one complex inverse
+        // transform. It has no conjugate symmetry once the residual reweights the bins, so the imaginary part counts.
+        var rescaled = new Complex<double>[n];
         for (int k = 0; k < n; k++)
         {
-            if (tiny[k]) continue;
+            if (tiny[k])
+            {
+                rescaled[k] = new Complex<double>(0, 0);
+                continue;
+            }
+
             double factor = Math.Exp(logMagnitude[k] - average[k]) / magnitude[k];
-            real[k] = spectrum[k].Real * factor;
-            imaginary[k] = spectrum[k].Imaginary * factor;
+            rescaled[k] = new Complex<double>(spectrum[k].Real * factor, spectrum[k].Imaginary * factor);
         }
 
-        // IDFT(z)[t] = conj(DFT(conj z))[t] / n, and DFT(conj z) = DFT(real) - i DFT(imaginary) by linearity.
-        Complex<double>[] fromReal = fft.Forward(new Vector<double>(real)).ToArray();
-        Complex<double>[] fromImaginary = fft.Forward(new Vector<double>(imaginary)).ToArray();
+        Complex<double>[] inverse = fft.InverseComplex(new Vector<Complex<double>>(rescaled)).ToArray();
         var saliency = new double[n];
         for (int t = 0; t < n; t++)
         {
-            double re = fromReal[t].Real + fromImaginary[t].Imaginary;
-            double im = fromReal[t].Imaginary - fromImaginary[t].Real;
-            saliency[t] = Math.Sqrt(re * re + im * im) / n;
+            double re = inverse[t].Real, im = inverse[t].Imaginary;
+            saliency[t] = Math.Sqrt(re * re + im * im);
         }
 
         return saliency;

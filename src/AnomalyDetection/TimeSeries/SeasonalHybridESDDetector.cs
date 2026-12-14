@@ -33,8 +33,7 @@ namespace AiDotNet.AnomalyDetection.TimeSeries;
 /// <b>Industry Standard Defaults:</b>
 /// - Season length: 7 (weekly pattern)
 /// - Alpha: 0.05 (5% significance level)
-/// - Max anomalies: 10% of data
-/// - Contamination: 0.1 (10%)
+/// - Max anomalies: 10% of data (the contamination, Twitter's <c>max_anoms</c>)
 /// </para>
 /// <para>
 /// Reference: Twitter's "AnomalyDetection" package, based on Rosner (1983) GESD test.
@@ -93,9 +92,15 @@ public partial class SeasonalHybridESDDetector<T> : AnomalyDetectorBase<T>
     /// Significance level for the ESD test. Default is 0.05 (5%).
     /// </param>
     /// <param name="maxAnomalies">
-    /// Maximum number of anomalies to detect. If null, uses 10% of data.
+    /// Maximum number of anomalies the generalized ESD test may flag. If null, the contamination fraction of the
+    /// training series is used.
     /// </param>
-    /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
+    /// <param name="contamination">
+    /// The largest share of the series the generalized ESD test may flag (Twitter's <c>max_anoms</c>): the test
+    /// examines at most <c>floor(contamination x n)</c> candidates, and flags those whose statistic exceeds its
+    /// critical value at <paramref name="alpha"/>. It is an upper bound, not a quota: the test can flag fewer, or
+    /// none. Ignored when <paramref name="maxAnomalies"/> is given. Default is 0.1 (10%).
+    /// </param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
     public SeasonalHybridESDDetector(int seasonLength = 7, double alpha = 0.05, int? maxAnomalies = null,
         double contamination = 0.1, int randomSeed = 42)
@@ -148,7 +153,9 @@ public partial class SeasonalHybridESDDetector<T> : AnomalyDetectorBase<T>
         // Generalized ESD on the residuals (Rosner 1983), with the median and the MAD in place of the mean and the
         // standard deviation (Hochenbaum, Vallis and Kejariwal 2017): the anomalies are the first k points removed,
         // k the last step whose statistic exceeds its critical value.
-        int maxAnomalies = _maxAnomalies ?? (int)(0.10 * n);
+        // At most maxAnomalies candidates, by default the contamination share of the series (Twitter's max_anoms,
+        // trunc(n x max_anoms)).
+        int maxAnomalies = _maxAnomalies ?? (int)Math.Floor(_contamination * n);
         maxAnomalies = Math.Max(0, Math.Min(maxAnomalies, n - 2));
         var anomalies = GeneralizedEsd(residuals, maxAnomalies, _alpha);
 
