@@ -174,6 +174,11 @@ public partial class DuelingDQNAgent<T> : DeepReinforcementLearningAgentBase<T>,
     {
         _steps++;
         TrainingSteps++;
+        // Each sampled transition's forward and hand-rolled backward pass allocates temporaries that are dead once its
+        // weights are updated. Under a caller's TensorArena they all stayed alive until the arena ended: a training
+        // loop of a few hundred steps ran out of memory once the loss-gradient tape stopped resetting that arena on
+        // every call. Run the update outside it, as TRPO and World Models do.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
 
         // A supervised one-shot Train(state, target) call bypasses the autonomous-exploration warmup
         // and trains on the samples gathered so far (clamped to the buffer); autonomous stepping still

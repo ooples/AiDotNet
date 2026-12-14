@@ -171,225 +171,249 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
-        _root = await BuildTreeAsync(x, y, 0).ConfigureAwait(false);
+        if (x.Rows != y.Length)
+        {
+            throw new ArgumentException(
+                $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
+        }
+
+        var columns = DecisionTreeRegression<T>.ToColumns(x);
+        var target = DecisionTreeRegression<T>.ToDoubles(y);
+        _root = BuildTree(columns, target, Enumerable.Range(0, x.Rows).ToArray(), 0);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Recursively builds the decision tree by finding optimal splits.
+    /// Grows the tree by Hothorn, Hornik and Zeileis' (2006) Algorithm 1 on the given rows.
     /// </summary>
-    /// <param name="x">The input features matrix for the current node.</param>
-    /// <param name="y">The target values vector for the current node.</param>
-    /// <param name="depth">The current depth of the tree.</param>
-    /// <returns>A task representing the asynchronous tree building operation, returning the node or null.</returns>
+    /// <param name="columns">The training features, one array per column.</param>
+    /// <param name="y">The training targets.</param>
+    /// <param name="rows">The training rows that reach this node.</param>
+    /// <param name="depth">The node's depth.</param>
+    /// <returns>The grown subtree.</returns>
     /// <remarks>
     /// <para>
-    /// This private method recursively builds the decision tree by finding the best split at each node. If the node
-    /// meets stopping criteria (minimum samples, maximum depth), a leaf node is created with a prediction value.
-    /// Otherwise, a split is found, the data is divided, and the method is called recursively for the left and right
-    /// child nodes. The method leverages parallel processing to build subtrees simultaneously.
+    /// Step 1 tests the global null hypothesis of independence between the response and every covariate with the
+    /// permutation test of the linear statistic <c>T_j = sum_i g(X_ji) h(Y_i)</c>, standardized by its conditional
+    /// expectation and variance under permutation (Strasser and Weber 1999) and referred to its asymptotic chi-square(1)
+    /// distribution. The p-values are Bonferroni-adjusted for the number of covariates; when the smallest adjusted
+    /// p-value is not below <see cref="ConditionalInferenceTreeOptions.SignificanceLevel"/> the node is a leaf.
+    /// Otherwise the covariate with the strongest association is split (step 2) at the set <c>{x &lt;= s}</c> that
+    /// maximizes the standardized two-sample linear statistic among the splits leaving at least
+    /// <see cref="DecisionTreeOptions.MinSamplesLeaf"/> rows on each side; if it has none, the next most significant
+    /// covariate is tried.
     /// </para>
-    /// <para><b>For Beginners:</b> This method builds the decision tree piece by piece.
-    /// 
-    /// At each step:
-    /// - It checks if we should stop building (reached maximum depth or have too few samples)
-    /// - If stopping, it creates a leaf node that gives a final prediction (average of target values)
-    /// - Otherwise, it finds the best feature and value to split the data on
-    /// - It divides the data into two groups based on this split
-    /// - It repeats this process for each group, building left and right branches
-    /// 
-    /// The process creates a tree structure where each internal node asks a question about the data,
-    /// and each leaf node provides a prediction.
+    /// <para>
+    /// The influence function <c>h</c> is the identity (the response itself), or the ranks of the response when
+    /// <see cref="ConditionalInferenceTreeOptions.StatisticalTest"/> is <see cref="TestStatisticType.MannWhitneyU"/>
+    /// (the Wilcoxon-Mann-Whitney / Spearman variant of the framework); <c>g</c> is the identity for numeric covariates.
     /// </para>
     /// </remarks>
-    private async Task<ConditionalInferenceTreeNode<T>?> BuildTreeAsync(Matrix<T> x, Vector<T> y, int depth)
+    private ConditionalInferenceTreeNode<T> BuildTree(double[][] columns, double[] y, int[] rows, int depth)
     {
-        if (x.Rows < _options.MinSamplesSplit || depth >= _options.MaxDepth)
+        var leaf = new ConditionalInferenceTreeNode<T> { IsLeaf = true, Prediction = NumOps.FromDouble(Mean(y, rows)) };
+        if (rows.Length < Math.Max(2, _options.MinSamplesSplit) || depth >= _options.MaxDepth)
         {
-            return new ConditionalInferenceTreeNode<T> { IsLeaf = true, Prediction = y.Mean() };
+            return leaf;
         }
 
-        var splitResult = await FindBestSplitAsync(x, y).ConfigureAwait(false);
-        if (splitResult == null)
+        var influence = Influence(y, rows);
+        int featureCount = columns.Length;
+        var statistics = new double[featureCount];
+        for (int j = 0; j < featureCount; j++)
         {
-            return new ConditionalInferenceTreeNode<T> { IsLeaf = true, Prediction = y.Mean() };
+            statistics[j] = IndependenceStatistic(columns[j], rows, influence);
         }
 
-        var (leftX, leftY, rightX, rightY) = SplitData(x, y, splitResult.Value.Feature, splitResult.Value.Threshold);
-
-        var node = new ConditionalInferenceTreeNode<T>
+        // Most significant first: for one degree of freedom the p-value falls as the statistic grows, and ranking
+        // by the statistic keeps the order where the p-values underflow to zero. Ties keep the lower column first.
+        var order = Enumerable.Range(0, featureCount).OrderByDescending(j => statistics[j]).ToArray();
+        int feature = -1;
+        double threshold = 0.0, adjusted = 1.0;
+        foreach (int j in order)
         {
-            FeatureIndex = splitResult.Value.Feature,
-            Threshold = splitResult.Value.Threshold,
-            PValue = splitResult.Value.PValue,
-            IsLeaf = false // Mark as internal node
-        };
-
-        // Build children sequentially to avoid thread pool exhaustion from recursive parallelism.
-        // Per Hothorn et al. 2006, parallelism is best applied at the feature-evaluation level
-        // (FindBestSplitAsync), not the tree-level recursion.
-        node.Left = await BuildTreeAsync(leftX, leftY, depth + 1).ConfigureAwait(false);
-        node.Right = await BuildTreeAsync(rightX, rightY, depth + 1).ConfigureAwait(false);
-
-        return node;
-    }
-
-    /// <summary>
-    /// Splits the data into left and right subsets based on the feature and threshold.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <param name="feature">The index of the feature to split on.</param>
-    /// <param name="threshold">The threshold value for the split.</param>
-    /// <returns>A tuple containing the left and right data subsets for both features and targets.</returns>
-    /// <remarks>
-    /// <para>
-    /// This private method splits the input data into two subsets based on the specified feature and threshold.
-    /// Samples where the feature value is less than or equal to the threshold go to the left subset, while
-    /// samples where the feature value is greater than the threshold go to the right subset.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method divides data into two groups based on a question.
-    /// 
-    /// For example, if the feature is "Temperature" and the threshold is 70:
-    /// - The question is: "Is Temperature = 70?"
-    /// - The left group contains all data points where the answer is "Yes"
-    /// - The right group contains all data points where the answer is "No"
-    /// 
-    /// This division creates the branching structure of the decision tree,
-    /// where each branch represents a different path based on the answer to a question.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> LeftX, Vector<T> LeftY, Matrix<T> RightX, Vector<T> RightY) SplitData(Matrix<T> x, Vector<T> y, int feature, T threshold)
-    {
-        var (leftIndices, rightIndices) = RegressionEngineOps.PartitionByThreshold(x.GetColumn(feature), threshold);
-
-        return (
-            x.GetRows(leftIndices),
-            y.GetElements(leftIndices),
-            x.GetRows(rightIndices),
-            y.GetElements(rightIndices)
-        );
-    }
-
-    /// <summary>
-    /// Asynchronously finds the best feature and threshold to split the data.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <returns>A task representing the asynchronous operation, returning the best split parameters or null if no significant split is found.</returns>
-    /// <remarks>
-    /// <para>
-    /// This private method asynchronously evaluates all features to find the best split for the current node.
-    /// It uses parallel processing to evaluate multiple features simultaneously, then selects the split with
-    /// the lowest p-value (highest statistical significance).
-    /// </para>
-    /// <para><b>For Beginners:</b> This method finds the most meaningful question to ask about the data.
-    /// 
-    /// To find the best question:
-    /// - It examines each feature (like temperature, humidity, etc.)
-    /// - For each feature, it finds the best threshold value to split the data
-    /// - It calculates a "p-value" for each potential split (lower is better)
-    /// - It picks the feature and threshold with the lowest p-value
-    /// 
-    /// The p-value measures statistical significance - a lower value means we're more confident
-    /// that the split reveals a real pattern rather than random chance.
-    /// 
-    /// This method can examine multiple features at once to save time on large datasets.
-    /// </para>
-    /// </remarks>
-    private async Task<(int Feature, T Threshold, T PValue)?> FindBestSplitAsync(Matrix<T> x, Vector<T> y)
-    {
-        var tasks = Enumerable.Range(0, x.Columns)
-            .Select(feature => new Func<(int Feature, T Threshold, T PValue)?>(() => FindBestSplitForFeature(x, y, feature)))
-            .ToArray();
-
-        var results = await ParallelProcessingHelper.ProcessTasksInParallel(tasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
-        return results.Where(r => r.HasValue)
-                      .Select(r => r.GetValueOrDefault())
-                      .OrderBy(r => r.PValue)
-                      .Select(r => ((int Feature, T Threshold, T PValue)?)r)
-                      .FirstOrDefault();
-    }
-
-    /// <summary>
-    /// Finds the best threshold to split data for a specific feature.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <param name="feature">The index of the feature to evaluate.</param>
-    /// <returns>The best split parameters for the feature, or null if no significant split is found.</returns>
-    /// <remarks>
-    /// <para>
-    /// This private method finds the best threshold to split the data for a specific feature. It evaluates
-    /// potential thresholds by taking the midpoint between adjacent unique feature values, calculating the p-value
-    /// of each potential split, and selecting the one with the lowest p-value. If no split has a p-value below
-    /// the significance level, null is returned.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method finds the best value to use when asking a question about one feature.
-    /// 
-    /// For example, if our feature is "Temperature":
-    /// - We gather all unique temperature values in the data
-    /// - We sort them from smallest to largest
-    /// - We try splitting between each pair of values (e.g., "Is Temperature = 68?", "Is Temperature = 72?")
-    /// - For each potential split, we calculate how well it separates the data
-    /// - We pick the split that creates the most statistically significant separation
-    /// - If no split is significant enough, we decide this feature isn't useful
-    /// 
-    /// The p-value measures how likely it is that any pattern we see could have happened by chance.
-    /// Lower p-values mean we're more confident the pattern is real.
-    /// </para>
-    /// </remarks>
-    private (int Feature, T Threshold, T PValue)? FindBestSplitForFeature(Matrix<T> x, Vector<T> y, int feature)
-    {
-        var featureValues = x.GetColumn(feature);
-        var uniqueValues = featureValues.Distinct().OrderBy(v => v).ToList();
-
-        if (uniqueValues.Count < 2)
-        {
-            return null;
-        }
-
-        var engine = AiDotNetEngine.Current;
-
-        // Candidate thresholds are the midpoints of consecutive sorted unique values.
-        var sortedUnique = new Vector<T>(uniqueValues);
-        int candidateCount = sortedUnique.Length - 1;
-        var thresholds = engine.Divide(
-            engine.Add(sortedUnique.GetSubVector(0, candidateCount), RegressionEngineOps2.Slice(sortedUnique, 1, candidateCount)),
-            NumOps.FromDouble(2));
-
-        // One p-value per candidate. Splits that violate MinSamplesLeaf (prevents degenerate
-        // single-sample splits that exhaust tree depth on the strongest feature, Hothorn 2006 §3.2)
-        // get MaxValue, so they can never win. Partition order (ascending sample index) matches the
-        // previous sequential scan, so the p-values are unchanged.
-        var pValues = new List<T>(candidateCount);
-        foreach (var threshold in thresholds)
-        {
-            var (leftIndices, rightIndices) = RegressionEngineOps.PartitionByThreshold(featureValues, threshold);
-            if (leftIndices.Length < _options.MinSamplesLeaf || rightIndices.Length < _options.MinSamplesLeaf)
+            if (double.IsNaN(statistics[j]))
             {
-                pValues.Add(NumOps.MaxValue);
+                break;
+            }
+
+            adjusted = Math.Min(1.0, ChiSquareOneSurvival(statistics[j]) * featureCount);
+            if (!(adjusted < _options.SignificanceLevel))
+            {
+                break;
+            }
+
+            var split = BestSplit(columns[j], rows, influence);
+            if (split is not null)
+            {
+                feature = j;
+                threshold = split.Value;
+                break;
+            }
+        }
+
+        if (feature < 0)
+        {
+            return leaf;
+        }
+
+        var column = columns[feature];
+        var left = rows.Where(r => column[r] <= threshold).ToArray();
+        var right = rows.Where(r => column[r] > threshold).ToArray();
+        return new ConditionalInferenceTreeNode<T>
+        {
+            FeatureIndex = feature,
+            Threshold = NumOps.FromDouble(threshold),
+            PValue = NumOps.FromDouble(adjusted),
+            IsLeaf = false,
+            Left = BuildTree(columns, y, left, depth + 1),
+            Right = BuildTree(columns, y, right, depth + 1)
+        };
+    }
+
+    private static double Mean(double[] y, int[] rows)
+    {
+        double sum = 0.0;
+        foreach (int r in rows) sum += y[r];
+        return rows.Length == 0 ? 0.0 : sum / rows.Length;
+    }
+
+    /// <summary>The influence function h(Y) of the node's rows: the response, or its mid-ranks.</summary>
+    private double[] Influence(double[] y, int[] rows)
+    {
+        var values = rows.Select(r => y[r]).ToArray();
+        if (_options.StatisticalTest != TestStatisticType.MannWhitneyU)
+        {
+            return values;
+        }
+
+        // Mid-ranks (average rank of tied values), 1-based.
+        var order = Enumerable.Range(0, values.Length).OrderBy(i => values[i]).ToArray();
+        var ranks = new double[values.Length];
+        for (int start = 0; start < order.Length;)
+        {
+            int end = start;
+            while (end + 1 < order.Length && values[order[end + 1]] == values[order[start]]) end++;
+            double rank = (start + end) / 2.0 + 1.0;
+            for (int k = start; k <= end; k++) ranks[order[k]] = rank;
+            start = end + 1;
+        }
+
+        return ranks;
+    }
+
+    /// <summary>
+    /// The quadratic test statistic <c>(T - mu)^2 / sigma^2</c> of the linear statistic <c>T = sum g(x_i) h_i</c> under
+    /// the permutation distribution (Hothorn et al. 2006, eq. 3 and 4), or NaN when it is undefined (a constant
+    /// covariate or response).
+    /// </summary>
+    private static double IndependenceStatistic(double[] column, int[] rows, double[] h)
+    {
+        int n = rows.Length;
+        double sumG = 0.0, sumGG = 0.0, t = 0.0;
+        for (int k = 0; k < n; k++)
+        {
+            double g = column[rows[k]];
+            sumG += g;
+            sumGG += g * g;
+            t += g * h[k];
+        }
+
+        return Standardize(t, sumG, sumGG, h);
+    }
+
+    private static double Standardize(double t, double sumG, double sumGG, double[] h)
+    {
+        int n = h.Length;
+        double meanH = h.Average();
+        double varH = h.Sum(v => (v - meanH) * (v - meanH)) / n;
+        double mu = sumG * meanH;
+        double variance = n / (n - 1.0) * varH * sumGG - 1.0 / (n - 1.0) * varH * sumG * sumG;
+        if (!(variance > 0.0))
+        {
+            return double.NaN;
+        }
+
+        return (t - mu) * (t - mu) / variance;
+    }
+
+    /// <summary>
+    /// The split point s of the binary split <c>{x &lt;= s}</c> with the largest standardized two-sample statistic
+    /// (Hothorn et al. 2006, section 3.2), over observed values s that leave at least MinSamplesLeaf rows on each side;
+    /// the first such s on ties, or null when there is none.
+    /// </summary>
+    private double? BestSplit(double[] column, int[] rows, double[] h)
+    {
+        int n = rows.Length;
+        int minLeaf = Math.Max(1, _options.MinSamplesLeaf);
+        var order = Enumerable.Range(0, n).OrderBy(k => column[rows[k]]).ToArray();
+        double best = double.NegativeInfinity;
+        double? threshold = null;
+        double leftSum = 0.0;
+        for (int k = 0; k < n - 1; k++)
+        {
+            leftSum += h[order[k]];
+            double value = column[rows[order[k]]];
+            if (column[rows[order[k + 1]]] == value)
+            {
                 continue;
             }
 
-            pValues.Add(StatisticsHelper<T>.CalculatePValue(
-                RegressionEngineOps.Gather(y, leftIndices),
-                RegressionEngineOps.Gather(y, rightIndices),
-                _options.StatisticalTest));
+            int leftCount = k + 1;
+            if (leftCount < minLeaf || n - leftCount < minLeaf)
+            {
+                continue;
+            }
+
+            // g(x) = 1{x <= s}: sum g = sum g^2 = leftCount.
+            double statistic = Standardize(leftSum, leftCount, leftCount, h);
+            if (statistic > best)
+            {
+                best = statistic;
+                threshold = value;
+            }
         }
 
-        // First strictly smallest p-value wins (argmin keeps the first of ties); NaN never wins.
-        var pTensor = Tensor<T>.FromVector(new Vector<T>(pValues));
-        pTensor = engine.TensorWhere(
-            engine.TensorIsNan(pTensor),
-            Tensor<T>.FromVector(engine.Fill(pValues.Count, NumOps.MaxValue)),
-            pTensor);
-        int best = engine.TensorArgMin(pTensor, 0).ToArray()[0];
-        T bestPValue = pTensor[best];
+        return threshold;
+    }
 
-        return NumOps.LessThan(bestPValue, NumOps.FromDouble(_options.SignificanceLevel))
-        ? (Feature: feature, Threshold: thresholds[best], PValue: bestPValue)
-        : null;
+    /// <summary>P(chi-square with one degree of freedom &gt; c) = erfc(sqrt(c / 2)).</summary>
+    private static double ChiSquareOneSurvival(double c) => Erfc(Math.Sqrt(c / 2.0));
+
+    /// <summary>The complementary error function to double precision: Taylor series below 2, continued fraction above.</summary>
+    private static double Erfc(double x)
+    {
+        if (x < 2.0)
+        {
+            double sum = 0.0, term = x, x2 = x * x;
+            for (int k = 0; k < 200; k++)
+            {
+                double add = term / (2 * k + 1);
+                sum += add;
+                if (Math.Abs(add) < 1e-17 * Math.Abs(sum)) break;
+                term *= -x2 / (k + 1);
+            }
+
+            return 1.0 - 2.0 / Math.Sqrt(Math.PI) * sum;
+        }
+
+        // erfc(x) = exp(-x^2)/sqrt(pi) * 1/(x + (1/2)/(x + 1/(x + (3/2)/(x + 2/(x + ...))))), modified Lentz.
+        double tiny = 1e-300;
+        double f = x, c = x, d = 0.0;
+        for (int k = 1; k < 500; k++)
+        {
+            double a = k / 2.0;
+            d = x + a * d;
+            d = Math.Abs(d) < tiny ? tiny : d;
+            c = x + a / c;
+            c = Math.Abs(c) < tiny ? tiny : c;
+            d = 1.0 / d;
+            double delta = c * d;
+            f *= delta;
+            if (Math.Abs(delta - 1.0) < 1e-16) break;
+        }
+
+        return Math.Exp(-x * x) / Math.Sqrt(Math.PI) / f;
     }
 
     /// <summary>

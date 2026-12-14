@@ -20,8 +20,12 @@ internal sealed class MegaTtsMel<T>
         FftSize = fftSize;
         HopSize = hopSize;
         Mels = mels;
-        _window = EngineStft<T>.CenteredHann(fftSize, windowSize);
-        _basis = AiDotNetEngine.Current.TensorTranspose(EngineStft<T>.Table(MelFilterbanks.Slaney(sampleRate, fftSize, mels, fMin, fMax)));
+        // Kept for the extractor's lifetime: built outside any caller's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, into storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        _window = ArenaOwnership.Owned(EngineStft<T>.CenteredHann(fftSize, windowSize));
+        _basis = ArenaOwnership.Owned(
+            AiDotNetEngine.Current.TensorTranspose(EngineStft<T>.Table(MelFilterbanks.Slaney(sampleRate, fftSize, mels, fMin, fMax))));
     }
 
     public int FftSize { get; }

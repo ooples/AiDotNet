@@ -226,7 +226,7 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
         // ARMA recursion makes of the deviations from it.
         int[] positions = TimePositions(input);
         double[] values = ArimaEstimation.PredictAt(
-            CurrentFit(), NoDifferencing, WithoutBaseline(ArimaEstimation.ToDoubles(_trainedSeries)), positions);
+            CurrentFit(), NoDifferencing, WithoutBaseline(ArimaEstimation.ToDoubles(_trainedSeries)), positions, exact: true);
         for (int i = 0; i < values.Length; i++) values[i] += DeterministicBaselineAt(positions[i]);
         return ArimaEstimation.ToVector<T>(values);
     }
@@ -371,8 +371,8 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
             AdditionalInfo = new Dictionary<string, object>
             {
                 // Include the actual model state variables
-                { "ARCoefficients", _arCoefficients },
-                { "MACoefficients", _maCoefficients },
+                { "ARCoefficients", _arCoefficients.Clone() },
+                { "MACoefficients", _maCoefficients.Clone() },
             
                 // Include model configuration as well
                 { "AROrder", armaOptions.AROrder },
@@ -437,7 +437,7 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
         // baseline at each future time is added back. This used to run the recursion on the raw history without
         // removing the mean or adding it back, so every forecast decayed toward zero.
         double[] deviations = WithoutBaseline(ArimaEstimation.ToDoubles(history));
-        double[] forecast = ArimaEstimation.ForecastSeries(CurrentFit(), NoDifferencing, deviations, ArimaEstimation.EnsureHorizon(horizon));
+        double[] forecast = ArimaEstimation.ForecastSeries(CurrentFit(), NoDifferencing, deviations, ArimaEstimation.EnsureHorizon(horizon), exact: true);
         for (int h = 0; h < forecast.Length; h++) forecast[h] += DeterministicBaselineAt(history.Length + h);
         return ArimaEstimation.ToVector<T>(forecast);
     }
@@ -523,17 +523,19 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
         _trainedSeries = y.Clone();
 
         // An ARMA model describes movement around a level. The level, and a trend and seasonal levels when the
-        // data has them (TimeSeriesRegressionOptions.Trend), are fitted first and the autoregressive and
-        // moving-average coefficients together on what is left, by the Hannan-Rissanen regression. Fitting on
-        // the series less only its mean, as this did, leaves a trend in the "stationary" part: the coefficients
-        // then describe the trend and the forecast falls back to the mean.
-        double[] deviations = FitBaselineAndRemove(ArimaEstimation.ToDoubles(y), Math.Max(1, _arOrder));
-        var fit = ArimaEstimation.FitArma(
-            deviations, Enumerable.Range(1, _arOrder).ToArray(), Enumerable.Range(1, _maOrder).ToArray(), constant: false,
-            _maxIterations, _tolerance);
-        _arCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, _arOrder));
-        _maCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, _maOrder));
-        _trainedResiduals = ArimaEstimation.ToVector<T>(fit.Residuals);
+        // data has them (TimeSeriesRegressionOptions.Trend), are fitted together with the autoregressive and
+        // moving-average coefficients by exact maximum likelihood (statsmodels' ARIMA(order=(p, 0, q))): the
+        // baseline is profiled out by generalised least squares inside the likelihood. The Hannan-Rissanen
+        // regression this used before is only a first estimate (it is where the likelihood search starts); on
+        // the Nile flow it forecast about 10% away from every standard estimator, and its moving-average
+        // coefficient was not even invertible. When the likelihood cannot be evaluated (too few values), the
+        // conditional fit it falls back to is refined with the configured MaxIterations and Tolerance, as ARMA's
+        // conditional fit always was.
+        var (deviations, ar, ma) = FitBaselineWithArmaErrors(
+            ArimaEstimation.ToDoubles(y), _arOrder, _maOrder, null, _maxIterations, _tolerance, refineFallback: true, out _);
+        _arCoefficients = ArimaEstimation.ToVector<T>(PadTo(ar, _arOrder));
+        _maCoefficients = ArimaEstimation.ToVector<T>(PadTo(ma, _maOrder));
+        _trainedResiduals = ArimaEstimation.ToVector<T>(ArimaEstimation.InnovationsOf(CurrentFit(), deviations));
 
         // Store learned coefficients as ModelParameters for GetParameters() / serialization
         ModelParameters = Vector<T>.Concatenate(_arCoefficients, _maCoefficients);

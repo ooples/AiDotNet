@@ -88,8 +88,11 @@ public partial class IndexTTS<T>
     {
         if (!_recordings.TryGetValue(audio, out var r))
         {
+            // Cached across training steps: computed outside the step's TensorArena, which would reissue an engine result's
+            // buffer after Reset/Dispose, and kept in storage of its own.
+            using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
             using var _ = new NoGradScope<T>();
-            var mel = MelSpectrogram(audio);
+            var mel = ArenaOwnership.Owned(MelSpectrogram(audio));
             if (_recordings.Count > 64) _recordings.Clear();
             r = _recordings[audio] = new Recording { Mel = mel, Codes = Dvae.Codes(mel) };
         }

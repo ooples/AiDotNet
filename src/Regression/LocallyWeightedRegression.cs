@@ -106,12 +106,7 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
     private const double ZeroWeightTolerance = 1e-15;
 
     /// <summary>
-    /// Relative scale factor for the adaptive ridge penalty (fraction of mean diagonal magnitude).
-    /// </summary>
-    private const double StabilityStrengthScale = 1e-6;
-
-    /// <summary>
-    /// Absolute floor for the ridge penalty when diagonal magnitude is near zero.
+    /// Floor for the local bandwidth when every training row coincides with the query.
     /// </summary>
     private const double MinimumStabilityStrength = 1e-6;
 
@@ -323,25 +318,25 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
         var weightedX = sqrtWeights.CreateDiagonal().Multiply(xWithIntercept);
         var weightedY = _yTrain.PointwiseMultiply(sqrtWeights);
 
-        // Solve the weighted least squares problem
+        // Solve the weighted least squares problem exactly. A ridge added "for stability" used to move every
+        // prediction (by 0.04 on Diabetes against statsmodels' lowess); a near-singular neighbourhood -- the
+        // tricube kernel zeroes many rows -- is handled by the minimum-norm least-squares fallback instead.
         var xTx = weightedX.Transpose().Multiply(weightedX);
-
-        // Add ridge regularization penalty to ensure numerical stability.
-        // The tricube kernel can produce many zero weights, making X^T*W*X nearly singular.
-        // Scale regularization relative to diagonal magnitude.
-        T diagMean = xTx.Rows > 0
-            ? NumOps.Divide(engine.Sum(engine.Abs(xTx.Diagonal())), NumOps.FromDouble(xTx.Rows))
-            : NumOps.One;
-        var stabilityStrength = NumOps.Multiply(diagMean, NumOps.FromDouble(StabilityStrengthScale));
-        var minimumStrength = NumOps.FromDouble(MinimumStabilityStrength);
-        if (NumOps.LessThan(stabilityStrength, minimumStrength))
-        {
-            stabilityStrength = minimumStrength;
-        }
-        xTx = engine.MatrixAdd(xTx, Matrix<T>.CreateDiagonal(engine.Fill(xTx.Rows, stabilityStrength)));
-
         var xTy = weightedX.Transpose().Multiply(weightedY);
-        var coefficients = MatrixSolutionHelper.SolveLinearSystem(xTx, xTy, _options.DecompositionType);
+        Vector<T> coefficients;
+        try
+        {
+            coefficients = MatrixSolutionHelper.SolveLinearSystem(xTx, xTy, _options.DecompositionType);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or ArithmeticException)
+        {
+            coefficients = RegressionEngineOps2.SolveLeastSquares(weightedX, weightedY);
+        }
+
+        if (!RegressionEngineOps2.AllFinite(coefficients))
+        {
+            coefficients = RegressionEngineOps2.SolveLeastSquares(weightedX, weightedY);
+        }
 
         // Apply regularization to coefficients (shrinkage) if regularization is configured
         if (Regularization != null)

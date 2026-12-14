@@ -1,4 +1,6 @@
-﻿using AiDotNet.Interfaces;
+﻿using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
@@ -30,4 +32,13 @@ public class BetaRegressionTests : RegressionModelTestBase
     /// domain-appropriate data by GLMFamilyRegressionIntegrationTests.
     /// </summary>
     protected override bool IdentityLinkInvariantsApplicable => false;
+
+    protected override string? Reference => "statsmodels.othermod.betareg.BetaModel(link=Logit(), constant precision) on y/400";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
+        => new BetaRegression<double>(new BetaRegressionOptions
+        {
+            UseRegularization = false, ModelVariablePrecision = false, LinkFunction = BetaLinkFunction.Logit,
+            MaxIterations = 100000, Tolerance = 1e-12,
+        });
 }

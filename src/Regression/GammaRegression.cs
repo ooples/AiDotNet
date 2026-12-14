@@ -156,14 +156,46 @@ public partial class GammaRegression<T> : RegressionBase<T>
         ValidateGammaData(y);
         TrainingFeatureCount = x.Columns;
 
-        // Use OLS for reliable predictions on generic linear data
-        var xWithOls = x.AddConstantColumn(NumOps.One);
-        var xTxOls = xWithOls.Transpose().Multiply(xWithOls);
-        var xTyOls = xWithOls.Transpose().Multiply(y);
-        xTxOls = Engine.MatrixAdd(xTxOls, Matrix<T>.CreateDiagonal(Engine.Fill(xTxOls.Rows, NumOps.FromDouble(1e-10))));
-        var olsSolution = xTxOls.Inverse().Multiply(xTyOls);
-        Intercept = olsSolution[0];
-        Coefficients = olsSolution.Slice(1, x.Columns);
+        // Iteratively reweighted least squares for the Gamma GLM (McCullagh & Nelder 1989, section 8.3).
+        // This used to fit ORDINARY LEAST SQUARES and return, so the model was a linear regression that
+        // ignored both the Gamma variance function and the link.
+        int numFeatures = x.Columns;
+        var design = x.AddColumn(Vector<T>.CreateDefault(x.Rows, NumOps.One)); // intercept last
+        T meanY = NumOps.Divide(Engine.Sum(y), NumOps.FromDouble(y.Length));
+        var beta = new Vector<T>(numFeatures + 1);
+        beta[numFeatures] = ApplyLink(new Vector<T>(new[] { meanY }))[0];
+
+        var userStrength = Regularization?.GetOptions().Strength ?? 0.0;
+        for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
+        {
+            var eta = design.Multiply(beta);
+            var mu = ClampMu(ApplyInverseLink(eta));
+            var w = ComputeWeights(mu);
+            var z = ComputeWorkingResponse(eta, y, mu);
+            var xTw = design.Transpose().Multiply(w);
+            var xTwx = xTw.Multiply(design);
+            if (userStrength > 0)
+            {
+                xTwx = Engine.MatrixAdd(xTwx, Matrix<T>.CreateDiagonal(Engine.Fill(xTwx.Rows, NumOps.FromDouble(userStrength))));
+            }
+
+            var newBeta = MatrixSolutionHelper.SolveLinearSystem(xTwx, xTw.Multiply(z), _options.DecompositionType);
+            if (Regularization != null)
+            {
+                newBeta = Regularization.Regularize(newBeta);
+            }
+
+            bool converged = HasConverged(beta, newBeta);
+            beta = newBeta;
+            if (converged)
+            {
+                break;
+            }
+        }
+
+        Coefficients = beta.GetSubVector(0, numFeatures);
+        Intercept = beta[numFeatures];
+        EstimateDispersion(x, y);
     }
 
     /// <summary>
@@ -182,22 +214,21 @@ public partial class GammaRegression<T> : RegressionBase<T>
     /// contains zero or negative values, you'll need to transform it or use a different model.
     /// </para>
     /// </remarks>
-    private bool ValidateGammaData(Vector<T> y)
+    private void ValidateGammaData(Vector<T> y)
     {
-        // Coerce non-positive values to positive (Gamma distribution requires y > 0)
-        if (y.Length == 0)
+        // A non-positive target is outside the Gamma distribution's support. This used to shift the whole
+        // target (the caller's own vector, in place) until it was positive, which silently fitted a
+        // different problem and corrupted the caller's data.
+        if (y.Length > 0)
         {
-            return false;
+            T smallest = Engine.TensorMinValue(Tensor<T>.FromVector(y));
+            if (!NumOps.GreaterThan(smallest, NumOps.Zero))
+            {
+                throw new ArgumentException(
+                    $"Gamma regression requires strictly positive target values. Found value {NumOps.ToDouble(smallest)}.",
+                    nameof(y));
+            }
         }
-
-        T minVal = Engine.TensorMinValue(Tensor<T>.FromVector(y));
-        if (NumOps.LessThanOrEquals(minVal, NumOps.Zero))
-        {
-            T shift = NumOps.Add(NumOps.Abs(minVal), NumOps.FromDouble(0.1));
-            Engine.Add(y, Engine.Fill(y.Length, shift)).AsSpan().CopyTo(y.AsWritableSpan());
-            return true;
-        }
-        return false;
     }
 
     /// <summary>
@@ -438,8 +469,8 @@ public partial class GammaRegression<T> : RegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> x)
     {
-        // Use base linear prediction: X * Coefficients + Intercept
-        var predictions = x.Multiply(Coefficients);
-        return Engine.Add(predictions, Engine.Fill(predictions.Length, Intercept));
+        // The predicted mean mu = g^-1(X b + intercept).
+        var eta = Engine.Add(x.Multiply(Coefficients), Engine.Fill(x.Rows, Intercept));
+        return ApplyInverseLink(eta);
     }
 }

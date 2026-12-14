@@ -50,7 +50,11 @@ internal sealed class ClapAudioFrontEnd<T>
             var values = new double[bands * bins];
             for (int m = 0; m < bands; m++)
                 for (int k = 0; k < bins; k++) values[m * bins + k] = weights[m, k];
-            _filterbank = AiDotNetEngine.Current.TensorTranspose(new Tensor<double>(values, new[] { bands, bins }).Cast<T>());
+            // Kept for the front end's lifetime: built outside any caller's TensorArena, which would reissue an
+            // engine result's buffer after Reset/Dispose, into storage of its own.
+            using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            _filterbank = ArenaOwnership.Owned(
+                AiDotNetEngine.Current.TensorTranspose(new Tensor<double>(values, new[] { bands, bins }).Cast<T>()));
         }
     }
 

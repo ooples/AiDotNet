@@ -54,7 +54,7 @@ test('billing portal returns customers to the originating approved website', asy
     prices = { async *list() {} };
     subscriptions = { async *list() {} };
     billingPortal = {
-      configurations: { async *list() { yield { id: 'config', metadata: { tag: 'aidotnet-plans-v1', products: '[]' } }; } },
+      configurations: { async *list() { yield { id: 'config', metadata: { tag: 'aidotnet-plans-v1', products: '[]', features: '2' } }; } },
       sessions: { async create(params) { sessions.push(params); return { url: 'https://billing.stripe.com/session' }; } },
     };
   }
@@ -82,7 +82,7 @@ test('billing portal rejects a duplicate cancellation scheduled through cancel_a
     prices = { async *list() {} };
     subscriptions = { async *list() { yield { id: 'subscription', status: 'trialing', created: 1, cancel_at_period_end: false, cancel_at: 200 }; } };
     billingPortal = {
-      configurations: { async *list() { yield { id: 'config', metadata: { tag: 'aidotnet-plans-v1', products: '[]' } }; } },
+      configurations: { async *list() { yield { id: 'config', metadata: { tag: 'aidotnet-plans-v1', products: '[]', features: '2' } }; } },
       sessions: { async create() { throw new Error('A duplicate cancellation must not open a new portal session'); } },
     };
   }
@@ -123,7 +123,7 @@ for (const scenario of [
       static createFetchHttpClient() { return {}; }
       prices = { async *list() {} };
       billingPortal = {
-        configurations: { async *list() { yield { id:'config',metadata:{tag:'aidotnet-plans-v1',products:'[]'} }; } },
+        configurations: { async *list() { yield { id:'config',metadata:{tag:'aidotnet-plans-v1',products:'[]',features:'2'} }; } },
         sessions: { async create() { return {url:'https://billing.stripe.com/review'}; } },
       };
       subscriptions = {

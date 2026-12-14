@@ -69,6 +69,13 @@ public partial class OneClassSVM<T> : AnomalyDetectorBase<T>
     /// </summary>
     public double Gamma => _gamma;
 
+    // The fitted support vectors, their dual coefficients (summing to 1) and rho, for tests against LIBSVM.
+    internal Matrix<T>? SupportVectorsInternal => _supportVectors;
+
+    internal Vector<T>? DualCoefficientsInternal => _alphas;
+
+    internal T RhoInternal => _rho;
+
     /// <summary>
     /// Gets the number of support vectors after fitting.
     /// </summary>
@@ -87,10 +94,10 @@ public partial class OneClassSVM<T> : AnomalyDetectorBase<T>
     /// Larger values mean each point has a smaller "influence radius".
     /// </param>
     /// <param name="maxIterations">
-    /// Maximum number of iterations for the solver. Default is 1000.
+    /// Bound on the solver's work: at most <c>maxIterations × n</c> pair updates for n training rows. Default is 1000.
     /// </param>
     /// <param name="tolerance">
-    /// Tolerance for stopping criterion. Default is 1e-3.
+    /// Stopping tolerance on the maximal KKT violation of the dual, in LIBSVM's scale (scikit-learn's <c>tol</c>). Default is 1e-3.
     /// </param>
     /// <param name="contamination">
     /// The expected proportion of anomalies in the data. Default is 0.1 (10%).
@@ -171,19 +178,30 @@ public partial class OneClassSVM<T> : AnomalyDetectorBase<T>
         // Auto-detect gamma if not specified
         double effectiveGamma = _gamma > 0 ? _gamma : 1.0 / numFeatures;
 
-        // Compute kernel matrix
-        var K = ComputeKernelMatrix(X, X, effectiveGamma);
+        // Solve the one-class dual exactly as LIBSVM (and so scikit-learn's OneClassSVM) does. The solver works
+        // in LIBSVM's scale (0 <= alpha_i <= 1, sum(alpha) = nu*n); dividing alpha and rho by nu*n gives the
+        // dual of Scholkopf et al. (0 <= alpha_i <= 1/(nu*n), sum(alpha) = 1).
+        double[] kernel = ComputeKernelMatrix(X, X, effectiveGamma).Contiguous().Cast<double>().ToArray();
+        var (alphaScaled, rhoScaled) = OneClassSvmDualSolver.Solve(
+            kernel, n, _nu, _tolerance, (long)_maxIterations * n);
+        double scale = _nu * n;
 
-        // Solve the dual problem using simplified SMO
-        var alphas = SolveDual(K, n);
+        // Support vectors are the points with a nonzero multiplier
+        var svIndexList = new List<int>();
+        var svAlphaList = new List<double>();
+        for (int i = 0; i < n; i++)
+        {
+            if (alphaScaled[i] > 0)
+            {
+                svIndexList.Add(i);
+                svAlphaList.Add(alphaScaled[i] / scale);
+            }
+        }
 
-        // Extract support vectors (points with alpha > 1e-7)
-        var svIndices = AnomalyTensorOps.NonzeroIndices(Engine.TensorGreaterThan(alphas.AsTensor(), NumOps.FromDouble(1e-7)));
+        var svIndices = svIndexList.ToArray();
         _supportVectors = AnomalyTensorOps.SelectRows(AnomalyTensorOps.ToTensor(X), svIndices).ToMatrix();
-        _alphas = AnomalyTensorOps.SelectElements(alphas, svIndices);
-
-        // Compute rho (threshold)
-        _rho = ComputeRho(X, alphas, K, effectiveGamma);
+        _alphas = new Tensor<double>(svAlphaList.ToArray(), new[] { svIndices.Length }).Cast<T>().ToVector();
+        _rho = NumOps.FromDouble(rhoScaled / scale);
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X, effectiveGamma);
@@ -241,137 +259,10 @@ public partial class OneClassSVM<T> : AnomalyDetectorBase<T>
     }
 
     // RBF kernel exp(-gamma * ||x1_i - x2_j||^2) between the rows of X1 and X2.
-    private Matrix<T> ComputeKernelMatrix(Matrix<T> X1, Matrix<T> X2, double gamma)
+    private Tensor<T> ComputeKernelMatrix(Matrix<T> X1, Matrix<T> X2, double gamma)
     {
         var engine = Engine;
         var squared = AnomalyTensorOps.PairwiseSquaredDistances(AnomalyTensorOps.ToTensor(X1), AnomalyTensorOps.ToTensor(X2));
-        return engine.TensorExp(engine.TensorNegate(engine.TensorMultiplyScalar(squared, NumOps.FromDouble(gamma)))).ToMatrix();
-    }
-
-    private Vector<T> SolveDual(Matrix<T> K, int n)
-    {
-        // Simplified SMO for one-class SVM
-        // Constraint: sum(alpha) = 1, 0 <= alpha_i <= 1/(n*nu)
-
-        T upperBound = NumOps.FromDouble(1.0 / (n * _nu));
-        // Initialize alphas uniformly
-        T initialAlpha = NumOps.FromDouble(1.0 / n);
-        var alphas = Engine.Fill(n, initialAlpha);
-
-        // SMO iterations
-        // SMO requires at least 2 samples to optimize pairs
-        if (n < 2)
-        {
-            return alphas;
-        }
-
-        var kernelRows = AnomalyTensorOps.RowVectors(AnomalyTensorOps.ToTensor(K));
-        T two = NumOps.FromDouble(2);
-        T tolerance = NumOps.FromDouble(_tolerance);
-        for (int iter = 0; iter < _maxIterations; iter++)
-        {
-            bool changed = false;
-
-            for (int i = 0; i < n; i++)
-            {
-                // Select a random j != i using modular arithmetic to avoid infinite loop
-                int offset = 1 + _random.Next(n - 1);
-                int j = (i + offset) % n;
-
-                // Compute gradient components
-                T gi = Engine.DotProduct(alphas, kernelRows[i]);
-                T gj = Engine.DotProduct(alphas, kernelRows[j]);
-
-                // Compute optimal step
-                T kii = K[i, i];
-                T kjj = K[j, j];
-                T kij = K[i, j];
-                T eta = NumOps.Subtract(NumOps.Add(kii, kjj), NumOps.Multiply(two, kij));
-
-                if (NumOps.LessThanOrEquals(eta, NumOps.Zero))
-                {
-                    continue;
-                }
-
-                // Update direction
-                // The dual objective 1/2 a'Ka changes by delta * (g_i - g_j) + delta^2 * eta / 2 when
-                // a_i += delta and a_j -= delta, so its minimum along that line is at (g_j - g_i) / eta
-                T delta = NumOps.Divide(NumOps.Subtract(gj, gi), eta);
-
-                // Clip delta to keep alphas in bounds
-                T oldAlphaI = alphas[i];
-                T oldAlphaJ = alphas[j];
-
-                // alphas[i] += delta, alphas[j] -= delta (maintaining sum = 1)
-                T newAlphaI = NumOps.Add(oldAlphaI, delta);
-                T newAlphaJ = NumOps.Subtract(oldAlphaJ, delta);
-
-                // Clip to [0, upperBound]
-                if (NumOps.LessThan(newAlphaI, NumOps.Zero))
-                {
-                    newAlphaI = NumOps.Zero;
-                    newAlphaJ = NumOps.Add(oldAlphaI, oldAlphaJ);
-                }
-                else if (NumOps.GreaterThan(newAlphaI, upperBound))
-                {
-                    newAlphaI = upperBound;
-                    newAlphaJ = NumOps.Subtract(NumOps.Add(oldAlphaI, oldAlphaJ), upperBound);
-                }
-
-                if (NumOps.LessThan(newAlphaJ, NumOps.Zero))
-                {
-                    newAlphaJ = NumOps.Zero;
-                    newAlphaI = NumOps.Add(oldAlphaI, oldAlphaJ);
-                }
-                else if (NumOps.GreaterThan(newAlphaJ, upperBound))
-                {
-                    newAlphaJ = upperBound;
-                    newAlphaI = NumOps.Subtract(NumOps.Add(oldAlphaI, oldAlphaJ), upperBound);
-                }
-
-                // Final clipping
-                if (NumOps.LessThan(newAlphaI, NumOps.Zero)) newAlphaI = NumOps.Zero;
-                if (NumOps.GreaterThan(newAlphaI, upperBound)) newAlphaI = upperBound;
-                if (NumOps.LessThan(newAlphaJ, NumOps.Zero)) newAlphaJ = NumOps.Zero;
-                if (NumOps.GreaterThan(newAlphaJ, upperBound)) newAlphaJ = upperBound;
-
-                T change = NumOps.Abs(NumOps.Subtract(newAlphaI, oldAlphaI));
-                if (NumOps.GreaterThan(change, tolerance))
-                {
-                    alphas[i] = newAlphaI;
-                    alphas[j] = newAlphaJ;
-                    changed = true;
-                }
-            }
-
-            if (!changed)
-            {
-                break;
-            }
-        }
-
-        return alphas;
-    }
-
-    private T ComputeRho(Matrix<T> X, Vector<T> alphas, Matrix<T> K, double gamma)
-    {
-        // Rho is the mean decision value sum_j alpha_j K[i, j] over the free support vectors
-        // (1e-7 < alpha < upperBound - 1e-7), or over all points when there are none
-        var engine = Engine;
-        int n = X.Rows;
-        T upperBound = NumOps.FromDouble(1.0 / (n * _nu));
-        T lowerThreshold = NumOps.FromDouble(1e-7);
-        T upperThreshold = NumOps.Subtract(upperBound, lowerThreshold);
-        var alphaTensor = alphas.AsTensor();
-        var scores = engine.Reshape(engine.TensorMatMul(AnomalyTensorOps.ToTensor(K),
-            engine.Reshape(alphaTensor, new[] { n, 1 })), new[] { n });
-        var free = engine.TensorMultiply(engine.TensorGreaterThan(alphaTensor, lowerThreshold),
-            engine.TensorLessThan(alphaTensor, upperThreshold));
-        T count = engine.TensorSum(free);
-        if (NumOps.GreaterThan(count, NumOps.Zero))
-            return NumOps.Divide(engine.TensorSum(engine.TensorWhere(free, scores, Tensor<T>.CreateZeros(new[] { n }))), count);
-
-        // Fallback: use mean of all scores
-        return NumOps.Divide(engine.TensorSum(scores), NumOps.FromDouble(n));
+        return engine.TensorExp(engine.TensorNegate(engine.TensorMultiplyScalar(squared, NumOps.FromDouble(gamma))));
     }
 }

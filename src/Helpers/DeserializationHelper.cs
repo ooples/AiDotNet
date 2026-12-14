@@ -354,6 +354,12 @@ public static class DeserializationHelper
                 ? openGenericType.MakeGenericType(typeof(T))
                 : openGenericType;
 
+            // N-HiTS stack metadata is validated before ANY construction path can substitute a default for an
+            // unreadable value: the registry fills an optional argument it cannot parse with the declared default,
+            // which for DropoutRate would silently rebuild the stack with dropout disabled.
+            if (genericDefForValidation.Name == "NHiTSStackTensor`1")
+                ReadNHiTSDropoutRate(additionalParams);
+
             if (AiDotNet.Serialization.LayerFactoryRegistry<T>.TryCreate(
                     closedLayerType,
                     genericDefForValidation,
@@ -3189,28 +3195,22 @@ public static class DeserializationHelper
         }
         else if (genericDef.Name == "NHiTSStackTensor`1")
         {
-            // (inputLength, outputLength, hiddenSize, numLayers, numBlocks,
-            //  poolingSize, seed)
-            // NHiTSStackTensor.GetMetadata persists InputLength / OutputLength
-            // / HiddenSize / NumLayers / PoolingSize. numBlocks is vestigial
-            // in this implementation and seed advances _random's state at
-            // construction time — neither is round-trippable, so they fall
-            // back to safe defaults (1, 0). Issue #1239.
-            int inputLength = TryGetInt(additionalParams, "InputLength")
-                ?? throw new InvalidOperationException(
-                    "NHiTSStackTensor requires 'InputLength' metadata (added in #1239).");
-            int outputLength = TryGetInt(additionalParams, "OutputLength")
-                ?? throw new InvalidOperationException(
-                    "NHiTSStackTensor requires 'OutputLength' metadata (added in #1239).");
-            int hiddenSize = TryGetInt(additionalParams, "HiddenSize")
-                ?? throw new InvalidOperationException(
-                    "NHiTSStackTensor requires 'HiddenSize' metadata (added in #1239).");
-            int numLayers = TryGetInt(additionalParams, "NumLayers")
-                ?? throw new InvalidOperationException(
-                    "NHiTSStackTensor requires 'NumLayers' metadata (added in #1239).");
-            int poolingSize = TryGetInt(additionalParams, "PoolingSize")
-                ?? throw new InvalidOperationException(
-                    "NHiTSStackTensor requires 'PoolingSize' metadata (added in #1239).");
+            // (lookback, horizon, numKnots, hiddenSize, numLayers, numBlocks, poolingSize, poolingMode,
+            //  interpolationMode, dropoutRate, seed). NHiTSStackTensor.GetMetadata persists every argument
+            // but seed, which only draws the initial weights the saved parameters replace (issue #1239).
+            int RequireNHiTS(string key) => TryGetInt(additionalParams, key)
+                ?? throw new InvalidOperationException($"NHiTSStackTensor requires '{key}' metadata.");
+            string RequireNHiTSText(string key) => additionalParams is not null && additionalParams.TryGetValue(key, out var v) && v is not null
+                ? v.ToString() ?? throw new InvalidOperationException($"NHiTSStackTensor requires '{key}' metadata.")
+                : throw new InvalidOperationException($"NHiTSStackTensor requires '{key}' metadata.");
+
+            var poolingMode = (AiDotNet.Models.Options.NHiTSPoolingMode)Enum.Parse(
+                typeof(AiDotNet.Models.Options.NHiTSPoolingMode), RequireNHiTSText("PoolingMode"));
+            var interpolationMode = (AiDotNet.Models.Options.NHiTSInterpolationMode)Enum.Parse(
+                typeof(AiDotNet.Models.Options.NHiTSInterpolationMode), RequireNHiTSText("InterpolationMode"));
+            // Absent (a record written before dropout was persisted) means no dropout; a present value must be a
+            // valid rate, never silently replaced by zero.
+            double dropoutRate = ReadNHiTSDropoutRate(additionalParams);
 
             var ctorN = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).FirstOrDefault() ?? throw new MissingLayerCtorException($"Cannot find any public constructor for {layerType} during deserialization.");
             var psN = ctorN.GetParameters();
@@ -3221,18 +3221,16 @@ public static class DeserializationHelper
                 var n = (p.Name ?? "").ToLowerInvariant();
                 argsN[i] = n switch
                 {
-                    "inputlength" => inputLength,
-                    "outputlength" => outputLength,
-                    "hiddensize" => hiddenSize,
-                    "numlayers" => numLayers,
-                    // numBlocks is vestigial in NHiTSStackTensor's current
-                    // impl (ctor param but doesn't influence internal state);
-                    // GetMetadata intentionally doesn't persist it.
-                    "numblocks" => 1,
-                    "poolingsize" => poolingSize,
-                    // seed: same — consumed at ctor to seed _random and
-                    // discarded. Post-training the random state has advanced
-                    // past the original seed, so persisting is misleading.
+                    "lookback" => RequireNHiTS("Lookback"),
+                    "horizon" => RequireNHiTS("Horizon"),
+                    "numknots" => RequireNHiTS("NumKnots"),
+                    "hiddensize" => RequireNHiTS("HiddenSize"),
+                    "numlayers" => RequireNHiTS("NumLayers"),
+                    "numblocks" => RequireNHiTS("NumBlocks"),
+                    "poolingsize" => RequireNHiTS("PoolingSize"),
+                    "poolingmode" => poolingMode,
+                    "interpolationmode" => interpolationMode,
+                    "dropoutrate" => dropoutRate,
                     "seed" => 0,
                     _ when p.HasDefaultValue => p.DefaultValue,
                     _ => throw new InvalidOperationException(
@@ -5054,6 +5052,25 @@ public static class DeserializationHelper
             }
         }
         return result;
+    }
+
+    /// <summary>
+    /// The dropout rate recorded for an N-HiTS stack: 0 when the key is absent (a payload written before the rate was
+    /// persisted), otherwise the recorded value, which must parse as a number in [0, 1).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The key is present but its value is unreadable, NaN, infinite or
+    /// outside [0, 1).</exception>
+    internal static double ReadNHiTSDropoutRate(Dictionary<string, object>? parameters)
+    {
+        if (parameters is null || !parameters.TryGetValue("DropoutRate", out var raw))
+            return 0.0;
+        double? rate = TryGetDouble(parameters, "DropoutRate");
+        if (rate is not double value || !(value >= 0.0 && value < 1.0))
+        {
+            throw new InvalidOperationException(
+                $"NHiTSStackTensor 'DropoutRate' metadata must be a number in [0, 1); got '{raw}'.");
+        }
+        return value;
     }
 
     private static double? TryGetDouble(Dictionary<string, object>? parameters, string key)

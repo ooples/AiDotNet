@@ -295,6 +295,9 @@ public class FeatureInteractionExplainer<T> : IGlobalExplainer<T, FeatureInterac
     /// </summary>
     private void EnsurePD2DCached(int feature1Index, int feature2Index)
     {
+        // The cache outlives this call: keep its entries out of any caller's TensorArena, which would reissue
+        // an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         int f1 = Math.Min(feature1Index, feature2Index);
         int f2 = Math.Max(feature1Index, feature2Index);
 
@@ -320,7 +323,7 @@ public class FeatureInteractionExplainer<T> : IGlobalExplainer<T, FeatureInterac
 
         // Center the 2D PD values
         var pd2D = new Tensor<T>(new[] { _gridSize, _gridSize }, new Vector<T>(pdValues));
-        _pd2DCache[(f1, f2)] = engine.TensorSubtractScalar(pd2D, engine.TensorMean(pd2D));
+        _pd2DCache[(f1, f2)] = ArenaOwnership.Owned(engine.TensorSubtractScalar(pd2D, engine.TensorMean(pd2D)));
     }
 
     /// <summary>

@@ -91,14 +91,23 @@ public partial class IndexTTS2<T>
     {
         if (!_recordings.TryGetValue(audio, out var r))
         {
+            // Cached across training steps: computed outside the step's TensorArena, which would reissue an engine result's
+            // buffer after Reset/Dispose, and kept in storage of its own.
+            using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
             using var _ = new NoGradScope<T>();
             var audio16k = ResampleTorchaudio(Doubles(audio), _options.SampleRate, _options.SemanticSampleRate);
-            var features = SemanticFeatures(Doubles(audio16k));
+            var features = ArenaOwnership.Owned(SemanticFeatures(Doubles(audio16k)));
             if (_recordings.Count > 64) _recordings.Clear();
-            r = _recordings[audio] = new Recording { Features = features, Codes = SemanticCodec.EncodeNormalized(features), Style = Style(audio16k) };
+            r = _recordings[audio] = new Recording
+            {
+                Features = features, Codes = SemanticCodec.EncodeNormalized(features), Style = ArenaOwnership.OwnedOrNull(Style(audio16k)),
+            };
         }
         if (mel && r.Mel is null)
-            using (new NoGradScope<T>()) r.Mel = MelSpectrogram(audio);
+        {
+            using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            using (new NoGradScope<T>()) r.Mel = ArenaOwnership.Owned(MelSpectrogram(audio));
+        }
         return r;
     }
 

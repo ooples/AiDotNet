@@ -19,8 +19,9 @@ namespace AiDotNet.AnomalyDetection.AngleBased;
 /// <para>
 /// The algorithm works by:
 /// 1. For each point p, find k nearest neighbors
-/// 2. Compute angles only between neighbor pairs
-/// 3. Calculate angle variance as outlier score
+/// 2. For each pair of neighbors (a, b), compute &lt;a - p, b - p&gt; / (|a - p|^2 |b - p|^2)
+/// 3. The angle-based outlier factor (ABOF) is the unweighted variance of these values, as in PyOD's
+///    ABOD(method="fast"); the anomaly score is -ABOF, so higher scores are more anomalous
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -95,8 +96,9 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Every row is scored against the whole training set, as PyOD's decision_function does. The result depends
-    /// only on the values; it used to exclude self only when handed the very matrix instance Fit saw.
+    /// Every row is scored against its k nearest training rows, as PyOD's decision_function does: a training row
+    /// finds itself among them, and it forms no angle, so it is scored on its other k - 1 neighbors. The result
+    /// depends only on the values, not on whether X is the matrix instance Fit saw.
     /// </remarks>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
@@ -119,73 +121,56 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
         int nTraining = trainingData.Rows;
         int d = X.Columns;
         int k = Math.Min(_k, nTraining);
-        T epsilon = NumOps.FromDouble(1e-10);
         var training = AnomalyTensorOps.ToTensor(trainingData);
         var queries = AnomalyTensorOps.ToTensor(X);
 
-        // k nearest training points at a positive distance (zero-distance duplicates and, for the training
-        // scores, the point itself skipped); nearest first, by index on ties
+        // k nearest training points, nearest first, by index on ties (sklearn's NearestNeighbors / KDTree.query).
+        // For the training scores the point itself is not its own neighbour (kneighbors without a query).
         var distances = AnomalyTensorOps.PairwiseDistances(queries, training);
         if (excludeSelf)
         {
             distances = engine.TensorMaskedFill(distances,
-                engine.TensorEqScalar(engine.TensorEye<T>(m), NumOps.One), NumOps.Zero);
+                engine.TensorEqScalar(engine.TensorEye<T>(m), NumOps.One), NumOps.MaxValue);
         }
 
-        var (sorted, order) = AnomalyTensorOps.StableSortRows(distances, descending: false);
-        var zeroCount = engine.ReduceSum(engine.TensorEquals(sorted, Tensor<T>.CreateZeros(new[] { m, nTraining })), new[] { 1 }, false);
-        var slots = AnomalyTensorOps.BroadcastRow(engine.TensorArange<T>(0, k, 1), m);
-        var available = engine.TensorSubtract(engine.Fill(m, NumOps.FromDouble(nTraining)).AsTensor(), zeroCount);
-        var slotValid = engine.TensorLessThan(slots, AnomalyTensorOps.BroadcastColumn(available, k));
-        var positions = engine.TensorMin(engine.TensorAdd(slots, AnomalyTensorOps.BroadcastColumn(zeroCount, k)),
-            NumOps.FromDouble(nTraining - 1));
-        var neighborPositions = positions.Cast<int>();
-        var neighborCount = engine.ReduceSum(slotValid, new[] { 1 }, false);
-
-        // ABOF over the neighbour pairs (A, B), A before B: variance of cos(PA, PB) weighted by
-        // 1 / (|PA|^2 |PB|^2), where |PA| is the neighbour distance
-        var neighborIndex = engine.TensorTakeAlongDim(order, neighborPositions, 1);
-        var neighborDist = engine.TensorTakeAlongDim(sorted, neighborPositions, 1);
+        var (_, order) = AnomalyTensorOps.StableSortRows(distances, descending: false);
+        var neighborIndex = engine.TensorSlice(order, new[] { 0, 0 }, new[] { m, k });
         var neighborRows = engine.Reshape(
             engine.TensorGather(training, engine.Reshape(neighborIndex, new[] { m * k }), 0), new[] { m, k, d });
         var pa = engine.TensorSubtract(neighborRows,
             engine.TensorBroadcastTo(engine.Reshape(queries, new[] { m, 1, d }), new[] { m, k, d }));
-        var dots = engine.TensorBatchMatMul(pa, engine.TensorSwapAxes(pa, 1, 2));
 
-        var distA = engine.TensorBroadcastTo(engine.Reshape(neighborDist, new[] { m, k, 1 }), new[] { m, k, k });
-        var distB = engine.TensorBroadcastTo(engine.Reshape(neighborDist, new[] { m, 1, k }), new[] { m, k, k });
-        var validA = engine.TensorBroadcastTo(engine.Reshape(slotValid, new[] { m, k, 1 }), new[] { m, k, k });
-        var validB = engine.TensorBroadcastTo(engine.Reshape(slotValid, new[] { m, 1, k }), new[] { m, k, k });
+        // |PA|^2 from the exact differences; a neighbour equal to the point forms no angle and is skipped
+        // (PyOD's np.array_equal check), as is the point itself when a query is a training row
+        var normSq = engine.ReduceSum(engine.TensorSquare(pa), new[] { 2 }, false);
+        var valid = engine.TensorGreaterThan(normSq, NumOps.Zero);
+        var safeNormSq = engine.TensorWhere(valid, normSq, Tensor<T>.CreateOnes(new[] { m, k }));
+
+        // ABOF over the neighbour pairs (A, B), A before B: the variance of <PA, PB> / (|PA|^2 |PB|^2)
+        // (Kriegel et al. 2008, with the unweighted variance of PyOD's abod.py)
+        var dots = engine.TensorBatchMatMul(pa, engine.TensorSwapAxes(pa, 1, 2));
+        var normA = engine.TensorBroadcastTo(engine.Reshape(safeNormSq, new[] { m, k, 1 }), new[] { m, k, k });
+        var normB = engine.TensorBroadcastTo(engine.Reshape(safeNormSq, new[] { m, 1, k }), new[] { m, k, k });
+        var validA = engine.TensorBroadcastTo(engine.Reshape(valid, new[] { m, k, 1 }), new[] { m, k, k });
+        var validB = engine.TensorBroadcastTo(engine.Reshape(valid, new[] { m, 1, k }), new[] { m, k, k });
         var upper = engine.TensorBroadcastTo(engine.Reshape(
             engine.TensorTranspose(engine.TensorTril(Tensor<T>.CreateOnes(new[] { k, k }), -1)), new[] { 1, k, k }), new[] { m, k, k });
         var mask = engine.TensorMultiply(upper, engine.TensorMultiply(validA, validB));
         var zeros = Tensor<T>.CreateZeros(new[] { m, k, k });
-        var onesCube = Tensor<T>.CreateOnes(new[] { m, k, k });
+        var values = engine.TensorWhere(mask, engine.TensorDivide(dots, engine.TensorMultiply(normA, normB)), zeros);
 
-        var distProduct = engine.TensorWhere(mask, engine.TensorMultiply(distA, distB), onesCube);
-        var cosAngle = engine.TensorClamp(engine.TensorDivide(dots, distProduct), NumOps.FromDouble(-1.0), NumOps.One);
-        var sqProduct = engine.TensorWhere(mask,
-            engine.TensorMultiply(engine.TensorMultiply(distA, distA), engine.TensorMultiply(distB, distB)), onesCube);
-        var weight = engine.TensorWhere(mask, engine.TensorReciprocal(sqProduct), zeros);
-        var weightedAngles = engine.TensorWhere(mask, engine.TensorMultiply(cosAngle, weight), zeros);
-
-        var sumWeights = engine.ReduceSum(weight, new[] { 1, 2 }, false);
-        var mean = engine.TensorDivide(engine.ReduceSum(weightedAngles, new[] { 1, 2 }, false), sumWeights);
-        var angle = engine.TensorDivide(weightedAngles, engine.TensorWhere(mask, weight, onesCube));
-        var diff = engine.TensorSubtract(angle,
+        // Population variance (two-pass); 0, the variance of an empty set, when no pair is left
+        var pairCount = engine.ReduceSum(mask, new[] { 1, 2 }, false);
+        var hasPairs = engine.TensorGreaterThan(pairCount, NumOps.Zero);
+        var safeCount = engine.TensorWhere(hasPairs, pairCount, Tensor<T>.CreateOnes(new[] { m }));
+        var mean = engine.TensorDivide(engine.ReduceSum(values, new[] { 1, 2 }, false), safeCount);
+        var diff = engine.TensorSubtract(values,
             engine.TensorBroadcastTo(engine.Reshape(mean, new[] { m, 1, 1 }), new[] { m, k, k }));
-        var variance = engine.ReduceSum(
-            engine.TensorWhere(mask, engine.TensorMultiply(weight, engine.TensorSquare(diff)), zeros), new[] { 1, 2 }, false);
+        var variance = engine.TensorDivide(engine.ReduceSum(
+            engine.TensorWhere(mask, engine.TensorSquare(diff), zeros), new[] { 1, 2 }, false), safeCount);
+        var abof = engine.TensorWhere(hasPairs, variance, Tensor<T>.CreateZeros(new[] { m }));
 
-        // ABOF is MaxValue with fewer than 2 neighbours or a weight sum below epsilon; scores invert it
-        var maxValue = engine.Fill(m, NumOps.MaxValue).AsTensor();
-        var abof = engine.TensorWhere(
-            engine.TensorMultiply(engine.TensorGreaterThan(neighborCount, NumOps.FromDouble(1.5)),
-                engine.ScalarMinusTensor(NumOps.One, engine.TensorLessThan(sumWeights, epsilon))),
-            engine.TensorDivide(variance, sumWeights), maxValue);
-        var positive = engine.TensorGreaterThan(abof, NumOps.Zero);
-        return engine.TensorWhere(positive,
-            engine.TensorReciprocal(engine.TensorWhere(positive, abof, Tensor<T>.CreateOnes(new[] { m }))),
-            maxValue).ToVector();
+        // A low ABOF marks an outlier; the score is -ABOF, as PyOD's, so higher scores are more anomalous
+        return engine.TensorNegate(abof).ToVector();
     }
 }

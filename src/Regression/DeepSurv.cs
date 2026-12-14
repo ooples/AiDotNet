@@ -987,8 +987,10 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// <returns>Expected survival time per subject.</returns>
     /// <remarks>
     /// <para>
-    /// E[T] = integral of S(t) dt over t >= 0. The integral is evaluated on the trapezoid rule over the
-    /// baseline hazard's event times, which is where S changes, and the tail beyond the last observed time
+    /// E[T] = integral of S(t) dt over t >= 0. The Breslow survival curve is a right-continuous step function that
+    /// changes only at the baseline hazard's event times, so the integral up to the last event time is exact: the sum
+    /// of S(t_{k-1}) (t_k - t_{k-1}), with S = 1 before the first event (the trapezoid rule used here before averaged
+    /// each step with the next one and so overstated the drop). The tail beyond the last observed time
     /// is added in closed form: past that point the Cox model has no further baseline increments, so S is
     /// treated as decaying exponentially at the rate implied by the subject's own hazard. That keeps the
     /// result finite for every subject, including low-risk ones whose survival curve never reaches 0.5.
@@ -1014,16 +1016,14 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
         var previousHazard = Vector<T>.Concatenate(new[] { zero, hazard.GetSubVector(0, m - 1) });
         var risk = Tensor<T>.FromVector(expRisk);
 
-        // S at each event time and at the one before it (S = 1 before the first), per subject: [n, m].
-        var survival = Engine.TensorExp(Engine.TensorNegate(Engine.TensorOuter(risk, Tensor<T>.FromVector(hazard))));
+        // S at the event time before each one (S = 1 before the first), per subject: [n, m].
         var previousSurvival = Engine.TensorExp(Engine.TensorNegate(
             Engine.TensorOuter(risk, Tensor<T>.FromVector(previousHazard))));
         var widths = Engine.Subtract(eventTimes, previousTimes);
 
-        var trapezoids = Engine.TensorMultiplyScalar(
-            Engine.TensorMultiply(Engine.TensorAdd(previousSurvival, survival), SurvivalNetworkOps.BroadcastRow(widths, n)),
-            NumOps.FromDouble(0.5));
-        var area = Engine.ReduceSum(trapezoids, new[] { 1 }, keepDims: false);
+        // S holds its value S(t_{k-1}) over [t_{k-1}, t_k): the exact area of each step.
+        var steps = Engine.TensorMultiply(previousSurvival, SurvivalNetworkOps.BroadcastRow(widths, n));
+        var area = Engine.ReduceSum(steps, new[] { 1 }, keepDims: false);
 
         // Tail beyond the last observed event time. The instantaneous hazard there is unidentified, so
         // extend at the average rate the subject accumulated over follow-up; with S = exp(-H) that

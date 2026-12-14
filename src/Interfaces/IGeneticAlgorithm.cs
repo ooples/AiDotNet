@@ -252,7 +252,13 @@ public class GeneticParameters
     /// <summary>
     /// Gets or sets the fitness threshold for termination.
     /// </summary>
-    public double FitnessThreshold { get; set; } = double.MaxValue;
+    /// <remarks>
+    /// Evolution stops once the best fitness reaches this value (at or above it when higher fitness is better, at or
+    /// below it when lower is better). The default, NaN, sets no threshold. It used to be double.MaxValue, which is
+    /// never reached when higher is better but is ALWAYS reached when lower is better (an error such as MSE), so a
+    /// minimizing run stopped after its first generation.
+    /// </remarks>
+    public double FitnessThreshold { get; set; } = double.NaN;
 
     /// <summary>
     /// Gets or sets the maximum time allowed for evolution.

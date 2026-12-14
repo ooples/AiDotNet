@@ -1,4 +1,5 @@
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.TimeSeries;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
@@ -21,4 +22,21 @@ public class VectorAutoRegressionModelTests : TimeSeriesModelTestBase
             OutputDimension = 1,
             Lag = 1
         });
+
+    public override string? Reference => "statsmodels.tsa.api.VAR(maxlags=2, trend='c')";
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(TimeSeriesReferenceFixture.ReferenceCase reference)
+        => new VectorAutoRegressionModel<double>(new VARModelOptions<double> { Lag = 2, OutputDimension = 3 });
+
+    protected override IReadOnlyDictionary<string, double> FittedParameters(IFullModel<double, Matrix<double>, Vector<double>> model)
+    {
+        // Coefficients: one row per equation, the lag-1 block of columns then the lag-2 block.
+        var c = ((VectorAutoRegressionModel<double>)model).Coefficients;
+        var fitted = new Dictionary<string, double>();
+        for (int lag = 0; lag < 2; lag++)
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    fitted[$"L{lag + 1}.y{j}.eq{i}"] = c[i, lag * 3 + j];
+        return fitted;
+    }
 }

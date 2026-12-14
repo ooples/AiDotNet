@@ -281,7 +281,7 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
         // training values themselves, which is the answer, not a prediction of it); a time past the end gets the
         // forecast that many steps ahead.
         int[] positions = TimePositions(input);
-        double[] values = ArimaEstimation.PredictAt(CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(_y)), positions);
+        double[] values = ArimaEstimation.PredictAt(CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(_y)), positions, exact: true);
         for (int i = 0; i < values.Length; i++) values[i] += ExplainedAt(positions[i]);
         return ArimaEstimation.ToVector<T>(values);
     }
@@ -311,7 +311,7 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
         }
 
         double[] forecast = ArimaEstimation.ForecastSeries(
-            CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(history)), ArimaEstimation.EnsureHorizon(steps));
+            CurrentNoise(), NoDifferencing, NoiseOf(ArimaEstimation.ToDoubles(history)), ArimaEstimation.EnsureHorizon(steps), exact: true);
         for (int h = 0; h < forecast.Length; h++) forecast[h] += ExplainedAt(history.Length + h);
         return ArimaEstimation.ToVector<T>(forecast);
     }
@@ -659,7 +659,10 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
 
         // Box and Tiao's intervention model: the series is a baseline (level, and trend and seasonal levels when
         // the data has them), plus a step of unknown height while each intervention is in force, plus ARMA noise.
-        // The baseline and the heights are fitted together by least squares and the noise model on what is left.
+        // The baseline, the heights and the ARMA noise are fitted together by exact maximum likelihood (statsmodels'
+        // SARIMAX with the step indicators as exog): least squares for the heights, as this did before, ignores the
+        // noise's correlation, and on the Nile flow put the 1899 drop about 50 (a quarter of a standard deviation)
+        // away from the likelihood's estimate.
         // (This started every coefficient at a random value and handed the model to a general optimizer whose
         // failure was swallowed, so the fitted effects were whatever the random start was.)
         var declared = _iaOptions.Interventions;
@@ -684,7 +687,8 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
             if (fittedIndex[k] >= 0) indicators.Add(indicator);
         }
 
-        double[] noise = FitBaselineAndRemove(series, Math.Max(1, p), indicators.ToArray());
+        var (noise, ar, ma) = FitBaselineWithArmaErrors(
+            series, p, q, indicators.ToArray(), ArmaFitMaxIterations, ArmaFitTolerance);
         double[] heights = BaselineRegressorCoefficients;
         var effects = new double[declared.Count];
         for (int k = 0; k < declared.Count; k++) effects[k] = fittedIndex[k] >= 0 ? heights[fittedIndex[k]] : 0.0;
@@ -700,10 +704,9 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
             });
         }
 
-        var fit = ArimaEstimation.FitArma(noise, Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: false);
-        _arParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, p));
-        _maParameters = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, q));
-        _residuals = ArimaEstimation.ToVector<T>(fit.Residuals);
+        _arParameters = ArimaEstimation.ToVector<T>(PadTo(ar, p));
+        _maParameters = ArimaEstimation.ToVector<T>(PadTo(ma, q));
+        _residuals = ArimaEstimation.ToVector<T>(ArimaEstimation.InnovationsOf(CurrentNoise(), noise));
         _fitted = (Vector<T>)Engine.Subtract(y, _residuals);
 
         // Populate ModelParameters for GetParameters()
