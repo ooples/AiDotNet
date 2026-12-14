@@ -79,9 +79,11 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         var draws = Engine.TensorSubtractScalar(
             Engine.TensorMultiplyScalar(Tensor<T>.CreateRandom(_random, _h, _l + 1), NumOps.FromDouble(2.0)),
             NumOps.One);
-        _w1 = Engine.TensorMultiplyScalar(Engine.TensorSlice(draws, new[] { 0, 0 }, new[] { _h, _l }), s1);
-        _w2 = Engine.TensorMultiplyScalar(
-            Engine.TensorSlice(draws, new[] { 0, _l }, new[] { _h, 1 }), s2).Reshape(new[] { _h });
+        // The weights outlive any caller's TensorArena, which would reissue an engine result's buffer after
+        // Reset/Dispose, so each is kept in storage of its own.
+        _w1 = ArenaOwnership.Owned(Engine.TensorMultiplyScalar(Engine.TensorSlice(draws, new[] { 0, 0 }, new[] { _h, _l }), s1));
+        _w2 = ArenaOwnership.Owned(Engine.TensorMultiplyScalar(
+            Engine.TensorSlice(draws, new[] { 0, _l }, new[] { _h, 1 }), s2).Reshape(new[] { _h }));
 
         _wr = Tensor<T>.FromVector(Engine.Fill(_l, NumOps.FromDouble(1.0 / _l))); // skip starts as a moving average
     }

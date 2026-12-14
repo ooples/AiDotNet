@@ -106,6 +106,9 @@ public partial class GPTSoVITS<T>
 
     private Recording AudioFeatures(Tensor<T> audio, TtsTrainingSample<T> sample)
     {
+        // Cached across training steps: computed outside the step's TensorArena, which would reissue an engine
+        // result's buffer after Reset/Dispose, and kept in storage of its own.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var r = new Recording();
 
         // 2-get-hubert-wav32k.py: the recording at 32 kHz, refused above a peak of 2.2, normalized to a 0.95 peak mixed
@@ -140,6 +143,11 @@ public partial class GPTSoVITS<T>
             var magnitude = SpectrogramTransform.Magnitude(r.Audio, 1e-8);
             r.Mel = SpectrogramTransform.LogMel(magnitude);                                                           // spec_to_mel_torch
         }
+        r.Audio = ArenaOwnership.Owned(r.Audio);
+        r.Ssl = ArenaOwnership.Owned(r.Ssl);
+        r.Spectrogram = ArenaOwnership.Owned(r.Spectrogram);
+        r.Mel = ArenaOwnership.Owned(r.Mel);
+        r.SpeakerEmbedding = ArenaOwnership.OwnedOrNull(r.SpeakerEmbedding);
         if (_recordings.Count > 64) _recordings.Clear();
         _recordings[audio] = r;
         return r.WithoutText();

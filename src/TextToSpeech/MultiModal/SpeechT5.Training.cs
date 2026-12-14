@@ -110,7 +110,7 @@ public partial class SpeechT5<T>
     {
         if (_trainingSpeakers.TryGetValue(audio, out var speaker)) return speaker;
         if (_trainingSpeakers.Count > 64) _trainingSpeakers.Clear();
-        return _trainingSpeakers[audio] = XVector(audio, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed));
+        return _trainingSpeakers[audio] = CachedXVector(audio);
     }
 
     private Tensor<T> MelOf(TtsTrainingSample<T> sample)

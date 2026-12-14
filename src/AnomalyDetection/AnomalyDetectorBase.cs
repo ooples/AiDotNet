@@ -69,6 +69,90 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             PrepareFittedShapesForRestore();
             restoreContinuation();
         });
+
+        if (ScoringVersion > 0)
+        {
+            // Written so a later load can tell which scoring the saved threshold was calibrated with; the value is
+            // checked in Deserialize before anything is restored, so restoring it installs nothing.
+            state.DeclareInt32(ScoringVersionStateName, () => ScoringVersion, _ => { });
+        }
+    }
+
+    private const string ScoringVersionStateName = "AnomalyDetectorBase.$scoringVersion";
+
+    /// <summary>
+    /// The version of the scoring algorithm a saved threshold is calibrated against; 0 for a detector that does not
+    /// version its scoring.
+    /// </summary>
+    /// <remarks>
+    /// A detector whose scores change meaning (a different algorithm, or fitted state that now means something
+    /// else) raises this, and a checkpoint written with another version, or with none, is refused on load instead of
+    /// comparing the new scores against a threshold the old ones calibrated.
+    /// </remarks>
+    private protected virtual int ScoringVersion => 0;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// For a detector that versions its scoring, a checkpoint whose scoring version differs from the current one
+    /// (including a checkpoint saved before the version was recorded) is refused with an
+    /// <see cref="System.IO.InvalidDataException"/> before any state is restored: its threshold was calibrated on
+    /// scores the current algorithm no longer computes, so the detector must be refitted.
+    /// </remarks>
+    public override void Deserialize(byte[] data)
+    {
+        if (data is not null && ScoringVersion > 0)
+        {
+            int? saved = SavedScoringVersion(data, GetType().FullName ?? GetType().Name, out bool isThisModelsState);
+            if (isThisModelsState && saved != ScoringVersion)
+            {
+                throw new System.IO.InvalidDataException(
+                    $"{GetType().Name}: this checkpoint was saved with scoring version {saved ?? 0}, and this version " +
+                    $"scores with version {ScoringVersion}. Its threshold was calibrated on scores that are no longer " +
+                    "computed, so it would mislabel points. Refit the detector on the training data and save it again.");
+            }
+        }
+
+        base.Deserialize(data!);
+    }
+
+    // The scoring version a payload written by ModelBase.Serialize records, or null when it records none. Reads the
+    // layout only (magic, type name, parameter count, parameters, then the name-framed state block); whether the
+    // payload is this model's state at all is left to ModelBase.Deserialize, which reports a mismatch itself.
+    private static int? SavedScoringVersion(byte[] data, string liveType, out bool isThisModelsState)
+    {
+        isThisModelsState = false;
+        try
+        {
+            using var stream = new System.IO.MemoryStream(data, writable: false);
+            using var reader = new System.IO.BinaryReader(stream, System.Text.Encoding.UTF8);
+            if (reader.ReadInt32() != ModelSerializationMagic) return null;
+            if (!string.Equals(reader.ReadString(), liveType, StringComparison.Ordinal)) return null;
+            int parameterCount = reader.ReadInt32();
+            if (parameterCount < 0) return null;
+            isThisModelsState = true;
+
+            long stateStart = stream.Position + 8L * parameterCount;
+            if (stateStart >= stream.Length) return null;
+            stream.Position = stateStart;
+            int entries = reader.ReadInt32();
+            for (int i = 0; i < entries; i++)
+            {
+                string name = reader.ReadString();
+                int length = reader.ReadInt32();
+                if (length < 0) return null;
+                if (string.Equals(name, ScoringVersionStateName, StringComparison.Ordinal))
+                    return length >= sizeof(int) ? reader.ReadInt32() : null;
+                stream.Position += length;
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is System.IO.IOException || ex is FormatException || ex is ArgumentException)
+        {
+            // Truncated or malformed: ModelBase.Deserialize reports it.
+            isThisModelsState = false;
+            return null;
+        }
     }
 
     /// <summary>
@@ -254,6 +338,10 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </summary>
     public override void Train(Matrix<T> input, Vector<T> expectedOutput)
     {
+        // Fitting is not a step of the caller's training loop: the fitted detector outlives the call, and an engine
+        // result rented from the caller's TensorArena would be reissued after Reset/Dispose (as CausalDiscoveryBase
+        // does for a structure search).
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         Fit(input);
     }
 

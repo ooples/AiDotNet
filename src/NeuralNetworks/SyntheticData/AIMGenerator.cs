@@ -649,6 +649,9 @@ public class AIMGenerator<T> : SyntheticTabularGeneratorBase<T>
     /// </summary>
     private void BuildSamplingPlan()
     {
+        // The sampling plan is fitted state used by every later Generate: keep it out of any caller's TensorArena,
+        // which would reissue an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var engine = AiDotNetEngine.Current;
         var (order, neighbors, _) = Triangulate(_cardinality, _potentials.Values.Select(f => f.Attributes));
         _sampleOrder = Enumerable.Reverse(order).ToArray();
@@ -660,7 +663,7 @@ public class AIMGenerator<T> : SyntheticTabularGeneratorBase<T>
             var log = LogMarginal(attributes);
             var childLast = engine.TensorMoveDim(log, Array.IndexOf(attributes, v), attributes.Length - 1).Contiguous();
             int parentConfigs = neighbors[v].Aggregate(1, (acc, a) => acc * _cardinality[a]);
-            _sampleConditionals[v] = engine.Softmax(childLast.Reshape(new[] { parentConfigs, _cardinality[v] }), 1);
+            _sampleConditionals[v] = ArenaOwnership.Owned(engine.Softmax(childLast.Reshape(new[] { parentConfigs, _cardinality[v] }), 1));
         }
     }
 

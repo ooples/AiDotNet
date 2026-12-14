@@ -249,15 +249,19 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         // Initialize parameters
         InitializeParameters(fixedX, y);
 
-        // Fit using PQL (Penalized Quasi-Likelihood)
-        if (_options.EstimationMethod == GLMMEstimationMethod.PQL)
+        switch (_options.EstimationMethod)
         {
-            FitPQL(fixedX, x, y);
-        }
-        else
-        {
-            // Laplace approximation
-            FitLaplace(fixedX, x, y);
+            case GLMMEstimationMethod.PQL:
+                FitPQL(fixedX, x, y);
+                break;
+            case GLMMEstimationMethod.Laplace:
+                // PQL gives the starting point; the Laplace-approximated likelihood is then maximized from it.
+                FitPQL(fixedX, x, y);
+                FitLaplace(fixedX, x, y);
+                break;
+            default:
+                throw new NotSupportedException(
+                    $"GLMM estimation method {_options.EstimationMethod} is not implemented; use PQL or Laplace.");
         }
 
         // Compute variance decomposition
@@ -312,13 +316,10 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         // Fixed effects contribution
         var linearPred = FixedPredictions(fixedX, _fixedEffects);
 
-        // Add random effects (BLUPs) if available
-        foreach (var re in _randomEffects)
+        // Add each group's random effects (BLUPs); a group not seen in training gets none
+        if (_randomEffects.Count > 0 && _randomEffects[0].GroupColumnIndex < input.Columns)
         {
-            if (re.GroupColumnIndex < input.Columns)
-            {
-                linearPred = Engine.Add(linearPred, RandomEffectContributions(input, fixedX, re));
-            }
+            linearPred = Engine.Add(linearPred, MixedModelDesign<T>.Contributions(input, _randomEffects));
         }
 
         return linearPred;
@@ -339,119 +340,11 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// Per-row contribution of one random effect: the group's intercept plus its slopes times the
-    /// matching fixed-design columns (0 for rows whose group has no effect).
-    /// </summary>
-    private Vector<T> RandomEffectContributions(Matrix<T> input, Matrix<T> fixedX, RandomEffect<T> re)
-    {
-        int n = input.Rows;
-        var allRows = new List<int>(n);
-        var contributions = new List<Vector<T>>();
-        foreach (var kvp in GroupObservations(input, re.GroupColumnIndex))
-        {
-            int[] rows = kvp.Value.ToArray();
-            var groupEffect = re.GetGroupEffect(kvp.Key);
-            var contribution = Engine.FillZero<T>(rows.Length);
-
-            // Random intercept
-            if (re.IsRandomIntercept && groupEffect.Length > 0)
-            {
-                contribution = Engine.Add(contribution, Engine.Fill(rows.Length, FirstElement(groupEffect)));
-            }
-
-            // Random slopes
-            if (re.RandomSlopeColumns != null)
-            {
-                int offset = re.IsRandomIntercept ? 1 : 0;
-                var effectIndices = new List<int>();
-                var slopeColumns = new List<Vector<T>>();
-                var groupRows = fixedX.GetRows(rows);
-                for (int s = 0; s < re.RandomSlopeColumns.Length; s++)
-                {
-                    int slopeCol = re.RandomSlopeColumns[s];
-                    if (offset + s < groupEffect.Length && slopeCol < fixedX.Columns)
-                    {
-                        effectIndices.Add(offset + s);
-                        slopeColumns.Add(Engine.GetColumn(groupRows, slopeCol));
-                    }
-                }
-
-                if (effectIndices.Count > 0 && rows.Length > 0)
-                {
-                    var slopeDesign = Engine.TensorConcatenate(
-                        slopeColumns.Select(column => new Tensor<T>(new[] { rows.Length, 1 }, column)).ToArray(), 1).ToMatrix();
-                    contribution = Engine.Add(contribution, Engine.MatrixVectorMultiply(
-                        slopeDesign, RegressionEngineOps.Gather(groupEffect, effectIndices.ToArray())));
-                }
-            }
-
-            allRows.AddRange(rows);
-            contributions.Add(contribution);
-        }
-
-        return ScatterRows(n, allRows, contributions);
-    }
-
-    /// <summary>
-    /// A length-<paramref name="n"/> vector holding each block of values at its rows (0 elsewhere).
-    /// </summary>
-    private Vector<T> ScatterRows(int n, List<int> rows, List<Vector<T>> values)
-    {
-        var result = Engine.FillZero<T>(n);
-        if (rows.Count == 0)
-        {
-            return result;
-        }
-
-        return Engine.TensorScatterAdd(
-            Tensor<T>.FromVector(result),
-            new Tensor<int>(rows.ToArray(), new[] { rows.Count }),
-            Tensor<T>.FromVector(Vector<T>.Concatenate(values)),
-            0).ToVector();
-    }
-
-    /// <summary>
-    /// Per-row random intercept (first effect component) of one random effect.
-    /// </summary>
-    private Vector<T> RowInterceptEffects(Matrix<T> fullX, RandomEffect<T> re)
-    {
-        var allRows = new List<int>(fullX.Rows);
-        var values = new List<Vector<T>>();
-        foreach (var kvp in GroupObservations(fullX, re.GroupColumnIndex))
-        {
-            var blup = re.GetGroupEffect(kvp.Key);
-            if (blup.Length > 0)
-            {
-                allRows.AddRange(kvp.Value);
-                values.Add(Engine.Fill(kvp.Value.Count, FirstElement(blup)));
-            }
-        }
-
-        return ScatterRows(fullX.Rows, allRows, values);
-    }
-
-    /// <summary>
-    /// The first component of an effect vector.
-    /// </summary>
-    private static T FirstElement(Vector<T> values)
-    {
-        return values[0];
-    }
-
-    /// <summary>
     /// The [0, 0] entry of a covariance matrix.
     /// </summary>
     private static T FirstDiagonal(Matrix<T> covariance)
     {
         return covariance[0, 0];
-    }
-
-    /// <summary>
-    /// Sets the [0, 0] entry of a covariance matrix.
-    /// </summary>
-    private static void SetFirstDiagonal(Matrix<T> covariance, T value)
-    {
-        covariance[0, 0] = value;
     }
 
     /// <summary>
@@ -511,11 +404,21 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// Clamps every value into [1e-10, 1 - 1e-10].
+    /// Keeps a mean inside its family's domain: (0, 1) for the binomial, positive for the count and positive-continuous
+    /// families, unrestricted for the Gaussian.
     /// </summary>
+    /// <remarks>
+    /// This used to clamp EVERY family into [1e-10, 1 - 1e-10], so a Poisson or Gamma mean above one was read as one in
+    /// the working weights, the link derivative and the log-likelihood.
+    /// </remarks>
     private Vector<T> ClampUnit(Vector<T> values)
     {
-        return Engine.Clamp(values, NumOps.FromDouble(1e-10), NumOps.FromDouble(1 - 1e-10));
+        return _options.Family switch
+        {
+            GLMMFamily.Gaussian => values,
+            GLMMFamily.Binomial => Engine.Clamp(values, NumOps.FromDouble(1e-10), NumOps.FromDouble(1 - 1e-10)),
+            _ => RegressionEngineOps2.ClampMin(values, NumOps.FromDouble(1e-10))
+        };
     }
 
     /// <summary>
@@ -562,237 +465,132 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// Fits the model using Penalized Quasi-Likelihood.
+    /// The starting mean of R's glm() families (mustart): (y + 1/2) / 2 for the binomial, y + 1/10 for the Poisson and
+    /// negative binomial, y otherwise. Starting from y itself put a zero count or a 0/1 outcome at an infinite linear
+    /// predictor, and PQL's first working response overflowed.
     /// </summary>
+    private Vector<T> StartingMean(Vector<T> y)
+    {
+        int n = y.Length;
+        return _options.Family switch
+        {
+            GLMMFamily.Binomial => Engine.Multiply(Engine.Add(y, Engine.Fill(n, NumOps.FromDouble(0.5))), NumOps.FromDouble(0.5)),
+            GLMMFamily.Poisson or GLMMFamily.NegativeBinomial => Engine.Add(y, Engine.Fill(n, NumOps.FromDouble(0.1))),
+            _ => y
+        };
+    }
+
+    /// <summary>
+    /// Fits the model by penalized quasi-likelihood (Breslow and Clayton 1993; Schall 1991).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each outer step linearizes the model at the current fit: with eta = X beta + Z u and mu = g^-1(eta), the working
+    /// response z = eta + (y - mu) g'(mu) and working weight w = 1 / (g'(mu)^2 V(mu)) define a weighted linear mixed
+    /// model z = X beta + Z u + e, Var(e) = phi / w. That model is fitted by maximum likelihood with EM (rows scaled by
+    /// sqrt(w); see <see cref="LinearMixedModelEm{T}"/>), as MASS::glmmPQL fits it with lme(method = "ML"). The
+    /// dispersion phi is held at 1 for the binomial and Poisson families, whose variance function fixes it, and
+    /// estimated otherwise. Steps repeat until the log-likelihood changes by less than the tolerance.
+    /// </para>
+    /// <para>
+    /// For the Gaussian family with the identity link z = y and w = 1, so a single step is the linear mixed model's
+    /// maximum-likelihood fit.
+    /// </para>
+    /// </remarks>
     private void FitPQL(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> y)
     {
-        // PQL iterates between:
-        // 1. Computing working response and weights
-        // 2. Fitting a linear mixed model to the working response
         T tolerance = NumOps.FromDouble(_options.Tolerance);
         var observedY = y.GetSubVector(0, _nObservations);
+        int groupColumn = MixedModelDesign<T>.GroupColumn(_randomEffects);
+        var z = MixedModelDesign<T>.RandomDesign(fullX, _randomEffects);
+        var (ids, rows) = MixedModelDesign<T>.Groups(fullX, groupColumn);
+        var mask = MixedModelDesign<T>.BlockMask(_randomEffects);
+        int q = z.Columns;
+        bool estimateDispersion = _options.Family is not (GLMMFamily.Binomial or GLMMFamily.Poisson);
+
+        T sigma2 = NumOps.One;
+        var d = Matrix<T>.CreateDiagonal(Engine.Fill(q, NumOps.One));
+        // Start where glm() does: the link of a starting mean that keeps every observation inside the family's domain.
+        var eta = ApplyLink(StartingMean(observedY));
+        bool first = true;
 
         for (int outerIter = 0; outerIter < _options.MaxIterations; outerIter++)
         {
-            // Compute linear predictor: fixed effects plus each random intercept
-            var eta = new Vector<T>(_nObservations);
-            if (_fixedEffects != null)
-            {
-                eta = FixedPredictions(fixedX, _fixedEffects).GetSubVector(0, _nObservations);
-                foreach (var re in _randomEffects)
-                {
-                    eta = Engine.Add(eta, RowInterceptEffects(fullX, re).GetSubVector(0, _nObservations));
-                }
-            }
-
-            // Compute fitted values
-            var mu = ApplyInverseLink(eta);
-
             // Working response z = eta + (y - mu) g'(mu) and weight w = 1 / (g'(mu)^2 V(mu))
+            var mu = ApplyInverseLink(eta);
             var gPrime = LinkDerivative(mu);
             var v = VarianceFunction(mu);
             var workingY = Engine.Add(eta, Engine.Multiply(Engine.Subtract(observedY, mu), gPrime));
             var weights = Engine.Reciprocal(Engine.Multiply(Engine.Multiply(gPrime, gPrime), v));
+            var sqrtW = Engine.Sqrt(weights);
 
-            // Fit weighted linear mixed model
-            FitWeightedLME(fixedX, fullX, workingY, weights);
-
-            // Compute log-likelihood
-            T newLogLik = ComputeLogLikelihood(y, mu);
-
-            // Check convergence
-            if (outerIter > 0 && ChangedLessThan(newLogLik, _logLikelihood, tolerance))
+            if (first)
             {
-                _logLikelihood = newLogLik;
-                break;
-            }
-
-            _logLikelihood = newLogLik;
-        }
-    }
-
-    /// <summary>
-    /// Whether |current - previous| is below the tolerance.
-    /// </summary>
-    private bool ChangedLessThan(T current, T previous, T tolerance)
-    {
-        return NumOps.LessThan(NumOps.Abs(NumOps.Subtract(current, previous)), tolerance);
-    }
-
-    /// <summary>
-    /// Fits the model using Laplace approximation.
-    /// </summary>
-    private void FitLaplace(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> y)
-    {
-        // Laplace approximation is similar to PQL but with better log-likelihood approximation
-        // For simplicity, we use PQL as the core algorithm
-        FitPQL(fixedX, fullX, y);
-    }
-
-    /// <summary>
-    /// Fits a weighted linear mixed effects model (inner loop of PQL).
-    /// </summary>
-    private void FitWeightedLME(Matrix<T> fixedX, Matrix<T> fullX, Vector<T> workingY, Vector<T> weights)
-    {
-        // Apply weights by transforming the problem: rows of X and y scaled by sqrt(w)
-        var sqrtW = Engine.Sqrt(weights);
-
-        // Weight-transform the design matrix and response
-        var wX = fixedX.Rows == 0 || fixedX.Columns == 0
-            ? new Matrix<T>(fixedX.Rows, fixedX.Columns)
-            : Engine.TensorMultiply(
-                Tensor<T>.FromMatrix(fixedX),
-                Engine.TensorBroadcastTo(new Tensor<T>(new[] { fixedX.Rows, 1 }, sqrtW.GetSubVector(0, fixedX.Rows)),
-                    new[] { fixedX.Rows, fixedX.Columns })).ToMatrix();
-        var wY = Engine.Multiply(workingY, sqrtW);
-
-        // Compute BLUPs
-        ComputeBLUPs(wX, fullX, wY, weights);
-
-        // Update fixed effects
-        UpdateFixedEffects(wX, fullX, wY, weights);
-
-        // Update variance components
-        UpdateVarianceComponents(wX, fullX, wY, weights);
-    }
-
-    /// <summary>
-    /// Computes BLUPs for random effects.
-    /// </summary>
-    private void ComputeBLUPs(Matrix<T> wX, Matrix<T> fullX, Vector<T> wY, Vector<T> weights)
-    {
-        if (_fixedEffects == null) return;
-
-        // Compute weighted residuals from fixed effects
-        var residuals = Engine.Subtract(
-            wY.GetSubVector(0, _nObservations), FixedPredictions(wX, _fixedEffects).GetSubVector(0, _nObservations));
-
-        foreach (var re in _randomEffects)
-        {
-            var groups = GroupObservations(fullX, re.GroupColumnIndex);
-            T sigmaU = re.CovarianceMatrix != null ? FirstDiagonal(re.CovarianceMatrix) : NumOps.One;
-
-            foreach (var kvp in groups)
-            {
-                int[] indices = kvp.Value.ToArray();
-                var groupWeights = RegressionEngineOps.Gather(weights, indices);
-
-                // Weighted BLUP: shrinkage * sum(w r) / sum(w), shrinkage = sigmaU / (sigmaU + 1 / sum(w))
-                T sumWResid = Engine.DotProduct(groupWeights, RegressionEngineOps.Gather(residuals, indices));
-                T sumW = Engine.Sum(groupWeights);
-                T shrinkage = NumOps.Divide(sigmaU, NumOps.Add(sigmaU, NumOps.Divide(NumOps.One, sumW)));
-                T blup = NumOps.Divide(NumOps.Multiply(shrinkage, sumWResid), sumW);
-
-                var blupVector = new Vector<T>(re.Dimension);
-                if (re.IsRandomIntercept && re.Dimension > 0)
+                // Start the variance components from the working model's least-squares residual variance, split
+                // evenly between the residual and the random effects (EM never leaves a zero variance).
+                var wls = SolveOLS(ScaleRows(fixedX, sqrtW), Engine.Multiply(workingY, sqrtW));
+                var residual = Engine.Multiply(Engine.Subtract(workingY, FixedPredictions(fixedX, wls)), sqrtW);
+                T half = NumOps.Divide(Engine.DotProduct(residual, residual),
+                    NumOps.FromDouble(2.0 * Math.Max(1, _nObservations - fixedX.Columns)));
+                if (!NumOps.GreaterThan(half, NumOps.Zero))
                 {
-                    blupVector = Vector<T>.Concatenate(new[] { Engine.Fill(1, blup), new Vector<T>(re.Dimension - 1) });
+                    half = NumOps.FromDouble(1e-8);
                 }
 
-                re.SetGroupEffect(kvp.Key, blupVector);
+                sigma2 = estimateDispersion ? half : NumOps.One;
+                d = Matrix<T>.CreateDiagonal(Engine.Fill(q, NumOps.Divide(half, NumOps.FromDouble(Math.Max(1, q)))));
+                first = false;
             }
 
-            CentreRandomIntercepts(re, groups);
+            var groups = MixedModelDesign<T>.Blocks(ScaleRows(fixedX, sqrtW), ScaleRows(z, sqrtW), Engine.Multiply(workingY, sqrtW), rows);
+            var fit = LinearMixedModelEm<T>.Fit(
+                groups, fixedX.Columns, q, reml: false, MixedModelCovarianceForm.Unstructured, estimateDispersion, sigma2, d,
+                _options.MaxIterations, _options.Tolerance, mask);
+
+            _fixedEffects = fit.Beta;
+            sigma2 = fit.Sigma2;
+            d = fit.D;
+            _dispersion = fit.Sigma2;
+            MixedModelDesign<T>.Distribute(_randomEffects, fit, ids);
+
+            var previousEta = eta;
+            eta = Engine.Add(FixedPredictions(fixedX, _fixedEffects), MixedModelDesign<T>.Contributions(fullX, _randomEffects))
+                .GetSubVector(0, _nObservations);
+            T newLogLik = ComputeLogLikelihood(y, ApplyInverseLink(eta));
+
+            if (_options.Verbose)
+            {
+                Console.WriteLine($"PQL step {outerIter + 1}: EM iterations = {fit.Iterations}, log-likelihood = {newLogLik}");
+            }
+
+            // glmmPQL's rule: stop when the linear predictor stops moving, sum (eta - eta_old)^2 / sum eta^2 < tolerance.
+            // (The log-likelihood is no criterion here: with a free dispersion it grows without bound as phi -> 0.)
+            var change = Engine.Subtract(eta, previousEta);
+            T relativeChange = NumOps.Divide(Engine.DotProduct(change, change),
+                NumOps.Add(Engine.DotProduct(eta, eta), NumOps.FromDouble(1e-300)));
+            bool converged = outerIter > 0 && NumOps.LessThan(relativeChange, tolerance);
+            _logLikelihood = newLogLik;
+            if (converged)
+            {
+                break;
+            }
         }
     }
 
     /// <summary>
-    /// Recentres a random intercept's BLUPs so they average zero across groups.
+    /// Each row of <paramref name="m"/> times the matching entry of <paramref name="scale"/>.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A random effect is DEFINED as a mean-zero deviation around the fixed intercept. The
-    /// alternating scheme here - estimate BLUPs from the residuals, then refit the fixed effects
-    /// against the response minus those BLUPs - has no term that enforces that, so it can settle at
-    /// a fixed point where the overall level is split between the two.
-    /// </para>
-    /// <para>
-    /// Measured, that is exactly what happened: shifting every response by 1000 moved the fixed
-    /// intercept by only 499.99, leaving the other half in per-group intercepts. Those do not
-    /// transfer to a group the model has not seen, so predictions for new groups lost half the
-    /// shift. Subtracting the mean here puts the level back where it belongs; the next
-    /// UpdateFixedEffects picks it up, because it fits against the response minus the recentred
-    /// BLUPs.
-    /// </para>
-    /// </remarks>
-    private void CentreRandomIntercepts(RandomEffect<T> re, Dictionary<double, List<int>> groups)
+    private Matrix<T> ScaleRows(Matrix<T> m, Vector<T> scale)
     {
-        if (!re.IsRandomIntercept || groups.Count == 0) return;
-
-        // Mean random intercept over the groups that have one
-        var effects = groups.Keys
-            .Select(groupId => (groupId, blup: re.GetGroupEffect(groupId)))
-            .Where(entry => entry.blup.Length > 0)
-            .ToList();
-        if (effects.Count == 0) return;
-
-        var intercepts = Vector<T>.Concatenate(effects.Select(entry => entry.blup.GetSubVector(0, 1)).ToList());
-        T mean = NumOps.Divide(Engine.Sum(intercepts), NumOps.FromDouble(effects.Count));
-        if (NumOps.Equals(mean, NumOps.Zero)) return;
-
-        // Subtract the mean from every intercept (the slopes are left as they are)
-        foreach (var (groupId, blup) in effects)
+        if (m.Rows == 0 || m.Columns == 0)
         {
-            var shift = Vector<T>.Concatenate(new[] { Engine.Fill(1, mean), new Vector<T>(blup.Length - 1) });
-            re.SetGroupEffect(groupId, Engine.Subtract(blup, shift));
-        }
-    }
-
-    /// <summary>
-    /// Updates fixed effects coefficients.
-    /// </summary>
-    private void UpdateFixedEffects(Matrix<T> wX, Matrix<T> fullX, Vector<T> wY, Vector<T> weights)
-    {
-        // Adjust y for random effects (on the sqrt(w) scale of the working response)
-        var sqrtW = Engine.Sqrt(weights);
-        var adjustedY = new Vector<T>(wY);
-        foreach (var re in _randomEffects)
-        {
-            adjustedY = Engine.Subtract(adjustedY, Engine.Multiply(RowInterceptEffects(fullX, re), sqrtW));
+            return new Matrix<T>(m.Rows, m.Columns);
         }
 
-        _fixedEffects = SolveOLS(wX, adjustedY);
-    }
-
-    /// <summary>
-    /// Updates variance components.
-    /// </summary>
-    private void UpdateVarianceComponents(Matrix<T> wX, Matrix<T> fullX, Vector<T> wY, Vector<T> weights)
-    {
-        // Update random effect variances: mean squared random intercept over the groups
-        foreach (var re in _randomEffects)
-        {
-            var groups = GroupObservations(fullX, re.GroupColumnIndex);
-            var intercepts = groups.Keys
-                .Select(key => re.GetGroupEffect(key))
-                .Where(blup => blup.Length > 0)
-                .Select(blup => blup.GetSubVector(0, 1))
-                .ToList();
-            if (groups.Count == 0)
-            {
-                continue;
-            }
-
-            // Groups without an intercept contribute zero, so the mean runs over every group.
-            if (intercepts.Count < groups.Count)
-            {
-                intercepts.Add(new Vector<T>(groups.Count - intercepts.Count));
-            }
-
-            var interceptVector = Vector<T>.Concatenate(intercepts);
-            var squares = Engine.Multiply(interceptVector, interceptVector);
-            if (_options.BoundVarianceComponents)
-            {
-                squares = RegressionEngineOps2.ClampMin(squares, NumOps.Zero);
-            }
-
-            T newVar = Engine.Mean(squares);
-
-            if (re.CovarianceMatrix != null && re.CovarianceMatrix.Rows > 0)
-            {
-                SetFirstDiagonal(re.CovarianceMatrix, newVar);
-            }
-        }
+        return Engine.TensorMultiply(
+            Tensor<T>.FromMatrix(m),
+            Engine.TensorBroadcastTo(new Tensor<T>(new[] { m.Rows, 1 }, scale.GetSubVector(0, m.Rows)),
+                new[] { m.Rows, m.Columns })).ToMatrix();
     }
 
     /// <summary>
@@ -806,25 +604,65 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
             return NumOps.Zero;
         }
 
-        var yVal = y.GetSubVector(0, n);
-        var muVal = ClampUnit(mu.GetSubVector(0, n));
+        return Engine.Sum(LogDensity(y.GetSubVector(0, n), mu.GetSubVector(0, n), _dispersion));
+    }
+
+    /// <summary>
+    /// log f(y | mu, phi) of every observation under the family (phi is ignored by the binomial and Poisson, and the
+    /// negative binomial uses NegBinomialTheta).
+    /// </summary>
+    private Vector<T> LogDensity(Vector<T> y, Vector<T> mu, T phi)
+    {
+        int n = y.Length;
+        var muVal = ClampUnit(mu);
         var ones = Engine.Fill(n, NumOps.One);
-        var diff = Engine.Subtract(yVal, muVal);
-        var gaussian = Engine.Multiply(Engine.Multiply(diff, NumOps.FromDouble(-0.5)), diff);
-
-        var terms = _options.Family switch
+        switch (_options.Family)
         {
-            GLMMFamily.Gaussian => gaussian,
-            GLMMFamily.Binomial => Engine.Add(
-                Engine.Multiply(yVal, Engine.Log(muVal)),
-                Engine.Multiply(Engine.Subtract(ones, yVal), Engine.Log(Engine.Subtract(ones, muVal)))),
-            GLMMFamily.Poisson => Engine.Subtract(
-                Engine.Subtract(Engine.Multiply(yVal, Engine.Log(muVal)), muVal),
-                LogGamma(Engine.Add(yVal, ones))),
-            _ => gaussian
-        };
-
-        return Engine.Sum(terms);
+            case GLMMFamily.Binomial:
+                return Engine.Add(
+                    Engine.Multiply(y, Engine.Log(muVal)),
+                    Engine.Multiply(Engine.Subtract(ones, y), Engine.Log(Engine.Subtract(ones, muVal))));
+            case GLMMFamily.Poisson:
+                return Engine.Subtract(Engine.Subtract(Engine.Multiply(y, Engine.Log(muVal)), muVal), LogGamma(Engine.Add(y, ones)));
+            case GLMMFamily.Gamma:
+            {
+                // shape nu = 1 / phi: nu log nu - nu log mu + (nu - 1) log y - nu y / mu - log Gamma(nu)
+                T nu = NumOps.Divide(NumOps.One, phi);
+                var logY = Engine.Log(y);
+                var terms = Engine.Multiply(Engine.Add(Engine.Log(muVal), Engine.Divide(y, muVal)), NumOps.Negate(nu));
+                terms = Engine.Add(terms, Engine.Multiply(logY, NumOps.Subtract(nu, NumOps.One)));
+                T constant = NumOps.Subtract(NumOps.Multiply(nu, NumOps.Log(nu)), LogGamma(Engine.Fill(1, nu))[0]);
+                return Engine.Add(terms, Engine.Fill(n, constant));
+            }
+            case GLMMFamily.InverseGaussian:
+            {
+                // -1/2 [log(2 pi phi y^3) + (y - mu)^2 / (phi mu^2 y)]
+                var diff = Engine.Subtract(y, muVal);
+                var quad = Engine.Divide(Engine.Multiply(diff, diff),
+                    Engine.Multiply(Engine.Multiply(Engine.Multiply(muVal, muVal), y), phi));
+                var logTerm = Engine.Add(Engine.Multiply(Engine.Log(y), NumOps.FromDouble(3.0)),
+                    Engine.Fill(n, NumOps.Log(NumOps.Multiply(NumOps.FromDouble(2 * Math.PI), phi))));
+                return Engine.Multiply(Engine.Add(logTerm, quad), NumOps.FromDouble(-0.5));
+            }
+            case GLMMFamily.NegativeBinomial:
+            {
+                T theta = _options.NegBinomialTheta;
+                var thetaPlusMu = Engine.Add(muVal, Engine.Fill(n, theta));
+                var terms = Engine.Subtract(LogGamma(Engine.Add(y, Engine.Fill(n, theta))), LogGamma(Engine.Add(y, ones)));
+                terms = Engine.Add(terms, Engine.Multiply(Engine.Log(Engine.Divide(Engine.Fill(n, theta), thetaPlusMu)), theta));
+                terms = Engine.Add(terms, Engine.Multiply(y, Engine.Log(Engine.Divide(muVal, thetaPlusMu))));
+                return Engine.Subtract(terms, Engine.Fill(n, LogGamma(Engine.Fill(1, theta))[0]));
+            }
+            default:
+            {
+                // Gaussian: -1/2 [(y - mu)^2 / phi + log(2 pi phi)]
+                var diff = Engine.Subtract(y, muVal);
+                var quad = Engine.Divide(Engine.Multiply(diff, diff), phi);
+                return Engine.Multiply(
+                    Engine.Add(quad, Engine.Fill(n, NumOps.Log(NumOps.Multiply(NumOps.FromDouble(2 * Math.PI), phi)))),
+                    NumOps.FromDouble(-0.5));
+            }
+        }
     }
 
     /// <summary>
@@ -923,7 +761,7 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         _nFixedParams = fixedX.Columns;
 
         // Initial fixed effects: OLS on the link-transformed response
-        var etaY = ApplyLink(y);
+        var etaY = ApplyLink(StartingMean(y));
         _fixedEffects = SolveOLS(fixedX, etaY);
 
         // Initial random effect covariances: identity
@@ -934,39 +772,12 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     }
 
     /// <summary>
-    /// Groups observations by grouping variable.
-    /// </summary>
-    private static Dictionary<double, List<int>> GroupObservations(Matrix<T> x, int groupCol)
-    {
-        var groups = new Dictionary<double, List<int>>();
-
-        for (int i = 0; i < x.Rows; i++)
-        {
-            double groupId = NumOps.ToDouble(x[i, groupCol]);
-            if (!groups.TryGetValue(groupId, out List<int>? value))
-            {
-                value = [];
-                groups[groupId] = value;
-            }
-
-            value.Add(i);
-        }
-
-        return groups;
-    }
-
-    /// <summary>
     /// Solves ordinary least squares.
     /// </summary>
-    private Vector<T> SolveOLS(Matrix<T> x, Vector<T> y)
+    private static Vector<T> SolveOLS(Matrix<T> x, Vector<T> y)
     {
-        var xtx = x.Transpose().Multiply(x);
-        var xty = x.Transpose().Multiply(y);
-
-        // Small ridge on the diagonal for stability
-        xtx = Engine.MatrixAdd(xtx, Matrix<T>.CreateDiagonal(Engine.Fill(xtx.Rows, NumOps.FromDouble(1e-10))));
-
-        return xtx.Inverse().Multiply(xty);
+        // Minimum-norm least squares (SVD), so collinear columns do not make the start fail
+        return new AiDotNet.DecompositionMethods.MatrixDecomposition.SvdDecomposition<T>(x).Solve(y);
     }
 
     /// <summary>
@@ -1066,8 +877,18 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     /// </summary>
     private Vector<T> LogGamma(Vector<T> x)
     {
-        // Stirling's approximation; 0 for x <= 0
+        // Stirling's series at x + 6, brought back by log Gamma(x) = log Gamma(x + 6) - log(x (x+1) ... (x+5)); the
+        // shift makes the truncated series accurate to about 1e-10 for every x > 0 (Stirling at x itself was off by
+        // ~1e-3 near x = 1). 0 for x <= 0.
         int n = x.Length;
+        var original = x;
+        var product = new Vector<T>(original);
+        for (int k = 1; k < 6; k++)
+        {
+            product = Engine.Multiply(product, Engine.Add(original, Engine.Fill(n, NumOps.FromDouble(k))));
+        }
+
+        x = Engine.Add(original, Engine.Fill(n, NumOps.FromDouble(6.0)));
         var series = Engine.Subtract(
             Engine.Multiply(Engine.Subtract(x, Engine.Fill(n, NumOps.FromDouble(0.5))), Engine.Log(x)), x);
         series = Engine.Add(series, Engine.Fill(n, NumOps.FromDouble(0.5 * Math.Log(2 * Math.PI))));
@@ -1075,8 +896,9 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         series = Engine.Subtract(series, Engine.Reciprocal(
             Engine.Multiply(Engine.Multiply(Engine.Multiply(x, NumOps.FromDouble(360.0)), x), x)));
 
+        series = Engine.Subtract(series, Engine.Log(Engine.Abs(product)));
         return Engine.TensorWhere(
-            RegressionEngineOps.LessOrEqualMask(x, NumOps.Zero),
+            RegressionEngineOps.LessOrEqualMask(original, NumOps.Zero),
             Tensor<T>.FromVector(Engine.FillZero<T>(n)),
             Tensor<T>.FromVector(series)).ToVector();
     }

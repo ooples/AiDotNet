@@ -114,6 +114,72 @@ public static class LossFunctionExtensions
     }
 
     /// <summary>
+    /// Each sample's own loss gradient for a batch of single-output samples: element i is what
+    /// <see cref="ComputeGradient{T}(ILossFunction{T}, Vector{T}, Vector{T})"/> returns for sample i alone.
+    /// </summary>
+    /// <remarks>
+    /// For a loss marked <see cref="AiDotNet.LossFunctions.ElementwiseMeanLossAttribute"/> (a mean of per-element terms)
+    /// one tape over the batch gives the mean's gradient, (1/n) l'(p_i, t_i); dividing by the same 1/n the mean's
+    /// backward multiplied by recovers l'(p_i, t_i). Every other loss is differentiated one sample at a time, because
+    /// its batch gradient need not decompose. One tape per batch instead of per sample is what keeps hand-rolled
+    /// per-sample backward chains (multilayer perceptron, neural network regression) from allocating a tape for every
+    /// training sample.
+    /// </remarks>
+    internal static Vector<T> ComputePerSampleGradients<T>(
+        this ILossFunction<T> lossFunction,
+        Vector<T> predicted,
+        Vector<T> actual)
+    {
+        if (lossFunction == null)
+        {
+            throw new ArgumentNullException(nameof(lossFunction));
+        }
+        if (predicted == null)
+        {
+            throw new ArgumentNullException(nameof(predicted));
+        }
+        if (actual == null)
+        {
+            throw new ArgumentNullException(nameof(actual));
+        }
+        if (predicted.Length != actual.Length)
+        {
+            throw new ArgumentException(
+                $"One target per prediction is required: got {predicted.Length} predictions and {actual.Length} targets.",
+                nameof(actual));
+        }
+
+        int n = predicted.Length;
+        if (n > 1 && lossFunction.IsElementwiseMean())
+        {
+            var meanGradient = ComputeGradient(lossFunction, predicted, actual);
+            var numOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            return AiDotNet.Tensors.Engines.AiDotNetEngine.Current.Divide(meanGradient, numOps.FromDouble(1.0 / n));
+        }
+
+        return PerSampleGradients(lossFunction, predicted, actual);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="lossFunction"/> (exactly its type, not a subclass) is a mean of per-element terms.
+    /// </summary>
+    internal static bool IsElementwiseMean<T>(this ILossFunction<T> lossFunction)
+        => lossFunction != null
+            && lossFunction.GetType().IsDefined(typeof(AiDotNet.LossFunctions.ElementwiseMeanLossAttribute), inherit: false);
+
+    [AiDotNet.Attributes.ScalarKernel("A loss with no per-element decomposition is differentiated one sample at a time; each iteration is a whole tape pass.")]
+    private static Vector<T> PerSampleGradients<T>(ILossFunction<T> lossFunction, Vector<T> predicted, Vector<T> actual)
+    {
+        var result = new Vector<T>(predicted.Length);
+        for (int i = 0; i < predicted.Length; i++)
+        {
+            result[i] = ComputeGradient(lossFunction, predicted.GetSubVector(i, 1), actual.GetSubVector(i, 1))[0];
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Computes the loss value and its gradient with respect to <paramref name="predicted"/> from a
     /// <b>single</b> tape recording.
     /// </summary>
@@ -149,7 +215,16 @@ public static class LossFunctionExtensions
             throw new ArgumentNullException(nameof(actual));
         }
 
-        using var tape = new GradientTape<T>();
+        // A self-contained tape: it must not open (and, on Dispose, return to the shared pool) a tensor arena of its own,
+        // nor Reset an arena the caller has active. A top-level tape does both by default, which made every call --
+        // hand-rolled backward chains call this once per sample -- create and dispose an arena: about 15 KB of pooled
+        // buffers per call, kept alive by the cross-arena pool long enough to be promoted, so the old generation filled
+        // with them and every young-generation collection slowed down (a multilayer perceptron's fit grew from 0.4 s
+        // to 1.4 s over 20 fits in one process, with 60% of the time in GC). It would also have reset a caller's arena
+        // under tensors the caller still holds. Its temporaries are left to the GC rather than to a caller's arena:
+        // with no Reset per call, a caller's arena would otherwise keep every call's tape temporaries until it ends.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var tape = new GradientTape<T>(new GradientTapeOptions { SuppressArenaScope = true });
 
         var lossTensor = lossFunction.ComputeTapeLoss(predicted, actual);
         if (lossTensor is null || lossTensor.Length == 0)

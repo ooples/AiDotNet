@@ -436,6 +436,45 @@ public class NTMPaperTests
     }
 
     /// <summary>
+    /// A deep copy owns its episode memory and heads: resetting or writing them on one learner must not reach the
+    /// other. Marking them [Scratch] once made <c>CopyFittedFields</c> skip them, so the copy shared the original's.
+    /// </summary>
+    [Fact]
+    public void DeepCopy_OwnsItsOwnMemoryAndHeads()
+    {
+        var original = Algorithm(NTMControllerType.LSTM, 0.01);
+        original.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { OtherTask() }));
+        var copy = original.DeepCopy();
+
+        foreach (var name in new[] { "_memory", "_writeHead" })
+        {
+            var field = original.GetType().GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            Assert.NotSame(field.GetValue(original), field.GetValue(copy));
+        }
+        var heads = original.GetType().GetField("_readHeads", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var originalHeads = (System.Collections.IList)heads.GetValue(original)!;
+        var copiedHeads = (System.Collections.IList)heads.GetValue(copy)!;
+        Assert.NotSame(originalHeads, copiedHeads);
+        for (int i = 0; i < originalHeads.Count; i++)
+            Assert.NotSame(originalHeads[i], copiedHeads[i]);
+    }
+
+    /// <summary>
+    /// Meta-training under a caller's TensorArena leaves no episode state in arena memory, which the arena reissues
+    /// after Reset/Dispose.
+    /// </summary>
+    [Fact]
+    public void MetaTrain_UnderAnArena_LeavesNoEpisodeStateInArenaMemory()
+    {
+        var algorithm = Algorithm(NTMControllerType.LSTM, 0.01);
+        using (TensorArena.Create())
+            algorithm.MetaTrain(new TaskBatch<double, Matrix<double>, Tensor<double>>(new[] { OtherTask() }));
+
+        var failure = AiDotNet.Tests.ModelFamilyTests.Base.ArenaResidency.Describe(algorithm);
+        Assert.True(failure is null, failure);
+    }
+
+    /// <summary>
     /// Adapted models share the controller's weights but not its recurrent state: adapting a second task does not
     /// change what the first adapted model predicts.
     /// </summary>

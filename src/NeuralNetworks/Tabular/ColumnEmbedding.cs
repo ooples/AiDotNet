@@ -97,6 +97,9 @@ public partial class ColumnEmbedding<T>
 
     private void InitializeSinusoidalEmbeddings()
     {
+        // A constant kept for the layer's lifetime: build it outside any caller's TensorArena, which would reissue
+        // an engine result's buffer after Reset/Dispose.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         // angle[col, d] = col / 10000^(2 * floor(d / 2) / D); even d -> sin, odd d -> cos.
         var two = NumOps.FromDouble(2.0);
         var colIdx = Engine.TensorArange<T>(0, _numColumns, 1);
@@ -107,9 +110,9 @@ public partial class ColumnEmbedding<T>
         var angle = Engine.TensorOuterProduct(colIdx, invFreq);
         var oddMask = Engine.TensorSubtract(dimIdx, Engine.TensorMultiplyScalar(pairIdx, two));
         var evenMask = Engine.TensorAddScalar(Engine.TensorNegate(oddMask), NumOps.One);
-        _embeddings = Engine.TensorAdd(
+        _embeddings = ArenaOwnership.Owned(Engine.TensorAdd(
             Engine.TensorMultiply(Engine.TensorSin(angle), evenMask),
-            Engine.TensorMultiply(Engine.TensorCos(angle), oddMask));
+            Engine.TensorMultiply(Engine.TensorCos(angle), oddMask)));
     }
 
     /// <summary>
